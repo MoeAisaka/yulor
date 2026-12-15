@@ -257,6 +257,22 @@ vi.mock('@/sync/storage', () => ({
     useMachine: (id: string) => mockMachines.find((m) => m.id === id) ?? null,
     useSession: (id: string) => mockSessions.find((s) => s.id === id) ?? null,
 }));
+// The member detail page embeds the governance editor; its managed-secrets list needs a marketplace backend.
+vi.mock('../MemberManagedSecretsSection', () => ({
+    MemberManagedSecretsSection: () => null,
+}));
+// The nightly-maintenance card renders from this status; a bare `{}` body has no `config`.
+vi.mock('@/sync/adminOpsApi', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/adminOpsApi')>()),
+    fetchStaleRefreshStatus: vi.fn().mockResolvedValue({
+        config: { enabled: false, windowStartHour: 1, windowStartMinute: 15 },
+        lastRunDate: null,
+        lastRunAt: null,
+        lastRunSummary: null,
+        running: false,
+        windowLabel: '01:15',
+    }),
+}));
 vi.mock('@/sync/apiAccounts', () => ({
     accountMe: accountMeMock,
     accountList: accountListMock,
@@ -269,6 +285,16 @@ vi.mock('@/sync/apiAccounts', () => ({
     putOnboardingDefaults: vi.fn().mockResolvedValue(null),
     putMemberNote: vi.fn().mockResolvedValue({ accountId: 'u-1', adminNote: null }),
     updateOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    getMemberPolicy: vi.fn().mockResolvedValue({
+        policy: {
+            promptReviewLevel: 'strict',
+            modelPolicy: { allowFastMode: true, allowedEffortLevels: [], allowedModels: {}, modelEffortLevels: {} },
+        },
+    }),
+    getMemberMachineGrants: vi.fn().mockResolvedValue({ grants: [] }),
+    putMemberPolicy: vi.fn().mockResolvedValue({}),
+    putMemberMachineGrants: vi.fn().mockResolvedValue({}),
+    migrateMemberMachine: vi.fn().mockResolvedValue({}),
     fetchMachineRoles: vi.fn().mockResolvedValue({ roles: {} }),
     updateMachineRole: vi.fn().mockResolvedValue({ machineId: 'm-1', role: 'work' }),
     fetchPortableSshProfile: vi.fn().mockResolvedValue({ profile: null, hosts: [] }),
@@ -548,7 +574,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('supports 3-level Account -> Members -> Member Resources -> Sharing Settings navigation, breadcrumb jump, and tab reset (without Connect Claude)', async () => {
+    it('jumps from the Account row to the top-level Members pane, then Member Detail -> Member Resources -> Sharing Settings with breadcrumbs and state kept on pop', async () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
@@ -563,7 +589,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
             .find((n: any) => n.props.title === '连接 Claude Code 账号');
         expect(connectClaudeItem).toBeUndefined();
 
-        // Level 1: Members
+        // The Account row switches straight to the top-level Members section: no nested subpage.
         const membersItem = tree.root
             .findByProps({ testID: 'settings-root-pane' })
             .findAllByType('Item')
@@ -575,18 +601,19 @@ describe('LmcSettingsDialog single-window navigation', () => {
             await Promise.resolve();
         });
         expect(modalShow).not.toHaveBeenCalled();
+        expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'settings-tab-members' }).props.accessibilityState).toMatchObject({ selected: true });
         expect(tree.root.findByProps({ testID: 'members-dialog' })).toBeDefined();
 
-        // Level 2: Member's shared resources (bob)
-        const sharedResourcesButtons = tree.root
-            .findByProps({ testID: 'settings-active-subpage' })
-            .findAllByType('Pressable')
-            .filter((node: any) =>
-                node.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '共享资源'),
-            );
-        expect(sharedResourcesButtons.length).toBeGreaterThanOrEqual(2);
+        // Level 1: open a member's detail page
         await act(async () => {
-            sharedResourcesButtons[1].props.onPress();
+            tree.root.findByProps({ testID: 'member-row-u-bob' }).props.onPress();
+        });
+        expect(tree.root.findByProps({ testID: 'member-detail-view' })).toBeDefined();
+
+        // Level 2: the member's shared resources
+        await act(async () => {
+            tree.root.findByProps({ testID: 'member-detail-shared-resources' }).props.onPress();
         });
         await act(async () => {
             await Promise.resolve();
@@ -615,9 +642,9 @@ describe('LmcSettingsDialog single-window navigation', () => {
             .findByProps({ testID: 'settings-subpage-header' })
             .findAllByType('Text')
             .map((n: any) => n.children.join(''));
-        expect(headerTexts).toEqual(['返回', '账户', '成员与权限', 'bob · 共享资源', '共享设置']);
+        expect(headerTexts).toEqual(['返回', '成员与权限', 'bob · 共享资源', '共享设置']);
 
-        // Jump straight back to Level 1 via breadcrumb
+        // Jump straight back to the Members pane via breadcrumb: the member detail page is still open.
         const membersCrumb = tree.root
             .findByProps({ testID: 'settings-subpage-header' })
             .findAllByType('Pressable')
@@ -629,7 +656,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         });
         expect(tree.root.findAllByProps({ testID: 'resource-sharing-dialog' })).toHaveLength(0);
         expect(tree.root.findAllByProps({ testID: 'resource-sharing-list' })).toHaveLength(0);
-        expect(tree.root.findByProps({ testID: 'members-dialog' })).toBeDefined();
+        expect(tree.root.findByProps({ testID: 'member-detail-view' })).toBeDefined();
 
         // Switching top-level tab resets subpage stack
         await act(async () => {
@@ -640,6 +667,36 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+
+    it('shows the Members tab only to admins (above Account) and falls back to General for everyone else', async () => {
+        const tabIds = (tree: any) =>
+            tree.root.findAll((n: any) => typeof n.props?.testID === 'string' && n.props.testID.startsWith('settings-tab-') && n.type === 'Pressable')
+                .map((n: any) => n.props.testID);
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'general', onClose: vi.fn() }));
+        });
+        const adminTabs = tabIds(tree);
+        expect(adminTabs).toContain('settings-tab-members');
+        expect(adminTabs.indexOf('settings-tab-members')).toBeLessThan(adminTabs.indexOf('settings-tab-account'));
+        await act(async () => tree.unmount());
+
+        const original = mockCurrentAccount.current;
+        mockCurrentAccount.current = { ...original, isAdmin: false, isCoAdmin: true, role: 'co_admin' };
+        try {
+            // Asking for the admin-only section as a co-admin lands on General, with no Members tab anywhere.
+            await act(async () => {
+                tree = create(React.createElement(LmcSettingsDialog, { section: 'members', onClose: vi.fn() }));
+            });
+            expect(tabIds(tree).some((id: string) => id === 'settings-tab-members')).toBe(false);
+            expect(tree.root.findAllByProps({ testID: 'members-dialog' })).toHaveLength(0);
+            expect(tree.root.findByProps({ testID: 'settings-tab-general' }).props.accessibilityState).toMatchObject({ selected: true });
+            await act(async () => tree.unmount());
+        } finally {
+            mockCurrentAccount.current = original;
+        }
     });
 
     it('keeps standalone UtilityDialog chrome intact when rendered outside LmcSettingsDialog', async () => {

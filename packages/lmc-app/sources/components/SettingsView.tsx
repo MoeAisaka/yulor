@@ -26,6 +26,8 @@ const ROUTES: Record<LmcSettingsSection, string> = {
     devices: '/settings/devices',
     agents: '/settings/agents',
     marketplace: '/settings/marketplace',
+    // Phone has no members route; the admin-only row lives inside the account pane.
+    members: '/settings/account',
     account: '/settings/account',
     about: '/settings/about',
 };
@@ -62,6 +64,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                     .join(' · '),
         agents: t('lmc.settings.agentsSubtitle'),
         marketplace: 'MCP · Skills · Workflows',
+        members: t('lmc.account.membersSubtitle'),
         account: getServerUrl(),
         about: t('lmc.settings.aboutSubtitle'),
     };
@@ -85,7 +88,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
             </ItemGroup>
 
             <ItemGroup>
-                {LMC_SETTINGS_SECTIONS.map((section) => (
+                {LMC_SETTINGS_SECTIONS.filter((section) => section.key !== 'members').map((section) => (
                     <Item
                         key={section.key}
                         title={section.key === 'devices' && !canManageDevices ? t('lmc.devices.section') : section.label}

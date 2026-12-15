@@ -238,6 +238,42 @@ describe('AccountMenu and Settings consolidation', () => {
         vi.unstubAllGlobals();
     });
 
+    it('lifts Members and Permissions into the menu for admins only, right below the usage overview', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.useFakeTimers();
+        const labels = (tree: any) => tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+        for (const role of ['admin', 'co_admin', 'member'] as const) {
+            mockCurrentAccount.current = { accountId: role, username: role, role, showQuota: false, isAdmin: role === 'admin' };
+            openLmcSettings.mockClear();
+            const onClose = vi.fn();
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 }, onClose }));
+            });
+            const texts = labels(tree);
+            if (role !== 'admin') {
+                expect(texts).not.toContain('成员与权限');
+                await act(async () => tree.unmount());
+                continue;
+            }
+            const usageIdx = texts.indexOf('仪表盘');
+            const membersIdx = texts.indexOf('成员与权限');
+            expect(usageIdx).toBeGreaterThanOrEqual(0);
+            expect(membersIdx).toBe(usageIdx + 1);
+            const row = tree.root.findAllByType('Pressable').find((b: any) =>
+                b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
+            );
+            await act(async () => row.props.onPress());
+            expect(onClose).toHaveBeenCalledTimes(1);
+            await act(async () => { vi.runAllTimers(); });
+            expect(openLmcSettings).toHaveBeenCalledWith('members');
+            await act(async () => tree.unmount());
+        }
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
     it('shows the capability tier card for every role and closes the menu before the tier dialog', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.useFakeTimers();

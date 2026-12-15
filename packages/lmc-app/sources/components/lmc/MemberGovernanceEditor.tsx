@@ -75,7 +75,8 @@ export function MemberGovernanceEditor({
     machineRoles?: Record<string, MachineDeviceRole>;
     defaultPreset?: OnboardingPreset | null;
     onSaved: () => Promise<void> | void;
-    onClose: () => void;
+    /** Omit when the editor is embedded inline (member detail page): no collapse action is shown. */
+    onClose?: () => void;
 }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
@@ -696,13 +697,15 @@ export function MemberGovernanceEditor({
                     label={t('lmc.sharing.saveMemberPolicy')}
                     onPress={() => void handleSave()}
                 />
-                <SettingsButton
-                    size="sm"
-                    variant="secondary"
-                    disabled={saving}
-                    label={t('lmc.sharing.collapseMemberPolicy')}
-                    onPress={onClose}
-                />
+                {onClose ? (
+                    <SettingsButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={saving}
+                        label={t('lmc.sharing.collapseMemberPolicy')}
+                        onPress={onClose}
+                    />
+                ) : null}
             </View>
         </View>
     );

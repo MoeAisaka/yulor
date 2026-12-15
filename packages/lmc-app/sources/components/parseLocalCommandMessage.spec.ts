@@ -54,20 +54,12 @@ describe('parseLocalCommandMessage', () => {
         });
     });
 
-    it('collapses a trailing raw skill slash command to a command display with preceding args', () => {
-        expect(parseLocalCommandMessage('  привет давай /maintain  ')).toEqual({
-            kind: 'command-run',
-            commandName: 'maintain',
-            args: 'привет давай',
-        });
-    });
+    it('does not extract mid-sentence or trailing /path tokens as slash commands', () => {
+        const inlineDoc = 'API spec v1.7: https://api.example.com/spec | service /docs endpoint';
+        expect(parseLocalCommandMessage(inlineDoc)).toEqual({ kind: 'text', text: inlineDoc });
 
-    it('collapses a middle raw skill slash command and preserves surrounding args', () => {
-        expect(parseLocalCommandMessage('  привет /maintain давай  ')).toEqual({
-            kind: 'command-run',
-            commandName: 'maintain',
-            args: 'привет давай',
-        });
+        const trailing = '  check endpoint /health  ';
+        expect(parseLocalCommandMessage(trailing)).toEqual({ kind: 'text', text: trailing });
     });
 
     it('hides Claude local-command stdout for a successful /goal command', () => {
@@ -128,8 +120,9 @@ describe('isUserSlashCommandEcho', () => {
         expect(isUserSlashCommandEcho('/compact', false)).toBe(false);
     });
 
-    it('detects a trailing command echo with a localId', () => {
-        expect(isUserSlashCommandEcho('привет давай /maintain', true)).toBe(true);
+    it('does not treat mid-sentence or trailing /tokens as a slash command echo', () => {
+        expect(isUserSlashCommandEcho('服务 /docs 同版', true)).toBe(false);
+        expect(isUserSlashCommandEcho('please check /health', true)).toBe(false);
     });
 
     it('does not treat the SDK wrapper itself as a raw echo', () => {

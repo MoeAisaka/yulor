@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, View, ScrollView, ActivityIndicator, TextInput } from 'react-native';
+import { Platform, View, ScrollView, ActivityIndicator, TextInput, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -8,7 +8,6 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
-import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import {
     SettingsBadge,
@@ -57,7 +56,8 @@ import { getServerUrl } from '@/sync/serverConfig';
 import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text';
 import { openResourceSharingList } from './ResourceSharingDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
-import { MemberGovernanceEditor } from './MemberGovernanceEditor';
+import { MemberAvatar, MemberDetailView, memberRoleLabel } from './MemberDetailView';
+import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { ClusterAccessSection } from './cluster/ClusterAccessSection';
 import { DISABLED_CLUSTER_ACCESS, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
@@ -73,7 +73,7 @@ import {
 } from './MemberPolicyFields';
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
-import { MemberDingtalkControls, useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
+import { useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
 import { PendingApprovalPanel, presetIsEmpty, summarizeDefaultPresetBadges } from './dingtalk/PendingApprovalPanel';
 import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 
@@ -81,6 +81,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const settingsNav = useSettingsNavigation();
+    const { width: windowWidth } = useWindowDimensions();
     const locale = getDateLocale();
     const language = getCurrentLanguage();
     const zh = isChineseLanguage(language);
@@ -106,14 +107,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     );
     const [defaultsSavedNotice, setDefaultsSavedNotice] = React.useState(false);
     const [onboardingSupported, setOnboardingSupported] = React.useState(false);
-    const [onboardingExpanded, setOnboardingExpanded] = React.useState(false);
     const [error, setError] = React.useState('');
     const [busy, setBusy] = React.useState(true);
     const [link, setLink] = React.useState('');
     const [copied, setCopied] = React.useState(false);
-    const [expandedPolicyMemberId, setExpandedPolicyMemberId] = React.useState<string | null>(null);
-    const [editingNoteMemberId, setEditingNoteMemberId] = React.useState<string | null>(null);
-    const [noteDraft, setNoteDraft] = React.useState('');
+    const [tab, setTab] = React.useState<'members' | 'defaults' | 'invites'>('members');
+    const [search, setSearch] = React.useState('');
+    const [detailMemberId, setDetailMemberId] = React.useState<string | null>(null);
+    const [listWidth, setListWidth] = React.useState<number | null>(null);
     const [approvingMemberId, setApprovingMemberId] = React.useState<string | null>(null);
     const [savedDefaultPreset, setSavedDefaultPreset] = React.useState<OnboardingPreset | null>(null);
     const active = React.useRef(true);
@@ -248,15 +249,17 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         );
     };
 
-    const run = async (work: () => Promise<unknown>) => {
-        if (working.current) return;
+    const run = async (work: () => Promise<unknown>): Promise<boolean> => {
+        if (working.current) return false;
         working.current = true;
         setBusy(true);
         setError('');
         try {
             await work();
+            return true;
         } catch (e) {
             if (active.current) setError(e instanceof Error ? e.message : t('lmc.sharing.actionFailed'));
+            return false;
         } finally {
             working.current = false;
             if (active.current) setBusy(false);
@@ -276,27 +279,44 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         () => [...members].sort((a, b) => Number(b.approvalPending === true) - Number(a.approvalPending === true)),
         [members],
     );
-    const [tierFilter, setTierFilter] = React.useState<YulorTierId | 'all'>('all');
+    const [tierFilter, setTierFilter] = React.useState<YulorTierId | 'all' | 'attention'>('all');
     const tierCopy = getYulorTierCopy(language);
+    // Members awaiting approval live in the inbox above; everyone else is in the directory.
+    const directoryMembers = React.useMemo(
+        () => sortedMembers.filter((m) => !(m.approvalPending === true && m.enabled)),
+        [sortedMembers],
+    );
     const tierCounts = React.useMemo(() => {
         const counts: Record<YulorTierId, number> = { pro: 0, plus: 0, basic: 0 };
         let withTier = 0;
-        for (const m of members) {
+        for (const m of directoryMembers) {
             if (m.yulorTier?.tier) {
                 counts[m.yulorTier.tier] += 1;
                 withTier += 1;
             }
         }
         return { counts, hasTierData: withTier > 0 };
-    }, [members]);
-    const displayedMembers = React.useMemo(
-        () => (tierFilter === 'all' ? sortedMembers : sortedMembers.filter((m) => m.yulorTier?.tier === tierFilter)),
-        [sortedMembers, tierFilter],
+    }, [directoryMembers]);
+    const isAttention = React.useCallback((m: LmcAccount) => {
+        const binding = dingtalk.rows?.[m.id] ?? null;
+        return !m.enabled
+            || binding?.offboarded === true
+            || (dingtalk.rows !== null && !binding)
+            || (m.yulorTier?.outdatedCompanionCount ?? 0) > 0;
+    }, [dingtalk.rows]);
+    const displayedMembers = React.useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return directoryMembers.filter((m) => {
+            if (tierFilter === 'attention' ? !isAttention(m) : tierFilter !== 'all' && m.yulorTier?.tier !== tierFilter) return false;
+            if (!q) return true;
+            return [m.adminNote, m.username, m.id].some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
+        });
+    }, [directoryMembers, isAttention, search, tierFilter]);
+    const pendingMembers = React.useMemo(
+        () => sortedMembers.filter((m) => m.approvalPending === true && m.enabled),
+        [sortedMembers],
     );
-    const pendingCount = React.useMemo(
-        () => members.filter((m) => m.approvalPending === true && m.enabled).length,
-        [members],
-    );
+
 
     const approveMember = async (member: LmcAccount, request: ApproveMemberRequest) => {
         await run(async () => {
@@ -343,15 +363,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         });
     };
 
-    const saveMemberNote = async (member: LmcAccount, nextRaw: string | null) => {
+    const saveMemberNote = async (member: LmcAccount, nextRaw: string | null): Promise<boolean> => {
         const trimmed = typeof nextRaw === 'string' ? nextRaw.trim() : '';
-        await run(async () => {
+        return await run(async () => {
             await putMemberNote(member.id, trimmed || null);
             await load();
-            if (active.current) {
-                setEditingNoteMemberId(null);
-                setNoteDraft('');
-            }
         });
     };
 
@@ -366,19 +382,190 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         }
     };
 
+    const copy = getMembersDirectoryCopy(language);
+    const detailMember = detailMemberId ? members.find((m) => m.id === detailMemberId) ?? null : null;
+    const activeTab = tab === 'defaults' && !onboardingSupported ? 'members' : tab;
+    // Before the first measurement, estimate from the window so phones never flash the wide layout.
+    const wide = (listWidth ?? windowWidth - 36) >= 560;
+    const activeInviteCount = invites.filter(
+        (invite) => !invite.consumedAt && !invite.revokedAt && new Date(invite.expiresAt).getTime() > Date.now(),
+    ).length;
+    const openSharedResources = (member: LmcAccount, displayName: string) =>
+        settingsNav
+            ? settingsNav.openResourceSharingList(member.id, displayName)
+            : openResourceSharingList(member.id);
+
+    /** One quiet line: @username · DingTalk · cluster · review level · model limits. */
+    const memberSubtitle = (member: LmcAccount): string => {
+        const binding = dingtalk.rows?.[member.id] ?? null;
+        const parts: Array<string | null> = [member.username ? `@${member.username}` : null];
+        if (!wide) parts.push(memberRoleLabel(member.role));
+        if (dingtalk.rows) {
+            parts.push(binding?.offboarded ? t('dingtalk.members.offboarded') : binding ? t('dingtalk.members.linked') : t('dingtalk.members.unlinked'));
+        }
+        if (member.role !== 'admin' && member.effectivePolicy?.clusterAccess?.enabled) parts.push(getV290Copy(language).access.badge);
+        if (member.effectivePolicy) {
+            parts.push(member.effectivePolicy.promptReviewLevel === 'strict' ? t('lmc.sharing.promptReviewStrictBadge') : t('lmc.sharing.promptReviewNoneBadge'));
+        }
+        if (hasModelRestrictions(member.effectivePolicy)) parts.push(t('lmc.sharing.modelRestrictedBadge'));
+        return parts.filter(Boolean).join(' · ');
+    };
+
+    if (detailMember) {
+        return (
+            <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={760} testID="members-dialog">
+                <MemberDetailView
+                    member={detailMember}
+                    isSelf={detailMember.id === me?.id}
+                    isSoleEnabledAdmin={detailMember.role === 'admin' && detailMember.enabled && enabledAdminCount <= 1}
+                    busy={busy}
+                    error={error}
+                    machines={sortedMachines}
+                    machineRoles={machineRoles}
+                    savedDefaultPreset={savedDefaultPreset}
+                    dingtalkRows={dingtalk.rows}
+                    language={language}
+                    onBack={() => { setError(''); setDetailMemberId(null); }}
+                    onUpdate={update}
+                    onSaveNote={saveMemberNote}
+                    onReload={async () => { await run(load); }}
+                    onDingtalkChanged={async () => { await dingtalk.reload(); await load(); }}
+                    onOpenSharedResources={openSharedResources}
+                />
+            </UtilityDialog>
+        );
+    }
+
+    const tabs: Array<{ id: 'members' | 'defaults' | 'invites'; label: string; count?: number }> = [
+        { id: 'members', label: copy.tabMembers, count: members.length },
+        ...(onboardingSupported ? [{ id: 'defaults' as const, label: copy.tabDefaults }] : []),
+        { id: 'invites', label: copy.tabInvites, count: activeInviteCount > 0 ? activeInviteCount : undefined },
+    ];
+    const roleColumnWidth = 76;
+    const tierColumnWidth = 124;
+
+    const filterPill = (opts: { id: string; label: string; active: boolean; onPress: () => void; icon?: keyof typeof Ionicons.glyphMap; palette?: { fg: string; bg: string; border: string }; dim?: boolean }) => (
+        <Pressable
+            key={opts.id}
+            testID={opts.id}
+            accessibilityRole="button"
+            accessibilityState={{ selected: opts.active }}
+            accessibilityLabel={opts.label}
+            onPress={opts.onPress}
+            style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                minHeight: 26,
+                paddingHorizontal: 9,
+                borderRadius: tokens.radius.pill,
+                borderWidth: 1,
+                borderColor: opts.active ? (opts.palette?.border ?? tokens.borderStrong) : tokens.border,
+                backgroundColor: opts.active ? (opts.palette?.bg ?? tokens.trackBg) : 'transparent',
+                opacity: pressed ? 0.72 : opts.dim && !opts.active ? 0.6 : 1,
+            })}
+        >
+            {opts.icon ? <Ionicons name={opts.icon} size={11} color={opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary} /> : null}
+            <Text
+                numberOfLines={1}
+                style={{
+                    fontSize: 11.5,
+                    lineHeight: 15,
+                    color: opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary,
+                    ...Typography.default(opts.active ? 'semiBold' : 'regular'),
+                }}
+            >
+                {opts.label}
+            </Text>
+        </Pressable>
+    );
+
     return (
         <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={760} testID="members-dialog">
-            <ScrollView contentContainerStyle={{ padding: 18, gap: 16 }}>
-                {/* Top Invite & Collapsible Onboarding Defaults Card */}
-                <SettingsCard style={{ gap: 12 }}>
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary }}>
-                        {t('lmc.sharing.membersIntro')}
-                    </Text>
-
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <ScrollView contentContainerStyle={{ padding: 18, gap: 14 }} keyboardShouldPersistTaps="handled">
+                {/* Command bar: tabs on the left, invite + refresh on the right */}
+                <View testID="members-command-bar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                    <View
+                        accessibilityRole="tablist"
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            padding: 3,
+                            gap: 2,
+                            borderRadius: 11,
+                            borderWidth: 1,
+                            borderColor: tokens.border,
+                            backgroundColor: tokens.trackBg,
+                            flexShrink: 1,
+                        }}
+                    >
+                        {tabs.map((item) => {
+                            const selected = activeTab === item.id;
+                            return (
+                                <Pressable
+                                    key={item.id}
+                                    testID={`members-tab-${item.id}`}
+                                    accessibilityRole="tab"
+                                    accessibilityState={{ selected }}
+                                    onPress={() => setTab(item.id)}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                        minHeight: 30,
+                                        paddingHorizontal: 11,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        borderColor: selected ? tokens.borderStrong : 'transparent',
+                                        backgroundColor: selected ? tokens.thumbBg : 'transparent',
+                                        opacity: pressed && !selected ? 0.72 : 1,
+                                    })}
+                                >
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{ fontSize: 12.5, color: selected ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}
+                                    >
+                                        {item.label}
+                                    </Text>
+                                    {item.count !== undefined ? (
+                                        <Text
+                                            testID={`members-tab-count-${item.id}`}
+                                            style={{ fontSize: 11.5, color: selected ? theme.colors.text : theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}
+                                        >
+                                            {item.count}
+                                        </Text>
+                                    ) : null}
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }} />
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        {busy ? <ActivityIndicator size="small" color={tokens.accentInk} /> : null}
+                        <Pressable
+                            testID="members-refresh"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.sharing.refresh')}
+                            disabled={busy}
+                            onPress={() => void run(load)}
+                            style={({ pressed }) => ({
+                                width: 34,
+                                height: 34,
+                                borderRadius: tokens.radius.control,
+                                borderWidth: 1,
+                                borderColor: tokens.borderStrong,
+                                backgroundColor: tokens.cardElevatedBg,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                opacity: busy ? 0.5 : pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} />
+                        </Pressable>
                         <SettingsButton
+                            testID="members-invite-button"
                             label={t('lmc.sharing.inviteMember')}
-                            icon="person-add-outline"
+                            icon="add"
                             variant="primary"
                             disabled={busy}
                             onPress={() =>
@@ -392,90 +579,354 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                 })
                             }
                         />
-                        {onboardingSupported && onboardingExpanded && (
-                            <SettingsButton
-                                label={t('lmc.sharing.onboardingSaveDefaults')}
-                                icon="bookmark-outline"
-                                variant="secondary"
-                                disabled={busy}
-                                onPress={() =>
-                                    void run(async () => {
-                                        const saved = await putOnboardingDefaults(currentPreset);
-                                        if (active.current) {
-                                            applyOnboardingPresetToState(saved.preset);
-                                            setAvailableExtensions(saved.availableExtensions);
-                                            setDefaultsSavedNotice(true);
-                                        }
-                                    })
-                                }
-                            />
-                        )}
-                        <SettingsButton
-                            label={t('lmc.sharing.refresh')}
-                            icon="refresh-outline"
-                            variant="secondary"
-                            disabled={busy}
-                            onPress={() => void run(load)}
-                        />
-                        {busy ? <ActivityIndicator size="small" color={tokens.accentInk} style={{ marginLeft: 4 }} /> : null}
                     </View>
+                </View>
 
-                    {onboardingSupported && (
-                        <View
-                            style={{
-                                borderRadius: 11,
-                                borderWidth: 1,
-                                borderColor: onboardingExpanded ? tokens.tones.accent.border : tokens.border,
-                                backgroundColor: tokens.cardElevatedBg,
-                                overflow: 'hidden',
-                            }}
-                        >
+                {!!error && <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} />}
+
+                {!!link && (
+                    <View
+                        testID="members-invite-link"
+                        style={{
+                            gap: 8,
+                            padding: 12,
+                            borderRadius: tokens.radius.card,
+                            borderWidth: 1,
+                            borderColor: tokens.tones.accent.border,
+                            backgroundColor: tokens.tones.accent.bg,
+                        }}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Ionicons name="link-outline" size={16} color={tokens.accentInk} />
+                            <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.text }}>
+                                {t('lmc.sharing.inviteNotice')}
+                            </Text>
                             <Pressable
-                                testID="onboarding-defaults-toggle"
+                                testID="members-invite-link-dismiss"
                                 accessibilityRole="button"
-                                onPress={() => setOnboardingExpanded((v) => !v)}
+                                accessibilityLabel={t('lmc.menu.close')}
+                                onPress={() => setLink('')}
+                                style={{ padding: 4 }}
+                            >
+                                <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </View>
+                        <View style={{ paddingVertical: 8, paddingHorizontal: 11, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.cardElevatedBg }}>
+                            <Text selectable style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
+                                {link}
+                            </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row' }}>
+                            <SettingsButton
+                                size="sm"
+                                variant="secondary"
+                                icon={copied ? 'checkmark-outline' : 'copy-outline'}
+                                label={copied ? t('lmc.sharing.inviteCopied') : t('lmc.sharing.copyInviteLink')}
+                                onPress={() => void copyLink()}
+                            />
+                        </View>
+                    </View>
+                )}
+
+                {activeTab === 'members' && (
+                    <>
+                        {/* Pending approvals: the only thing that needs a decision, so it comes first */}
+                        {pendingMembers.length > 0 && (
+                            <View
+                                testID="members-pending-banner"
+                                style={{
+                                    borderRadius: tokens.radius.card,
+                                    borderWidth: 1,
+                                    borderColor: tokens.tones.warning.border,
+                                    backgroundColor: tokens.cardBg,
+                                    overflow: 'hidden',
+                                }}
+                            >
+                                <View
+                                    style={{
+                                        flexDirection: 'row',
+                                        flexWrap: 'wrap',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                        paddingHorizontal: 14,
+                                        paddingVertical: 10,
+                                        backgroundColor: tokens.tones.warning.bg,
+                                    }}
+                                >
+                                    <Ionicons name="hourglass-outline" size={15} color={tokens.tones.warning.fg} />
+                                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {t('dingtalk.approval.bannerTitle', { count: pendingMembers.length })}
+                                    </Text>
+                                    {hasSavedDefaultPreset && savedDefaultBadges.length > 0 ? (
+                                        <>
+                                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>{approvalCopy.defaultPresetPrefix}</Text>
+                                            {savedDefaultBadges.map((badge) => (
+                                                <SettingsBadge key={badge} label={badge} tone="neutral" />
+                                            ))}
+                                        </>
+                                    ) : null}
+                                </View>
+                                {pendingMembers.map((member) => {
+                                    const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
+                                    const isApproving = approvingMemberId === member.id;
+                                    return (
+                                        <View
+                                            key={member.id}
+                                            testID={`member-pending-${member.id}`}
+                                            style={{ gap: 10, paddingHorizontal: 14, paddingVertical: 12, borderTopWidth: 1, borderTopColor: tokens.divider }}
+                                        >
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                                                <MemberAvatar member={member} size={32} />
+                                                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                        {displayName}
+                                                    </Text>
+                                                    <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                                        {t('dingtalk.approval.badge')}
+                                                    </Text>
+                                                </View>
+                                            </View>
+                                            {isApproving ? (
+                                                <PendingApprovalPanel
+                                                    member={member}
+                                                    machines={sortedMachines}
+                                                    defaultPreset={savedDefaultPreset}
+                                                    busy={busy}
+                                                    onApprove={(request) => void approveMember(member, request)}
+                                                    onReject={() => void rejectMember(member)}
+                                                    onCancel={() => setApprovingMemberId(null)}
+                                                />
+                                            ) : (
+                                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                                                    {hasSavedDefaultPreset ? (
+                                                        <SettingsButton
+                                                            testID={`member-quick-approve-${member.id}`}
+                                                            size="sm"
+                                                            variant="primary"
+                                                            icon="checkmark-circle-outline"
+                                                            disabled={busy}
+                                                            label={approvalCopy.quickApprove}
+                                                            onPress={() => void quickApproveWithDefaults(member)}
+                                                        />
+                                                    ) : null}
+                                                    <SettingsButton
+                                                        testID={`member-approve-${member.id}`}
+                                                        size="sm"
+                                                        variant={hasSavedDefaultPreset ? 'secondary' : 'primary'}
+                                                        icon={hasSavedDefaultPreset ? 'options-outline' : 'key-outline'}
+                                                        disabled={busy}
+                                                        label={hasSavedDefaultPreset ? approvalCopy.customizeApprove : t('dingtalk.approval.approve')}
+                                                        onPress={() => setApprovingMemberId(member.id)}
+                                                    />
+                                                    <SettingsButton
+                                                        testID={`member-quick-reject-${member.id}`}
+                                                        size="sm"
+                                                        variant="danger"
+                                                        icon="close-circle-outline"
+                                                        disabled={busy}
+                                                        label={approvalCopy.quickReject}
+                                                        onPress={() => void rejectMember(member)}
+                                                    />
+                                                </View>
+                                            )}
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        )}
+
+                        {/* Search + filters */}
+                        <View style={{ gap: 8 }}>
+                            <View
                                 style={{
                                     flexDirection: 'row',
                                     alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: 10,
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 10,
+                                    gap: 8,
+                                    height: 38,
+                                    paddingHorizontal: 11,
+                                    borderRadius: tokens.radius.control + 1,
+                                    borderWidth: 1,
+                                    borderColor: tokens.borderStrong,
+                                    backgroundColor: tokens.inputBg,
                                 }}
                             >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 0 }}>
-                                    <SettingsRowIcon name="sparkles-outline" tone="accent" size={14} />
-                                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                        {t('lmc.sharing.onboardingTitle')}
-                                    </Text>
-                                    {defaultsSavedNotice ? <SettingsBadge label={t('lmc.sharing.onboardingDefaultsSaved')} tone="success" /> : null}
-                                    {presetSummaryBadges.length > 0 ? (
-                                        presetSummaryBadges.map((badge) => (
-                                            <SettingsBadge key={badge} label={badge} tone="neutral" />
-                                        ))
-                                    ) : (
-                                        <SettingsBadge label={zh ? '默认策略' : 'Default'} tone="neutral" />
-                                    )}
-                                </View>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                                        {onboardingExpanded ? (zh ? '收起' : 'Hide') : (zh ? '配置' : 'Edit')}
-                                    </Text>
-                                    <SmoothChevron expanded={onboardingExpanded} mode="down-up" size={15} color={theme.colors.textSecondary} />
-                                </View>
-                            </Pressable>
+                                <Ionicons name="search-outline" size={15} color={theme.colors.textSecondary} />
+                                <TextInput
+                                    testID="members-search-input"
+                                    accessibilityLabel={copy.searchPlaceholder}
+                                    value={search}
+                                    onChangeText={setSearch}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    placeholder={copy.searchPlaceholder}
+                                    placeholderTextColor={theme.colors.textSecondary}
+                                    style={{ flex: 1, minWidth: 0, height: '100%', fontSize: 13.5, color: theme.colors.text, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) }}
+                                />
+                                {search ? (
+                                    <Pressable
+                                        testID="members-search-clear"
+                                        accessibilityRole="button"
+                                        accessibilityLabel={copy.clearSearch}
+                                        onPress={() => setSearch('')}
+                                        style={{ padding: 3 }}
+                                    >
+                                        <Ionicons name="close-circle" size={16} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                ) : null}
+                            </View>
+                            <View testID="members-tier-summary" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                {filterPill({ id: 'members-filter-all', label: copy.filterAll, active: tierFilter === 'all', onPress: () => setTierFilter('all') })}
+                                {tierCounts.hasTierData
+                                    ? (['pro', 'plus', 'basic'] as const).map((tierId) => {
+                                        const count = tierCounts.counts[tierId];
+                                        return filterPill({
+                                            id: `members-tier-filter-${tierId}`,
+                                            label: `${tierCopy.tiers[tierId].badge} ${count}`,
+                                            active: tierFilter === tierId,
+                                            onPress: () => setTierFilter((cur) => (cur === tierId ? 'all' : tierId)),
+                                            icon: YULOR_TIER_ICON[tierId],
+                                            palette: tokens.tones[YULOR_TIER_TONE[tierId]],
+                                            dim: count === 0,
+                                        });
+                                    })
+                                    : null}
+                                {filterPill({
+                                    id: 'members-filter-attention',
+                                    label: copy.filterAttention,
+                                    active: tierFilter === 'attention',
+                                    onPress: () => setTierFilter((cur) => (cur === 'attention' ? 'all' : 'attention')),
+                                    icon: 'alert-circle-outline',
+                                    palette: tokens.tones.warning,
+                                })}
+                            </View>
+                        </View>
 
-                            <SmoothCollapsible expanded={onboardingExpanded} unmountWhenCollapsed>
-                                <View
-                                    style={{
-                                        paddingHorizontal: 12,
-                                        paddingBottom: 12,
-                                        paddingTop: 10,
-                                        gap: 12,
-                                        borderTopWidth: 1,
-                                        borderTopColor: tokens.divider,
-                                    }}
-                                >
+                        {displayedMembers.length === 0 ? (
+                            <SettingsBanner
+                                testID="members-tier-filter-empty"
+                                tone="neutral"
+                                icon="people-outline"
+                                message={copy.noMatches}
+                                action={
+                                    tierFilter !== 'all' || search ? (
+                                        <SettingsButton
+                                            size="sm"
+                                            variant="secondary"
+                                            label={copy.filterAll}
+                                            onPress={() => { setTierFilter('all'); setSearch(''); }}
+                                        />
+                                    ) : undefined
+                                }
+                            />
+                        ) : (
+                            <SettingsCard
+                                padded={false}
+                                testID="members-directory"
+                            >
+                                <View onLayout={(event) => setListWidth(event.nativeEvent.layout.width)}>
+                                    {wide && (
+                                        <View
+                                            testID="members-directory-header"
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 12,
+                                                paddingHorizontal: 14,
+                                                paddingVertical: 7,
+                                                borderBottomWidth: 1,
+                                                borderBottomColor: tokens.divider,
+                                            }}
+                                        >
+                                            <View style={{ width: 32 }} />
+                                            <Text style={{ flex: 1, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnMember}</Text>
+                                            <Text style={{ width: roleColumnWidth, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnRole}</Text>
+                                            <Text style={{ width: tierColumnWidth, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnTier}</Text>
+                                            <View style={{ width: 14 }} />
+                                        </View>
+                                    )}
+                                    {displayedMembers.map((member, index) => {
+                                        const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
+                                        const isSelf = member.id === me?.id;
+                                        const binding = dingtalk.rows?.[member.id] ?? null;
+                                        const offboarded = binding?.offboarded === true;
+                                        const outdated = (member.yulorTier?.outdatedCompanionCount ?? 0) > 0;
+                                        return (
+                                            <Pressable
+                                                key={member.id}
+                                                testID={`member-row-${member.id}`}
+                                                accessibilityRole="button"
+                                                accessibilityLabel={displayName}
+                                                onPress={() => { setError(''); setDetailMemberId(member.id); }}
+                                                style={({ pressed }) => ({
+                                                    flexDirection: 'row',
+                                                    alignItems: 'center',
+                                                    gap: 12,
+                                                    minHeight: 56,
+                                                    paddingHorizontal: 14,
+                                                    paddingVertical: 8,
+                                                    borderTopWidth: index === 0 ? 0 : 1,
+                                                    borderTopColor: tokens.divider,
+                                                    backgroundColor: pressed ? tokens.trackBg : 'transparent',
+                                                    opacity: member.enabled ? 1 : 0.78,
+                                                })}
+                                            >
+                                                <MemberAvatar member={member} size={32} />
+                                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                            {displayName}
+                                                        </Text>
+                                                        {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
+                                                        {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
+                                                        {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
+                                                    </View>
+                                                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                                        {memberSubtitle(member)}
+                                                    </Text>
+                                                </View>
+                                                {wide && (
+                                                    <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 12.5, color: theme.colors.textSecondary }}>
+                                                        {memberRoleLabel(member.role)}
+                                                    </Text>
+                                                )}
+                                                <View style={{ width: wide ? tierColumnWidth : undefined, flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                                    {member.yulorTier ? (
+                                                        <SettingsBadge
+                                                            testID={`member-tier-badge-${member.id}`}
+                                                            label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
+                                                            tone={YULOR_TIER_TONE[member.yulorTier.tier]}
+                                                            icon={YULOR_TIER_ICON[member.yulorTier.tier]}
+                                                        />
+                                                    ) : null}
+                                                    {outdated ? (
+                                                        <View
+                                                            testID={`member-tier-outdated-${member.id}`}
+                                                            accessibilityLabel={tierCopy.pill.upgrade_companion}
+                                                            style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tokens.tones.warning.fg }}
+                                                        />
+                                                    ) : null}
+                                                </View>
+                                                <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} />
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            </SettingsCard>
+                        )}
+                    </>
+                )}
+
+                {activeTab === 'defaults' && onboardingSupported && (
+                    <SettingsCard testID="members-defaults-view" style={{ gap: 14 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                            <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {t('lmc.sharing.onboardingTitle')}
+                            </Text>
+                            {defaultsSavedNotice ? <SettingsBadge label={t('lmc.sharing.onboardingDefaultsSaved')} tone="success" /> : null}
+                            {presetSummaryBadges.map((badge) => (
+                                <SettingsBadge key={badge} label={badge} tone="neutral" />
+                            ))}
+                        </View>
                                     <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
                                         {t('lmc.sharing.onboardingHint')}
                                     </Text>
@@ -686,520 +1137,37 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             </View>
                                         </View>
                                     )}
-                                </View>
-                            </SmoothCollapsible>
-                        </View>
-                    )}
-                </SettingsCard>
-
-                {!!error && (
-                    <SettingsBanner tone="danger" icon="alert-circle-outline" message={error} />
-                )}
-
-                {!!link && (
-                    <SettingsCard style={{ borderColor: tokens.tones.accent.border, backgroundColor: tokens.tones.accent.bg, gap: 10 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                            <Ionicons name="link-outline" size={16} color={tokens.accentInk} />
-                            <Text style={{ flex: 1, fontSize: 13, lineHeight: 19, color: theme.colors.text }}>
-                                {t('lmc.sharing.inviteNotice')}
-                            </Text>
-                        </View>
-                        <View
-                            style={{
-                                paddingVertical: 9,
-                                paddingHorizontal: 12,
-                                borderRadius: tokens.radius.control,
-                                borderWidth: 1,
-                                borderColor: tokens.border,
-                                backgroundColor: tokens.cardElevatedBg,
-                            }}
-                        >
-                            <Text selectable style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
-                                {link}
-                            </Text>
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            <SettingsButton
-                                size="sm"
-                                variant="secondary"
-                                icon={copied ? 'checkmark-outline' : 'copy-outline'}
-                                label={copied ? t('lmc.sharing.inviteCopied') : t('lmc.sharing.copyInviteLink')}
-                                onPress={() => void copyLink()}
-                            />
-                        </View>
+                        <SettingsButton
+                            testID="onboarding-save-defaults"
+                            label={t('lmc.sharing.onboardingSaveDefaults')}
+                            icon="bookmark-outline"
+                            variant="primary"
+                            disabled={busy}
+                            onPress={() =>
+                                void run(async () => {
+                                    const saved = await putOnboardingDefaults(currentPreset);
+                                    if (active.current) {
+                                        applyOnboardingPresetToState(saved.preset);
+                                        setSavedDefaultPreset(saved.preset);
+                                        setAvailableExtensions(saved.availableExtensions);
+                                        setDefaultsSavedNotice(true);
+                                    }
+                                })
+                            }
+                        />
                     </SettingsCard>
                 )}
 
-                {pendingCount > 0 && (
-                    <View testID="members-pending-banner">
+                {activeTab === 'invites' && (
+                    invites.length === 0 ? (
                         <SettingsBanner
-                            tone="warning"
-                            icon="hourglass-outline"
-                            title={t('dingtalk.approval.bannerTitle', { count: pendingCount })}
-                            message={t('dingtalk.approval.bannerBody')}
-                        />
-                    </View>
-                )}
-
-                {/* Members List */}
-                <View style={{ gap: 10 }}>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                            <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {t('lmc.sharing.membersSection')}
-                            </Text>
-                            <SettingsBadge
-                                label={tierFilter === 'all' ? String(members.length) : `${displayedMembers.length}/${members.length}`}
-                                tone="neutral"
-                            />
-                        </View>
-                        {tierCounts.hasTierData ? (
-                            <View testID="members-tier-summary" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                                {(['pro', 'plus', 'basic'] as const).map((tierId) => {
-                                    const active = tierFilter === tierId;
-                                    const count = tierCounts.counts[tierId];
-                                    const palette = tokens.tones[YULOR_TIER_TONE[tierId]];
-                                    const label = `${tierCopy.tiers[tierId].badge} ${count}`;
-                                    return (
-                                        <Pressable
-                                            key={tierId}
-                                            testID={`members-tier-filter-${tierId}`}
-                                            accessibilityRole="button"
-                                            accessibilityState={{ selected: active }}
-                                            accessibilityLabel={label}
-                                            onPress={() => setTierFilter((cur) => (cur === tierId ? 'all' : tierId))}
-                                            style={({ pressed }) => ({
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                gap: 4,
-                                                paddingHorizontal: 8,
-                                                paddingVertical: 3,
-                                                borderRadius: tokens.radius.pill,
-                                                borderWidth: 1,
-                                                borderColor: active ? palette.border : tokens.border,
-                                                backgroundColor: active ? palette.bg : tokens.cardBg,
-                                                opacity: pressed ? 0.72 : count === 0 && !active ? 0.6 : 1,
-                                            })}
-                                        >
-                                            <Ionicons
-                                                name={YULOR_TIER_ICON[tierId]}
-                                                size={11}
-                                                color={active ? palette.fg : theme.colors.textSecondary}
-                                            />
-                                            <Text
-                                                numberOfLines={1}
-                                                style={{
-                                                    fontSize: 11.5,
-                                                    lineHeight: 15,
-                                                    color: active ? palette.fg : theme.colors.textSecondary,
-                                                    ...Typography.default(active ? 'semiBold' : 'regular'),
-                                                }}
-                                            >
-                                                {label}
-                                            </Text>
-                                        </Pressable>
-                                    );
-                                })}
-                            </View>
-                        ) : null}
-                    </View>
-
-                    <View style={{ gap: 10 }}>
-                        {displayedMembers.length === 0 && tierFilter !== 'all' ? (
-                            <SettingsBanner
-                                testID="members-tier-filter-empty"
-                                tone="neutral"
-                                icon={YULOR_TIER_ICON[tierFilter]}
-                                message={
-                                    zh
-                                        ? `当前没有处于「${tierCopy.tiers[tierFilter].badge}」的成员`
-                                        : `No members in ${tierCopy.tiers[tierFilter].title}`
-                                }
-                                action={
-                                    <SettingsButton
-                                        size="sm"
-                                        variant="secondary"
-                                        label={zh ? '查看全部' : 'Show all'}
-                                        onPress={() => setTierFilter('all')}
-                                    />
-                                }
-                            />
-                        ) : null}
-                        {displayedMembers.map((member) => {
-                            const rawUsername = member.username ?? member.id;
-                            const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
-                            const initial = [...rawUsername.trim()].slice(0, 1).join('').toUpperCase() || '?';
-                            const isSelf = member.id === me?.id;
-                            const isEditingNote = editingNoteMemberId === member.id;
-                            const isPending = member.approvalPending === true;
-                            const isApproving = approvingMemberId === member.id;
-                            const isSoleEnabledAdmin = member.role === 'admin' && member.enabled && enabledAdminCount <= 1;
-                            const avatarTone = !member.enabled
-                                ? tokens.tones.neutral
-                                : member.role === 'admin'
-                                    ? tokens.tones.accent
-                                    : member.role === 'co_admin'
-                                        ? tokens.tones.success
-                                        : tokens.tones.neutral;
-
-                            return (
-                                <SettingsCard
-                                    key={member.id}
-                                    style={{
-                                        gap: 12,
-                                        opacity: member.enabled ? 1 : 0.82,
-                                        ...(isPending && member.enabled ? { borderColor: tokens.tones.warning.border } : {}),
-                                    }}
-                                >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                                        <View
-                                            style={{
-                                                width: 36,
-                                                height: 36,
-                                                borderRadius: 18,
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                backgroundColor: avatarTone.bg,
-                                                borderWidth: 1,
-                                                borderColor: avatarTone.border,
-                                            }}
-                                        >
-                                            <Text style={{ fontSize: 14.5, color: avatarTone.fg, ...Typography.default('semiBold') }}>
-                                                {initial}
-                                            </Text>
-                                        </View>
-                                        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                                                <Text numberOfLines={1} style={{ fontSize: 14.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {displayName}
-                                                </Text>
-                                                {isSelf ? <SettingsBadge label={t('lmc.sharing.meBadge')} tone="neutral" /> : null}
-                                                <SettingsBadge
-                                                    label={
-                                                        member.role === 'admin'
-                                                            ? t('lmc.sharing.roleAdmin')
-                                                            : member.role === 'co_admin'
-                                                                ? t('lmc.sharing.roleCoAdmin')
-                                                                : t('lmc.sharing.roleMember')
-                                                    }
-                                                    tone={member.role === 'admin' ? 'accent' : member.role === 'co_admin' ? 'success' : 'neutral'}
-                                                />
-                                                {isPending ? <SettingsBadge label={t('dingtalk.approval.badge')} tone="warning" icon="hourglass-outline" /> : null}
-                                                {!member.enabled ? <SettingsBadge label={t('lmc.sharing.disabledBadge')} tone="danger" /> : null}
-                                                {member.yulorTier ? (
-                                                    <SettingsBadge
-                                                        testID={`member-tier-badge-${member.id}`}
-                                                        label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
-                                                        tone={YULOR_TIER_TONE[member.yulorTier.tier]}
-                                                        icon={YULOR_TIER_ICON[member.yulorTier.tier]}
-                                                    />
-                                                ) : null}
-                                                {member.yulorTier && member.yulorTier.outdatedCompanionCount > 0 ? (
-                                                    <SettingsBadge
-                                                        testID={`member-tier-outdated-${member.id}`}
-                                                        label={tierCopy.pill.upgrade_companion}
-                                                        tone="warning"
-                                                        icon="arrow-up-circle-outline"
-                                                    />
-                                                ) : null}
-                                                {member.effectivePolicy ? (
-                                                    <SettingsBadge
-                                                        label={
-                                                            member.effectivePolicy.promptReviewLevel === 'strict'
-                                                                ? t('lmc.sharing.promptReviewStrictBadge')
-                                                                : t('lmc.sharing.promptReviewNoneBadge')
-                                                        }
-                                                        tone={member.effectivePolicy.promptReviewLevel === 'strict' ? 'success' : 'neutral'}
-                                                    />
-                                                ) : null}
-                                                {member.role !== 'admin' && member.effectivePolicy?.clusterAccess?.enabled ? (
-                                                    <SettingsBadge label={getV290Copy(getCurrentLanguage()).access.badge} tone="accent" icon="git-merge-outline" />
-                                                ) : null}
-                                                {hasModelRestrictions(member.effectivePolicy) ? (
-                                                    <SettingsBadge label={t('lmc.sharing.modelRestrictedBadge')} tone="accent" />
-                                                ) : null}
-                                            </View>
-                                        </View>
-                                    </View>
-
-                                    {isPending && member.enabled && !isApproving && (
-                                        <View style={{ gap: 8 }}>
-                                            {hasSavedDefaultPreset && savedDefaultBadges.length > 0 ? (
-                                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                                        {approvalCopy.defaultPresetPrefix}
-                                                    </Text>
-                                                    {savedDefaultBadges.map((badge) => (
-                                                        <SettingsBadge key={badge} label={badge} tone="neutral" />
-                                                    ))}
-                                                </View>
-                                            ) : null}
-                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                                                {hasSavedDefaultPreset ? (
-                                                    <SettingsButton
-                                                        testID={`member-quick-approve-${member.id}`}
-                                                        size="sm"
-                                                        variant="primary"
-                                                        icon="checkmark-circle-outline"
-                                                        disabled={busy}
-                                                        label={approvalCopy.quickApprove}
-                                                        onPress={() => void quickApproveWithDefaults(member)}
-                                                    />
-                                                ) : null}
-                                                <SettingsButton
-                                                    testID={`member-approve-${member.id}`}
-                                                    size="sm"
-                                                    variant={hasSavedDefaultPreset ? 'secondary' : 'primary'}
-                                                    icon={hasSavedDefaultPreset ? 'options-outline' : 'key-outline'}
-                                                    disabled={busy}
-                                                    label={hasSavedDefaultPreset ? approvalCopy.customizeApprove : t('dingtalk.approval.approve')}
-                                                    onPress={() => setApprovingMemberId(member.id)}
-                                                />
-                                                <SettingsButton
-                                                    testID={`member-quick-reject-${member.id}`}
-                                                    size="sm"
-                                                    variant="danger"
-                                                    icon="close-circle-outline"
-                                                    disabled={busy}
-                                                    label={approvalCopy.quickReject}
-                                                    onPress={() => void rejectMember(member)}
-                                                />
-                                            </View>
-                                        </View>
-                                    )}
-
-                                    {isPending && member.enabled && isApproving && (
-                                        <PendingApprovalPanel
-                                            member={member}
-                                            machines={sortedMachines}
-                                            defaultPreset={savedDefaultPreset}
-                                            busy={busy}
-                                            onApprove={(request) => void approveMember(member, request)}
-                                            onReject={() => void rejectMember(member)}
-                                            onCancel={() => setApprovingMemberId(null)}
-                                        />
-                                    )}
-
-                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                                        <SettingsButton
-                                            size="sm"
-                                            variant="secondary"
-                                            icon="create-outline"
-                                            disabled={busy}
-                                            label={zh ? '备注' : 'Note'}
-                                            onPress={() => {
-                                                if (isEditingNote) {
-                                                    setEditingNoteMemberId(null);
-                                                    setNoteDraft('');
-                                                } else {
-                                                    setEditingNoteMemberId(member.id);
-                                                    setNoteDraft(member.adminNote ?? '');
-                                                }
-                                            }}
-                                        />
-                                        <SettingsButton
-                                            size="sm"
-                                            variant="secondary"
-                                            icon="options-outline"
-                                            disabled={busy}
-                                            label={
-                                                expandedPolicyMemberId === member.id
-                                                    ? t('lmc.sharing.collapseMemberPolicy')
-                                                    : t('lmc.sharing.configureMemberPolicy')
-                                            }
-                                            onPress={() =>
-                                                setExpandedPolicyMemberId((cur) => (cur === member.id ? null : member.id))
-                                            }
-                                        />
-                                        <SettingsButton
-                                            size="sm"
-                                            variant="secondary"
-                                            icon="share-social-outline"
-                                            disabled={busy}
-                                            label={t('lmc.sharing.sharedResources')}
-                                            onPress={() =>
-                                                settingsNav
-                                                    ? settingsNav.openResourceSharingList(member.id, displayName)
-                                                    : openResourceSharingList(member.id)
-                                            }
-                                        />
-                                        {/* Role 3-way segmented control */}
-                                        <View
-                                            style={{
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                borderRadius: 10,
-                                                borderWidth: 1,
-                                                borderColor: tokens.border,
-                                                backgroundColor: tokens.trackBg,
-                                                padding: 2,
-                                                gap: 2,
-                                            }}
-                                        >
-                                            {(['member', 'co_admin', 'admin'] as const).map((nextRole) => {
-                                                const activeRole = member.role === nextRole;
-                                                const roleDisabled = activeRole || (isSoleEnabledAdmin && nextRole !== 'admin') || busy;
-                                                const label = nextRole === 'admin'
-                                                    ? t('lmc.sharing.roleAdmin')
-                                                    : nextRole === 'co_admin'
-                                                        ? t('lmc.sharing.roleCoAdmin')
-                                                        : t('lmc.sharing.roleMember');
-                                                return (
-                                                    <Pressable
-                                                        key={nextRole}
-                                                        testID={`member-role-${member.id}-${nextRole}`}
-                                                        accessibilityRole="button"
-                                                        accessibilityState={{ selected: activeRole, disabled: roleDisabled }}
-                                                        disabled={roleDisabled}
-                                                        onPress={() => void update(member, { role: nextRole, enabled: member.enabled })}
-                                                        style={({ pressed }) => ({
-                                                            paddingHorizontal: 9,
-                                                            height: 26,
-                                                            borderRadius: 7.5,
-                                                            alignItems: 'center',
-                                                            justifyContent: 'center',
-                                                            backgroundColor: activeRole ? tokens.thumbBg : 'transparent',
-                                                            borderWidth: 1,
-                                                            borderColor: activeRole ? tokens.borderStrong : 'transparent',
-                                                            opacity: !activeRole && roleDisabled ? 0.45 : pressed ? 0.72 : 1,
-                                                        })}
-                                                    >
-                                                        <Text
-                                                            style={{
-                                                                fontSize: 12,
-                                                                color: activeRole ? theme.colors.text : theme.colors.textSecondary,
-                                                                ...Typography.default(activeRole ? 'semiBold' : 'regular'),
-                                                            }}
-                                                        >
-                                                            {label}
-                                                        </Text>
-                                                    </Pressable>
-                                                );
-                                            })}
-                                        </View>
-                                        <SettingsButton
-                                            size="sm"
-                                            variant={member.enabled ? 'danger' : 'secondary'}
-                                            icon={member.enabled ? 'pause-circle-outline' : 'play-circle-outline'}
-                                            disabled={busy || isSoleEnabledAdmin}
-                                            label={member.enabled ? t('lmc.sharing.disable') : t('lmc.sharing.enable')}
-                                            onPress={() => void update(member, { role: member.role, enabled: !member.enabled })}
-                                        />
-                                    </View>
-
-                                    {dingtalk.rows && (
-                                        <MemberDingtalkControls
-                                            accountId={member.id}
-                                            binding={dingtalk.rows[member.id] ?? null}
-                                            disabled={busy}
-                                            onChanged={async () => { await dingtalk.reload(); await load(); }}
-                                        />
-                                    )}
-
-                                    {isEditingNote && (
-                                        <View
-                                            testID={`member-note-editor-${member.id}`}
-                                            style={{
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                flexWrap: 'wrap',
-                                                gap: 8,
-                                                padding: 10,
-                                                borderRadius: 11,
-                                                borderWidth: 1,
-                                                borderColor: tokens.tones.accent.border,
-                                                backgroundColor: tokens.cardElevatedBg,
-                                            }}
-                                        >
-                                            <TextInput
-                                                testID={`member-note-input-${member.id}`}
-                                                value={noteDraft}
-                                                onChangeText={setNoteDraft}
-                                                maxLength={64}
-                                                autoFocus
-                                                editable={!busy}
-                                                placeholder={zh ? '成员备注（显示在用户名后括号内）' : 'Member note (shown in parentheses)'}
-                                                placeholderTextColor={theme.colors.textSecondary}
-                                                returnKeyType="done"
-                                                onSubmitEditing={() => void saveMemberNote(member, noteDraft)}
-                                                style={{
-                                                    flex: 1,
-                                                    minWidth: 160,
-                                                    height: 32,
-                                                    paddingHorizontal: 10,
-                                                    borderRadius: 8,
-                                                    borderWidth: 1,
-                                                    borderColor: tokens.borderStrong,
-                                                    backgroundColor: tokens.inputBg,
-                                                    color: theme.colors.text,
-                                                    fontSize: 13,
-                                                }}
-                                            />
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                <SettingsButton
-                                                    size="sm"
-                                                    variant="primary"
-                                                    disabled={busy}
-                                                    label={zh ? '保存' : 'Save'}
-                                                    onPress={() => void saveMemberNote(member, noteDraft)}
-                                                />
-                                                {!!member.adminNote && (
-                                                    <SettingsButton
-                                                        size="sm"
-                                                        variant="danger"
-                                                        disabled={busy}
-                                                        label={zh ? '清除' : 'Clear'}
-                                                        onPress={() => void saveMemberNote(member, null)}
-                                                    />
-                                                )}
-                                                <SettingsButton
-                                                    size="sm"
-                                                    variant="secondary"
-                                                    disabled={busy}
-                                                    label={zh ? '取消' : 'Cancel'}
-                                                    onPress={() => {
-                                                        setEditingNoteMemberId(null);
-                                                        setNoteDraft('');
-                                                    }}
-                                                />
-                                            </View>
-                                        </View>
-                                    )}
-
-                                    <SmoothCollapsible expanded={expandedPolicyMemberId === member.id} unmountWhenCollapsed>
-                                        <MemberGovernanceEditor
-                                            member={member}
-                                            isSelf={isSelf}
-                                            machines={sortedMachines}
-                                            machineRoles={machineRoles}
-                                            defaultPreset={savedDefaultPreset}
-                                            onSaved={() => run(load)}
-                                            onClose={() => setExpandedPolicyMemberId(null)}
-                                        />
-                                    </SmoothCollapsible>
-                                </SettingsCard>
-                            );
-                        })}
-                    </View>
-                </View>
-
-                {/* Invite History */}
-                <View style={{ gap: 10 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('lmc.sharing.inviteHistory')}
-                        </Text>
-                        {invites.length > 0 ? <SettingsBadge label={String(invites.length)} tone="neutral" /> : null}
-                    </View>
-
-                    {invites.length === 0 ? (
-                        <SettingsBanner
+                            testID="members-invites-view"
                             tone="neutral"
                             icon="mail-open-outline"
                             message={t('lmc.sharing.inviteHistoryEmpty')}
                         />
                     ) : (
-                        <SettingsCard padded={false}>
+                        <SettingsCard padded={false} testID="members-invites-view">
                             {invites.map((invite, idx) => {
                                 const valid = !invite.consumedAt && !invite.revokedAt && new Date(invite.expiresAt).getTime() > Date.now();
                                 const statusLabel = invite.consumedAt
@@ -1258,8 +1226,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                 );
                             })}
                         </SettingsCard>
-                    )}
-                </View>
+                    )
+                )}
             </ScrollView>
         </UtilityDialog>
     );

@@ -191,6 +191,9 @@ export function AccountMenu({
                 {canOpenDashboard && (
                     <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
                 )}
+                {currentAccount.isAdmin === true && (
+                    <AccountMenuItem icon="people-outline" label={t('lmc.account.members')} onPress={open('members')} />
+                )}
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />

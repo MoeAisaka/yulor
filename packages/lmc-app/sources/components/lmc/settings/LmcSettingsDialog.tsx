@@ -32,7 +32,7 @@ import {
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'devices' | 'agents' | 'marketplace' | 'account' | 'about';
+export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
 
 // Resolve labels when read so account language restoration also reaches the tabs.
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
@@ -42,6 +42,8 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
     { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
+    // Admin-only: hidden from every navigation surface for everyone else.
+    { key: 'members', get label() { return t('lmc.account.members'); }, icon: 'users', get keywords() { return `${t('lmc.account.membersSubtitle')} members permissions invite roles governance DingTalk`; } },
     { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'user-circle', get keywords() { return t('lmc.settings.accountKeywords'); } },
     { key: 'about', get label() { return t('lmc.settings.about'); }, icon: 'info', get keywords() { return t('lmc.settings.aboutKeywords'); } },
 ];
@@ -49,7 +51,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
     { key: 'preferences', sections: ['general', 'appearance', 'conversation'] },
     { key: 'workspace', sections: ['devices', 'agents', 'marketplace'] },
-    { key: 'account', sections: ['account', 'about'] },
+    { key: 'account', sections: ['members', 'account', 'about'] },
 ];
 
 const styles = StyleSheet.create((theme) => ({
@@ -168,7 +170,10 @@ export function LmcSettingsDialog({
     const showSponsor = isChineseLanguage(activeLanguage);
     const { width, height } = useWindowDimensions();
     const insets = useSafeAreaInsets();
-    const [section, setSection] = React.useState<LmcSettingsSection>(initial);
+    const [requestedSection, setSection] = React.useState<LmcSettingsSection>(initial);
+    // Members is admin-only; anyone else (or a not-yet-loaded account) lands on General.
+    const section: LmcSettingsSection = requestedSection === 'members' && !currentAccount.isAdmin ? 'general' : requestedSection;
+    const isSectionAvailable = (key: LmcSettingsSection) => key !== 'members' || currentAccount.isAdmin === true;
     const [sectionSwitchDir, setSectionSwitchDir] = React.useState<'left' | 'right' | 'up' | null>(null);
     const [query, setQuery] = React.useState('');
     const [subpages, setSubpages] = React.useState<MountedSubpage[]>([]);
@@ -216,6 +221,7 @@ export function LmcSettingsDialog({
             : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
         marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
+        members: [t('lmc.account.members'), t('lmc.account.membersSubtitle'), t('lmc.sharing.inviteMember'), t('lmc.sharing.inviteHistory'), t('lmc.sharing.onboardingTitle')],
         account: [
             t('lmc.profile.section'),
             t('lmc.profile.name'),
@@ -239,7 +245,7 @@ export function LmcSettingsDialog({
         item.key === 'devices' && !canManageDevices ? t('lmc.devices.section') : item.label;
     const sectionKeywords = (item: (typeof LMC_SETTINGS_SECTIONS)[number]) =>
         item.key === 'devices' && !canManageDevices ? `${t('lmc.lanSsh.title')} SSH` : item.keywords;
-    const visible = LMC_SETTINGS_SECTIONS.filter((s) => [sectionLabel(s), sectionKeywords(s), ...terms[s.key]].some(text => text.toLowerCase().includes(q)));
+    const visible = LMC_SETTINGS_SECTIONS.filter((s) => isSectionAvailable(s.key) && [sectionLabel(s), sectionKeywords(s), ...terms[s.key]].some(text => text.toLowerCase().includes(q)));
     const current = LMC_SETTINGS_SECTIONS.find((s) => s.key === section)!;
     const close = React.useCallback(() => onClose?.(), [onClose]);
     const pushSubpage = React.useCallback((entry: SettingsSubpageInput) => {
@@ -271,6 +277,7 @@ export function LmcSettingsDialog({
         Keyboard.dismiss();
         setSubpages([]);
     }, []);
+    const selectRef = React.useRef<(next: LmcSettingsSection) => void>(() => {});
     const settingsNav = React.useMemo<SettingsNavigationController>(() => ({
         isEmbeddedInSettings: true,
         pushSubpage,
@@ -290,12 +297,8 @@ export function LmcSettingsDialog({
                 title: t('lmc.dialogs.machineDetails'),
                 render: () => <MachineDialog machineId={machineId} onClose={popSubpage} />,
             }),
-        openMembers: () =>
-            pushSubpage({
-                key: 'members',
-                title: t('lmc.sharing.membersTitle'),
-                render: () => <MembersDialog onClose={popSubpage} />,
-            }),
+        // Members is a top-level admin pane: jump there instead of nesting a redundant subpage.
+        openMembers: () => selectRef.current('members'),
         openLanSshGuide: () =>
             pushSubpage({
                 key: 'lan-ssh-guide',
@@ -342,6 +345,7 @@ export function LmcSettingsDialog({
         onSectionChange?.(next);
         setQuery('');
     }, [isWide, onSectionChange]);
+    selectRef.current = select;
     React.useEffect(() => {
         const rect = tabPositions.current[section];
         if (rect) {
@@ -372,6 +376,7 @@ export function LmcSettingsDialog({
         : section === 'conversation' ? <ConversationSettingsScreen />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <MarketplacePane onCloseSettings={close} />
+        : section === 'members' ? <MembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />
         : section === 'devices' ? <ScrollView contentContainerStyle={styles.scrollPaneContent}><DevicesUpgradePane onNavigate={close} /></ScrollView>
         : <ScrollView contentContainerStyle={styles.scrollPaneContent}><AboutPane onNavigate={close} /></ScrollView>;
@@ -536,7 +541,7 @@ export function LmcSettingsDialog({
                                 {SETTINGS_GROUPS.map((group, groupIdx) => (
                                     <React.Fragment key={group.key}>
                                         {groupIdx > 0 && <View style={styles.sidebarGroupDivider} />}
-                                        {group.sections.map((sectionKey) => {
+                                        {group.sections.filter(isSectionAvailable).map((sectionKey) => {
                                             const item = LMC_SETTINGS_SECTIONS.find((s) => s.key === sectionKey)!;
                                             const isSelected = !q && item.key === section;
                                             const useFloatingIndicator = Platform.OS === 'web' && !q && Boolean(activeSidebarRect);
@@ -646,7 +651,7 @@ export function LmcSettingsDialog({
                         }}
                     />
                 )}
-                {LMC_SETTINGS_SECTIONS.map((item) => {
+                {LMC_SETTINGS_SECTIONS.filter((item) => isSectionAvailable(item.key)).map((item) => {
                     const isSelected = !q && item.key === section;
                     const useFloatingIndicator = Platform.OS === 'web' && !q && Boolean(activeHorizontalTabRect);
                     return (

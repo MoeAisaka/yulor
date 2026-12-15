@@ -49,6 +49,10 @@ vi.mock('./SmoothCollapsible', () => ({
     SmoothChevron: 'SmoothChevron',
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+// The detail page embeds the governance editor inline: no `onClose`, so no collapse action.
+vi.mock('./MemberGovernanceEditor', () => ({
+    MemberGovernanceEditor: (props: any) => React.createElement('View', { testID: 'member-governance-editor', memberId: props.member.id, hasOnClose: typeof props.onClose === 'function' }),
+}));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), confirm: vi.fn().mockResolvedValue(true) } }));
 vi.mock('@/sync/sync', () => ({
     sync: { getCredentials: () => ({ token: 'web-token-123', secret: 's' }) },
@@ -109,6 +113,7 @@ vi.mock('@/text', () => ({
 
 import { accountRequest, accountUpdate } from '@/sync/apiAccounts';
 import { MembersDialog } from './MembersDialog';
+import { MEMBERS_DIRECTORY_COPY } from '@/utils/lmc/membersDirectoryCopy';
 
 describe('accountRequest & MembersDialog', () => {
     it('omits Content-Type on bodyless POST/DELETE requests and includes it when a JSON body is present', async () => {
@@ -142,7 +147,7 @@ describe('accountRequest & MembersDialog', () => {
         }
     });
 
-    it('renders structured member cards, empty invite state, creates invite links, and revokes active invitations', async () => {
+    it('renders a one-row-per-member directory, opens a detail page for role/note changes, and creates, copies and revokes invitations', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let invitesState: Array<{
             id: string;
@@ -237,74 +242,105 @@ describe('accountRequest & MembersDialog', () => {
                     .findAllByType('Text')
                     .map((n: any) => n.children.join(''))
                     .join(' | ');
+            const findButton = (label: string) =>
+                tree.root.findAllByType('Pressable').find((b: any) =>
+                    b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === label),
+                );
 
+            // Directory: one compact row per member, quiet micro-tags, role column, no inline action buttons.
             expect(textContent()).toContain('Alice');
             expect(textContent()).toContain('当前账号');
             expect(textContent()).toContain('管理员');
             expect(textContent()).toContain('candidate-web-check');
             expect(textContent()).toContain('已停用');
+            expect(tree.root.findByProps({ testID: 'member-row-u-admin' }).props.accessibilityRole).toBe('button');
+            expect(tree.root.findByProps({ testID: 'member-row-u-member' })).toBeDefined();
+            expect(tree.root.findAllByProps({ testID: 'member-role-u-member-co_admin' })).toHaveLength(0);
+            expect(tree.root.findAllByProps({ testID: 'member-detail-view' })).toHaveLength(0);
+
+            // Invitations live on their own tab.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-tab-invites' }).props.onPress();
+            });
             expect(textContent()).toContain('暂无邀请记录');
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-tab-members' }).props.onPress();
+            });
 
-            // Sole enabled admin's role demotions are disabled to prevent self-lockout,
-            // while member's 3-way selector allows promoting to co_admin or admin.
-            const buttons = () => tree.root.findAllByType('Pressable');
-            const findButton = (label: string) =>
-                buttons().find((b: any) =>
-                    b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === label),
-                );
-
+            // The signed-in sole admin's detail page: demotions are disabled and there is no danger zone.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-row-u-admin' }).props.onPress();
+            });
+            expect(tree.root.findByProps({ testID: 'member-detail-view' })).toBeDefined();
             expect(tree.root.findByProps({ testID: 'member-role-u-admin-member' }).props.disabled).toBe(true);
             expect(tree.root.findByProps({ testID: 'member-role-u-admin-co_admin' }).props.disabled).toBe(true);
+            expect(tree.root.findAllByProps({ testID: 'member-detail-danger' })).toHaveLength(0);
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-detail-back' }).props.onPress();
+            });
+
+            // Member detail: governance editor embedded inline, role switch, restore action.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-row-u-member' }).props.onPress();
+            });
+            const editor = tree.root.findByProps({ testID: 'member-governance-editor' });
+            expect(editor.props.memberId).toBe('u-member');
+            expect(editor.props.hasOnClose).toBe(false);
+            expect(tree.root.findByProps({ testID: 'member-detail-shared-resources' })).toBeDefined();
             expect(tree.root.findByProps({ testID: 'member-role-u-member-co_admin' }).props.disabled).toBe(false);
             expect(tree.root.findByProps({ testID: 'member-role-u-member-admin' }).props.disabled).toBe(false);
-            expect(findButton('恢复')?.props.disabled).toBe(false);
+            expect(tree.root.findByProps({ testID: 'member-toggle-enabled-u-member' }).props.disabled).toBe(false);
+            expect(findButton('恢复')).toBeDefined();
 
-            // Promote member to co_admin via the 3-way inline selector
             await act(async () => {
                 tree.root.findByProps({ testID: 'member-role-u-member-co_admin' }).props.onPress();
             });
             expect(memberRole).toBe('co_admin');
             expect(textContent()).toContain('协管员');
 
-            // Click "邀请成员"
+            // Edit and save admin remark -> remark leads, username follows in parentheses
             await act(async () => {
-                findButton('邀请成员')!.props.onPress();
+                tree.root.findByProps({ testID: 'member-note-edit-u-member' }).props.onPress();
             });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-note-input-u-member' }).props.onChangeText('小铁');
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-note-save-u-member' }).props.onPress();
+            });
+            expect(textContent()).toContain('小铁（candidate-web-check）');
 
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-detail-back' }).props.onPress();
+            });
+            expect(tree.root.findAllByProps({ testID: 'member-detail-view' })).toHaveLength(0);
+
+            // Invite from the command bar, then copy and revoke from the invitations tab.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-invite-button' }).props.onPress();
+            });
             expect(textContent()).toContain('https://yulor.example.com/#lmc-invite=invite_secret_token_43chars');
-            expect(textContent()).toContain('待加入');
-            expect(textContent()).not.toContain('暂无邀请记录');
-
-            // Copy link
+            expect(tree.root.findByProps({ testID: 'members-tab-count-invites' }).props.children).toBe(1);
             await act(async () => {
                 findButton('复制邀请链接')!.props.onPress();
             });
             expect(clipboardSetString).toHaveBeenCalledWith(
                 'https://yulor.example.com/#lmc-invite=invite_secret_token_43chars',
             );
-
-            // Revoke active invite
+            // Dismissing the generated link keeps the invitation record.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-invite-link-dismiss' }).props.onPress();
+            });
+            expect(tree.root.findAllByProps({ testID: 'members-invite-link' })).toHaveLength(0);
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-tab-invites' }).props.onPress();
+            });
+            expect(textContent()).toContain('待加入');
+            expect(textContent()).not.toContain('暂无邀请记录');
             await act(async () => {
                 findButton('撤销')!.props.onPress();
             });
             expect(textContent()).toContain('已撤销');
-
-            // Edit and save admin remark on member -> remark leads, username follows in parentheses
-            const noteButtons = buttons().filter((b: any) =>
-                b.findAllByType('Text').some((tNode: any) => tNode.children.join('') === '备注'),
-            );
-            expect(noteButtons.length).toBeGreaterThanOrEqual(2);
-            await act(async () => {
-                noteButtons[1]!.props.onPress();
-            });
-            const noteInput = tree.root.findByProps({ testID: 'member-note-input-u-member' });
-            await act(async () => {
-                noteInput.props.onChangeText('小铁');
-            });
-            await act(async () => {
-                findButton('保存')!.props.onPress();
-            });
-            expect(textContent()).toContain('小铁（candidate-web-check）');
         } finally {
             if (tree) await act(async () => tree.unmount());
             vi.unstubAllGlobals();
@@ -401,9 +437,9 @@ describe('accountRequest & MembersDialog', () => {
                 tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
             });
 
-            // Expand onboarding defaults panel first (collapsed by default for cleaner layout)
+            // The defaults editor has its own tab.
             await act(async () => {
-                tree.root.findByProps({ testID: 'onboarding-defaults-toggle' }).props.onPress();
+                tree.root.findByProps({ testID: 'members-tab-defaults' }).props.onPress();
             });
 
             // Toggle review -> none, fast mode -> false, effort -> low + medium, and restrict 1 model
@@ -738,7 +774,8 @@ describe('accountRequest & MembersDialog', () => {
             expect(fullText).toContain('基础版 1');
             expect(fullText).toContain('进阶版 · 2/9');
             expect(fullText).toContain('专业版 · 2/2');
-            expect(fullText).toContain('可升级');
+            // The directory row only carries a quiet dot; the wording lives on the detail page.
+            expect(fullText).not.toContain('可升级');
             expect(tree.root.findAll((n: any) => typeof n.type === 'string' && n.props?.testID === 'member-tier-badge-u-plus')).toHaveLength(1);
             expect(tree.root.findAll((n: any) => typeof n.type === 'string' && n.props?.testID === 'member-tier-outdated-u-pro')).toHaveLength(1);
 
@@ -751,9 +788,218 @@ describe('accountRequest & MembersDialog', () => {
 
             await act(async () => { plusFilter.props.onPress(); });
             expect(collectText(tree.toJSON())).toContain('李四');
+
+            // Detail page repeats the tier badge and spells out the available upgrade.
+            await act(async () => { tree.root.findByProps({ testID: 'member-row-u-pro' }).props.onPress(); });
+            const detailText = collectText(tree.toJSON());
+            expect(detailText).toContain('专业版 · 2/2');
+            expect(detailText).toContain('可升级');
         } finally {
             await act(async () => tree?.unmount());
             vi.unstubAllGlobals();
+        }
+    });
+
+    it('searches, filters (including needs-attention), keeps the pending inbox apart, and preserves state when returning from a detail page', async () => {
+        const fetchMock = vi.fn(async (url: string) => {
+            const path = new URL(url).pathname.replace(/^\/+/, '/');
+            if (path === '/v1/lmc/accounts/me') {
+                return { ok: true, json: async () => ({ account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 }, capabilities: { version: 3 } }) };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
+                            { id: 'u-bob', username: 'bob', adminNote: '张三', role: 'member', enabled: true, accessVersion: 1 },
+                            { id: 'u-carol', username: 'carol', role: 'member', enabled: false, accessVersion: 1 },
+                            {
+                                id: 'u-frank',
+                                username: 'frank',
+                                role: 'co_admin',
+                                enabled: true,
+                                accessVersion: 1,
+                                yulorTier: { tier: 'plus', boundDeviceCount: 1, companionDeviceCount: 1, outdatedCompanionCount: 1 },
+                            },
+                            { id: 'u-dave', username: 'dave', role: 'member', enabled: true, approvalPending: true, accessVersion: 1 },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            throw new Error(`Unexpected request: ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        let tree: any;
+        const rows = () =>
+            tree.root
+                .findAll((n: any) => typeof n.props?.testID === 'string' && n.props.testID.startsWith('member-row-') && typeof n.props.onPress === 'function')
+                .map((n: any) => n.props.testID as string);
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            // Pending member sits in the inbox and is not a directory row.
+            expect(rows()).toEqual(['member-row-u-admin', 'member-row-u-bob', 'member-row-u-carol', 'member-row-u-frank']);
+            expect(tree.root.findByProps({ testID: 'member-pending-u-dave' })).toBeDefined();
+            expect(tree.root.findByProps({ testID: 'member-approve-u-dave' })).toBeDefined();
+            expect(tree.root.findAllByProps({ testID: 'member-quick-approve-u-dave' })).toHaveLength(0);
+            expect(tree.root.findByProps({ testID: 'members-directory-header' })).toBeDefined();
+
+            // Search by note; the clear button restores everyone.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-search-input' }).props.onChangeText('张三');
+            });
+            expect(rows()).toEqual(['member-row-u-bob']);
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-search-clear' }).props.onPress();
+            });
+            expect(rows()).toHaveLength(4);
+
+            // Needs attention: disabled or an outdated Companion.
+            await act(async () => {
+                tree.root.find((n: any) => n.props?.testID === 'members-filter-attention' && typeof n.props.onPress === 'function').props.onPress();
+            });
+            expect(rows()).toEqual(['member-row-u-carol', 'member-row-u-frank']);
+
+            // Open a detail page and come back: search, filter and tab are exactly as left.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-search-input' }).props.onChangeText('car');
+            });
+            expect(rows()).toEqual(['member-row-u-carol']);
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-row-u-carol' }).props.onPress();
+            });
+            expect(tree.root.findAllByProps({ testID: 'members-search-input' })).toHaveLength(0);
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-detail-back' }).props.onPress();
+            });
+            expect(tree.root.findByProps({ testID: 'members-search-input' }).props.value).toBe('car');
+            expect(rows()).toEqual(['member-row-u-carol']);
+            expect(
+                tree.root.find((n: any) => n.props?.testID === 'members-filter-attention' && typeof n.props.onPress === 'function').props.accessibilityState,
+            ).toMatchObject({ selected: true });
+
+            // A search that matches nobody explains itself and offers a way out.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-search-input' }).props.onChangeText('zzz');
+            });
+            expect(rows()).toEqual([]);
+            expect(tree.root.findByProps({ testID: 'members-tier-filter-empty' })).toBeDefined();
+            await act(async () => {
+                tree.root.findByProps({ testID: 'members-search-input' }).props.onChangeText('');
+            });
+
+            // Narrow container: the column header and role column drop out, role moves into the subtitle.
+            const directoryInner = tree.root.find((n: any) => typeof n.props?.onLayout === 'function');
+            await act(async () => {
+                directoryInner.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } });
+            });
+            expect(tree.root.findAllByProps({ testID: 'members-directory-header' })).toHaveLength(0);
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('surfaces save errors inside MemberDetailView, keeps note editor open on failure, and excludes pending members from directory tier pill counts', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = url.replace('https://yulor.example.com/', '');
+            const method = init?.method ?? 'GET';
+            if (path === '/v1/lmc/accounts/me') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        account: { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1 },
+                        capabilities: { version: 3, fileSharing: true, sessionSharing: true, sharedExecution: true },
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        accounts: [
+                            { id: 'u-admin', username: 'Alice', role: 'admin', enabled: true, accessVersion: 1, yulorTier: { tier: 'pro', boundDeviceCount: 1, companionDeviceCount: 1, outdatedCompanionCount: 0 } },
+                            { id: 'u-pending', username: 'Newbie', role: 'member', enabled: true, approvalPending: true, accessVersion: 1, yulorTier: { tier: 'basic', boundDeviceCount: 0, companionDeviceCount: 0, outdatedCompanionCount: 0 } },
+                            { id: 'u-member', username: 'Bob', adminNote: '老备注', role: 'member', enabled: true, accessVersion: 2, yulorTier: { tier: 'plus', boundDeviceCount: 1, companionDeviceCount: 0, outdatedCompanionCount: 0 } },
+                        ],
+                    }),
+                };
+            }
+            if (path === '/v1/lmc/accounts/u-member/note' && method === 'PUT') {
+                return { ok: false, status: 500, json: async () => ({ error: '保存备注失败' }) };
+            }
+            if (path === '/v1/lmc/onboarding/defaults') return { ok: false, status: 404, json: async () => ({}) };
+            if (path === '/v1/lmc/machines/roles') return { ok: true, json: async () => ({ roles: {} }) };
+            if (path === '/v1/lmc/invitations') return { ok: true, json: async () => ({ invitations: [] }) };
+            if (path.startsWith('/v1/lmc/accounts/u-member/')) return { ok: true, json: async () => ({ grants: [], policy: null }) };
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MembersDialog, { onClose: vi.fn() }));
+            });
+
+            // Pending member (basic) lives in the inbox, so the Basic directory filter pill shows 0 instead of 1.
+            const basicFilter = tree.root.findByProps({ testID: 'members-tier-filter-basic' });
+            expect(basicFilter.props.accessibilityLabel).toContain('0');
+
+            // Enter Bob's detail page and trigger a failing remark save.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-row-u-member' }).props.onPress();
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-note-edit-u-member' }).props.onPress();
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-note-input-u-member' }).props.onChangeText('新备注草稿');
+            });
+            await act(async () => {
+                await tree.root.findByProps({ testID: 'member-note-save-u-member' }).props.onPress();
+            });
+
+            // Error banner is visible inside MemberDetailView, and the editor stays open with the draft intact.
+            const detailError = tree.root.findByProps({ testID: 'member-detail-error' });
+            expect(detailError.findAllByType('Text').map((n: any) => n.children.join('')).join('')).toContain('保存备注失败');
+            const noteInput = tree.root.findByProps({ testID: 'member-note-input-u-member' });
+            expect(noteInput.props.value).toBe('新备注草稿');
+
+            // Returning to the directory clears the stale detail error.
+            await act(async () => {
+                tree.root.findByProps({ testID: 'member-detail-back' }).props.onPress();
+            });
+            expect(tree.root.findAllByProps({ testID: 'member-detail-error' })).toHaveLength(0);
+            expect(tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join('')).not.toContain('保存备注失败');
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('ships every directory string in all 11 languages, with no CJK outside Chinese/Japanese and no emoji', () => {
+        const languages = ['en', 'zh-Hans', 'zh-SG', 'zh-TW', 'zh-HK', 'zh-MO', 'ja', 'fr', 'de', 'es', 'ru'] as const;
+        const keys = Object.keys(MEMBERS_DIRECTORY_COPY.en);
+        for (const lang of languages) {
+            const copy = MEMBERS_DIRECTORY_COPY[lang] as unknown as Record<string, string>;
+            expect(Object.keys(copy).sort()).toEqual([...keys].sort());
+            for (const key of keys) {
+                expect(copy[key]!.trim().length, `${lang}.${key}`).toBeGreaterThan(0);
+                expect(copy[key], `${lang}.${key}`).not.toMatch(/\p{Extended_Pictographic}/u);
+            }
+        }
+        for (const lang of ['en', 'fr', 'de', 'es', 'ru'] as const) {
+            for (const value of Object.values(MEMBERS_DIRECTORY_COPY[lang])) {
+                expect(value).not.toMatch(/[぀-ヿ㐀-鿿]/);
+            }
         }
     });
 });
