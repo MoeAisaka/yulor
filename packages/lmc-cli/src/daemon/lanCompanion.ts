@@ -6014,6 +6014,7 @@ export function buildWindowsInstallPs1(opts?: {
         : [];
     return [
         '$ErrorActionPreference = "Stop"',
+        '$ProgressPreference = "SilentlyContinue"',
         'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
         '$base = Join-Path $env:USERPROFILE ".yulor-companion"',
         'New-Item -ItemType Directory -Force -Path $base | Out-Null',
@@ -6037,6 +6038,7 @@ export function buildWindowsInstallPs1(opts?: {
         '  }',
         '}',
         'if (-not $node) {',
+        '  Write-Output "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
         '  Write-Error "NODE_NOT_FOUND: Please install Node.js 18+ on this Windows PC and retry."',
         '  exit 2',
         '}',
@@ -6087,6 +6089,48 @@ export function buildWindowsInstallPs1(opts?: {
     ].join('\r\n');
 }
 
+export function decodeWindowsSshOutput(raw: Buffer | string | undefined): string {
+    if (raw === undefined || raw === null) return '';
+    let text: string;
+    if (Buffer.isBuffer(raw)) {
+        try {
+            text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+        } catch {
+            try {
+                text = new TextDecoder('gb18030').decode(raw);
+            } catch {
+                text = raw.toString('utf8');
+            }
+        }
+    } else {
+        text = String(raw);
+    }
+    if (!text.includes('#< CLIXML') && !text.includes('<Objs Version=')) {
+        return text.trim();
+    }
+    // PowerShell -EncodedCommand emits CLIXML progress/error blocks on stderr; drop progress noise
+    // and extract human-readable error strings so users never see raw XML or mojibake.
+    const cleaned = text.replace(/#< CLIXML[\r\n]*/g, '');
+    const errorLines: string[] = [];
+    const errRe = /<S S="(?:Error|Warning)">([\s\S]*?)<\/S>/g;
+    let m: RegExpExecArray | null;
+    while ((m = errRe.exec(cleaned)) !== null) {
+        const line = m[1]
+            .replace(/_x000D__x000A_/g, '\n')
+            .replace(/_x000A_/g, '\n')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+            .trim();
+        if (line) errorLines.push(line);
+    }
+    const nonXmlPrefix = cleaned.replace(/<Objs[\s\S]*?<\/Objs>/g, '').trim();
+    const parts = [nonXmlPrefix, ...errorLines].filter(Boolean);
+    return parts.join('\n').trim();
+}
+
 export function buildWindowsEncodedPsCommand(psBody: string): string {
     const encoded = Buffer.from(psBody, 'utf16le').toString('base64');
     return `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
@@ -6131,6 +6175,7 @@ export function buildWindowsUninstallPs1(opts?: { removeFileName?: string }): st
         : [];
     return [
         '$ErrorActionPreference = "SilentlyContinue"',
+        '$ProgressPreference = "SilentlyContinue"',
         'try { $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
         ...refCountLines,
         'Stop-ScheduledTask -TaskName "YulorCompanion"',
@@ -6683,14 +6728,14 @@ export async function installLanCompanionViaSsh(opts: {
                         '-p',
                         String(device.port),
                         remoteTarget,
-                        buildWindowsEncodedPsCommand('New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion") | Out-Null'),
+                        buildWindowsEncodedPsCommand('$ProgressPreference = "SilentlyContinue"; New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE ".yulor-companion") | Out-Null'),
                     ],
-                    { timeout: 20_000, env, windowsHide: true },
+                    { timeout: 20_000, env, windowsHide: true, encoding: 'buffer' },
                 );
                 await execFileAsync(
                     scpBin,
                     [...baseArgs, '-P', String(device.port), scriptFile, upsertFile, installPs1, `${remoteTarget}:.yulor-companion/`],
-                    { timeout: 30_000, env, windowsHide: true },
+                    { timeout: 30_000, env, windowsHide: true, encoding: 'buffer' },
                 );
                 const res = await execFileAsync(
                     sshBin,
@@ -6699,17 +6744,21 @@ export async function installLanCompanionViaSsh(opts: {
                         '-p',
                         String(device.port),
                         remoteTarget,
-                        buildWindowsEncodedPsCommand(`$i = Join-Path $env:USERPROFILE ".yulor-companion\\${installName}"; try { & $i } finally { Remove-Item -Force -ErrorAction SilentlyContinue $i }`),
+                        buildWindowsEncodedPsCommand(`$ProgressPreference = "SilentlyContinue"; $i = Join-Path $env:USERPROFILE ".yulor-companion\\${installName}"; try { & $i } finally { Remove-Item -Force -ErrorAction SilentlyContinue $i }`),
                     ],
-                    { timeout: 90_000, maxBuffer: 512 * 1024, env, windowsHide: true },
+                    { timeout: 90_000, maxBuffer: 512 * 1024, env, windowsHide: true, encoding: 'buffer' },
                 );
-                stdout = String(res.stdout || '');
-                stderr = String(res.stderr || '');
+                stdout = decodeWindowsSshOutput(res.stdout);
+                stderr = decodeWindowsSshOutput(res.stderr);
                 if (!stdout.includes('YULOR_COMPANION_INSTALLED')) {
+                    const combined = [stdout, stderr].filter(Boolean).join('\n');
+                    const missingNode = combined.includes('NODE_NOT_FOUND');
                     return {
                         ok: false,
-                        error: 'Windows 客户机增强组件安装脚本未完成，请检查客户机是否已安装 Node.js 18+。',
-                        detail: String(stderr || stdout).trim().slice(0, 500),
+                        error: missingNode
+                            ? '目标电脑尚未安装 Node.js 18+，请先安装 Node.js LTS 后再点击一键安装。'
+                            : 'Windows 客户机增强组件安装脚本未完成，请检查客户机是否已安装 Node.js 18+。',
+                        detail: (stderr || stdout).trim().slice(0, 500),
                     };
                 }
             } else {
@@ -6753,9 +6802,12 @@ export async function installLanCompanionViaSsh(opts: {
             const hotJoined = stdout.includes('hotJoined=true');
             return { ok: true, actualPort, hotJoined };
         } catch (error) {
-            const execErr = error as Error & { stderr?: string; stdout?: string };
-            const detail = String(execErr.stderr || execErr.stdout || execErr.message || '').trim().slice(0, 500);
-            const missingNode = detail.includes('NODE_NOT_FOUND');
+            const execErr = error as Error & { stderr?: Buffer | string; stdout?: Buffer | string };
+            const decodedStdout = decodeWindowsSshOutput(execErr.stdout);
+            const decodedStderr = decodeWindowsSshOutput(execErr.stderr);
+            const combined = [decodedStderr, decodedStdout, String(execErr.message || '')].filter(Boolean).join('\n');
+            const missingNode = combined.includes('NODE_NOT_FOUND');
+            const detail = (decodedStderr || decodedStdout || String(execErr.message || '')).trim().slice(0, 500);
             return {
                 ok: false,
                 error: missingNode
@@ -7289,7 +7341,7 @@ export async function uninstallLanCompanionViaSsh(opts: {
             await execFileAsync(
                 scpBin,
                 [...baseArgs, '-P', String(device.port), removeFile, uninstPs1, `${remoteTarget}:`],
-                { timeout: 20_000, env, windowsHide: true },
+                { timeout: 20_000, env, windowsHide: true, encoding: 'buffer' },
             );
             await execFileAsync(
                 sshBin,
@@ -7298,9 +7350,9 @@ export async function uninstallLanCompanionViaSsh(opts: {
                     '-p',
                     String(device.port),
                     remoteTarget,
-                    buildWindowsEncodedPsCommand(`$u = Join-Path $env:USERPROFILE "${uninstName}"; $r = Join-Path $env:USERPROFILE "${removeFileName}"; try { & $u } finally { Remove-Item -Force -ErrorAction SilentlyContinue $u, $r }`),
+                    buildWindowsEncodedPsCommand(`$ProgressPreference = "SilentlyContinue"; $u = Join-Path $env:USERPROFILE "${uninstName}"; $r = Join-Path $env:USERPROFILE "${removeFileName}"; try { & $u } finally { Remove-Item -Force -ErrorAction SilentlyContinue $u, $r }`),
                 ],
-                { timeout: 30_000, env, windowsHide: true },
+                { timeout: 30_000, env, windowsHide: true, encoding: 'buffer' },
             );
         } else {
             const uninstName = `.yulor-companion-uninstall-${nonce}.sh`;
@@ -7318,7 +7370,9 @@ export async function uninstallLanCompanionViaSsh(opts: {
             );
         }
     } catch (err) {
-        remoteError = err instanceof Error ? err.message : String(err);
+        const execErr = err as Error & { stderr?: Buffer | string; stdout?: Buffer | string };
+        const decoded = decodeWindowsSshOutput(execErr.stderr) || decodeWindowsSshOutput(execErr.stdout);
+        remoteError = decoded || (err instanceof Error ? err.message : String(err));
     } finally {
         try { rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     }

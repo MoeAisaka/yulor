@@ -11,6 +11,7 @@ import {
     buildWindowsInstallPs1,
     buildWindowsUninstallPs1,
     buildYulorCompanionScript,
+    decodeWindowsSshOutput,
     invokeLanCompanionAction,
     YULOR_COMPANION_VERSION,
 } from './lanCompanion';
@@ -500,6 +501,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
 
     it('generates syntactically safe Windows install/uninstall PowerShell scripts using Chr(34) VBS quoting and stale PID cleanup', () => {
         const installPs1 = buildWindowsInstallPs1();
+        expect(installPs1).toContain('$ProgressPreference = "SilentlyContinue"');
         expect(installPs1).toContain('Chr(34)');
         expect(installPs1).not.toContain('""""""');
         expect(installPs1).toContain('Remove-Item -Force -ErrorAction SilentlyContinue $pidFile');
@@ -507,9 +509,21 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(installPs1).toContain('-Encoding unicode');
 
         const uninstallPs1 = buildWindowsUninstallPs1();
+        expect(uninstallPs1).toContain('$ProgressPreference = "SilentlyContinue"');
         expect(uninstallPs1).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8');
         expect(uninstallPs1).toContain('Start-Sleep -Milliseconds 300');
         expect(uninstallPs1).toContain('YULOR_COMPANION_UNINSTALLED');
+
+        // Chinese Windows GBK + PowerShell CLIXML stderr decodes cleanly without mojibake or progress XML noise
+        const gbkProgressAndError = Buffer.concat([
+            Buffer.from('#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress"><MS><PR><AV>', 'ascii'),
+            Buffer.from([0xd5, 0xfd, 0xd4, 0xda, 0xd7, 0xbc, 0xb1, 0xb8]), // GBK "正在准备"
+            Buffer.from('</AV></PR></MS></Obj><S S="Error">NODE_NOT_FOUND: Please install Node.js 18+_x000D__x000A_</S></Objs>', 'ascii'),
+        ]);
+        const decoded = decodeWindowsSshOutput(gbkProgressAndError);
+        expect(decoded).toBe('NODE_NOT_FOUND: Please install Node.js 18+');
+        expect(decoded).not.toContain('CLIXML');
+        expect(decoded).not.toContain('\uFFFD');
 
         const encodedCmd = buildWindowsEncodedPsCommand('& (Join-Path $env:USERPROFILE ".yulor-companion\\install.ps1")');
         expect(encodedCmd).toMatch(/^powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand [A-Za-z0-9+/=]+$/);
