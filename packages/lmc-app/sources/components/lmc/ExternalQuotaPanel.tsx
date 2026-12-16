@@ -278,7 +278,7 @@ export function ExternalQuotaPanel({
                 value: tab.id,
                 children: (
                     <View style={{ gap: 10 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 }}>
                             <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{title}</Text>
                             <Pressable
                                 accessibilityRole="button"
@@ -302,7 +302,7 @@ export function ExternalQuotaPanel({
     ];
 
     return (
-        <View style={{ gap: 10 }}>
+        <View style={{ gap: 12 }}>
             <SegmentedTabs
                 items={segmentItems}
                 selected={selectedTab}

@@ -45,8 +45,8 @@ import { lmcColors } from './lmcColors';
 
 /** Shared with the operator quota cards (ExternalQuotaPanel) so both tabs are drawn from one set of rules. */
 export const accountQuotaCardStyles = StyleSheet.create(theme => ({
-    section: { gap: 10, paddingVertical: 4 },
-    heading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+    section: { gap: 10 },
+    heading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
     headingLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 },
     headingActions: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
     hiddenBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)' },
@@ -58,7 +58,7 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     manageChipText: { color: theme.colors.text, fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     emptyHidden: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#F8F8F8' },
     restoreBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-    card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', padding: 10 },
+    card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', paddingHorizontal: 12, paddingVertical: 10 },
     // Every engine's card has the same anatomy: one header line, an optional
     // line of secondary tags, then its meters.
     header: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 20 },

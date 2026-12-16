@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SCROLL_ACTIVITY_MS, trackScrollActivity } from './scrollActivity';
+import { measureScrollbarLane, SCROLL_ACTIVITY_MS, trackScrollActivity } from './scrollActivity';
 
 function element() {
     const attributes = new Map<string, string>();
@@ -41,5 +41,32 @@ describe('trackScrollActivity', () => {
         expect(target.removeEventListener).toHaveBeenCalledWith('scroll', listener, options);
         expect(scrolling(list)).toBe(false);
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('probes scrollbar-gutter: stable on overflow-y: auto so overlay scrollbars report 0', () => {
+        const probe = {
+            style: { cssText: '' },
+            offsetWidth: 60,
+            clientWidth: 60,
+            remove: vi.fn(),
+        };
+        const appendChild = vi.fn();
+        vi.stubGlobal('document', {
+            createElement: vi.fn(() => probe),
+            body: { appendChild },
+        });
+        try {
+            expect(measureScrollbarLane()).toBe(0);
+            expect(probe.style.cssText).toContain('overflow-y:auto');
+            expect(probe.style.cssText).toContain('scrollbar-gutter:stable');
+            expect(probe.style.cssText).not.toContain('overflow:scroll');
+            expect(appendChild).toHaveBeenCalledWith(probe);
+            expect(probe.remove).toHaveBeenCalledTimes(1);
+
+            probe.clientWidth = 54;
+            expect(measureScrollbarLane()).toBe(6);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

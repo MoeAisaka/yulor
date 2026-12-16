@@ -268,10 +268,13 @@ describe('AccountMenu and Settings consolidation', () => {
             expect(flatScrollStyle.direction).toBe('rtl');
             expect(flatContentStyle.direction).toBe('ltr');
             // The lane stays open and is taken out of the left padding, so a quota
-            // card that starts to overflow moves nothing sideways.
+            // card that starts to overflow moves nothing sideways while keeping
+            // symmetrical 12px desktop / 14px mobile breathing room on both edges.
             expect(flatScrollStyle.scrollbarGutter).toBe('stable');
-            expect(flatContentStyle.paddingLeft).toBe('max(0px, calc(6px - var(--lmc-scrollbar-lane, 0px)))');
-            expect(flatContentStyle.paddingRight).toBe(6);
+            expect(flatContentStyle.paddingLeft).toBe('max(0px, calc(10px - var(--lmc-scrollbar-lane, 0px)))');
+            expect(flatContentStyle.paddingRight).toBe(10);
+            expect(flatContentStyle.paddingTop).toBe(12);
+            expect(flatContentStyle.paddingBottom).toBe(10);
             const row = tree.root.findAllByType('Pressable').find((b: any) =>
                 b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
             );
@@ -393,6 +396,23 @@ describe('AccountMenu and Settings consolidation', () => {
             origin: 'bottom-center',
             flush: 'true',
         });
+        const phoneScroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
+        const phoneContentStyle = Object.assign({}, ...phoneScroll.props.contentContainerStyle.filter(Boolean));
+        expect(phoneContentStyle.paddingLeft).toBe('max(0px, calc(12px - var(--lmc-scrollbar-lane, 0px)))');
+        expect(phoneContentStyle.paddingRight).toBe(12);
+        expect(phoneContentStyle.paddingTop).toBe(14);
+        expect(phoneContentStyle.paddingBottom).toBe(12);
+
+        // Phone drawer with quota cards snaps cleanly to panelTop so the drawer brand row is never half-sliced.
+        mockCurrentAccount.current = { accountId: 'admin-1', username: 'admin', role: 'admin', showQuota: true, isAdmin: true };
+        await act(async () => {
+            useAccountMenu.getState().open({ x: 12, y: 660, width: 310, panelTop: 96, cardRadius: 24 });
+        });
+        const snappedCard = tree.root.findByProps({ testID: 'account-menu-card' });
+        const snappedStyle = Object.assign({}, ...snappedCard.props.style.filter(Boolean));
+        expect(snappedStyle.height).toBe(snappedStyle.maxHeight);
+        expect(snappedStyle.height).toBeGreaterThan(0);
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
 
         await act(async () => {
             useAccountMenu.getState().open({ x: 12, y: 700, width: 280, cardRadius: 16 });

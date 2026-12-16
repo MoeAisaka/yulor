@@ -52,9 +52,9 @@ export const useAccountMenu = create<{ anchor: AccountMenuAnchor | null; open: (
 }));
 
 const styles = StyleSheet.create((theme) => ({
-    menu: { position: 'absolute', paddingHorizontal: 2, paddingVertical: 6, borderRadius: 24, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3) },
-    divider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 6 },
-    item: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 12 },
+    menu: { position: 'absolute', paddingHorizontal: 2, paddingVertical: 0, borderRadius: 24, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 3) },
+    divider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 10 },
+    item: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 8, minHeight: 36, borderRadius: 10 },
     itemText: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
 }));
 
@@ -151,37 +151,61 @@ export function AccountMenu({
         }
         : {};
     const resolvedCardRadius = anchor.cardRadius ?? 24;
-    // Concentric geometry: AccountMenu insets content by 8px (2px card + 6px scroll content).
-    const concentricTabTrackRadius = Math.max(8, resolvedCardRadius - 8);
+    // Balanced breathing room on all four sides: 14px horizontal/top (12px bottom)
+    // inside the 24px phone drawer, 12px horizontal/top (10px bottom) on desktop.
+    // The 2px card horizontal padding leaves a clean inset for the left scrollbar
+    // track; the remaining side padding sits inside ScrollView content.
+    const sideInset = isFlushDrawerPanel ? 14 : 12;
+    const innerSidePad = sideInset - 2;
+    const topPad = isFlushDrawerPanel ? 14 : 12;
+    const bottomPad = isFlushDrawerPanel ? 12 : 10;
+    // Exact concentric radius (R_card - sideInset): 24 - 14 = 10px on phone, 8px on desktop.
+    const concentricTabTrackRadius = Math.max(8, resolvedCardRadius - sideInset);
+    // On phone drawer with quota tabs, align flush with the drawer's top edge so
+    // the drawer brand header behind it is never half-sliced and tab switches stay steady.
+    const snapToDrawerTop = isFlushDrawerPanel && showQuota && maxHeight > 0 && maxHeight <= 720;
     const cardPositionStyle = [
         styles.menu,
-        { left, width: menuWidth, maxHeight, bottom, borderRadius: resolvedCardRadius },
+        {
+            left,
+            width: menuWidth,
+            maxHeight,
+            ...(snapToDrawerTop ? { height: maxHeight } : null),
+            bottom,
+            borderRadius: resolvedCardRadius,
+        },
     ];
     const cardBody = (
         <>
                 {/* Match the sidebar session list: place the web scrollbar on the
                     left gutter (2px inside the card edge) and flip content back to
                     LTR so right-aligned chevrons, refresh buttons, and segmented
-                    tabs never collide with the scrollbar track. The lane is held
-                    open and counted as part of the left padding, so opening a
-                    quota card moves nothing sideways and both sides stay 8px. */}
+                    tabs never collide with the scrollbar track. On engines where
+                    scrollbar-gutter: stable reserves a lane (e.g. 6px on desktop
+                    Chromium), subtracting --lmc-scrollbar-lane keeps left and right
+                    visual margins identical (14px mobile / 12px desktop) with zero
+                    horizontal shift when quota cards expand. */}
                 <ScrollView
                     testID="account-menu-scroll"
                     showsVerticalScrollIndicator
                     style={[
-                        { flexGrow: 0 },
+                        { flexGrow: snapToDrawerTop ? 1 : 0, flexShrink: 1, minHeight: 0 },
                         Platform.OS === 'web' && ({ direction: 'rtl', ...uiStableGutter } as any),
                     ]}
                     contentContainerStyle={[
-                        { paddingHorizontal: 6, paddingVertical: 2 },
-                        Platform.OS === 'web' && ({ direction: 'ltr', paddingLeft: 'max(0px, calc(6px - var(--lmc-scrollbar-lane, 0px)))', paddingRight: 6 } as any),
+                        { paddingHorizontal: innerSidePad, paddingTop: topPad, paddingBottom: bottomPad },
+                        Platform.OS === 'web' && ({
+                            direction: 'ltr',
+                            paddingLeft: `max(0px, calc(${innerSidePad}px - var(--lmc-scrollbar-lane, 0px)))`,
+                            paddingRight: innerSidePad,
+                        } as any),
                     ]}
                 >
                 {showQuota ? (
                     <AccountMenuQuotaSection tabTrackRadius={concentricTabTrackRadius} />
                 ) : (
                     <>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4, paddingVertical: 6 }}>
                             <TierAvatar
                                 size={34}
                                 avatarUrl={avatarUrl}
@@ -210,7 +234,7 @@ export function AccountMenu({
                 )}
                 <View style={styles.divider} />
                 <YulorTierCard
-                    style={{ marginBottom: 6 }}
+                    style={{ marginBottom: 8 }}
                     onPress={go(() => { setTimeout(() => openYulorTierDialog(), 0); })}
                 />
                 {canOpenDashboard && (

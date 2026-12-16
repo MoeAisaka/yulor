@@ -32,10 +32,16 @@ export function trackScrollActivity(target: Pick<Document, 'addEventListener' | 
     };
 }
 
-/** Width the engine reserves for a scrollbar: 0 where bars float over the content. */
+/**
+ * Width the engine actually reserves for a `scrollbar-gutter: stable` auto
+ * scroller: 0 on overlay-scrollbar engines (iOS Safari, macOS overlay) and the
+ * styled lane width (e.g. 6px) on classic/Chromium engines. Probing with
+ * `overflow: scroll` would over-report on iOS WebKit even when `overflow-y: auto`
+ * reserves no gutter.
+ */
 export function measureScrollbarLane(): number {
     const probe = document.createElement('div');
-    probe.style.cssText = 'position:absolute;top:-999px;width:60px;height:60px;overflow:scroll;visibility:hidden';
+    probe.style.cssText = 'position:absolute;top:-999px;width:60px;height:60px;overflow-y:auto;scrollbar-gutter:stable;visibility:hidden';
     document.body.appendChild(probe);
     const lane = probe.offsetWidth - probe.clientWidth;
     probe.remove();
