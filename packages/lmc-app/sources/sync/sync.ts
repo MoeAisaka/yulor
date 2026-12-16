@@ -145,6 +145,8 @@ type SendMessageOptions = {
     onRejected?: () => boolean;
     nativeQuestionAnswer?: import('./typesMessageMeta').MessageMeta['nativeQuestionAnswer'];
     sharedRequestId?: string;
+    /** Identity of this message, when the caller fixes it before the send begins. The server keeps one copy per id. */
+    clientMessageId?: string;
     displayText?: string;
     source?: MessageSentSource;
     /** Optional image attachments to send before the text message. */
@@ -997,7 +999,7 @@ class Sync {
             };
             const response = await apiSocket.request(`/v1/lmc/sessions/${encodeURIComponent(sessionId)}/commands`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
-                body: JSON.stringify({ requestId: options?.sharedRequestId ?? randomUUID(), content: await encryption.encryptRaw(payload) }),
+                body: JSON.stringify({ requestId: options?.sharedRequestId ?? options?.clientMessageId ?? randomUUID(), content: await encryption.encryptRaw(payload) }),
             });
             if (!response.ok) { const body = await response.json(); throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.sharing.sharedMessageFailed')); }
             this.messagesSync.get(sessionId)?.invalidate();
@@ -1036,7 +1038,7 @@ class Sync {
         }
         const { displayText, source = 'chat', attachments, awaitDelivery = false } = options ?? {};
         const intent = resolveSessionSendIntent(session, options?.nativeQuestionAnswer ? 'native-answer' : source, options?.intent);
-        const localId = randomUUID();
+        const localId = options?.clientMessageId ?? randomUUID();
         const queueKey = intent === 'queue' && session.metadata?.sessionCapabilities?.turnQueueLifecycle ? localId : undefined;
 
         const flavor = session.metadata?.flavor;

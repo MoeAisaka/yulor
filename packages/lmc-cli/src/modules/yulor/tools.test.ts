@@ -895,4 +895,80 @@ describe('Yulor Agent MCP tools', () => {
             status: 'low',
         });
     });
+
+    it('surfaces full admin hardware telemetry and sanitized non-admin hardwareHeadroom in list_machines and get_quota_status', async () => {
+        const adminPort = makePort({
+            actorRole: 'admin',
+            isSharedRuntime: false,
+            fetchMachines: async () => ([
+                {
+                    id: 'm-admin',
+                    name: 'Host-Admin',
+                    active: true,
+                    activeAt: Date.now(),
+                    updatedAt: Date.now(),
+                    hardware: {
+                        status: 'ok',
+                        memoryTotalGb: 32,
+                        memoryAvailableGb: 21.5,
+                        memoryAvailablePct: 67,
+                        cpuCores: 12,
+                        cpuUsagePct: 14.2,
+                        cpuIdlePct: 86,
+                        load1m: 1.5,
+                    },
+                },
+            ]),
+        });
+        const adminMachines = JSON.parse((await runListMachines(adminPort, {})).text);
+        expect(adminMachines.machines[0].hardware).toMatchObject({
+            status: 'ok',
+            memoryTotalGb: 32,
+            cpuCores: 12,
+        });
+        expect(adminMachines.machines[0].hardwareHeadroom).toBeUndefined();
+        const adminQuota = JSON.parse((await runGetQuotaStatus(adminPort, {})).text);
+        expect(adminQuota.hardwareByMachine['Host-Admin']).toMatchObject({
+            status: 'ok',
+            memoryTotalGb: 32,
+            cpuCores: 12,
+        });
+
+        const memberPort = makePort({
+            actorRole: 'member',
+            isSharedRuntime: true,
+            fetchMachines: async () => ([
+                {
+                    id: 'm-shared',
+                    name: 'Cluster-Node-B',
+                    active: true,
+                    activeAt: Date.now(),
+                    updatedAt: Date.now(),
+                    allowedEngines: ['agy'],
+                    quotaHeadroom: { agy: { fiveHourRemainingPct: 85, status: 'ok' } },
+                    // Even if raw hardware were somehow present on summary, non-admin output MUST strip it
+                    hardware: { status: 'tight', memoryTotalGb: 64, cpuCores: 16 } as never,
+                    hardwareHeadroom: { status: 'tight', memoryAvailablePct: 6, cpuIdlePct: 9 },
+                },
+            ]),
+        });
+        const memberMachines = JSON.parse((await runListMachines(memberPort, {})).text);
+        expect(memberMachines.machines[0].hardwareHeadroom).toEqual({
+            status: 'tight',
+            memoryAvailablePct: 6,
+            cpuIdlePct: 9,
+        });
+        expect(memberMachines.machines[0].hardware).toBeUndefined();
+        const memberQuota = JSON.parse((await runGetQuotaStatus(memberPort, {})).text);
+        expect(memberQuota.quotaHeadroomByMachine['Cluster-Node-B'].hardwareHeadroom).toEqual({
+            status: 'tight',
+            memoryAvailablePct: 6,
+            cpuIdlePct: 9,
+        });
+        expect(memberQuota.hardwareByMachine['Cluster-Node-B']).toEqual({
+            status: 'tight',
+            memoryAvailablePct: 6,
+            cpuIdlePct: 9,
+        });
+    });
 });

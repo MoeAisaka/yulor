@@ -59,6 +59,7 @@ export function refreshSessionRuntimeMetadata(metadata: Metadata, launch: Metada
         startedFromDaemon: launch.startedFromDaemon,
         version: launch.version,
         modelCatalogs: launch.modelCatalogs,
+        ...(launch.appliedMcpRevision ? { appliedMcpRevision: launch.appliedMcpRevision } : {}),
         sessionStateRevision: SESSION_STATE_REVISION,
         ...(launch.flavor !== undefined ? { flavor: launch.flavor } : {}),
         ...(migrated ? {

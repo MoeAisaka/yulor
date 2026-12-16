@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import {
     createMarketplaceCatalogFreshnessTracker,
     formatMarketplaceCatalogDeltaNotice,
     materializeMarketplaceSkillsAndWorkflows,
+    publishMarketplaceSummaryToSession,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
@@ -564,7 +565,9 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install or uninstall system software');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v2 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v3 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('hardwareHeadroom');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('quotaHeadroom');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('3-Engine Specialization & Cross-Model Review Principles');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Worker-Only CLIs & Models');
@@ -868,5 +871,102 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             agyIso.cleanupLinksForTesting?.();
             await rt.stop();
         }
+    });
+
+    it('hot-syncs AI Personalization and Pinned Contexts in 0s via pre-turn revision check without clobbering appliedMcpRevision', async () => {
+        let nowMs = 1_000_000;
+        const initial: MarketplaceRuntimeBundle = {
+            revision: 1,
+            hotRevision: 'hot-rev-00000001',
+            mcpRevision: 'mcp-rev-00000001',
+            accountId: 'acct-hot',
+            builtinRequiredMcps: ['lmc'],
+            mcpServers: [],
+            skills: [],
+            workflows: [],
+            contexts: [],
+            managedEnv: {},
+            catalogDigest: [],
+            aiPersonalization: {
+                baseStyle: 'default',
+                warmth: 'default',
+                enthusiasm: 'default',
+                headersAndLists: 'default',
+                emoji: 'default',
+            },
+            summary: {
+                revision: 1,
+                mcpCount: 1,
+                skillCount: 0,
+                workflowCount: 0,
+                activeMcps: [],
+                activeSkills: [],
+                activeWorkflows: [],
+            },
+        };
+        const updated: MarketplaceRuntimeBundle = {
+            ...initial,
+            revision: 2,
+            hotRevision: 'hot-rev-00000002',
+            mcpRevision: 'mcp-rev-00000002',
+            contexts: [
+                {
+                    itemId: 'ctx-1',
+                    name: 'Coding Standard',
+                    slug: 'coding-standard',
+                    description: 'Rule',
+                    content: 'Always verify changes with tests.',
+                    locked: false,
+                },
+            ],
+            aiPersonalization: {
+                baseStyle: 'concise',
+                warmth: 'less',
+                enthusiasm: 'less',
+                headersAndLists: 'more',
+                emoji: 'less',
+                customInstructions: 'Answer concisely in Chinese.',
+            },
+        };
+        let revState = { revision: 1, hotRevision: 'hot-rev-00000001', mcpRevision: 'mcp-rev-00000001' };
+        const revisionFetcher = vi.fn(async () => ({ status: 'ok' as const, revisions: revState }));
+        const fetcher = vi.fn(async () => ({ bundle: updated, fetchFailed: false }));
+        const onUpdated = vi.fn();
+
+        const tracker = createMarketplaceCatalogFreshnessTracker({
+            initialBundle: initial,
+            getAuthToken: () => 'token-abc',
+            now: () => nowMs,
+            revisionThrottleMs: 2_000,
+            revisionFetcher,
+            fetcher,
+            onUpdated,
+        });
+
+        // Same revision: zero full-bundle downloads
+        expect(await tracker.checkForTurnDelta()).toBeNull();
+        expect(revisionFetcher).toHaveBeenCalledTimes(1);
+        expect(fetcher).not.toHaveBeenCalled();
+
+        // Advance past 2s anti-burst throttle and mutate hotRevision
+        nowMs += 2_500;
+        revState = { revision: 2, hotRevision: 'hot-rev-00000002', mcpRevision: 'mcp-rev-00000002' };
+        const delta = await tracker.checkForTurnDelta();
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(onUpdated).toHaveBeenCalledWith(updated);
+        expect(delta).toContain('Answer concisely in Chinese.');
+        expect(delta).toContain('Always verify changes with tests.');
+
+        // publishMarketplaceSummaryToSession preserves appliedMcpRevision when stampMcpRevision: false
+        let sessionMeta: Record<string, unknown> = { appliedMcpRevision: 'mcp-rev-00000001' };
+        const fakeSession = {
+            updateMetadata: (fn: (m: any) => any) => {
+                sessionMeta = fn(sessionMeta);
+            },
+        };
+        await publishMarketplaceSummaryToSession(fakeSession, updated, { stampMcpRevision: false });
+        expect(sessionMeta.appliedMcpRevision).toBe('mcp-rev-00000001');
+        await publishMarketplaceSummaryToSession(fakeSession, updated);
+        expect(sessionMeta.appliedMcpRevision).toBe('mcp-rev-00000002');
     });
 });

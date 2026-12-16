@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineResources } from '@/api/types';
-import { aggregateProcessTrees, defaultSampleIntervalMs, parsePsTable, parseVmStatAvailable, parseWindowsProcessCsv, resourcesChanged, startMachineResources } from './machineResources';
+import { aggregateProcessTrees, defaultSampleIntervalMs, parsePsTable, parseVmStatAvailable, parseWindowsProcessCsv, resetCpuSampleState, resourcesChanged, sampleMachineCpu, startMachineResources } from './machineResources';
 
 afterEach(() => vi.useRealTimers());
 
@@ -43,14 +43,32 @@ describe('machine resource sampling', () => {
         const table = () => [{ pid: 7, ppid: 1, rssBytes: 1e6 }, { pid: 50, ppid: 7, rssBytes: rss }];
         const sampleProcesses = vi.fn(async () => table());
         const stop = startMachineResources({ publish, roots: () => [{ sessionId: 's1', pid: 50 }], daemonPid: 7, intervalMs: 20_000,
-            sampleMemory: async () => ({ totalBytes: 16e9, availableBytes: 4e9 }), sampleProcesses });
+            sampleMemory: async () => ({ totalBytes: 16e9, availableBytes: 4e9 }), sampleProcesses,
+            sampleCpu: () => ({ cores: 8, usagePct: 18.5, load1m: 1.4 }) });
         await vi.advanceTimersByTimeAsync(0);
         expect(publish).toHaveBeenCalledTimes(1);
-        expect(publish.mock.calls[0][0]).toMatchObject({ memory: { totalBytes: 16e9, availableBytes: 4e9 }, daemonRssBytes: 1e6, sessions: { s1: { rssBytes: 100e6, processes: 1 } } });
+        expect(publish.mock.calls[0][0]).toMatchObject({ memory: { totalBytes: 16e9, availableBytes: 4e9 }, cpu: { cores: 8, usagePct: 18.5, load1m: 1.4 }, daemonRssBytes: 1e6, sessions: { s1: { rssBytes: 100e6, processes: 1 } } });
         await vi.advanceTimersByTimeAsync(20_000); expect(publish).toHaveBeenCalledTimes(1);
         rss = 200e6; await vi.advanceTimersByTimeAsync(20_000); expect(publish).toHaveBeenCalledTimes(2);
         sampleProcesses.mockRejectedValueOnce(new Error('ps failed')); rss = 400e6; await vi.advanceTimersByTimeAsync(20_000); expect(publish).toHaveBeenCalledTimes(2);
         await vi.advanceTimersByTimeAsync(20_000); expect(publish).toHaveBeenCalledTimes(3);
         stop(); rss = 800e6; await vi.advanceTimersByTimeAsync(40_000); expect(publish).toHaveBeenCalledTimes(3);
+    });
+    it('samples CPU utilization without subprocesses and republishes on >=8% CPU delta', () => {
+        resetCpuSampleState();
+        const first = sampleMachineCpu();
+        expect(first.cores).toBeGreaterThan(0);
+        expect(first.usagePct).toBeGreaterThanOrEqual(0);
+        expect(first.usagePct).toBeLessThanOrEqual(100);
+        const base: MachineResources = {
+            sampledAt: 1,
+            memory: { totalBytes: 16e9, availableBytes: 8e9 },
+            cpu: { cores: 8, usagePct: 20 },
+            sessions: {},
+            daemonRssBytes: 1e8,
+        };
+        expect(resourcesChanged(base, { ...base, sampledAt: 2, cpu: { cores: 8, usagePct: 27.5 } })).toBe(false);
+        expect(resourcesChanged(base, { ...base, sampledAt: 3, cpu: { cores: 8, usagePct: 28 } })).toBe(true);
+        expect(resourcesChanged(base, { ...base, sampledAt: 4, cpu: undefined })).toBe(true);
     });
 });

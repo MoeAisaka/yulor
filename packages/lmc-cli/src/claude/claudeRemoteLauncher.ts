@@ -2,7 +2,8 @@ import { claudeTurnFailure } from '@/modules/orchestration/quota';
 import { claudeTurnTotal, claudeTurnUsage } from '@/modules/orchestration/meter';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { SafeSessionRefresh } from '@/utils/safeSessionRefresh';
-import { isRefreshCliRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings } from '@/utils/engineSwitchRequest';
+import { isRefreshCliRequest, readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
+import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { checkEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
 import { EngineAuthPreflightError } from '@/utils/refreshErrors';
@@ -164,6 +165,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // Held between the request and the relaunch, which are separated by however
     // long the current turn takes to finish.
     let switchSettings: ReturnType<typeof readSwitchSettings> = {};
+    let pendingAutoReload: AutoReloadRequest | null = null;
     const refresh = new SafeSessionRefresh({
         isIdle: () => safeIdle && !pending && !exitReason && session.queue.size() === 0
             && !permissionHandler.hasPendingRequests() && backgroundTasks.size === 0,
@@ -195,7 +197,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 return;
             }
             const id = session.sessionId;
-            if (!id || !claudeCheckSession(id, session.path)) throw new Error('缺少 Claude 恢复记录，原会话已保留');
+            if (!pendingAutoReload && (!id || !claudeCheckSession(id, session.path))) throw new Error('缺少 Claude 恢复记录，原会话已保留');
+            if (pendingAutoReload && id && !claudeCheckSession(id, session.path)) throw new Error('缺少 Claude 恢复记录，原会话已保留');
             const status = await checkEngineAuth('claude', session.path, session.claudeEnvVars);
             await session.client.updateMetadata(m => ({ ...m, engineAuth: { status, checkedAt: Date.now() } }));
             if (status === 'required') throw new EngineAuthPreflightError('Claude 尚未登录。请在此设备终端运行 claude auth login，完成后重新检查认证。原会话已保留。', 'claude');
@@ -209,7 +212,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             // mapped permission mode and the model picked from its own list.
             const settings = target && target !== 'claude'
                 ? { engine: target, ...switchSettings }
-                : session.getRefreshSettings();
+                : {
+                    ...session.getRefreshSettings(),
+                    ...(pendingAutoReload ? { autoReload: true, expectedMcpRevision: pendingAutoReload.expectedMcpRevision } : {}),
+                };
             const result = await prepareDaemonSessionRefresh(session.client.sessionId, process.pid, { receiveSeq, ...settings });
             if (result.error) throw new Error(result.error);
         },
@@ -217,7 +223,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         state: async (state, error, kind) => {
             // The switch is off: drop the briefing rather than leave it for
             // whatever relaunches this session next.
-            if (state === 'error' || state === 'applied') session.handoff?.disarm();
+            if (state === 'error' || state === 'applied') {
+                session.handoff?.disarm();
+                pendingAutoReload = null;
+            }
             if (state === 'applied') {
                 await session.client.updateMetadata(m => clearStaleRefreshMetadata(m));
                 return;
@@ -252,6 +261,20 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // `backgroundWork` is accepted for parity with the native runner; the
         // SDK transport has no exit prompt, so there is nothing to choose.
         if (!isRefreshCliRequest(request)) throw new Error('Claude 仅支持安全刷新；模型与思考层级请在模型面板设置');
+        if (refresh.pending) return { status: 'queued' };
+        if (readAutoReloadRequest(request)) {
+            const guard = await evaluateAutoReloadGuard(request, {
+                isIdle: () => safeIdle && !pending && !exitReason && session.queue.size() === 0 && !permissionHandler.hasPendingRequests() && backgroundTasks.size === 0,
+                isWorkerSession: session.client.getMetadata?.()?.orchestration?.role === 'worker',
+                appliedMcpRevision: session.client.getMetadata?.()?.appliedMcpRevision ?? null,
+                lastFailedAutoReloadMcpRevision: session.client.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
+                getAuthToken: () => (typeof session.client.getAuthToken === 'function' ? session.client.getAuthToken() : null),
+            });
+            if (guard.decision === 'skip') return guard.response;
+            pendingAutoReload = guard.decision === 'proceed' ? guard.autoReload : null;
+        } else {
+            pendingAutoReload = null;
+        }
         await refresh.request();
         return { status: 'queued' };
     });
@@ -296,14 +319,20 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // written handoff — and judging it by a record it was never meant to
         // have reported every completed switch as a failed one.
         const switched = process.env.HAPPY_REFRESH_ENGINE_SWITCH === '1';
+        const rolledBackToLkg = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1';
+        const failedRev = rolledBackToLkg ? (process.env.HAPPY_AUTO_RELOAD_EXPECTED_MCP_REV?.trim() || undefined) : undefined;
         const resumable = switched || (!!id && claudeCheckSession(id, session.path));
         const valid = resumable && status === 'ready';
         await session.client.updateMetadata(m => ({ ...m, engineAuth: { status, checkedAt: Date.now() },
-            sessionConfigState: valid ? 'applied' : 'error', sessionConfigUpdatedAt: Date.now(),
-            sessionConfigErrorKind: valid ? undefined : 'verify',
-            sessionConfigError: valid ? undefined
-                : switched ? `Claude 已接手，但登录核验未通过（${status}）。请在此设备完成 claude 登录。`
-                : 'Claude 刷新后认证或恢复记录核验失败，请检查设备；原会话身份已保留',
+            sessionConfigState: rolledBackToLkg ? 'error' : (valid ? 'applied' : 'error'),
+            sessionConfigUpdatedAt: Date.now(),
+            sessionConfigErrorKind: rolledBackToLkg ? 'auto_reload_rolled_back' : (valid ? undefined : 'verify'),
+            ...(failedRev ? { lastFailedAutoReloadMcpRevision: failedRev } : {}),
+            sessionConfigError: rolledBackToLkg
+                ? '新 MCP 配置启动异常，已自动回退到上一份可用 MCP 配置'
+                : (valid ? undefined
+                    : switched ? `Claude 已接手，但登录核验未通过（${status}）。请在此设备完成 claude 登录。`
+                    : 'Claude 刷新后认证或恢复记录核验失败，请检查设备；原会话身份已保留'),
         }));
     }
 

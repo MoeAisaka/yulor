@@ -165,6 +165,7 @@ export interface ClusterNode {
     modelCatalogs: Partial<Record<ClusterEngine, unknown>>;
     concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
     memory?: { totalBytes: number; availableBytes: number };
+    cpu?: { cores: number; usagePct: number; load1m?: number };
     pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
     externalHosts?: AccountQuotaExternalHostConcurrency[];
     egress?: ClusterNodeEgress;
@@ -479,6 +480,8 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
         const memory = rec(resources?.memory);
         const totalBytes = num(memory?.totalBytes) ?? 0;
         const availableBytes = num(memory?.availableBytes) ?? -1;
+        const cpuRaw = rec(resources?.cpu);
+        const cpuCores = num(cpuRaw?.cores), cpuUsage = num(cpuRaw?.usagePct), cpuLoad = num(cpuRaw?.load1m);
         const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : undefined;
         const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim() ? metadata.displayName.trim() : undefined;
         const liveQuota = cachedQuotaByMachine.get(machine.id) ?? null;
@@ -523,6 +526,7 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
                 ? { concurrencyLimits: { accountLimit: limits.sharedAccount, machineTotalLimit: limits.machineTotal } }
                 : {}),
             ...(totalBytes > 0 && availableBytes >= 0 ? { memory: { totalBytes, availableBytes } } : {}),
+            ...(cpuCores !== undefined && cpuUsage !== undefined ? { cpu: { cores: cpuCores, usagePct: cpuUsage, ...(cpuLoad !== undefined ? { load1m: cpuLoad } : {}) } } : {}),
             pools: parsedPools,
             ...(hostLoad.externalHosts ? { externalHosts: hostLoad.externalHosts } : {}),
             egress: parsedEgress,
@@ -624,6 +628,7 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             activeAccountOnMachine: byMachine.get(n.machineId) ?? 0,
             maxSharedAccount: n.concurrencyLimits?.accountLimit ?? 0,
             memory: n.memory ?? null,
+            cpu: n.cpu ?? null,
             egress: n.egress?.engines[engine] ?? null,
             modelCatalog: catalogIds(n.modelCatalogs[engine]),
             tags: n.tags ?? [],

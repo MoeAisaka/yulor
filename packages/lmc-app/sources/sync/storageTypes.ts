@@ -64,7 +64,7 @@ export const MetadataSchema = z.object({
     // will relaunch as; cleared after. The switch card shows it as its own step.
     sessionConfigStage: z.enum(['preflight']).optional(),
     // 'auth' marks a failure the person can fix with a login command on the device.
-    sessionConfigErrorKind: z.enum(['auth', 'preflight', 'relaunch', 'verify']).optional(),
+    sessionConfigErrorKind: z.enum(['auth', 'preflight', 'relaunch', 'verify', 'auto_reload_rolled_back']).optional().catch(undefined),
     // When the refresh entered the queue, stamped by the runner so every device measures the same duration.
     sessionConfigRequestedAt: z.number().optional(),
     // Claude's own background work (scheduled tasks, background shells) holding a refresh,
@@ -277,6 +277,9 @@ export const MetadataSchema = z.object({
     tools: z.array(z.string()).optional(),
     slashCommands: z.array(z.string()).optional(),
     mcpServers: z.array(z.object({ name: z.string(), status: z.string() })).optional(),
+    /** Fingerprint of the MCP configuration the running engine was launched with. Absent on older agents. */
+    appliedMcpRevision: z.string().optional(),
+    lastFailedAutoReloadMcpRevision: z.string().optional(),
     marketplaceSummary: z.object({
         revision: z.number(),
         mcpCount: z.number(),

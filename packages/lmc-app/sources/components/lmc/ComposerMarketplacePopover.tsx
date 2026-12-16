@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { uiTones } from '@/components/ui/tokens';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,6 +15,7 @@ import {
     usePopoverPresence,
     useVisualViewportBounds,
 } from './PopoverPresence';
+import { getMcpSyncCopy } from '@/utils/lmc/mcpSyncCopy';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
 import {
     estimateContextTokens,
@@ -46,10 +46,13 @@ export interface SessionMarketplaceSummaryProp {
  */
 export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePill({
     sessionSummary,
+    appliedMcpRevision,
     onInsertWorkflowPrompt,
     chipStyle,
 }: {
     sessionSummary?: SessionMarketplaceSummaryProp | null;
+    /** From the session's metadata; absent on agents that cannot sync by themselves. */
+    appliedMcpRevision?: string;
     onInsertWorkflowPrompt?: (prompt: string) => void;
     chipStyle?: any;
 }) {
@@ -57,7 +60,8 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const colors = lmcColors(theme);
     const { width, height } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const { data, refresh } = useMarketplaceStore(true);
+    const { data, mcpRevision, refresh } = useMarketplaceStore(true);
+    const syncCopy = getMcpSyncCopy();
     const [open, setOpen] = React.useState(false);
     const presence = usePopoverPresence(open, 145);
     const viewport = useVisualViewportBounds(presence.mounted);
@@ -98,9 +102,11 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     const totalActive = (sessionSummary
         ? sessionSummary.mcpCount + sessionSummary.skillCount + sessionSummary.workflowCount + (sessionSummary.contextCount ?? 0)
         : (data ? data.summary.mcpActive + data.summary.skillActive + data.summary.workflowActive + (data.summary.contextActive ?? 0) : 0));
-    const hasPendingRevision = Boolean(
-        sessionSummary && data && data.revision > sessionSummary.revision,
-    );
+    const syncsItself = Boolean(appliedMcpRevision && mcpRevision);
+    // Everything but the tools reaches a current agent on its next turn, so only they can be pending.
+    const hasPendingRevision = syncsItself
+        ? appliedMcpRevision !== mcpRevision
+        : Boolean(sessionSummary && data && data.revision > sessionSummary.revision);
 
     const handleRefreshInPlace = React.useCallback(async () => {
         if (refreshingSession) return;
@@ -249,45 +255,35 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
 
                 {hasPendingRevision ? (
                     <View
+                        testID="composer-marketplace-sync-note"
                         style={{
                             flexDirection: 'row',
                             alignItems: 'center',
-                            justifyContent: 'space-between',
                             gap: 8,
-                            paddingHorizontal: 12,
-                            paddingVertical: 7,
-                            backgroundColor: 'rgba(217,119,6,0.12)',
+                            paddingLeft: 14,
+                            paddingRight: 8,
+                            paddingVertical: 6,
                             borderBottomWidth: 1,
                             borderBottomColor: theme.colors.divider,
                         }}
                     >
-                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                            <Text style={{ fontSize: 12, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
-                                {zh ? '配置已更新' : 'Config updated'}
-                            </Text>
-                            <Text numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, color: theme.colors.textSecondary }}>
-                                {zh ? '会话右上角 ··· → 刷新会话配置' : 'Session ··· → Refresh session config'}
-                            </Text>
-                        </View>
+                        <Text style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            {syncsItself ? syncCopy.toolsBeforeNextMessage : syncCopy.needsSync}
+                        </Text>
                         <Pressable
                             testID="composer-marketplace-refresh-button"
                             accessibilityRole="button"
                             disabled={refreshingSession}
                             onPress={() => void handleRefreshInPlace()}
                             style={({ pressed }) => ({
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 4,
-                                paddingHorizontal: 10,
-                                paddingVertical: 5,
-                                borderRadius: 999,
-                                backgroundColor: '#D97706',
-                                opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
+                                paddingHorizontal: 8,
+                                paddingVertical: 4,
+                                borderRadius: 8,
+                                opacity: refreshingSession ? 0.6 : pressed ? 0.7 : 1,
                             })}
                         >
-                            <Ionicons name="refresh-outline" size={12} color="#FFFFFF" />
-                            <Text style={{ fontSize: 11, color: '#FFFFFF', ...Typography.default('semiBold') }}>
-                                {refreshingSession ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新会话配置' : 'Refresh Config')}
+                            <Text style={{ fontSize: 12, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>
+                                {refreshingSession ? syncCopy.syncingNow : syncCopy.syncNow}
                             </Text>
                         </Pressable>
                     </View>
@@ -484,7 +480,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
     };
 
     const pendingSuffix = hasPendingRevision
-        ? (zh ? ' · 需刷新会话配置' : ' · refresh session config')
+        ? ` · ${syncsItself ? syncCopy.pendingShort : syncCopy.updateShort}`
         : '';
     const buttonTitle = totalActive > 0
         ? (zh ? `${t('lmc.settings.marketplace')}（已启用 ${totalActive} 项${pendingSuffix}）` : `${t('lmc.settings.marketplace')} (${totalActive} active${pendingSuffix})`)
@@ -508,7 +504,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                     <Ionicons
                         name="extension-puzzle-outline"
                         size={15}
-                        color={hasPendingRevision ? '#D97706' : theme.colors.text}
+                        color={theme.colors.text}
                     />
                     {hasPendingRevision && (
                         <View
@@ -520,7 +516,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                                 width: 6,
                                 height: 6,
                                 borderRadius: 3,
-                                backgroundColor: '#D97706',
+                                backgroundColor: colors.brandInk,
                             }}
                         />
                     )}

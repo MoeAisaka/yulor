@@ -5,9 +5,13 @@ import { join } from 'node:path';
 import { clusterStore, clusterStorePath, DEFAULT_CLUSTER_SETTINGS } from './clusterStore';
 import {
     createClusterBreakerRegistry,
+    dynamicMemoryFloorBytes,
+    hardwareScoreOf,
     resetUrgencyScoreOf,
+    sanitizeHardwareHeadroom,
     selectClusterHost,
     shouldRebalanceClusterSession,
+    summarizeHardwareHeadroom,
     type ClusterCandidate,
 } from './clusterScheduler';
 import {
@@ -567,5 +571,75 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             preferredTags: ['intranet-db'],
         });
         expect(fallback.best?.machineId).toBe('m-plain');
+    });
+
+    it('computes dynamic memory floor, hardware headroom summaries, sanitized views, and CPU/RAM aware host scoring', () => {
+        const GIB = 1024 ** 3;
+        const MIB = 1024 ** 2;
+        expect(dynamicMemoryFloorBytes(2 * GIB)).toBe(512 * MIB);
+        expect(dynamicMemoryFloorBytes(16 * GIB)).toBe(1.5 * GIB);
+        expect(dynamicMemoryFloorBytes(32 * GIB)).toBe(Math.round(32 * GIB * 0.08));
+
+        const healthySummary = summarizeHardwareHeadroom({
+            memory: { totalBytes: 32 * GIB, availableBytes: 20 * GIB },
+            cpu: { cores: 12, usagePct: 18.4, load1m: 1.8 },
+        });
+        expect(healthySummary).toMatchObject({
+            status: 'ok',
+            memoryTotalGb: 32,
+            memoryAvailableGb: 20,
+            cpuCores: 12,
+            cpuUsagePct: 18.4,
+            load1m: 1.8,
+        });
+        const sanitized = sanitizeHardwareHeadroom(healthySummary);
+        expect(sanitized).toEqual({
+            status: 'ok',
+            memoryAvailablePct: Math.round(healthySummary!.memoryAvailablePct!),
+            cpuIdlePct: Math.round(healthySummary!.cpuIdlePct!),
+        });
+        expect((sanitized as unknown as Record<string, unknown>).memoryTotalGb).toBeUndefined();
+        expect((sanitized as unknown as Record<string, unknown>).cpuCores).toBeUndefined();
+
+        const tightCpuSummary = summarizeHardwareHeadroom({
+            memory: { totalBytes: 32 * GIB, availableBytes: 20 * GIB },
+            cpu: { cores: 8, usagePct: 93 },
+        });
+        expect(tightCpuSummary?.status).toBe('tight');
+
+        const tightMem = cand('m-tight-mem', {
+            quota: { sevenDayRemainingPct: 90, fiveHourRemainingPct: 90 },
+            memory: { totalBytes: 32 * GIB, availableBytes: 1.5 * GIB },
+            cpu: { cores: 8, usagePct: 20 },
+        });
+        const tightCpu = cand('m-tight-cpu', {
+            quota: { sevenDayRemainingPct: 90, fiveHourRemainingPct: 90 },
+            memory: { totalBytes: 32 * GIB, availableBytes: 20 * GIB },
+            cpu: { cores: 8, usagePct: 94 },
+        });
+        const healthy = cand('m-healthy', {
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 },
+            memory: { totalBytes: 32 * GIB, availableBytes: 22 * GIB },
+            cpu: { cores: 12, usagePct: 15 },
+        });
+        expect(hardwareScoreOf(healthy)).toBeGreaterThan(hardwareScoreOf(tightCpu));
+        const selected = selectClusterHost({
+            engine: 'agy',
+            candidates: [tightMem, tightCpu, healthy],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+        });
+        expect(selected.best?.machineId).toBe('m-healthy');
+        expect(selected.excluded['m-tight-mem']).toBe('memory_pressure');
+        expect(selected.excluded['m-tight-cpu']).toBe('cpu_saturated');
+
+        // Soft fallback: if EVERY online node is under CPU/RAM pressure, still pick the best available rather than failing closed
+        const allTight = selectClusterHost({
+            engine: 'agy',
+            candidates: [tightMem, tightCpu],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+        });
+        expect(allTight.best).toBeDefined();
     });
 });

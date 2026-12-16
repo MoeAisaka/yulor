@@ -8,6 +8,23 @@ const execFileAsync = promisify(execFile);
 export interface ProcessRecord { pid: number; ppid: number; rssBytes: number }
 export interface ResourceRoot { sessionId: string; pid: number }
 export interface MachineMemorySample { totalBytes: number; availableBytes: number }
+export interface MachineCpuSample { cores: number; usagePct: number; load1m?: number }
+let previousCpuTicks: { idle: number; total: number } | undefined;
+export function resetCpuSampleState(): void { previousCpuTicks = undefined; }
+/** Zero subprocess CPU sampler based on cumulative per-core OS ticks. */
+export function sampleMachineCpu(platform = process.platform): MachineCpuSample {
+    const cpus = os.cpus();
+    let idle = 0, total = 0;
+    for (const cpu of cpus) for (const [kind, ticks] of Object.entries(cpu.times)) { total += ticks; if (kind === 'idle') idle += ticks; }
+    const prev = previousCpuTicks; previousCpuTicks = { idle, total };
+    const di = prev ? Math.max(0, idle - prev.idle) : 0, dt = prev ? Math.max(0, total - prev.total) : 0;
+    const rawPct = dt > 0
+        ? Math.max(0, Math.min(100, (1 - di / dt) * 100))
+        : (platform !== 'win32' && cpus.length > 0 ? Math.max(0, Math.min(100, (os.loadavg()[0] / cpus.length) * 100)) : 0);
+    const sample: MachineCpuSample = { cores: cpus.length, usagePct: Math.round(rawPct * 10) / 10 };
+    if (platform !== 'win32') sample.load1m = Math.round(os.loadavg()[0] * 100) / 100;
+    return sample;
+}
 
 /**
  * Memory the operating system reports as reclaimable without swapping. Node's
@@ -109,6 +126,7 @@ export function resourcesChanged(previous: MachineResources | undefined, next: M
     if (!previous) return true;
     if (changed(previous.memory.availableBytes, next.memory.availableBytes) || previous.memory.totalBytes !== next.memory.totalBytes) return true;
     if (changed(previous.daemonRssBytes, next.daemonRssBytes ?? 0)) return true;
+    if (previous.cpu?.cores !== next.cpu?.cores || Boolean(previous.cpu) !== Boolean(next.cpu) || (previous.cpu && next.cpu && Math.abs(previous.cpu.usagePct - next.cpu.usagePct) >= 8)) return true;
     const keys = new Set([...Object.keys(previous.sessions), ...Object.keys(next.sessions)]);
     for (const key of keys) {
         const a = previous.sessions[key], b = next.sessions[key];
@@ -132,6 +150,7 @@ export interface MachineResourcesOptions {
     roots: () => ResourceRoot[];
     sampleMemory?: () => Promise<MachineMemorySample>;
     sampleProcesses?: () => Promise<ProcessRecord[]>;
+    sampleCpu?: () => MachineCpuSample;
     intervalMs?: number;
     daemonPid?: number;
 }
@@ -142,7 +161,7 @@ export interface MachineResourcesOptions {
  * next tick. Unchanged numbers are not rewritten.
  */
 export function startMachineResources(options: MachineResourcesOptions) {
-    const { publish, roots, sampleMemory = sampleMachineMemory, sampleProcesses = sampleProcessTable, intervalMs = defaultSampleIntervalMs(), daemonPid = process.pid } = options;
+    const { publish, roots, sampleMemory = sampleMachineMemory, sampleProcesses = sampleProcessTable, sampleCpu = sampleMachineCpu, intervalMs = defaultSampleIntervalMs(), daemonPid = process.pid } = options;
     let stopped = false, running = false;
     let published: MachineResources | undefined;
     const refresh = async () => {
@@ -154,7 +173,7 @@ export function startMachineResources(options: MachineResourcesOptions) {
             // its own process only, never as a tree.
             const sessions = aggregateProcessTrees(table, roots());
             const daemonRssBytes = table.find(record => record.pid === daemonPid)?.rssBytes;
-            const next: MachineResources = { sampledAt: Date.now(), memory, sessions, daemonRssBytes };
+            const next: MachineResources = { sampledAt: Date.now(), memory, cpu: sampleCpu(), sessions, daemonRssBytes };
             if (stopped || !resourcesChanged(published, next)) return;
             await publish(next);
             published = next;

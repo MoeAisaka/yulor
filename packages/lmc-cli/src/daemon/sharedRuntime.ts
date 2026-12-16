@@ -2,6 +2,7 @@ import { existsSync, readFileSync, lstatSync, realpathSync, statSync, unlinkSync
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import { restoreClusterNativeThreadForRun } from './clusterTurnDeltaSync';
+import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -511,14 +512,23 @@ export function sharedRuntimeHandler(
     };
 
     return async (input: unknown) => {
-        const value = input as { sessionId?: unknown; launchId?: unknown; refresh?: unknown; replaceZombie?: unknown } | null;
+        const value = input as { sessionId?: unknown; launchId?: unknown; refresh?: unknown; replaceZombie?: unknown; autoReload?: unknown; expectedMcpRevision?: unknown } | null;
         if (!value || typeof value.sessionId !== 'string' || !/^[\w-]{1,191}$/.test(value.sessionId) || typeof value.launchId !== 'string' || !/^[\w-]{36}$/.test(value.launchId)) throw new Error('Invalid shared launch');
         const { sessionId, launchId } = value as { sessionId: string; launchId: string };
         const isRefreshRelaunch = value.refresh === true;
         const shouldReplaceZombie = value.replaceZombie === true;
+        const isAutoReload = value.autoReload === true;
+        const expectedMcpRevision = typeof value.expectedMcpRevision === 'string' && value.expectedMcpRevision.trim()
+            ? value.expectedMcpRevision.trim().slice(0, 64)
+            : undefined;
         if (pending.has(launchId)) return pending.get(launchId)!;
         if (pendingBySession.has(sessionId)) return pendingBySession.get(sessionId)!;
         const work = (async () => {
+            // Only exempt same-session self-refresh from concurrency caps if this session
+            // genuinely held a live slot/process at handler entry (prevents reviving stopped
+            // sessions via `refresh: true` to bypass account/machine concurrency limits).
+            const heldLiveSlotAtEntry = activeSharedSessions.has(sessionId) || Boolean(await isRunning?.(sessionId));
+            const exemptFromConcurrencyCap = isRefreshRelaunch && heldLiveSlotAtEntry;
             if (isRefreshRelaunch && isRunning) {
                 // During an in-place shared-session refresh, the previous runner may still
                 // be releasing OS process handles for a second or two after disconnect.
@@ -559,27 +569,29 @@ export function sharedRuntimeHandler(
                 await withSlotCheckLock(async () => {
                     await pruneActiveSharedSessions();
                     if (!activeSharedSessions.has(sessionId) && !inFlightSharedSessions.has(sessionId)) {
-                        const accountSessions = new Set<string>();
-                        for (const [sid, acctId] of activeSharedSessions.entries()) {
-                            if (acctId === run.accountId) accountSessions.add(sid);
-                        }
-                        for (const [sid, acctId] of inFlightSharedSessions.entries()) {
-                            if (acctId === run.accountId) accountSessions.add(sid);
-                        }
-                        const accountCount = accountSessions.size;
-                        if (maxPerAccount > 0 && accountCount >= maxPerAccount) {
-                            throw new Error(formatConcurrencyLimitError('account', accountCount, maxPerAccount));
-                        }
-                        const trackedSharedUnion = new Set<string>([
-                            ...activeSharedSessions.keys(),
-                            ...inFlightSharedSessions.keys(),
-                        ]);
-                        const reportedTotal = getTotalLiveSessions
-                            ? await getTotalLiveSessions()
-                            : trackedSharedUnion.size;
-                        const effectiveTotal = Math.max(trackedSharedUnion.size, reportedTotal);
-                        if (maxTotal > 0 && effectiveTotal >= maxTotal) {
-                            throw new Error(formatConcurrencyLimitError('machine', effectiveTotal, maxTotal));
+                        if (!exemptFromConcurrencyCap) {
+                            const accountSessions = new Set<string>();
+                            for (const [sid, acctId] of activeSharedSessions.entries()) {
+                                if (acctId === run.accountId) accountSessions.add(sid);
+                            }
+                            for (const [sid, acctId] of inFlightSharedSessions.entries()) {
+                                if (acctId === run.accountId) accountSessions.add(sid);
+                            }
+                            const accountCount = accountSessions.size;
+                            if (maxPerAccount > 0 && accountCount >= maxPerAccount) {
+                                throw new Error(formatConcurrencyLimitError('account', accountCount, maxPerAccount));
+                            }
+                            const trackedSharedUnion = new Set<string>([
+                                ...activeSharedSessions.keys(),
+                                ...inFlightSharedSessions.keys(),
+                            ]);
+                            const reportedTotal = getTotalLiveSessions
+                                ? await getTotalLiveSessions()
+                                : trackedSharedUnion.size;
+                            const effectiveTotal = Math.max(trackedSharedUnion.size, reportedTotal);
+                            if (maxTotal > 0 && effectiveTotal >= maxTotal) {
+                                throw new Error(formatConcurrencyLimitError('machine', effectiveTotal, maxTotal));
+                            }
                         }
                         // Reserve in-flight slot atomically before releasing the lock.
                         inFlightSharedSessions.set(sessionId, run.accountId);
@@ -679,7 +691,7 @@ export function sharedRuntimeHandler(
                     : '';
                 const metaName = typeof run.metadata.name === 'string' ? run.metadata.name.trim() : '';
                 const workerTitle = (metaSummaryText || (metaName && metaName !== '新对话' ? metaName : '')).slice(0, 120) || undefined;
-                const result = await spawn({
+                const baseSpawnOpts = {
                     directory: spawnDirectory,
                     machineId,
                     agent: run.engine,
@@ -696,7 +708,31 @@ export function sharedRuntimeHandler(
                     ...(safeParentSessionId ? { parentSessionId: safeParentSessionId } : {}),
                     ...(safeForkedFromMessageId ? { forkedFromMessageId: safeForkedFromMessageId } : {}),
                     ...(isSideChat ? { isSideChat: true } : {}),
-                });
+                };
+                let result: SpawnSessionResult;
+                let firstError: unknown = null;
+                try {
+                    result = await spawn({
+                        ...baseSpawnOpts,
+                        ...(isAutoReload ? { autoReloadMcp: true, ...(expectedMcpRevision ? { expectedMcpRevision } : {}) } : {}),
+                    });
+                } catch (err) {
+                    firstError = err;
+                    result = { type: 'error', errorMessage: err instanceof Error ? err.message : String(err) };
+                }
+                if ((result.type !== 'success' || result.sessionId !== sessionId) && isAutoReload) {
+                    const lkgSnapshot = loadLastKnownGoodMcpSnapshot(sessionId);
+                    if (lkgSnapshot) {
+                        await writeFile(file, JSON.stringify(run), { mode: 0o600 }).catch(() => {});
+                        result = await spawn({
+                            ...baseSpawnOpts,
+                            useLkgMcpSnapshot: true,
+                            ...(expectedMcpRevision ? { expectedMcpRevision } : {}),
+                        });
+                        firstError = null;
+                    }
+                }
+                if (firstError) throw firstError;
                 if (result.type !== 'success' || result.sessionId !== sessionId) throw new Error(result.type === 'error' ? result.errorMessage : '共享会话尚未完成注册');
                 activeSharedSessions.set(sessionId, run.accountId);
                 activeSharedAccountsBySession.set(sessionId, run.accountId);

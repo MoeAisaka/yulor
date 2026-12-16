@@ -70,6 +70,10 @@ import { useDraft } from '@/hooks/useDraft';
 import { useImagePicker } from '@/hooks/useImagePicker';
 import { Modal } from '@/modal';
 import { applyPendingEngineModel, switchSessionEngine } from '@/sync/sessionConfiguration';
+import { sendAfterMcpSync } from '@/sync/autoMcpReload';
+import { fetchMarketplaceRevisions } from '@/sync/apiMarketplace';
+import { describeMcpSyncFailure } from '@/utils/lmc/mcpSyncNotice';
+import { McpSyncStatusRow } from '@/components/lmc/McpSyncStatusRow';
 import { isSwitchableEngine, type SwitchableEngine } from '@/sync/engineSwitch';
 import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
@@ -114,6 +118,7 @@ import { useRouter } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
 import { ActivityIndicator, LayoutChangeEvent, Platform, View } from 'react-native';
+import { randomUUID } from 'expo-crypto';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import Animated, { useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -2048,6 +2053,26 @@ export function SessionViewLoaded({
         return clearAllSendTimers;
     }, [sessionId, clearAllSendTimers]);
 
+    const chatColumnWidth = useChatMaxWidth();
+    // Tools may have been changed on another device. Asked in the background,
+    // when the session opens or comes back into view and after each turn, so a
+    // send never waits for the answer.
+    const followsMcpRevision = !embedded && !session.shared && Boolean(session.metadata?.appliedMcpRevision);
+    React.useEffect(() => {
+        if (followsMcpRevision && !session.thinking) void fetchMarketplaceRevisions(20_000);
+    }, [followsMcpRevision, sessionId, session.thinking]);
+    React.useEffect(() => {
+        if (!followsMcpRevision || Platform.OS !== 'web' || typeof document === 'undefined') return;
+        const onVisible = () => { if (!document.hidden) void fetchMarketplaceRevisions(20_000); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
+    }, [followsMcpRevision]);
+    // Messages this composer is holding back while their tools reload.
+    const mcpSyncAbortsRef = React.useRef(new Map<string, Set<AbortController>>());
+    const cancelMcpSync = React.useCallback(() => {
+        mcpSyncAbortsRef.current.get(sessionId)?.forEach((controller) => controller.abort());
+    }, [sessionId]);
+
     const [movingSession, setMovingSession] = React.useState(false);
     const movingSessionRef = React.useRef(false);
     const continueWhereAllowed = React.useCallback(async () => {
@@ -2095,6 +2120,8 @@ export function SessionViewLoaded({
             const sendEpoch = sendEpochRef.current;
             const sendId = `send-${++sendSeqRef.current}`;
             const startedAt = Date.now();
+            // Fixed here, before any wait, so whatever happens there is one copy of this message.
+            const clientMessageId = randomUUID();
             const willQueue = intent === 'queue' && queueSupported;
 
             composerHandleRef.current?.clearMessage();
@@ -2111,6 +2138,22 @@ export function SessionViewLoaded({
                 if (pendingQuotes.length > 0) bus.restoreComposerQuotes(sendSessionId, pendingQuotes);
                 return true;
             };
+            // A cancelled message always comes back, ahead of anything typed since.
+            const takeBack = () => {
+                const here = composerMountedRef.current && activeSessionIdRef.current === sendSessionId ? composerHandleRef.current : null;
+                const since = here ? here.getMessage() : storage.getState().sessions[sendSessionId]?.draft ?? '';
+                const text = [liveMessage, since].filter((part) => part.trim()).join('\n\n');
+                if (here) {
+                    if (text) here.restoreMessage(text);
+                    if (attachments) addImages(attachments);
+                } else if (text) {
+                    storage.getState().updateSessionDraft(sendSessionId, text);
+                }
+                if (pendingQuotes.length > 0) {
+                    const bus = useWorkspaceBus.getState();
+                    bus.restoreComposerQuotes(sendSessionId, [...pendingQuotes, ...(bus.quotesBySessionId[sendSessionId] ?? [])]);
+                }
+            };
             if (pendingQuotes.length > 0) {
                 useWorkspaceBus.getState().clearComposerQuotes(sessionId);
             }
@@ -2126,7 +2169,8 @@ export function SessionViewLoaded({
                 }
             };
             // Safety valve: never leave the composer send button locked indefinitely if an upload or RPC stalls.
-            const sendLockValveTimer = scheduleSendTimer(releaseSendLock, access.kind !== 'ok' ? 90_000 : hasAttachments ? 20_000 : 12_000);
+            const sendLockValveMs = access.kind !== 'ok' ? 90_000 : hasAttachments ? 20_000 : 12_000;
+            let sendLockValveTimer = scheduleSendTimer(releaseSendLock, sendLockValveMs);
 
             if (willQueue) {
                 const feedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
@@ -2165,13 +2209,59 @@ export function SessionViewLoaded({
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
                     // allowed to continue its turn.
-                    await sync.sendMessage(sendSessionId, expandWorkspaceSkillPrompt(finalMessage, getCachedWorkspaceSkills()), {
+                    const send = () => sync.sendMessage(sendSessionId, expandWorkspaceSkillPrompt(finalMessage, getCachedWorkspaceSkills()), {
                         source: 'chat',
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,
                         intent,
+                        clientMessageId,
                         onRejected: restoreDraft,
                     });
+                    if (access.kind !== 'ok') {
+                        // Moving the session relaunched it on the current configuration.
+                        await send();
+                    } else {
+                        const controller = new AbortController();
+                        const holds = mcpSyncAbortsRef.current.get(sendSessionId) ?? new Set<AbortController>();
+                        mcpSyncAbortsRef.current.set(sendSessionId, holds.add(controller));
+                        // Closing the page during the wait must not lose the words.
+                        let kept = false;
+                        const keepDraft = () => {
+                            if (!liveMessage.trim()) return;
+                            kept = true;
+                            storage.getState().updateSessionDraft(sendSessionId, liveMessage);
+                        };
+                        const onWeb = Platform.OS === 'web' && typeof window !== 'undefined';
+                        if (onWeb) window.addEventListener('pagehide', keepDraft);
+                        const stopHolding = () => {
+                            holds.delete(controller);
+                            if (onWeb) window.removeEventListener('pagehide', keepDraft);
+                        };
+                        try {
+                            const delivered = await sendAfterMcpSync(sendSessionId, {
+                                waitingForUser: communicationsToDismiss.length > 0,
+                                signal: controller.signal,
+                                restore: takeBack,
+                                notify: (outcome) => {
+                                    const text = describeMcpSyncFailure(outcome);
+                                    void import('@/components/lmc/Toast').then((m) => m.showToast(text, 'info')).catch(() => {});
+                                },
+                                send: () => {
+                                    stopHolding();
+                                    // The page came back from the browser's cache: what was kept is being sent after all.
+                                    if (kept && storage.getState().sessions[sendSessionId]?.draft === liveMessage) storage.getState().updateSessionDraft(sendSessionId, null);
+                                    // The wait had its own limit; the send gets its full allowance.
+                                    clearTimeout(sendLockValveTimer);
+                                    sendTimersRef.current.delete(sendLockValveTimer);
+                                    if (!sendLockReleased) sendLockValveTimer = scheduleSendTimer(releaseSendLock, sendLockValveMs);
+                                    return send();
+                                },
+                            });
+                            if (delivered === 'cancelled') return;
+                        } finally {
+                            stopHolding();
+                        }
+                    }
                     succeeded = true;
                     const dismissals = await Promise.allSettled(communicationsToDismiss.map(communication => (
                         sessionCancelCommunication(sendSessionId, communication.id, communication.kind)
@@ -2528,6 +2618,7 @@ export function SessionViewLoaded({
 
     const composer = (
         <View onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined} {...({ dataSet: { lmcComposer: 'true' } } as object)}>
+            <McpSyncStatusRow sessionId={sessionId} maxWidth={chatColumnWidth} onCancel={cancelMcpSync} />
             <ChatComposer
                 composerHandleRef={composerHandleRef}
                 placeholder={!sharedCanSend ? t('lmc.sharing.sharedComposerReadOnlyHint') : t('session.inputPlaceholder')}

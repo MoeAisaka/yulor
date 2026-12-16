@@ -18,7 +18,7 @@ import { Modal } from '@/modal';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { storage } from '@/sync/storage';
 import { useWorkspaceBus } from '../workspaceBusStore';
-import { contrastTextColor, lmcColors } from '../lmcColors';
+import { lmcColors } from '../lmcColors';
 import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace, uiTones, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
 import {
     deleteAdminMarketplaceItem,
@@ -44,6 +44,7 @@ import {
     WorkflowRunOverlay,
 } from './MarketplaceOverlay';
 import { SettingsSegmentedControl } from './settingsPrimitives';
+import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
 import { useTabPanel } from '@/hooks/useTabPanel';
 
 type KindTab = MarketplaceKind;
@@ -151,7 +152,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const colors = lmcColors(theme);
     const { width } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const { loaded, loading, error, data, refresh } = useMarketplaceStore(false);
+    const { loaded, loading, error, data, mcpRevision, refresh } = useMarketplaceStore(false);
     React.useEffect(() => {
         void refresh(true);
     }, [refresh]);
@@ -169,7 +170,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [showCustomCreator, setShowCustomCreator] = React.useState(false);
     const [showSecretsModal, setShowSecretsModal] = React.useState(false);
     const [showInstalledModal, setShowInstalledModal] = React.useState(false);
-    const [hasLocalChange, setHasLocalChange] = React.useState(false);
+    const [localChange, setLocalChange] = React.useState<ConfigChange | null>(null);
+    const noteChange = React.useCallback((kind: MarketplaceKind | undefined) => {
+        setLocalChange((prev) => (prev === 'tools' || kind === 'mcp' ? 'tools' : 'other'));
+    }, []);
     const [refreshingSession, setRefreshingSession] = React.useState(false);
     const [probesState, setProbesState] = React.useState<{ scope: string; byId: Record<string, ProbeState> }>(() => ({
         scope: readActiveAccountScope(),
@@ -333,8 +337,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 warn: activeContextStats.tokens > 4000,
                 testID: 'marketplace-context-budget-strip',
                 text: zh
-                    ? `已开启 ${activeContextStats.count} 项 · 约 ~${activeContextStats.tokens.toLocaleString()} tokens · 修改后需刷新会话配置`
-                    : `${activeContextStats.count} pinned · ~${activeContextStats.tokens.toLocaleString()} tokens · Refresh session config to apply`,
+                    ? `已开启 ${activeContextStats.count} 项 · 约 ~${activeContextStats.tokens.toLocaleString()} tokens · 修改后下一轮对话自动生效`
+                    : `${activeContextStats.count} pinned · ~${activeContextStats.tokens.toLocaleString()} tokens · Changes apply on next turn`,
             };
         }
         if (kindTab === 'mcp') {
@@ -348,8 +352,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         ? `已开启 ${enabledCount} / ${totalCount} 项 MCP · ${pendingConfig} 项待补全配置`
                         : `${enabledCount} / ${totalCount} MCPs active · ${pendingConfig} need setup`)
                     : (zh
-                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP · 修改后需刷新会话配置`
-                        : `${enabledCount} / ${totalCount} MCPs active · Refresh session config to apply`),
+                        ? `已开启 ${enabledCount} / ${totalCount} 项 MCP · 修改后在下一条消息前自动同步`
+                        : `${enabledCount} / ${totalCount} MCPs active · Changes sync before next message`),
             };
         }
         if (kindTab === 'skill') {
@@ -358,8 +362,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 warn: false,
                 testID: 'marketplace-kind-summary-strip',
                 text: zh
-                    ? `已开启 ${enabledCount} / ${totalCount} 项技能 · 修改后需刷新会话配置`
-                    : `${enabledCount} / ${totalCount} skills active · Refresh session config to apply`,
+                    ? `已开启 ${enabledCount} / ${totalCount} 项技能 · 修改后下一轮对话自动生效`
+                    : `${enabledCount} / ${totalCount} skills active · Changes apply on next turn`,
             };
         }
         return {
@@ -367,8 +371,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             warn: false,
             testID: 'marketplace-kind-summary-strip',
             text: zh
-                ? `已开启 ${enabledCount} / ${totalCount} 项工作流 · 输入 / 触发 · 修改后需刷新会话配置`
-                : `${enabledCount} / ${totalCount} workflows active · Type / to run · Refresh session config to apply`,
+                ? `已开启 ${enabledCount} / ${totalCount} 项工作流 · 输入 / 触发 · 修改后下一轮对话自动生效`
+                : `${enabledCount} / ${totalCount} workflows active · Type / to run · Changes apply on next turn`,
         };
     }, [visibleItemsAllKinds, kindTab, activeContextStats, zh]);
 
@@ -439,7 +443,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         try {
             await updateMarketplaceSubscription(item.id, { enabled: nextEnabled });
             clearProbe(item.id);
-            setHasLocalChange(true);
+            noteChange(item.kind);
             await refresh(true);
         } catch (err) {
             Modal.alert(zh ? '操作失败' : 'Error', err instanceof Error ? err.message : String(err));
@@ -453,7 +457,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         try {
             await setAdminMarketplacePolicy(item.id, policy);
             clearProbe(item.id);
-            setHasLocalChange(true);
+            noteChange(item.kind);
             await refresh(true);
         } catch (err) {
             Modal.alert(zh ? '策略更新失败' : 'Policy update failed', err instanceof Error ? err.message : String(err));
@@ -474,7 +478,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             if (item.scope === 'team') await deleteAdminMarketplaceItem(item.id);
             else await deletePersonalMarketplaceItem(item.id);
             clearProbe(item.id);
-            setHasLocalChange(true);
+            noteChange(item.kind);
             await refresh(true);
         } catch (err) {
             Modal.alert(zh ? '删除失败' : 'Delete failed', err instanceof Error ? err.message : String(err));
@@ -499,12 +503,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const storeSnapshot = storage.getState?.();
     const activeSessionId = storeSnapshot?.currentViewingSessionId ?? null;
     const activeSession = activeSessionId ? (storeSnapshot?.sessions?.[activeSessionId] ?? null) : null;
-    const activeSessionRev = activeSession?.metadata?.marketplaceSummary?.revision;
-    const canRefreshCurrentSession = Boolean(activeSessionId && activeSession?.metadata && activeSession.active !== false);
-    const showRefreshCurrentBanner = canRefreshCurrentSession && (
-        hasLocalChange
-        || (typeof activeSessionRev === 'number' && typeof data?.revision === 'number' && data.revision > activeSessionRev)
-    );
+    const configSync = resolveConfigSyncState({ session: activeSession, localChange, revision: data?.revision, mcpRevision });
 
     const handleRefreshCurrentSession = React.useCallback(async () => {
         if (!activeSessionId || refreshingSession) return;
@@ -512,7 +511,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         try {
             const { formatSessionRefreshNotice, refreshSessionCli, sessionRefreshNoticeTone } = await import('@/sync/sessionConfiguration');
             const res = await refreshSessionCli(activeSessionId);
-            setHasLocalChange(false);
+            setLocalChange(null);
             const [{ storage }, { showToast }] = await Promise.all([import('@/sync/storage'), import('@/components/lmc/Toast')]);
             onCloseSettings?.();
             showToast(formatSessionRefreshNotice(res?.status, { isBusy: Boolean(storage?.getState?.()?.sessions?.[activeSessionId]?.thinking) }), sessionRefreshNoticeTone(res?.status));
@@ -1116,10 +1115,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text>
                         </Pressable>
                     </View>
-                ) : !showRefreshCurrentBanner ? (
-                    <Text style={{ fontSize: 12, lineHeight: 16, color: colors.tertiary, ...Typography.default() }}>
-                        {zh ? '修改后点击会话右上角 ··· → 刷新会话配置 即可生效' : 'Apply changes via session ··· → Refresh session configuration'}
-                    </Text>
                 ) : null}
             </View>
 
@@ -1521,81 +1516,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 keyboardShouldPersistTaps="handled"
             >
                 <View testID="marketplace-scroll-controls" style={{ gap: isCompact ? 12 : 16 }}>
-                    {showRefreshCurrentBanner ? (
-                        <View
+                    {configSync ? (
+                        <ConfigSyncNote
                             testID="marketplace-refresh-current-session-banner"
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                flexWrap: 'wrap',
-                                gap: 10,
-                                paddingHorizontal: 12,
-                                paddingVertical: 10,
-                                borderRadius: 12,
-                                borderWidth: 1,
-                                borderColor: theme.dark ? 'rgba(217,119,6,0.35)' : 'rgba(217,119,6,0.28)',
-                                backgroundColor: theme.dark ? 'rgba(217,119,6,0.14)' : 'rgba(254,243,199,0.72)',
-                            }}
-                        >
-                            <View style={{ flex: 1, minWidth: 180, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                <Text
-                                    style={{
-                                        fontSize: 13,
-                                        lineHeight: 18,
-                                        color: theme.dark ? '#FBBF24' : '#92400E',
-                                        ...Typography.default('semiBold'),
-                                    }}
-                                >
-                                    {zh ? '配置已更新' : 'Config updated'}
-                                </Text>
-                                <View
-                                    testID="marketplace-refresh-guide-pill"
-                                    style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        paddingHorizontal: 8,
-                                        paddingVertical: 2,
-                                        borderRadius: 6,
-                                        backgroundColor: theme.dark ? 'rgba(251,191,36,0.16)' : 'rgba(146,64,14,0.09)',
-                                    }}
-                                >
-                                    <Text
-                                        style={{
-                                            fontSize: 12, lineHeight: 16,
-                                            color: uiTones(theme).warning.fg,
-                                            ...Typography.default(),
-                                        }}
-                                    >
-                                        {zh ? '会话右上角 ··· → 刷新会话配置' : 'Session ··· → Refresh session configuration'}
-                                    </Text>
-                                </View>
-                            </View>
-                            <Pressable
-                                testID="marketplace-refresh-current-session-button"
-                                accessibilityRole="button"
-                                disabled={refreshingSession}
-                                onPress={() => void handleRefreshCurrentSession()}
-                                style={({ pressed }) => ({
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 6,
-                                    borderRadius: 999,
-                                    backgroundColor: colors.brandInk,
-                                    opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
-                                })}
-                            >
-                                <YulorIcon name="refresh" size={13} color={contrastTextColor(colors.brandInk)} />
-                                <Text style={{ fontSize: 12, lineHeight: 16, color: contrastTextColor(colors.brandInk), ...Typography.default('semiBold') }}>
-                                    {refreshingSession
-                                        ? (zh ? '刷新中…' : 'Refreshing…')
-                                        : (zh ? '刷新会话配置' : 'Refresh Session Config')}
-                                </Text>
-                            </Pressable>
-                        </View>
+                            buttonTestID="marketplace-refresh-current-session-button"
+                            state={configSync}
+                            syncing={refreshingSession}
+                            onSyncNow={() => void handleRefreshCurrentSession()}
+                        />
                     ) : null}
                     {installedRailNode}
                     <View style={{ gap: isCompact ? 8 : 10 }}>
@@ -1852,7 +1780,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 onSaved={() => {
                     // Saved config/secrets invalidate any earlier probe result for this item.
                     if (configItem) clearProbe(configItem.id);
-                    setHasLocalChange(true);
+                    noteChange(configItem?.kind);
                     return refresh(true);
                 }}
             />
@@ -1863,7 +1791,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 onClose={() => setShowCustomCreator(false)}
                 onCreated={() => {
                     invalidateAllProbes();
-                    setHasLocalChange(true);
+                    noteChange(kindTab);
                     return refresh(true);
                 }}
             />

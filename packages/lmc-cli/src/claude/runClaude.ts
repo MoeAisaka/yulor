@@ -78,14 +78,18 @@ import {
 import { migrateClaudeSessionIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
+    applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    clearLastKnownGoodMcpSnapshot,
     createMarketplaceCatalogFreshnessTracker,
     extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
+    loadLastKnownGoodMcpSnapshot,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderMarketplaceSessionPromptBlocks,
+    saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
 import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
@@ -566,22 +570,49 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — NEVER fetch the owner's Marketplace bundle and apply it to a shared member!
-    const marketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
+    const rawMarketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
         ? null
         : await fetchMarketplaceRuntimeBundle(
             typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
         );
-    const sharedPolicyRuntime = policyAccountId
-        ? await startSharedAccountPolicyRuntime({
-            accountId: policyAccountId,
-            accountUsername: sharedRuntime?.accountUsername,
-            marketplaceBundle,
-            workspaceDir: sharedRuntime ? workingDirectory : undefined,
-            engine: 'claude',
-            lmcHomeDir: configuration.lmcHomeDir,
-            hostClaudeConfigDir,
-        })
+    const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
+        ? loadLastKnownGoodMcpSnapshot(session.sessionId)
         : null;
+    let rolledBackToLkg = Boolean(lkgMcpSnapshot);
+    let marketplaceBundle = lkgMcpSnapshot
+        ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
+        : rawMarketplaceBundle;
+    let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
+    if (policyAccountId) {
+        try {
+            sharedPolicyRuntime = await startSharedAccountPolicyRuntime({
+                accountId: policyAccountId,
+                accountUsername: sharedRuntime?.accountUsername,
+                marketplaceBundle,
+                workspaceDir: sharedRuntime ? workingDirectory : undefined,
+                engine: 'claude',
+                lmcHomeDir: configuration.lmcHomeDir,
+                hostClaudeConfigDir,
+            });
+        } catch (proxyErr) {
+            const fallbackLkg = process.env.HAPPY_AUTO_RELOAD_MCP === '1' && !rolledBackToLkg
+                ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+                : null;
+            if (!fallbackLkg) throw proxyErr;
+            logger.warn('[claude] Auto-reload shared policy runtime failed; rolling back to LKG MCP allowlist', proxyErr);
+            marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
+            rolledBackToLkg = true;
+            sharedPolicyRuntime = await startSharedAccountPolicyRuntime({
+                accountId: policyAccountId,
+                accountUsername: sharedRuntime?.accountUsername,
+                marketplaceBundle,
+                workspaceDir: sharedRuntime ? workingDirectory : undefined,
+                engine: 'claude',
+                lmcHomeDir: configuration.lmcHomeDir,
+                hostClaudeConfigDir,
+            });
+        }
+    }
     const isolatedClaudeConfigDir = sharedPolicyRuntime?.env.CLAUDE_CONFIG_DIR;
     let sessionCredSyncInFlight: Promise<void> | null = null;
     const syncSessionClaudeCredentials = (): Promise<void> => {
@@ -608,10 +639,30 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             workflowDirs: [join(hostClaudeConfigDir, 'commands')],
         });
     }
+    let ownerDirectSqlBridge: DirectSqlMcpBridge | null = null;
+    if (!effectiveIsolatedSharedAccount && marketplaceBundle) {
+        try {
+            ownerDirectSqlBridge = await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers));
+        } catch (bridgeErr) {
+            const fallbackLkg = process.env.HAPPY_AUTO_RELOAD_MCP === '1' && !rolledBackToLkg
+                ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+                : null;
+            if (!fallbackLkg) throw bridgeErr;
+            logger.warn('[claude] Auto-reload SQL MCP bridge failed; rolling back to LKG MCP allowlist', bridgeErr);
+            marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
+            rolledBackToLkg = true;
+            ownerDirectSqlBridge = marketplaceBundle
+                ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
+                : null;
+        }
+    }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-    const ownerDirectSqlBridge: DirectSqlMcpBridge | null = !effectiveIsolatedSharedAccount && marketplaceBundle
-        ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
-        : null;
+    if (!rolledBackToLkg && marketplaceBundle) {
+        saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
+    }
+    if (rolledBackToLkg) {
+        process.env.HAPPY_MCP_USE_LKG_SNAPSHOT = '1';
+    }
     const ownerMarketplaceMcpServers = !effectiveIsolatedSharedAccount && marketplaceBundle
         ? buildMarketplaceDirectMcpMap([
             ...marketplaceBundle.mcpServers,
@@ -642,6 +693,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
             onUpdated: (nextBundle) => {
                 if (!effectiveIsolatedSharedAccount) {
+                    materializeMarketplaceSkillsAndWorkflows(nextBundle, {
+                        skillDirs: [join(hostClaudeConfigDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
+                        workflowDirs: [join(hostClaudeConfigDir, 'commands')],
+                    });
                     ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
                         actorRole: 'admin',
                     }) || undefined;
@@ -651,7 +706,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 } else {
                     sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
                 }
-                void publishMarketplaceSummaryToSession(session, nextBundle);
+                void publishMarketplaceSummaryToSession(session, nextBundle, { stampMcpRevision: false });
             },
         });
     const ownerMarketplaceEnv: Record<string, string> = {};
@@ -1574,6 +1629,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Close session
     logger.debug('Closing session...');
     await session.close();
+    if (exitArchiveEmpty) {
+        clearLastKnownGoodMcpSnapshot(session.sessionId);
+    }
 
     // Flush any OAuth refresh performed during the final turn before exiting.
     await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);

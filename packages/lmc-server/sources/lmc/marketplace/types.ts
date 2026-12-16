@@ -387,6 +387,8 @@ export interface StoredAiPersonalization {
 
 export interface AiPersonalizationViewResponse {
     revision: number;
+    hotRevision: string;
+    mcpRevision: string;
     personalization: StoredAiPersonalization;
     memory: {
         enabled: boolean;
@@ -486,8 +488,16 @@ export interface ManagedSecretSlotView {
     updatedBy: string;
 }
 
+export interface MarketplaceRevisionsResponse {
+    revision: number;
+    hotRevision: string;
+    mcpRevision: string;
+}
+
 export interface MarketplaceViewResponse {
     revision: number;
+    hotRevision: string;
+    mcpRevision: string;
     isAdmin: boolean;
     items: ResolvedMarketplaceItemView[];
     managedSecrets: ManagedSecretSlotView[];
@@ -584,9 +594,12 @@ export interface MarketplaceCatalogDigestItem {
 
 export interface MarketplaceRuntimeBundle {
     revision: number;
+    hotRevision: string;
+    mcpRevision: string;
     accountId: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
+    failedPreflightMcpIds?: string[];
     skills: RuntimeSkillSpec[];
     workflows: RuntimeWorkflowSpec[];
     contexts: RuntimeContextSpec[];

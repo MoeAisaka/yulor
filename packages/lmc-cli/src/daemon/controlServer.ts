@@ -104,6 +104,8 @@ export function startDaemonControlServer({
         codexServiceTier: z.enum(['fast','default']).optional(),
         codexContextLimits: z.object({ contextWindow: z.number().optional(), autoCompactTokenLimit: z.number().optional() }).optional(),
         engine: z.enum(['claude', 'codex', 'agy']).optional(),
+        autoReload: z.boolean().optional(),
+        expectedMcpRevision: z.string().trim().min(1).max(64).optional(),
       }),
     }) } }, async (request, reply) => {
       const authed = isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token']);

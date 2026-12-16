@@ -83,6 +83,13 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
         // When to abort
         session.client.rpcHandlerManager.registerHandler('abort', doAbort); // Abort current process, clean queue and switch to remote mode
         session.client.rpcHandlerManager.registerHandler('switch', doSwitch); // When user wants to switch to remote mode
+        session.client.rpcHandlerManager.registerHandler('configure-session', async (request: unknown) => {
+            const req = request && typeof request === 'object' ? request as { autoReload?: unknown } : null;
+            if (req?.autoReload === true) {
+                return { status: 'skipped', reason: 'local_mode' };
+            }
+            throw new Error('Claude 本地终端模式暂不支持远程刷新配置，请切回远程模式后再操作');
+        });
         session.queue.setOnMessage((_message: string, _mode) => {
             // Remote messages request control from the app. Stop local Claude
             // so queued app messages can be picked up by remote mode now.
@@ -169,6 +176,7 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
         // Set handlers to no-op
         session.client.rpcHandlerManager.registerHandler('abort', async () => { });
         session.client.rpcHandlerManager.registerHandler('switch', async () => { });
+        session.client.rpcHandlerManager.unregisterHandler('configure-session');
         session.queue.setOnMessage(null);
         
         // Remove session found callback

@@ -1,15 +1,18 @@
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import {
+    accessSync,
+    constants as fsConstants,
     existsSync,
     mkdirSync,
     readdirSync,
     readFileSync,
     rmSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import {
@@ -231,9 +234,12 @@ export interface RuntimeAiPersonalization {
 
 export interface MarketplaceRuntimeBundle {
     revision: number;
+    hotRevision?: string;
+    mcpRevision?: string;
     accountId: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
+    failedPreflightMcpIds?: string[];
     skills: RuntimeSkillSpec[];
     workflows: RuntimeWorkflowSpec[];
     contexts?: RuntimeContextSpec[];
@@ -243,6 +249,17 @@ export interface MarketplaceRuntimeBundle {
     aiPersonalization?: RuntimeAiPersonalization;
     summary: MarketplaceSessionSummary;
 }
+
+export interface MarketplaceRevisionsSnapshot {
+    revision: number;
+    hotRevision: string;
+    mcpRevision: string;
+}
+
+export type MarketplaceRevisionsFetchResult =
+    | { status: 'ok'; revisions: MarketplaceRevisionsSnapshot }
+    | { status: 'unsupported' }
+    | { status: 'error' };
 
 const MAX_PINNED_CONTEXTS_CHARS = 24_000;
 
@@ -412,7 +429,7 @@ export function renderMarketplaceCatalogPromptBlock(
         '## Yulor Platform Features & Capability Marketplace (Agent-Assisted Setup)',
         'Automatically make full use of Yulor\'s native platform features whenever they improve the user\'s workflow, and briefly explain what each Yulor feature does when introducing it so users naturally discover Yulor:',
         ...roleBanner,
-        '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). Call `list_marketplace` anytime you need the real-time live catalog. When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly (and use `manage_extensions(action="probe")` to diagnose HTTP/SSE MCP connectivity, auth, or config issues in place) and guide the user with the official action path: **会话右上角 ··· → 刷新会话配置** ("··· → Refresh session configuration") to apply immediately while keeping conversation history.',
+        '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). Call `list_marketplace` anytime you need the real-time live catalog. When a task matches an item under **Available to Enable**, or when the user wants a new tool/rule pinned into future sessions, **proactively ask first: "要不要我直接帮你开启/配置「XXX」？"** (mentioning estimated token cost for Pinned Contexts) rather than telling them to click through settings manually. Once confirmed, call `manage_extensions` directly (and use `manage_extensions(action="probe")` to diagnose HTTP/SSE MCP connectivity, auth, or config issues in place). Personalization, Pinned Contexts, Skills, and Workflows hot-sync automatically on the very next turn with zero restart; MCP server changes auto-reload silently at the next idle turn boundary (manual fallback: **会话右上角 ··· → 刷新会话配置** / "··· → Refresh session configuration").',
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or changes warranting independent cross-model code review, **proactively recommend setting up a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar) and briefly explain how parallel workers and cross-model reviews improve speed and quality.',
         '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: Whenever the user needs to install/uninstall software, run Docker, or customize environments without polluting the shared host, proactively offer to call `manage_lan_ssh` (`get_setup_command` -> user runs one command on Windows/macOS/Linux -> `test_and_save`) to bind one or **multiple** personal computers by alias (`my-pc`, `office-win`, `linux-dev`, etc.). After SSH is verified, offer the optional one-click `manage_lan_ssh(action="install_companion", alias=...)` upgrade to deploy the zero-credential Yulor Companion into the user\'s interactive desktop session (sessions remain 100% on the host, zero AI credentials on client PC, zero reverse-proxy), unlocking fast native file/edit/search/git/exec, whitelisted localhost HTTP calls (`local_http_request`), saved default workspaces, localhost preview, and desktop/browser collaboration via `lan_companion`.',
         `- **Native Yulor Tools**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports direct \`device_alias\` delivery from a bound personal PC), inspect cross-host session context via \`read_session_transcript\`, use \`lmc-ui\` interactive HTML blocks for charts/dashboards/checklists, use \`yulor-browser\` + \`request_browser_handoff\` for live split-pane website logins/QR/2FA, use \`manage_routines\` + \`send_notification\` for scheduled recurring tasks${memoryEnabled ? ', use `memory_search` / `memory_add` for cross-session memory' : ''}, keep titles clear with \`change_title\`, and check quotas/machines via \`get_quota_status\` / \`list_machines\`.`,
@@ -608,14 +625,16 @@ export function formatMarketplaceCatalogDeltaNotice(
     const newlyAddedAvailable: string[] = [];
     const removedItems: string[] = [];
     const metadataChanged: string[] = [];
-    let runtimeReloadRelevant = false;
+    let mcpReloadRelevant = false;
+    let skillOrWorkflowHotSynced = false;
 
     for (const nextItem of nextMap.values()) {
         const prevItem = prevMap.get(nextItem.id);
         if (!prevItem) {
             if (nextItem.enabled) {
                 newlyEnabled.push(formatDeltaItemLabel(nextItem));
-                if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+                if (nextItem.kind === 'mcp') mcpReloadRelevant = true;
+                if (nextItem.kind === 'skill' || nextItem.kind === 'workflow') skillOrWorkflowHotSynced = true;
             } else {
                 newlyAddedAvailable.push(formatDeltaItemLabel(nextItem));
             }
@@ -623,10 +642,12 @@ export function formatMarketplaceCatalogDeltaNotice(
         }
         if (!prevItem.enabled && nextItem.enabled) {
             newlyEnabled.push(formatDeltaItemLabel(nextItem));
-            if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+            if (nextItem.kind === 'mcp') mcpReloadRelevant = true;
+            if (nextItem.kind === 'skill' || nextItem.kind === 'workflow') skillOrWorkflowHotSynced = true;
         } else if (prevItem.enabled && !nextItem.enabled) {
             newlyDisabled.push(formatDeltaItemLabel(nextItem));
-            if (nextItem.kind === 'mcp' || nextItem.kind === 'skill') runtimeReloadRelevant = true;
+            if (nextItem.kind === 'mcp') mcpReloadRelevant = true;
+            if (nextItem.kind === 'skill' || nextItem.kind === 'workflow') skillOrWorkflowHotSynced = true;
         } else if (
             prevItem.name !== nextItem.name
             || (prevItem.description ?? '') !== (nextItem.description ?? '')
@@ -641,8 +662,11 @@ export function formatMarketplaceCatalogDeltaNotice(
     for (const prevItem of prevMap.values()) {
         if (!nextMap.has(prevItem.id)) {
             removedItems.push(formatDeltaItemLabel(prevItem));
-            if (prevItem.enabled && (prevItem.kind === 'mcp' || prevItem.kind === 'skill')) {
-                runtimeReloadRelevant = true;
+            if (prevItem.enabled && prevItem.kind === 'mcp') {
+                mcpReloadRelevant = true;
+            }
+            if (prevItem.enabled && (prevItem.kind === 'skill' || prevItem.kind === 'workflow')) {
+                skillOrWorkflowHotSynced = true;
             }
         }
     }
@@ -678,7 +702,7 @@ export function formatMarketplaceCatalogDeltaNotice(
     const nextBuiltins = new Set(nextBundle.builtinRequiredMcps ?? []);
     const builtinsChanged = prevBuiltins.size !== nextBuiltins.size
         || [...prevBuiltins].some((b) => !nextBuiltins.has(b));
-    if (builtinsChanged) runtimeReloadRelevant = true;
+    if (builtinsChanged) mcpReloadRelevant = true;
 
     const lines: string[] = ['[Yulor Capability Marketplace Updated]'];
     if (newlyEnabled.length > 0) lines.push(`- Enabled: ${formatBoundedDeltaList(newlyEnabled)}`);
@@ -686,15 +710,35 @@ export function formatMarketplaceCatalogDeltaNotice(
     if (newlyAddedAvailable.length > 0) lines.push(`- New in catalog (available to enable): ${formatBoundedDeltaList(newlyAddedAvailable)}`);
     if (removedItems.length > 0) lines.push(`- Removed from catalog: ${formatBoundedDeltaList(removedItems)}`);
     if (metadataChanged.length > 0) lines.push(`- Updated metadata: ${formatBoundedDeltaList(metadataChanged)}`);
-    if (contextsChanged) lines.push('- Pinned Contexts updated (global rules synced on disk).');
-    if (aiChanged) lines.push('- AI Personalization preferences updated (global rules synced on disk).');
+    if (skillOrWorkflowHotSynced) {
+        lines.push('- Skills / Workflows hot-synced on disk and ready immediately for this turn.');
+    }
+    if (contextsChanged) {
+        const renderedContexts = renderPinnedContextsPromptBlock(nextBundle);
+        if (renderedContexts) {
+            const bounded = renderedContexts.length > 6_000
+                ? `${renderedContexts.slice(0, 5_960).trimEnd()}\n…(truncated; full rules synced on disk)`
+                : renderedContexts;
+            lines.push('- Pinned Contexts updated (effective immediately on this turn):', bounded);
+        } else {
+            lines.push('- Pinned Contexts cleared (effective immediately on this turn).');
+        }
+    }
+    if (aiChanged) {
+        const renderedAi = renderAiPersonalizationPromptBlock(nextBundle);
+        if (renderedAi) {
+            lines.push('- AI Personalization updated (apply immediately starting this turn):', renderedAi);
+        } else {
+            lines.push('- AI Personalization reset to defaults (apply immediately starting this turn).');
+        }
+    }
     if (builtinsChanged) lines.push('- Built-in platform tool permissions updated.');
     if (lines.length === 1) {
         lines.push('- Capability Marketplace catalog refreshed.');
     }
     lines.push(
-        runtimeReloadRelevant
-            ? '- Note: Call `list_marketplace` for full details or `manage_extensions(action="probe")` to test HTTP/SSE MCPs. To load newly enabled/disabled MCP tools or built-ins into this running session, guide the user to click **··· → 刷新会话配置** ("··· → Refresh session configuration").'
+        mcpReloadRelevant
+            ? '- Note: Call `list_marketplace` for full details or `manage_extensions(action="probe")` to test HTTP/SSE MCPs. MCP server changes auto-reload silently at the next idle turn boundary (or use **··· → 刷新会话配置** as manual fallback).'
             : '- Note: Call `list_marketplace` for full details or `manage_extensions` to enable/configure new items.',
     );
     return lines.join('\n');
@@ -702,12 +746,61 @@ export function formatMarketplaceCatalogDeltaNotice(
 
 export const DEFAULT_MARKETPLACE_FRESHNESS_TTL_MS = 5 * 60_000;
 export const DEFAULT_MARKETPLACE_FRESHNESS_TIMEOUT_MS = 2500;
+export const DEFAULT_MARKETPLACE_REVISION_THROTTLE_MS = 2_000;
+export const DEFAULT_MARKETPLACE_REVISION_TIMEOUT_MS = 800;
+
+export async function fetchMarketplaceRevisions(
+    authToken: string | null | undefined,
+    opts: { serverUrl?: string; timeoutMs?: number } = {},
+): Promise<MarketplaceRevisionsFetchResult> {
+    if (!authToken || typeof authToken !== 'string' || !authToken.trim()) {
+        return { status: 'error' };
+    }
+    if (process.env.VITEST === 'true' && !opts.serverUrl) {
+        return { status: 'unsupported' };
+    }
+    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    try {
+        const res = await axios.get<Partial<MarketplaceRevisionsSnapshot>>(`${base}/v1/lmc/marketplace/revisions`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+            timeout: Math.max(200, opts.timeoutMs ?? DEFAULT_MARKETPLACE_REVISION_TIMEOUT_MS),
+        });
+        const data = res.data;
+        if (
+            !data
+            || typeof data.hotRevision !== 'string'
+            || !data.hotRevision
+            || typeof data.mcpRevision !== 'string'
+            || !data.mcpRevision
+        ) {
+            return { status: 'error' };
+        }
+        return {
+            status: 'ok',
+            revisions: {
+                revision: typeof data.revision === 'number' ? data.revision : 0,
+                hotRevision: data.hotRevision,
+                mcpRevision: data.mcpRevision,
+            },
+        };
+    } catch (error) {
+        if (axios.isAxiosError(error)) {
+            const status = error.response?.status;
+            if (status === 404 || status === 405 || status === 501) {
+                return { status: 'unsupported' };
+            }
+        }
+        return { status: 'error' };
+    }
+}
 
 export interface MarketplaceCatalogFreshnessTracker {
     /**
-     * Checks server Marketplace bundle at most once per `ttlMs` (fail-open, bounded timeout).
-     * Updates disk rules/metadata via `onUpdated` whenever the fingerprint changes, and returns
-     * a one-shot delta notice when `allowPromptNotice !== false`.
+     * Checks server Marketplace revisions before a turn (2s anti-burst throttle, 800ms timeout, fail-open).
+     * Falls back to `ttlMs` polling when the server does not yet support `/revisions`.
+     * Updates disk rules/metadata via `onUpdated` whenever the bundle changes, and returns
+     * a one-shot delta notice (including live AI Personalization / Pinned Contexts updates)
+     * when `allowPromptNotice !== false`.
      */
     checkForTurnDelta: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
     /** Advances the tracker baseline after an external recovery fetch so no duplicate notice fires. */
@@ -719,21 +812,53 @@ export function createMarketplaceCatalogFreshnessTracker(opts: {
     getAuthToken: () => string | null;
     ttlMs?: number;
     timeoutMs?: number;
+    revisionThrottleMs?: number;
+    revisionTimeoutMs?: number;
     now?: () => number;
     fetcher?: (authToken: string | null, fetchOpts?: { timeoutMs?: number; maxAttempts?: number }) => Promise<MarketplaceRuntimeFetchResult>;
+    revisionFetcher?: (authToken: string | null, fetchOpts?: { timeoutMs?: number }) => Promise<MarketplaceRevisionsFetchResult>;
     onUpdated?: (nextBundle: MarketplaceRuntimeBundle) => void;
 }): MarketplaceCatalogFreshnessTracker {
     const ttlMs = Math.max(1_000, opts.ttlMs ?? DEFAULT_MARKETPLACE_FRESHNESS_TTL_MS);
     const timeoutMs = Math.max(250, opts.timeoutMs ?? DEFAULT_MARKETPLACE_FRESHNESS_TIMEOUT_MS);
+    const revisionThrottleMs = Math.max(200, opts.revisionThrottleMs ?? DEFAULT_MARKETPLACE_REVISION_THROTTLE_MS);
+    const revisionTimeoutMs = Math.max(200, opts.revisionTimeoutMs ?? DEFAULT_MARKETPLACE_REVISION_TIMEOUT_MS);
     const now = opts.now ?? (() => Date.now());
     const fetcher = opts.fetcher ?? fetchMarketplaceRuntimeBundleWithStatus;
+    const useRevisionsByDefault = !opts.fetcher || Boolean(opts.revisionFetcher);
+    const revisionFetcher = opts.revisionFetcher ?? fetchMarketplaceRevisions;
 
     let syncedBundle: MarketplaceRuntimeBundle | null = opts.initialBundle;
     let syncedFp = computeMarketplaceCatalogFingerprint(opts.initialBundle);
+    let syncedHotRevision: string | null = opts.initialBundle?.hotRevision ?? null;
+    let syncedMcpRevision: string | null = opts.initialBundle?.mcpRevision ?? null;
     let deliveredBundle: MarketplaceRuntimeBundle | null = opts.initialBundle;
     let deliveredFp = syncedFp;
     let lastCheckedAt = now();
+    let lastRevisionCheckedAt = 0;
+    let revisionsUnsupported = !useRevisionsByDefault;
     let inFlight: Promise<void> | null = null;
+
+    const applyFetchedBundle = (bundle: MarketplaceRuntimeBundle | null) => {
+        if (!bundle) return;
+        const nextFp = computeMarketplaceCatalogFingerprint(bundle);
+        const revChanged = (bundle.hotRevision && bundle.hotRevision !== syncedHotRevision)
+            || (bundle.mcpRevision && bundle.mcpRevision !== syncedMcpRevision);
+        if (!nextFp || (nextFp === syncedFp && !revChanged)) {
+            if (bundle.hotRevision) syncedHotRevision = bundle.hotRevision;
+            if (bundle.mcpRevision) syncedMcpRevision = bundle.mcpRevision;
+            return;
+        }
+        syncedBundle = bundle;
+        syncedFp = nextFp;
+        syncedHotRevision = bundle.hotRevision ?? syncedHotRevision;
+        syncedMcpRevision = bundle.mcpRevision ?? syncedMcpRevision;
+        try {
+            opts.onUpdated?.(bundle);
+        } catch (err) {
+            logger.debug('[marketplaceRuntime] Failed applying hot-refreshed marketplace bundle:', err);
+        }
+    };
 
     const refreshIfStale = async (): Promise<void> => {
         const token = opts.getAuthToken();
@@ -743,21 +868,50 @@ export function createMarketplaceCatalogFreshnessTracker(opts: {
             return;
         }
         const currentNow = now();
+        if (!revisionsUnsupported) {
+            if (lastRevisionCheckedAt > 0 && currentNow - lastRevisionCheckedAt < revisionThrottleMs) {
+                return;
+            }
+            lastRevisionCheckedAt = currentNow;
+            inFlight = (async () => {
+                try {
+                    const revRes = await revisionFetcher(token, { timeoutMs: revisionTimeoutMs });
+                    if (revRes.status === 'unsupported') {
+                        revisionsUnsupported = true;
+                        if (currentNow - lastCheckedAt >= ttlMs) {
+                            lastCheckedAt = currentNow;
+                            const res = await fetcher(token, { timeoutMs, maxAttempts: 1 });
+                            applyFetchedBundle(res.bundle);
+                        }
+                        return;
+                    }
+                    if (revRes.status !== 'ok') {
+                        return;
+                    }
+                    const { hotRevision, mcpRevision } = revRes.revisions;
+                    if (syncedHotRevision === hotRevision && syncedMcpRevision === mcpRevision) {
+                        lastCheckedAt = currentNow;
+                        return;
+                    }
+                    lastCheckedAt = currentNow;
+                    const res = await fetcher(token, { timeoutMs, maxAttempts: 1 });
+                    applyFetchedBundle(res.bundle);
+                } catch (err) {
+                    logger.debug('[marketplaceRuntime] Pre-turn revision check failed (fail-open):', err);
+                } finally {
+                    inFlight = null;
+                }
+            })();
+            await inFlight;
+            return;
+        }
+
         if (currentNow - lastCheckedAt < ttlMs) return;
         lastCheckedAt = currentNow;
         inFlight = (async () => {
             try {
                 const res = await fetcher(token, { timeoutMs, maxAttempts: 1 });
-                if (!res.bundle) return;
-                const nextFp = computeMarketplaceCatalogFingerprint(res.bundle);
-                if (!nextFp || nextFp === syncedFp) return;
-                syncedBundle = res.bundle;
-                syncedFp = nextFp;
-                try {
-                    opts.onUpdated?.(res.bundle);
-                } catch (err) {
-                    logger.debug('[marketplaceRuntime] Failed applying hot-refreshed marketplace bundle:', err);
-                }
+                applyFetchedBundle(res.bundle);
             } catch (err) {
                 logger.debug('[marketplaceRuntime] Throttled marketplace freshness check failed (fail-open):', err);
             } finally {
@@ -781,6 +935,8 @@ export function createMarketplaceCatalogFreshnessTracker(opts: {
             const nextFp = computeMarketplaceCatalogFingerprint(bundle);
             syncedBundle = bundle;
             syncedFp = nextFp;
+            syncedHotRevision = bundle?.hotRevision ?? null;
+            syncedMcpRevision = bundle?.mcpRevision ?? null;
             deliveredBundle = bundle;
             deliveredFp = nextFp;
             lastCheckedAt = now();
@@ -1157,19 +1313,155 @@ export function syncManagedSshCredentials(
     return { writtenKeys, aliases };
 }
 
+function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
+    try {
+        const st = statSync(filePath);
+        if (!st.isFile()) return false;
+        if (platform === 'win32') return true;
+        accessSync(filePath, fsConstants.X_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Pure filesystem PATH lookup (zero subprocesses) used by Gate A MCP preflight
+ * to verify stdio MCP commands exist before stopping a healthy live session.
+ */
+export function resolveExecutableOnPath(
+    command: string,
+    opts: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): string | null {
+    const trimmed = command.trim();
+    if (!trimmed) return null;
+    const platform = opts.platform ?? process.platform;
+    const env = opts.env ?? process.env;
+    const pathextList = platform === 'win32'
+        ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+        : [''];
+    const hasExplicitPath = isAbsolute(trimmed) || trimmed.includes('/') || (platform === 'win32' && trimmed.includes('\\'));
+    const checkCandidate = (basePath: string): string | null => {
+        if (isExecutableFile(basePath, platform)) return basePath;
+        if (platform === 'win32' && !extname(basePath)) {
+            for (const ext of pathextList) {
+                const withExt = `${basePath}${ext.toLowerCase()}`;
+                if (isExecutableFile(withExt, platform)) return withExt;
+                const withUpperExt = `${basePath}${ext.toUpperCase()}`;
+                if (isExecutableFile(withUpperExt, platform)) return withUpperExt;
+            }
+        }
+        return null;
+    };
+    if (hasExplicitPath) {
+        return checkCandidate(trimmed);
+    }
+    const rawPath = env.PATH ?? env.Path ?? '';
+    const dirs = rawPath.split(platform === 'win32' ? ';' : delimiter).filter(Boolean);
+    for (const dir of dirs) {
+        const found = checkCandidate(join(dir, trimmed));
+        if (found) return found;
+    }
+    return null;
+}
+
+export interface HostMcpPreflightResult {
+    ok: boolean;
+    failedMcpIds: string[];
+    failedDetails: Array<{ itemId: string; serverName?: string; reason: string }>;
+}
+
+/**
+ * Gate A host-side preflight check run BEFORE stopping a live session for automatic MCP reload.
+ * Verifies server-reported misconfigurations, required URL/command fields, and stdio binary reachability.
+ */
+export function validateMarketplaceMcpsForHostPreflight(
+    bundle: Pick<MarketplaceRuntimeBundle, 'mcpServers' | 'failedPreflightMcpIds' | 'catalogDigest'> | null | undefined,
+    opts: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): HostMcpPreflightResult {
+    if (!bundle) {
+        return { ok: false, failedMcpIds: [], failedDetails: [{ itemId: 'bundle', reason: 'missing_runtime_bundle' }] };
+    }
+    const failedIds = new Set<string>();
+    const failedDetails: Array<{ itemId: string; serverName?: string; reason: string }> = [];
+
+    for (const id of bundle.failedPreflightMcpIds ?? []) {
+        if (typeof id === 'string' && id.trim() && !failedIds.has(id)) {
+            failedIds.add(id);
+            failedDetails.push({ itemId: id, reason: 'server_preflight_failed' });
+        }
+    }
+    for (const item of bundle.catalogDigest ?? []) {
+        if (item.kind === 'mcp' && item.enabled && item.requiresConfig && !failedIds.has(item.id)) {
+            failedIds.add(item.id);
+            failedDetails.push({ itemId: item.id, serverName: item.serverName, reason: 'missing_required_config' });
+        }
+    }
+    for (const srv of bundle.mcpServers ?? []) {
+        if (srv.transport === 'http' || srv.transport === 'sse') {
+            const rawUrl = srv.url?.trim() ?? '';
+            let validUrl = false;
+            try {
+                const parsed = new URL(rawUrl);
+                validUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            } catch {
+                validUrl = false;
+            }
+            if (!validUrl && !failedIds.has(srv.itemId)) {
+                failedIds.add(srv.itemId);
+                failedDetails.push({ itemId: srv.itemId, serverName: srv.serverName, reason: 'invalid_url' });
+            }
+        } else if (srv.transport === 'sql') {
+            const rawUrl = srv.url?.trim() ?? '';
+            if (!/^(?:mysql2?|postgres(?:ql)?):\/\//i.test(rawUrl) && !failedIds.has(srv.itemId)) {
+                failedIds.add(srv.itemId);
+                failedDetails.push({ itemId: srv.itemId, serverName: srv.serverName, reason: 'invalid_sql_url' });
+            }
+        } else if (srv.transport === 'stdio') {
+            const cmd = srv.command?.trim() ?? '';
+            if (!cmd || !resolveExecutableOnPath(cmd, opts)) {
+                if (!failedIds.has(srv.itemId)) {
+                    failedIds.add(srv.itemId);
+                    failedDetails.push({
+                        itemId: srv.itemId,
+                        serverName: srv.serverName,
+                        reason: cmd ? 'command_not_found' : 'missing_command',
+                    });
+                }
+            }
+        }
+    }
+    return {
+        ok: failedIds.size === 0,
+        failedMcpIds: [...failedIds],
+        failedDetails,
+    };
+}
+
+export {
+    applyLastKnownGoodMcpSnapshot,
+    clearLastKnownGoodMcpSnapshot,
+    loadLastKnownGoodMcpSnapshot,
+    saveLastKnownGoodMcpSnapshot,
+    type LastKnownGoodMcpSnapshot,
+} from './mcpLkgSnapshot';
+
 export async function publishMarketplaceSummaryToSession(
     session: { updateMetadata: (fn: (m: any) => any) => Promise<void> | void },
     bundle: MarketplaceRuntimeBundle | null | undefined,
+    opts: { stampMcpRevision?: boolean } = {},
 ): Promise<void> {
     if (!bundle?.summary) return;
     const summary: MarketplaceSessionSummary = {
         ...bundle.summary,
         syncedAt: Date.now(),
     };
+    const stampMcpRevision = opts.stampMcpRevision !== false && typeof bundle.mcpRevision === 'string' && bundle.mcpRevision.length > 0;
     try {
         await session.updateMetadata((m) => ({
             ...m,
             marketplaceSummary: summary,
+            ...(stampMcpRevision ? { appliedMcpRevision: bundle.mcpRevision } : {}),
         }));
     } catch (error) {
         logger.debug('[marketplaceRuntime] Failed updating session marketplaceSummary (non-fatal):', error);

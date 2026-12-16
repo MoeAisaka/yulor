@@ -70,10 +70,33 @@ export function readBackgroundWorkChoice(request: unknown): BackgroundWorkChoice
     return value === 'stop' || value === 'wait' ? value : undefined;
 }
 
-/** `{refreshCli:true}`, optionally with a `backgroundWork` choice, and nothing else. */
+export interface AutoReloadRequest {
+    autoReload: true;
+    expectedMcpRevision?: string;
+}
+
+export function readAutoReloadRequest(request: unknown): AutoReloadRequest | null {
+    if (!request || typeof request !== 'object') return null;
+    const rec = request as Record<string, unknown>;
+    if (rec.autoReload !== true) return null;
+    const expectedMcpRevision = typeof rec.expectedMcpRevision === 'string' && rec.expectedMcpRevision.trim()
+        ? rec.expectedMcpRevision.trim().slice(0, 64)
+        : undefined;
+    return {
+        autoReload: true,
+        ...(expectedMcpRevision ? { expectedMcpRevision } : {}),
+    };
+}
+
+/** `{refreshCli:true}`, optionally with `backgroundWork`, `autoReload`, and `expectedMcpRevision`. */
 export function isRefreshCliRequest(request: unknown): boolean {
     if (!request || typeof request !== 'object' || (request as Record<string, unknown>).refreshCli !== true) return false;
-    if (Object.keys(request).some(key => key !== 'refreshCli' && key !== 'backgroundWork')) return false;
-    const choice = (request as Record<string, unknown>).backgroundWork;
-    return choice === undefined || readBackgroundWorkChoice(request) !== undefined;
+    const rec = request as Record<string, unknown>;
+    const allowedKeys = new Set(['refreshCli', 'backgroundWork', 'autoReload', 'expectedMcpRevision']);
+    if (Object.keys(rec).some(key => !allowedKeys.has(key))) return false;
+    const choice = rec.backgroundWork;
+    if (choice !== undefined && readBackgroundWorkChoice(request) === undefined) return false;
+    if (rec.autoReload !== undefined && typeof rec.autoReload !== 'boolean') return false;
+    if (rec.expectedMcpRevision !== undefined && typeof rec.expectedMcpRevision !== 'string') return false;
+    return true;
 }

@@ -456,7 +456,8 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
         expect(allText()).toContain('/daily-recap');
         expect(allText()).toContain('项工作流');
-        expect(allText()).toContain('刷新会话配置');
+        expect(allText()).toContain('下一轮对话自动生效');
+        expect(allText()).not.toContain('刷新会话配置');
 
         // Switch to Contexts tab and verify Pinned Context + token estimate renders cleanly
         await act(async () => {
@@ -539,7 +540,7 @@ describe('MarketplacePane', () => {
         vi.unstubAllGlobals();
     });
 
-    it('guides in-place session refresh instead of new session and invokes refreshSessionCli on one-click banner', async () => {
+    it('offers one quiet sync to a session whose agent cannot follow by itself', async () => {
         mockWindowWidth.current = 1024;
         mockSessionsState.current = {
             'sess-1': {
@@ -562,9 +563,9 @@ describe('MarketplacePane', () => {
             .findAllByType('Text')
             .map((n: any) => (Array.isArray(n.props.children) ? n.props.children.join('') : String(n.props.children ?? '')))
             .join('\n');
-        expect(allText).toContain('刷新会话配置');
-        expect(allText).toContain('会话右上角 ··· → 刷新会话配置');
-        expect(allText).not.toContain('修改后点击会话右上角 ··· → 刷新会话配置 即可生效');
+        expect(allText).toContain('当前会话的 Agent 需同步一次');
+        expect(allText).toContain('立即同步');
+        expect(allText).not.toContain('刷新会话配置');
         expect(allText).not.toContain('原地刷新');
         expect(allText).not.toContain('新会话自动挂载');
         expect(allText).not.toContain('新会话自动生效');

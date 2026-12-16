@@ -57,6 +57,10 @@ export abstract class BasePermissionHandler {
      */
     protected abstract getLogPrefix(): string;
 
+    hasPendingRequests(): boolean {
+        return this.pendingRequests.size > 0;
+    }
+
     constructor(session: ApiSessionClient, attention?: AttentionNotifier) {
         this.session = session;
         this.attention = attention;

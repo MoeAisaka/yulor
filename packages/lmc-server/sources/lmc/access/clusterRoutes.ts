@@ -165,6 +165,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                         cliAvailability: n.cliAvailability,
                         ...(n.concurrencyLimits ? { concurrencyLimits: n.concurrencyLimits } : {}),
                         ...(n.memory ? { memory: n.memory } : {}),
+                        ...(n.cpu ? { cpu: n.cpu } : {}),
                         pools: n.pools,
                         ...(n.egress ? { egress: n.egress } : {}),
                         tags: n.tags ?? [],

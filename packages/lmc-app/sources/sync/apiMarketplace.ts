@@ -197,7 +197,17 @@ export interface MarketplaceSummary {
     managedSecretCount: number;
 }
 
-export interface MarketplaceViewResponse {
+/**
+ * `hotRevision` covers what an engine picks up by itself on its next turn,
+ * `mcpRevision` what needs its tools reloaded. Older servers send neither.
+ */
+export interface MarketplaceRevisions {
+    revision?: number;
+    hotRevision?: string;
+    mcpRevision?: string;
+}
+
+export interface MarketplaceViewResponse extends MarketplaceRevisions {
     revision: number;
     isAdmin: boolean;
     items: MarketplaceItemView[];
@@ -265,7 +275,7 @@ export interface AiPersonalization {
     updatedAt: number | null;
 }
 
-export interface AiPersonalizationViewResponse {
+export interface AiPersonalizationViewResponse extends MarketplaceRevisions {
     revision: number;
     memory: {
         enabled: boolean;
@@ -299,6 +309,97 @@ export const DEFAULT_AI_PERSONALIZATION: AiPersonalization = {
     customInstructions: '',
     updatedAt: null,
 };
+
+// ── Revisions ────────────────────────────────────────────────────────────────
+
+let revisions: { hotRevision: string | null; mcpRevision: string | null } = { hotRevision: null, mcpRevision: null };
+let revisionsToken: string | null = null;
+let revisionsFetchedAt = 0;
+/** Answers are numbered by when they were asked for, so a slow one cannot undo a newer one. */
+let revisionsAsked = 0;
+let revisionsAdopted = 0;
+/** A server without the endpoint is asked once per sign-in. */
+let revisionsUnsupportedFor: string | null = null;
+let requestsInFlight = 0;
+let changesInFlight = 0;
+/** A change went through, but no answer since has said what the configuration is now. */
+let revisionsBehind = false;
+const changeListeners = new Set<() => void>();
+
+const revisionOf = (value: unknown) => typeof value === 'string' && value ? value : null;
+
+function adoptRevisions(token: string | null, asked: number, answer: MarketplaceRevisions | null | undefined): void {
+    if (!token || (sync.getCredentials()?.token ?? null) !== token) return;
+    if (revisionsToken !== token) {
+        revisionsToken = token;
+        revisionsAdopted = 0;
+        revisions = { hotRevision: null, mcpRevision: null };
+    }
+    const mcpRevision = revisionOf(answer?.mcpRevision);
+    const hotRevision = revisionOf(answer?.hotRevision);
+    if (asked < revisionsAdopted || (!mcpRevision && !hotRevision)) return;
+    revisionsAdopted = asked;
+    revisionsBehind = false;
+    revisionsFetchedAt = Date.now();
+    const next = { hotRevision: hotRevision ?? revisions.hotRevision, mcpRevision: mcpRevision ?? revisions.mcpRevision };
+    if (next.hotRevision === revisions.hotRevision && next.mcpRevision === revisions.mcpRevision) return;
+    revisions = next;
+    storeState = { ...storeState, ...next };
+    emit();
+}
+
+/** Every marketplace answer may carry the current revisions; taking them here covers reads and changes alike. */
+async function tracked<T extends object>(request: Promise<T>, isChange = false): Promise<T> {
+    const token = sync.getCredentials()?.token ?? null;
+    const asked = ++revisionsAsked;
+    requestsInFlight += 1;
+    if (isChange) changesInFlight += 1;
+    try {
+        const answer = await request;
+        if (isChange) revisionsBehind = true;
+        adoptRevisions(token, asked, answer as MarketplaceRevisions);
+        return answer;
+    } finally {
+        requestsInFlight -= 1;
+        if (isChange) changesInFlight -= 1;
+        if (!isChangeSettling()) for (const listener of [...changeListeners]) listener();
+    }
+}
+
+/** The signed-in account's current tool configuration, or null when the server does not say. */
+export function getLatestMcpRevision(): string | null {
+    return revisionsToken !== null && revisionsToken === (sync.getCredentials()?.token ?? null) ? revisions.mcpRevision : null;
+}
+
+const isChangeSettling = () => changesInFlight > 0 || (revisionsBehind && requestsInFlight > 0);
+
+/** Resolves once a change on its way to the server is known here too, or after `maxMs`. */
+export function awaitMarketplaceChange(maxMs: number): Promise<void> {
+    if (!isChangeSettling()) return Promise.resolve();
+    return new Promise((resolve) => {
+        const done = () => {
+            clearTimeout(timer);
+            changeListeners.delete(done);
+            resolve();
+        };
+        const timer = setTimeout(done, maxMs);
+        changeListeners.add(done);
+    });
+}
+
+/** Light enough to ask when a session is opened or a turn ends. Never throws. */
+export async function fetchMarketplaceRevisions(minAgeMs = 0): Promise<void> {
+    const token = sync.getCredentials()?.token ?? null;
+    if (!token || revisionsUnsupportedFor === token) return;
+    if (revisionsToken === token && Date.now() - revisionsFetchedAt < minAgeMs) return;
+    const asked = ++revisionsAsked;
+    try {
+        adoptRevisions(token, asked, await accountRequest<MarketplaceRevisions>('/v1/lmc/marketplace/revisions'));
+    } catch (error) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 404 || status === 405 || status === 501) revisionsUnsupportedFor = token;
+    }
+}
 
 // ── API Functions ────────────────────────────────────────────────────────────
 
@@ -334,16 +435,16 @@ export const probeMarketplaceMcp = (itemId: string) =>
     );
 
 export const fetchMarketplace = () =>
-    accountRequest<MarketplaceViewResponse>('/v1/lmc/marketplace');
+    tracked(accountRequest<MarketplaceViewResponse>('/v1/lmc/marketplace'));
 
 export const fetchAiPersonalization = () =>
-    accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization');
+    tracked(accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization'));
 
 export const updateAiPersonalization = (patch: AiPersonalizationPatch) =>
-    accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization', {
+    tracked(accountRequest<AiPersonalizationViewResponse>('/v1/lmc/marketplace/personalization', {
         method: 'PUT',
         body: JSON.stringify(patch),
-    });
+    }), true);
 
 export const updateMarketplaceSubscription = (
     itemId: string,
@@ -353,28 +454,28 @@ export const updateMarketplaceSubscription = (
         secrets?: Record<string, string>;
     },
 ) =>
-    accountRequest<{ item: MarketplaceItemView }>(
+    tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/subscription`,
         { method: 'PUT', body: JSON.stringify(patch) },
-    );
+    ), true);
 
 export const createPersonalMarketplaceItem = (payload: CustomItemPayload) =>
-    accountRequest<{ item: MarketplaceItemView }>('/v1/lmc/marketplace/custom', {
+    tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>('/v1/lmc/marketplace/custom', {
         method: 'POST',
         body: JSON.stringify(payload),
-    });
+    }), true);
 
 export const updatePersonalMarketplaceItem = (itemId: string, patch: Partial<Omit<CustomItemPayload, 'id' | 'kind'>>) =>
-    accountRequest<{ item: MarketplaceItemView }>(
+    tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/custom/${encodeURIComponent(itemId)}`,
         { method: 'PATCH', body: JSON.stringify(patch) },
-    );
+    ), true);
 
 export const deletePersonalMarketplaceItem = (itemId: string) =>
-    accountRequest<{ success: boolean }>(
+    tracked(accountRequest<{ success: boolean } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/custom/${encodeURIComponent(itemId)}`,
         { method: 'DELETE' },
-    );
+    ), true);
 
 export const renderMarketplaceWorkflow = (itemIdOrSlug: string, inputs: Record<string, string> = {}) =>
     accountRequest<WorkflowRenderResponse>(
@@ -383,22 +484,22 @@ export const renderMarketplaceWorkflow = (itemIdOrSlug: string, inputs: Record<s
     );
 
 export const setAdminMarketplacePolicy = (itemId: string, policy: MarketplacePolicy) =>
-    accountRequest<{ itemId: string; policy: MarketplacePolicy; revision: number }>(
+    tracked(accountRequest<{ itemId: string; policy: MarketplacePolicy; revision: number } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/policy`,
         { method: 'PUT', body: JSON.stringify({ policy }) },
-    );
+    ), true);
 
 export const createAdminMarketplaceItem = (payload: CustomItemPayload) =>
-    accountRequest<{ item: MarketplaceItemView }>('/v1/lmc/marketplace/admin/items', {
+    tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>('/v1/lmc/marketplace/admin/items', {
         method: 'POST',
         body: JSON.stringify(payload),
-    });
+    }), true);
 
 export const deleteAdminMarketplaceItem = (itemId: string) =>
-    accountRequest<{ success: boolean }>(
+    tracked(accountRequest<{ success: boolean } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}`,
         { method: 'DELETE' },
-    );
+    ), true);
 
 export const getMemberManagedMarketplace = (accountId: string) =>
     accountRequest<MemberManagedMarketplaceResponse>(
@@ -477,6 +578,9 @@ interface MarketplaceStoreState {
     loading: boolean;
     error: string | null;
     data: MarketplaceViewResponse | null;
+    /** Null until a server that tracks them has answered. */
+    hotRevision: string | null;
+    mcpRevision: string | null;
 }
 
 const EMPTY_MARKETPLACE: MarketplaceStoreState = {
@@ -484,6 +588,8 @@ const EMPTY_MARKETPLACE: MarketplaceStoreState = {
     loading: false,
     error: null,
     data: null,
+    hotRevision: null,
+    mcpRevision: null,
 };
 
 let storeState: MarketplaceStoreState = EMPTY_MARKETPLACE;
@@ -513,6 +619,12 @@ export function getMarketplaceStoreSnapshot(): MarketplaceStoreState {
 
 export function resetMarketplaceStore(): void {
     storeState = EMPTY_MARKETPLACE;
+    revisions = { hotRevision: null, mcpRevision: null };
+    revisionsToken = null;
+    revisionsFetchedAt = 0;
+    revisionsAdopted = 0;
+    revisionsUnsupportedFor = null;
+    revisionsBehind = false;
     loadedToken = null;
     lastFetchedAt = 0;
     inFlight = null;
@@ -541,7 +653,7 @@ export async function refreshMarketplaceStore(force = false): Promise<void> {
             if (sync.getCredentials()?.token !== token) return;
             loadedToken = token;
             lastFetchedAt = Date.now();
-            storeState = { loaded: true, loading: false, error: null, data };
+            storeState = { loaded: true, loading: false, error: null, data, ...revisions };
             emit();
         } catch (error) {
             if (sync.getCredentials()?.token !== token) return;

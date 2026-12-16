@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import type { MarketplaceProbeTarget } from './probe';
@@ -41,6 +41,7 @@ import {
     type ManagedSecretUpsert,
     type MarketplaceKind,
     type MarketplacePolicy,
+    type MarketplaceRevisionsResponse,
     type MarketplaceRuntimeBundle,
     type MarketplaceViewResponse,
     type McpSpec,
@@ -888,6 +889,7 @@ function resolveRuntimeMcpServer(
     role: AccountRole = 'member',
     identity?: MarketplaceRuntimeIdentity | null,
     provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean },
+    options?: { deterministicIdentitySentinel?: boolean },
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
@@ -1057,13 +1059,22 @@ function resolveRuntimeMcpServer(
             }
             // Strictly restrict signed caller identity assertions to admin-published team MCPs
             // with verified caller identity and a gateway-bound audience (`<origin>#<serverName>`).
-            if (entry.scope !== 'team' || !identity) {
-                return { value: '', failed: true };
-            }
-            if (cachedIdentityToken === undefined) {
-                cachedIdentityToken = signMarketplaceIdentityToken(identity, readMcpIdentitySecret(), {
-                    audience: buildMarketplaceIdentityAudience(parsedUrl.origin, spec.serverName),
-                });
+            if (options?.deterministicIdentitySentinel) {
+                if (entry.scope !== 'team') {
+                    return { value: '', failed: true };
+                }
+                if (cachedIdentityToken === undefined) {
+                    cachedIdentityToken = '__YULOR_IDENTITY_TOKEN__';
+                }
+            } else {
+                if (entry.scope !== 'team' || !identity) {
+                    return { value: '', failed: true };
+                }
+                if (cachedIdentityToken === undefined) {
+                    cachedIdentityToken = signMarketplaceIdentityToken(identity, readMcpIdentitySecret(), {
+                        audience: buildMarketplaceIdentityAudience(parsedUrl.origin, spec.serverName),
+                    });
+                }
             }
             if (!cachedIdentityToken) {
                 return { value: '', failed: true };
@@ -1711,8 +1722,12 @@ export const marketplaceStore = {
         const workflowItems = items.filter((i) => i.kind === 'workflow' && i.policy !== 'disabled');
         const contextItems = items.filter((i) => i.kind === 'context' && i.policy !== 'disabled');
 
+        const revisions = this.getRevisions(accountId, role);
+
         return {
             revision: state.revision,
+            hotRevision: revisions.hotRevision,
+            mcpRevision: revisions.mcpRevision,
             isAdmin,
             items,
             managedSecrets,
@@ -2597,6 +2612,9 @@ export const marketplaceStore = {
         const catalogDigest: MarketplaceRuntimeBundle['catalogDigest'] = [];
 
         const seenServerNames = new Set<string>();
+        const seenFingerprintServerNames = new Set<string>();
+        const mcpFingerprintSpecs: RuntimeMcpServerSpec[] = [];
+        const failedPreflightMcpIds: string[] = [];
         const seenSkillSlugs = new Set<string>();
         const seenWorkflowSlugs = new Set<string>();
         const seenContextSlugs = new Set<string>();
@@ -2664,6 +2682,34 @@ export const marketplaceStore = {
                     });
                     seenServerNames.add(entry.mcp.serverName);
                     continue;
+                }
+                if (!seenFingerprintServerNames.has(entry.mcp.serverName)) {
+                    const fpMcp = resolveRuntimeMcpServer(
+                        accountId,
+                        entry,
+                        sub,
+                        managed,
+                        secretLookup,
+                        role,
+                        null,
+                        undefined,
+                        { deterministicIdentitySentinel: true },
+                    );
+                    if (fpMcp) {
+                        mcpFingerprintSpecs.push(fpMcp);
+                        seenFingerprintServerNames.add(fpMcp.serverName);
+                    }
+                    const isRestrictedNonAdminStdio = entry.scope === 'personal' && entry.mcp.transport === 'stdio' && role !== 'admin';
+                    if (view.enabled && !locallyActive && !isRestrictedNonAdminStdio) {
+                        const badSpec = !view.configured
+                            || view.missingRequiredFields.length > 0
+                            || !fpMcp
+                            || ((fpMcp.transport === 'http' || fpMcp.transport === 'sse') && !fpMcp.url?.trim())
+                            || (fpMcp.transport === 'stdio' && !fpMcp.command?.trim());
+                        if (badSpec) {
+                            failedPreflightMcpIds.push(entry.id);
+                        }
+                    }
                 }
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
                 const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role, identity);
@@ -2757,18 +2803,65 @@ export const marketplaceStore = {
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
 
+        const sortedBuiltins = [...builtinRequiredMcps].sort();
+        const sortedMcps = [...mcpFingerprintSpecs].sort((a, b) => a.serverName.localeCompare(b.serverName));
+        const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
+        const mcpFingerprintInput = {
+            builtinRequiredMcps: sortedBuiltins,
+            failedPreflightMcpIds: sortedFailedPreflight,
+            mcpServers: sortedMcps.map((s) => ({
+                serverName: s.serverName,
+                transport: s.transport,
+                command: s.command ?? null,
+                args: s.args ?? null,
+                cwd: s.cwd ?? null,
+                url: s.url ?? null,
+                headers: s.headers ? Object.entries(s.headers).sort(([a], [b]) => a.localeCompare(b)) : null,
+                env: s.env ? Object.entries(s.env).sort(([a], [b]) => a.localeCompare(b)) : null,
+            })),
+        };
+        const normalizedAi = normalizeAiPersonalization(acct?.aiPersonalization);
+        const hotFingerprintInput = {
+            aiPersonalization: {
+                baseStyle: normalizedAi.baseStyle,
+                warmth: normalizedAi.warmth,
+                enthusiasm: normalizedAi.enthusiasm,
+                headersAndLists: normalizedAi.headersAndLists,
+                emoji: normalizedAi.emoji,
+                nickname: normalizedAi.nickname,
+                occupation: normalizedAi.occupation,
+                customInstructions: normalizedAi.customInstructions,
+            },
+            contexts: [...contexts]
+                .sort((a, b) => a.itemId.localeCompare(b.itemId))
+                .map((c) => ({ itemId: c.itemId, slug: c.slug, name: c.name, content: c.content })),
+            skills: [...skills]
+                .sort((a, b) => a.itemId.localeCompare(b.itemId))
+                .map((s) => ({ itemId: s.itemId, slug: s.slug, name: s.name, description: s.description, content: s.content })),
+            workflows: [...workflows]
+                .sort((a, b) => a.itemId.localeCompare(b.itemId))
+                .map((w) => ({ itemId: w.itemId, slug: w.slug, slashCommand: w.slashCommand, name: w.name, content: w.content })),
+            catalogDigest: boundedCatalogDigest,
+        };
+        const mcpRevKey = process.env.HANDY_MASTER_SECRET?.trim() || 'yulor-mcp-rev-hmac-v1';
+        const mcpRevision = createHmac('sha256', mcpRevKey).update(JSON.stringify(mcpFingerprintInput)).digest('hex').slice(0, 16);
+        const hotRevision = createHash('sha256').update(JSON.stringify(hotFingerprintInput)).digest('hex').slice(0, 16);
+
         return {
             revision: state.revision,
+            hotRevision,
+            mcpRevision,
             accountId,
             builtinRequiredMcps,
             mcpServers,
+            ...(sortedFailedPreflight.length > 0 ? { failedPreflightMcpIds: sortedFailedPreflight } : {}),
             skills,
             workflows,
             contexts,
             managedEnv,
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
-            aiPersonalization: normalizeAiPersonalization(acct?.aiPersonalization),
+            aiPersonalization: normalizedAi,
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -2784,14 +2877,39 @@ export const marketplaceStore = {
         };
     },
 
+    getRevisions(
+        accountId: string,
+        role: AccountRole,
+        identity?: MarketplaceRuntimeIdentity | null,
+    ): MarketplaceRevisionsResponse {
+        const bundle = this.resolveRuntimeBundle(accountId, role, identity);
+        return {
+            revision: bundle.revision,
+            hotRevision: bundle.hotRevision,
+            mcpRevision: bundle.mcpRevision,
+        };
+    },
+
+    validateEnabledMcpsForPreflight(
+        accountId: string,
+        role: AccountRole,
+    ): { ok: boolean; failedMcpIds: string[] } {
+        const bundle = this.resolveRuntimeBundle(accountId, role);
+        const failedMcpIds = bundle.failedPreflightMcpIds ?? [];
+        return { ok: failedMcpIds.length === 0, failedMcpIds };
+    },
+
     getPersonalization(accountId: string, role: AccountRole): AiPersonalizationViewResponse {
         const state = readState();
         const acct = state.accounts[accountId];
         const personalization = normalizeAiPersonalization(acct?.aiPersonalization);
+        const revisions = this.getRevisions(accountId, role);
         const nmemEntry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === 'nowledge-mem');
         if (!nmemEntry) {
             return {
                 revision: state.revision,
+                hotRevision: revisions.hotRevision,
+                mcpRevision: revisions.mcpRevision,
                 personalization,
                 memory: { enabled: false, locked: true, lockReason: 'core', policy: 'disabled' },
             };
@@ -2804,6 +2922,8 @@ export const marketplaceStore = {
         );
         return {
             revision: state.revision,
+            hotRevision: revisions.hotRevision,
+            mcpRevision: revisions.mcpRevision,
             personalization,
             memory: {
                 enabled: nmemView.enabled,

@@ -22,6 +22,7 @@ import {
     type MachineConcurrencySnapshot,
 } from '@/daemon/machineCapabilities';
 import { createPoeBalanceReader } from '@/daemon/poeBalance';
+import { sampleMachineCpu, sampleMachineMemory } from '@/daemon/machineResources';
 import type { AgentMailClient, DirectoryEntry } from '@/modules/agentMail/agentMail';
 import { readPersistedSessions } from '@/persistence';
 import {
@@ -82,6 +83,20 @@ export interface YulorEngineQuotaHeadroom {
     status: 'ok' | 'low' | 'exhausted' | 'unknown';
 }
 
+export interface YulorHardwareHeadroom {
+    status: 'ok' | 'busy' | 'tight';
+    memoryAvailablePct?: number;
+    cpuIdlePct?: number | null;
+}
+
+export interface YulorAdminHardware extends YulorHardwareHeadroom {
+    memoryTotalGb?: number;
+    memoryAvailableGb?: number;
+    cpuCores?: number | null;
+    cpuUsagePct?: number | null;
+    load1m?: number | null;
+}
+
 export interface YulorMachineSummary {
     id: string;
     active: boolean;
@@ -97,6 +112,55 @@ export interface YulorMachineSummary {
     modelCatalogs?: Record<string, unknown>;
     egressStatus?: Record<string, string>;
     quotaHeadroom?: Record<string, YulorEngineQuotaHeadroom>;
+    hardware?: YulorAdminHardware;
+    hardwareHeadroom?: YulorHardwareHeadroom;
+}
+
+const GIB_BYTES = 1024 ** 3;
+const MIB_BYTES = 1024 ** 2;
+
+async function sampleLocalAdminHardware(): Promise<YulorAdminHardware | null> {
+    try {
+        const [mem, cpu] = await Promise.all([
+            sampleMachineMemory().catch(() => null),
+            Promise.resolve(sampleMachineCpu()),
+        ]);
+        const hasMem = Boolean(mem && mem.totalBytes > 0);
+        const hasCpu = Boolean(cpu && cpu.cores > 0);
+        if (!hasMem && !hasCpu) return null;
+        const memPct = hasMem ? Math.round((mem!.availableBytes / mem!.totalBytes) * 1000) / 10 : undefined;
+        const memFloor = hasMem
+            ? (mem!.totalBytes < 4 * GIB_BYTES ? 512 * MIB_BYTES : Math.max(Math.round(1.5 * GIB_BYTES), Math.floor(mem!.totalBytes * 0.08)))
+            : 0;
+        const cpuUsage = hasCpu ? Math.round(cpu.usagePct * 10) / 10 : undefined;
+        const cpuIdle = cpuUsage !== undefined ? Math.max(0, Math.min(100, Math.round((100 - cpuUsage) * 10) / 10)) : undefined;
+        const memTight = hasMem && (mem!.availableBytes < memFloor || (memPct !== undefined && memPct < 12));
+        const cpuTight = cpuUsage !== undefined && cpuUsage >= 90;
+        const memBusy = memPct !== undefined && memPct < 22;
+        const cpuBusy = cpuUsage !== undefined && cpuUsage >= 75;
+        const status: 'ok' | 'busy' | 'tight' =
+            (memTight || cpuTight)
+                ? 'tight'
+                : (memBusy || cpuBusy)
+                    ? 'busy'
+                    : 'ok';
+        return {
+            status,
+            ...(hasMem ? {
+                memoryTotalGb: Math.round((mem!.totalBytes / GIB_BYTES) * 10) / 10,
+                memoryAvailableGb: Math.round((mem!.availableBytes / GIB_BYTES) * 10) / 10,
+                memoryAvailablePct: memPct,
+            } : {}),
+            ...(hasCpu ? {
+                cpuCores: cpu.cores,
+                cpuUsagePct: cpuUsage,
+                cpuIdlePct: cpuIdle,
+                ...(typeof cpu.load1m === 'number' ? { load1m: cpu.load1m } : {}),
+            } : {}),
+        };
+    } catch {
+        return null;
+    }
 }
 
 export interface YulorToolPort {
@@ -223,6 +287,7 @@ export function createHttpYulorPort(opts: {
                         modelCatalogs?: Record<string, unknown>;
                         egressStatus?: Record<string, string>;
                         quotaHeadroom?: Record<string, YulorEngineQuotaHeadroom>;
+                        hardwareHeadroom?: YulorHardwareHeadroom;
                     }>;
                     modelPolicy?: YulorAccountModelPolicy;
                 }>(
@@ -246,13 +311,35 @@ export function createHttpYulorPort(opts: {
                     ...(m.modelCatalogs ? { modelCatalogs: m.modelCatalogs } : {}),
                     ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
                     ...(m.quotaHeadroom ? { quotaHeadroom: m.quotaHeadroom } : {}),
+                    ...(m.hardwareHeadroom ? { hardwareHeadroom: m.hardwareHeadroom } : {}),
                 }));
             }
-            const res = await axios.get<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number }>>(
-                `${base}/v1/machines`,
-                { headers: authHeaders, timeout: 15_000 },
-            );
-            return Array.isArray(res.data) ? res.data : [];
+            const [res, hardwareRes] = await Promise.all([
+                axios.get<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number }>>(
+                    `${base}/v1/machines`,
+                    { headers: authHeaders, timeout: 15_000 },
+                ),
+                axios.get<{ machines?: Record<string, YulorAdminHardware> }>(
+                    `${base}/v1/lmc/machines/hardware`,
+                    { headers: authHeaders, timeout: 5_000 },
+                ).catch(() => null),
+            ]);
+            const list = Array.isArray(res.data) ? res.data : [];
+            const hardwareByMachine = hardwareRes?.data?.machines && typeof hardwareRes.data.machines === 'object'
+                ? hardwareRes.data.machines
+                : {};
+            const selfId = opts.machineId();
+            let localHardwareFallback: YulorAdminHardware | null = null;
+            if (selfId && !hardwareByMachine[selfId]) {
+                localHardwareFallback = await sampleLocalAdminHardware();
+            }
+            return list.map((m) => {
+                const hw = hardwareByMachine[m.id] ?? (m.id === selfId && m.active ? localHardwareFallback ?? undefined : undefined);
+                return {
+                    ...m,
+                    ...(hw ? { hardware: hw } : {}),
+                };
+            });
         },
         readAccountModelPolicy() {
             return latestAccountModelPolicy;
@@ -861,7 +948,7 @@ export async function runGetQuotaStatus(
         const now = Date.now();
         const isNonAdmin = Boolean(port.actorRole === 'member' || port.isSharedRuntime);
 
-        const [quotaResult, capabilitiesByMachine, directory, poeBalance, usage, sharedMachines] = await Promise.all([
+        const [quotaResult, capabilitiesByMachine, directory, poeBalance, usage, fetchedMachines] = await Promise.all([
             resolveMergedQuotaSnapshot(port, args.force_refresh === true, isNonAdmin),
             resolveMachineCapabilities(port, isNonAdmin),
             port.listDirectorySessions().catch(() => [] as DirectoryEntry[]),
@@ -871,7 +958,7 @@ export async function runGetQuotaStatus(
                 endTime: Math.floor(now / 1000),
                 groupBy: hours <= 48 ? 'hour' : 'day',
             }).catch((error) => ({ error: extractHttpError(error, 'usage query failed') })),
-            isNonAdmin ? port.fetchMachines().catch(() => [] as YulorMachineSummary[]) : Promise.resolve([] as YulorMachineSummary[]),
+            port.fetchMachines().catch(() => [] as YulorMachineSummary[]),
         ]);
 
         const concurrency = buildAccountAndMachineConcurrency({
@@ -879,7 +966,7 @@ export async function runGetQuotaStatus(
             isNonAdmin,
             visibleSessions: directory,
             capabilitiesByMachine,
-            machines: isNonAdmin ? sharedMachines : undefined,
+            machines: isNonAdmin ? fetchedMachines : undefined,
         });
 
         const quotaHeadroomByMachine: Record<string, {
@@ -888,22 +975,32 @@ export async function runGetQuotaStatus(
             allowedEngines?: string[];
             egressStatus?: Record<string, string>;
             quotaHeadroom: Record<string, YulorEngineQuotaHeadroom>;
+            hardwareHeadroom?: YulorHardwareHeadroom;
         }> = {};
-        if (isNonAdmin) {
-            for (const m of sharedMachines) {
+        const hardwareByMachine: Record<string, YulorAdminHardware | YulorHardwareHeadroom> = {};
+        for (const m of fetchedMachines) {
+            const cap = capabilitiesByMachine[m.id];
+            const label = m.name || cap?.hostname || m.id;
+            if (isNonAdmin) {
                 if (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0) {
-                    const label = m.name || m.id;
                     quotaHeadroomByMachine[label] = {
                         id: m.id,
                         active: m.active,
                         ...(Array.isArray(m.allowedEngines) ? { allowedEngines: m.allowedEngines } : {}),
                         ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
                         quotaHeadroom: m.quotaHeadroom,
+                        ...(m.hardwareHeadroom ? { hardwareHeadroom: m.hardwareHeadroom } : {}),
                     };
                 }
+                if (m.hardwareHeadroom) {
+                    hardwareByMachine[label] = m.hardwareHeadroom;
+                }
+            } else if (m.hardware) {
+                hardwareByMachine[label] = m.hardware;
             }
         }
         const hasSharedHeadroom = Object.keys(quotaHeadroomByMachine).length > 0;
+        const hasHardwareSummary = Object.keys(hardwareByMachine).length > 0;
         const accountModelPolicy = isNonAdmin ? (port.readAccountModelPolicy?.() ?? null) : null;
 
         return {
@@ -913,6 +1010,7 @@ export async function runGetQuotaStatus(
                 quotaSource: isNonAdmin && hasSharedHeadroom ? 'shared-machines' : quotaResult.quotaSource,
                 providerQuota: quotaResult.providerQuota,
                 ...(hasSharedHeadroom ? { quotaHeadroomByMachine } : {}),
+                ...(hasHardwareSummary ? { hardwareByMachine } : {}),
                 ...(accountModelPolicy ? { accountModelPolicy } : {}),
                 poeBalance,
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
@@ -1004,6 +1102,8 @@ export async function runListMachines(
                         ...(machineConcurrency ? { concurrency: machineConcurrency } : {}),
                         ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
                         ...(m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0 ? { quotaHeadroom: m.quotaHeadroom } : {}),
+                        ...(!isNonAdmin && m.hardware ? { hardware: m.hardware } : {}),
+                        ...(isNonAdmin && m.hardwareHeadroom ? { hardwareHeadroom: m.hardwareHeadroom } : {}),
                         ...(mergedCliAvailability ? { cliAvailability: mergedCliAvailability } : {}),
                         ...(cap?.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
                         ...(cap?.claudeProvider ? { claudeProvider: cap.claudeProvider } : {}),

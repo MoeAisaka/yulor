@@ -65,8 +65,10 @@ vi.mock('./settings/MarketplaceOverlay', () => ({
     WorkflowRunOverlay: () => null,
 }));
 
+const market = vi.hoisted(() => ({ mcpRevision: null as string | null }));
 vi.mock('@/sync/apiMarketplace', () => ({
     useMarketplaceStore: () => ({
+        mcpRevision: market.mcpRevision,
         data: {
             revision: 5,
             isAdmin: true,
@@ -103,7 +105,9 @@ describe('ComposerMarketplacePill', () => {
         const pill = tree.root.findByProps({ testID: 'composer-marketplace-pill' });
         expect(pill.props.accessibilityLabel).toContain('能力市场');
         expect(pill.props.accessibilityLabel).toContain('53');
-        expect(pill.props.accessibilityLabel).toContain('需刷新会话配置');
+        // This session's agent does not sync by itself, so nothing is promised.
+        expect(pill.props.accessibilityLabel).toContain('有更新可同步');
+        expect(pill.props.accessibilityLabel).not.toContain('刷新会话配置');
         expect(pill.props.accessibilityLabel).not.toContain('原地刷新');
         expect(pill.props.accessibilityLabel).not.toContain('，新会话生效');
         // No Text labels inside the button (icon-only!)
@@ -113,5 +117,27 @@ describe('ComposerMarketplacePill', () => {
         expect(pill.findByType('Ionicons').props.name).toBe('extension-puzzle-outline');
         // Pending revision dot shown when server revision (5) > session revision (3)
         expect(pill.findAllByProps({ testID: 'composer-marketplace-pending-dot' })).toHaveLength(1);
+    });
+
+    it('marks only tool changes as pending once the agent follows along by itself', () => {
+        const render = (appliedMcpRevision: string) => {
+            let tree: any;
+            act(() => {
+                tree = create(React.createElement(ComposerMarketplacePill, {
+                    // Behind on the overall revision: contexts or skills changed.
+                    sessionSummary: { revision: 3, mcpCount: 1, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+                    appliedMcpRevision,
+                }));
+            });
+            const pill = tree.root.findByProps({ testID: 'composer-marketplace-pill' });
+            const seen = { label: pill.props.accessibilityLabel as string, dots: pill.findAllByProps({ testID: 'composer-marketplace-pending-dot' }).length };
+            act(() => tree.unmount());
+            return seen;
+        };
+        market.mcpRevision = 'm2';
+        expect(render('m2')).toMatchObject({ dots: 0 });
+        expect(render('m1').dots).toBe(1);
+        expect(render('m1').label).toContain('下一条消息前自动同步');
+        market.mcpRevision = null;
     });
 });

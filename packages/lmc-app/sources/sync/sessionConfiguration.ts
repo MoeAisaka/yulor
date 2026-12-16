@@ -7,6 +7,7 @@ import { apiSocket } from './apiSocket';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { refreshProgress } from './sessionRefreshProgress';
+import { openAutoReloadGate } from './autoMcpReloadState';
 import { machineResumeSession, sessionSetAgentModes } from './ops';
 import { resolveMessageModeMeta } from './messageMeta';
 import { getSessionPolicyContext } from './accountPolicyContext';
@@ -87,7 +88,35 @@ async function bestEffortRehydrateSessionIdentity(
     }
 }
 
-export async function refreshSessionCli(sessionId: string, backgroundWork?: BackgroundWorkChoice) {
+/** Set only by the reload a message triggers on its way out; a refresh somebody asked for carries neither. */
+export interface RefreshSessionOptions {
+    autoReload?: boolean;
+    expectedMcpRevision?: string;
+}
+
+export type RefreshSkipReason = 'preflight_failed' | 'local_mode' | 'session_busy' | 'already_current';
+
+export interface RefreshSessionResult {
+    status?: string;
+    /** With `status: 'skipped'`: the session was left running as it was. */
+    reason?: RefreshSkipReason;
+    failedMcpIds?: string[];
+}
+
+function refreshResult(status: string, answer: { reason?: unknown; failedMcpIds?: unknown }): RefreshSessionResult {
+    if (status !== 'skipped') return { status };
+    const failed = Array.isArray(answer.failedMcpIds) ? answer.failedMcpIds.filter((id): id is string => typeof id === 'string' && Boolean(id)) : [];
+    return { status, reason: answer.reason as RefreshSkipReason | undefined, ...(failed.length > 0 ? { failedMcpIds: failed } : {}) };
+}
+
+const AUTO_RELOAD_RPC_TIMEOUT_MS = 15_000;
+
+export async function refreshSessionCli(sessionId: string, backgroundWork?: BackgroundWorkChoice, options?: RefreshSessionOptions): Promise<RefreshSessionResult> {
+    // Asking by hand is a fresh start for a tool configuration that failed on its own.
+    if (!options?.autoReload) openAutoReloadGate(sessionId);
+    const autoReload = options?.autoReload
+        ? { autoReload: true, ...(options.expectedMcpRevision ? { expectedMcpRevision: options.expectedMcpRevision } : {}) }
+        : null;
     const session = storage.getState().sessions[sessionId];
     if (!session?.metadata) throw new Error(t('localFeatures.legacySessionConfig'));
     if (session.metadata.sharedDevice) {
@@ -100,14 +129,15 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
         try {
             const response = await apiSocket.request(`/v1/lmc/runtime/${encodeURIComponent(sessionId)}/refresh`, {
                 method: 'POST',
+                ...(autoReload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(autoReload) } : {}),
                 signal: AbortSignal.timeout(20_000),
             });
-            const data = await response.json().catch(() => ({})) as { status?: string; error?: string; code?: string };
+            const data = await response.json().catch(() => ({})) as { status?: string; error?: string; code?: string; reason?: unknown; failedMcpIds?: unknown };
             if (!response.ok) {
                 throw new Error(translateLmcServerMessage(data.error, data.code) || t('localFeatures.configFailed'));
             }
             void sync.refreshSessions().catch(() => {});
-            return { status: data.status || 'queued' };
+            return refreshResult(data.status || 'queued', data);
         } finally {
             submitting.delete(sessionId);
         }
@@ -118,9 +148,15 @@ export async function refreshSessionCli(sessionId: string, backgroundWork?: Back
     submitting.add(sessionId);
     try {
         await bestEffortRehydrateSessionIdentity(sessionId, session);
-        const result = await apiSocket.sessionRPC<{ status?: string; error?: string }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}) });
+        const asked = apiSocket.sessionRPC<{ status?: string; error?: string; reason?: unknown; failedMcpIds?: unknown }, unknown>(sessionId, 'configure-session', { refreshCli: true, ...(backgroundWork ? { backgroundWork } : {}), ...autoReload });
+        // An agent that never answers must not keep a later refresh by hand locked out.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const result = await (autoReload
+            ? Promise.race([asked, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(t('localFeatures.configFailed'))), AUTO_RELOAD_RPC_TIMEOUT_MS); })]).finally(() => clearTimeout(timer))
+            : asked);
         if (typeof result?.error === 'string' && result.error.trim()) throw new Error(result.error.trim());
-        if (result?.status === 'queued' || result?.status === 'refreshing' || result?.status === 'applied') return result;
+        if (result?.status === 'skipped') return refreshResult('skipped', result);
+        if (result?.status === 'queued' || result?.status === 'refreshing' || result?.status === 'applied') return result as RefreshSessionResult;
         throw new Error(t('localFeatures.configFailed'));
     } finally { submitting.delete(sessionId); }
 }
@@ -134,6 +170,9 @@ export function formatSessionRefreshNotice(status: string | undefined, opts?: { 
     const zh = isChineseLanguage(getCurrentLanguage());
     if (status === 'applied' || status === 'refreshed') {
         return zh ? '会话配置已刷新' : 'Session configuration refreshed';
+    }
+    if (status === 'skipped') {
+        return zh ? '未能应用新配置，会话保持原有配置' : 'New configuration not applied; the session keeps its current one';
     }
     // An idle session is relaunched right away, so "queued until idle" would be untrue.
     if (status === 'refreshing' || (status === 'queued' && opts?.isBusy === false)) {

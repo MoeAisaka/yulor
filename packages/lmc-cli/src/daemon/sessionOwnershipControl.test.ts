@@ -98,6 +98,23 @@ describe('session ownership at the daemon boundary', () => {
                 body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
             });
             expect(badOrigin.status).toBe(403);
+
+            // Authorized autoReload + expectedMcpRevision survive Zod schema validation unstripped
+            const autoRes = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.controlToken}` },
+                body: JSON.stringify({
+                    sessionId: 'auto-sess',
+                    pid: 26061,
+                    options: { receiveSeq: 12, autoReload: true, expectedMcpRevision: 'mcprev0000000002' },
+                }),
+            });
+            expect(autoRes.status).toBe(200);
+            expect(prepareSessionRefresh).toHaveBeenLastCalledWith('auto-sess', 26061, {
+                receiveSeq: 12,
+                autoReload: true,
+                expectedMcpRevision: 'mcprev0000000002',
+            });
         } finally {
             await server.stop();
         }

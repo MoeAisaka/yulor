@@ -17,6 +17,8 @@ import {
     SettingsRowIcon,
     useSettingsTokens,
 } from './settingsPrimitives';
+import { ConfigSyncNote, resolveConfigSyncState } from './ConfigSyncNote';
+import { usePaneInset } from './flatSettings';
 import {
     DEFAULT_AI_PERSONALIZATION,
     refreshMarketplaceStore,
@@ -45,6 +47,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
     const [savingProfile, setSavingProfile] = React.useState(false);
     const [savedFeedback, setSavedFeedback] = React.useState(false);
     const [hasLocalChange, setHasLocalChange] = React.useState(false);
+    const inset = usePaneInset();
     const [refreshingSession, setRefreshingSession] = React.useState(false);
 
     const personalization = data?.personalization ?? DEFAULT_AI_PERSONALIZATION;
@@ -231,16 +234,12 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
     const storeSnapshot = storage.getState?.();
     const activeSessionId = storeSnapshot?.currentViewingSessionId ?? null;
     const activeSession = activeSessionId ? (storeSnapshot?.sessions?.[activeSessionId] ?? null) : null;
-    const activeSessionRev = activeSession?.metadata?.marketplaceSummary?.revision;
-    const canRefreshCurrentSession = Boolean(
-        activeSessionId && activeSession?.metadata && activeSession.active !== false,
-    );
-    const showRefreshCurrentBanner =
-        canRefreshCurrentSession &&
-        (hasLocalChange ||
-            (typeof activeSessionRev === 'number' &&
-                typeof data?.revision === 'number' &&
-                data.revision > activeSessionRev));
+    const configSync = resolveConfigSyncState({
+        session: activeSession,
+        localChange: hasLocalChange ? 'other' : null,
+        revision: data?.revision,
+        mcpRevision: data?.mcpRevision,
+    });
 
     const handleRefreshCurrentSession = React.useCallback(async () => {
         if (!activeSessionId || refreshingSession) return;
@@ -317,27 +316,14 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
 
     return (
         <>
-            {showRefreshCurrentBanner ? (
-                <View testID="ai-personalization-refresh-banner" style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 4 }}>
-                    <SettingsBanner
-                        tone="warning"
-                        icon="refresh-outline"
-                        title={zh ? '个性化设置已更新' : 'Personalization updated'}
-                        message={
-                            zh
-                                ? '点击右侧按钮刷新当前会话配置，或新开会话自动生效。'
-                                : 'Refresh the active session to apply now, or start a new session.'
-                        }
-                        action={
-                            <SettingsButton
-                                testID="ai-personalization-refresh-session-button"
-                                size="sm"
-                                variant="primary"
-                                loading={refreshingSession}
-                                label={zh ? '刷新会话配置' : 'Refresh Config'}
-                                onPress={() => void handleRefreshCurrentSession()}
-                            />
-                        }
+            {configSync ? (
+                <View style={{ paddingHorizontal: inset + 8, paddingTop: 4 }}>
+                    <ConfigSyncNote
+                        testID="ai-personalization-refresh-banner"
+                        buttonTestID="ai-personalization-refresh-session-button"
+                        state={configSync}
+                        syncing={refreshingSession}
+                        onSyncNow={() => void handleRefreshCurrentSession()}
                     />
                 </View>
             ) : null}
@@ -346,8 +332,8 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
                 title={zh ? '记忆' : 'Memory'}
                 footer={
                     zh
-                        ? '记忆与风格对 Claude Code、Codex 与 Antigravity 三个引擎同步生效。修改后可在正在进行的会话中点击「刷新会话配置」立即应用。'
-                        : 'Memory and style preferences sync across Claude Code, Codex, and Antigravity. Refresh active sessions to apply immediately.'
+                        ? '记忆与风格对 Claude Code、Codex 与 Antigravity 三个引擎同步生效，修改后在下一轮对话自动应用。'
+                        : 'Memory and style preferences sync across Claude Code, Codex, and Antigravity, and apply automatically on the next turn.'
                 }
             >
                 <Item

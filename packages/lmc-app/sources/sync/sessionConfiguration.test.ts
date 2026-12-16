@@ -304,3 +304,22 @@ it('surfaces server error when shared-device engine switch is rejected', async()
     });
     await expect(switchSessionEngine('s','claude','claude-opus-5-5')).rejects.toThrow('你没有在此设备上使用该 CLI 引擎的权限');
 });
+
+it('carries the auto-reload request on both routes, and nothing extra on a refresh by hand', async()=>{
+    metadata.flavor='claude';metadata.sessionCapabilities={refresh:true,authentication:true,runtimeConfiguration:false};
+    rpc.mockResolvedValue({status:'skipped',reason:'preflight_failed',failedMcpIds:['fetch',1,'']});
+    await expect(refreshSessionCli('s',undefined,{autoReload:true,expectedMcpRevision:'m2'})).resolves.toEqual({status:'skipped',reason:'preflight_failed',failedMcpIds:['fetch']});
+    expect(rpc).toHaveBeenCalledWith('s','configure-session',{refreshCli:true,autoReload:true,expectedMcpRevision:'m2'});
+
+    metadata.sharedDevice=true;
+    req.mockResolvedValue({ok:true,json:async()=>({status:'skipped',reason:'local_mode'})});
+    await expect(refreshSessionCli('s',undefined,{autoReload:true,expectedMcpRevision:'m2'})).resolves.toEqual({status:'skipped',reason:'local_mode'});
+    expect(JSON.parse(req.mock.calls[0][1].body)).toEqual({autoReload:true,expectedMcpRevision:'m2'});
+    await refreshSessionCli('s');
+    expect(req.mock.calls[1][1].body).toBeUndefined();
+});
+
+it('never claims a skipped refresh is queued', ()=>{
+    expect(formatSessionRefreshNotice('skipped')).not.toContain('自动应用');
+    expect(sessionRefreshNoticeTone('skipped')).toBe('info');
+});

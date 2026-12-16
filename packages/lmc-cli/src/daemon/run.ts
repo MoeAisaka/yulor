@@ -21,6 +21,7 @@ import { AUTO_UPGRADE, checkEngineUpgrades } from '@/runtime/autoUpgrade';
 import { decideRefresh } from '@/runtime/refreshDecision';
 import { runtimeVersion, runsSelectedAgent, readRuntimeSelection, refreshSupported, claudeExecutable, codexExecutable } from '@/runtime/managedRuntime';
 import { RefreshJournal, type RefreshJob } from './refreshJournal';
+import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import { recoverLateRefreshes } from './lateRefreshRecovery';
 import { ActiveSessionJournal, StartupSessionRecovery } from './sessionRecovery';
 import { canRefreshSession, resumeAfterExit, preserveRefreshSelection, type SessionRefreshOptions } from './sessionRefresh';
@@ -635,6 +636,15 @@ export async function startDaemon(): Promise<void> {
           delete extraEnv.HAPPY_FORK_CODEX_THREAD_ID;
           delete extraEnv.HAPPY_FORK_AGY_CONVERSATION_ID;
         }
+        if (options.autoReloadMcp) {
+          extraEnv.HAPPY_AUTO_RELOAD_MCP = '1';
+        }
+        if (options.expectedMcpRevision) {
+          extraEnv.HAPPY_AUTO_RELOAD_EXPECTED_MCP_REV = options.expectedMcpRevision;
+        }
+        if (options.useLkgMcpSnapshot) {
+          extraEnv.HAPPY_MCP_USE_LKG_SNAPSHOT = '1';
+        }
         logger.debug(`[DAEMON RUN] After variable expansion: ${Object.keys(extraEnv).join(', ')}`);
 
         // Fail fast if any passed-through environment variable still contains an
@@ -939,7 +949,7 @@ export async function startDaemon(): Promise<void> {
     const fetchServerSessionMetadata = (sessionId: string, encryptionKey: Uint8Array, encryptionVariant: 'legacy' | 'dataKey') =>
       fetchSessionMetadata(sessionId, encryptionKey, encryptionVariant, credentials.token);
 
-    const resumeSession = async (happySessionId: string, options?: { model?: string; permissionMode?: string; receiveSeq?: number; effort?: string; fastMode?: boolean; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits; engine?: 'claude' | 'codex' | 'agy'; bypassConcurrencyLimit?: boolean }, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
+    const resumeSession = async (happySessionId: string, options?: SessionRefreshOptions & { bypassConcurrencyLimit?: boolean }, canStart: () => boolean = () => true): Promise<SpawnSessionResult> => {
       // Resume is idempotent: one live process per session, always.
       const live = findLiveSession(happySessionId);
       if (live) {
@@ -1049,10 +1059,18 @@ export async function startDaemon(): Promise<void> {
         // A switch relaunches as the other engine on a new native thread. The
         // stored flavor still names the engine that just exited; it is the new
         // runner that writes the new one, once it is actually up.
+        // An automatic MCP reload on a brand-new empty session (no native thread ID yet)
+        // also relaunches cleanly fresh without passing an invalid `--resume`.
         const target = effectiveOptions?.engine ?? metadata.flavor;
+        const hasNativeThreadId = target === 'agy'
+          ? Boolean(metadata.agyConversationId)
+          : target === 'codex'
+            ? Boolean(metadata.codexThreadId)
+            : Boolean(metadata.claudeSessionId);
+        const startFreshWithoutNativeId = !isEngineSwitch && !hasNativeThreadId && Boolean(options?.autoReload);
         const launch = buildResumeLaunch(
           { id: happySessionId, active: true, metadata: { ...metadata, flavor: target } },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: isEngineSwitch },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: isEngineSwitch || startFreshWithoutNativeId },
         );
 
         if (target === 'codex') assertCodexModelEffort(effectiveOptions?.model, effectiveOptions?.effort);
@@ -1109,7 +1127,10 @@ export async function startDaemon(): Promise<void> {
               // replacement checks itself against its resume record after a
               // refresh; there is nothing to check against here, and requiring
               // one reports every completed switch as a failure.
-              ...(isEngineSwitch ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
+              ...(isEngineSwitch || startFreshWithoutNativeId ? { HAPPY_REFRESH_ENGINE_SWITCH: '1' } : {}),
+              ...(options?.autoReload ? { HAPPY_AUTO_RELOAD_MCP: '1' } : {}),
+              ...(options?.expectedMcpRevision ? { HAPPY_AUTO_RELOAD_EXPECTED_MCP_REV: options.expectedMcpRevision } : {}),
+              ...(options?.useLkgMcpSnapshot ? { HAPPY_MCP_USE_LKG_SNAPSHOT: '1' } : {}),
               ...(Object.keys(explicitLaunchOverrides).length > 0
                 ? { HAPPY_EXPLICIT_LAUNCH_OVERRIDES: JSON.stringify(explicitLaunchOverrides) }
                 : {}),
@@ -1237,7 +1258,12 @@ export async function startDaemon(): Promise<void> {
           await refreshJournal.remove(job.sessionId); return;
         }
         tracked.happySessionMetadataFromLocalWebhook = metadata;
-        const result = await resumeSession(job.sessionId, preserveRefreshSelection(job.options, metadata));
+        const launchOpts = preserveRefreshSelection(job.options, metadata);
+        let result = await resumeSession(job.sessionId, launchOpts);
+        if (result.type !== 'success' && job.options.autoReload && loadLastKnownGoodMcpSnapshot(job.sessionId)) {
+          logger.warn(`[DAEMON] Auto-reload relaunch failed for ${job.sessionId}; rolling back to LKG MCP snapshot`);
+          result = await resumeSession(job.sessionId, { ...launchOpts, autoReload: false, useLkgMcpSnapshot: true });
+        }
         if (result.type !== 'success') throw new Error('Failed to resume refreshed session');
         await refreshJournal.remove(job.sessionId);
       }, () => new Promise(resolve => setTimeout(resolve, 500))).catch(async error => {
@@ -1289,9 +1315,14 @@ export async function startDaemon(): Promise<void> {
         // A switch is checked against where the session is going, not where it
         // is: the Codex-only settings belong to the destination.
         const target = options.engine ?? metadata.flavor;
+        const hasNativeThreadId = target === 'agy'
+          ? Boolean(metadata.agyConversationId)
+          : target === 'codex'
+            ? Boolean(metadata.codexThreadId)
+            : Boolean(metadata.claudeSessionId);
         const launch = buildResumeLaunch(
           { id: sessionId, active: true, metadata: { ...metadata, flavor: target } },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: options.engine !== undefined },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: options.engine !== undefined || (!hasNativeThreadId && options.autoReload === true) },
         );
         await fs.access(launch.cwd);
         if (target === 'codex') {

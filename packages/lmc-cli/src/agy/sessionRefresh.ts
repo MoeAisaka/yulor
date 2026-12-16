@@ -3,7 +3,8 @@ import { SafeSessionRefresh } from '@/utils/safeSessionRefresh';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { EngineAuthPreflightError } from '@/utils/refreshErrors';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
-import { isRefreshCliRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings } from '@/utils/engineSwitchRequest';
+import { isRefreshCliRequest, readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
+import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
 import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 
@@ -14,6 +15,7 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
     configureQueue?(request: unknown): boolean;
 }) {
     let settings: ReturnType<typeof readSwitchSettings> = {};
+    let pendingAutoReload: AutoReloadRequest | null = null;
     const refresh = new SafeSessionRefresh({
         isIdle: boundary.idle,
         idleBlocker: () => '等当前回合与排队消息结束',
@@ -42,13 +44,20 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
                 ...(saved?.permissionMode ? { permissionMode: saved.permissionMode } : {}),
             };
             const result = await prepareDaemonSessionRefresh(session.sessionId, process.pid, {
-                receiveSeq, ...(target ? { engine: target, ...settings } : current),
+                receiveSeq,
+                ...(target ? { engine: target, ...settings } : {
+                    ...current,
+                    ...(pendingAutoReload ? { autoReload: true, expectedMcpRevision: pendingAutoReload.expectedMcpRevision } : {}),
+                }),
             });
             if (result.error) throw new Error(result.error);
         },
         exit: async () => { session.markRelaunching(); boundary.exit(); },
         state: async (state, error, kind) => {
-            if (state === 'error' || state === 'applied') handoff.disarm();
+            if (state === 'error' || state === 'applied') {
+                handoff.disarm();
+                pendingAutoReload = null;
+            }
             if (state === 'applied') {
                 await session.updateMetadata(m => clearStaleRefreshMetadata(m));
                 return;
@@ -66,6 +75,19 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
         const engine = readSwitchEngine(request);
         if (engine === 'agy') throw new Error('Antigravity 已在运行，请直接选择模型');
         if (!engine && !isRefreshCliRequest(request)) throw new Error('Unsupported session configuration');
+        if (!engine && readAutoReloadRequest(request)) {
+            const guard = await evaluateAutoReloadGuard(request, {
+                isIdle: boundary.idle,
+                isWorkerSession: session.getMetadata?.()?.orchestration?.role === 'worker',
+                appliedMcpRevision: session.getMetadata?.()?.appliedMcpRevision ?? null,
+                lastFailedAutoReloadMcpRevision: session.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
+                getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            });
+            if (guard.decision === 'skip') return guard.response;
+            pendingAutoReload = guard.decision === 'proceed' ? guard.autoReload : null;
+        } else {
+            pendingAutoReload = null;
+        }
         settings = readSwitchSettings(request);
         if (engine) handoff.arm(readFallbackBriefing(request), engine);
         // Return the acknowledgement before the runner closes its RPC socket.

@@ -22,6 +22,7 @@ describe('scoped runtime socket boundary', () => {
     it('allows own marketplace, same-host worker spawn/SSH, and session-bound agent mail while denying cross-session/admin routes', async () => {
         // Own-account marketplace (non-admin)
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace/revisions')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/marketplace/items/github/subscription')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/items/github/probe')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/custom')).toBe(true);

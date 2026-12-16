@@ -76,7 +76,7 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/usage/query') return true;
 
     // Own-account Capability Marketplace (strictly excludes /admin/* and /accounts/*).
-    if (method === 'GET' && (pathname === '/v1/lmc/marketplace' || pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/prompt-suggestions')) return true;
+    if (method === 'GET' && (pathname === '/v1/lmc/marketplace' || pathname === '/v1/lmc/marketplace/revisions' || pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/prompt-suggestions')) return true;
     if (method === 'POST' && (pathname === '/v1/lmc/marketplace/custom' || pathname === '/v1/lmc/marketplace/prompt-optimize')) return true;
     if (method === 'PUT' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/subscription$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/probe$/.test(pathname)) return true;

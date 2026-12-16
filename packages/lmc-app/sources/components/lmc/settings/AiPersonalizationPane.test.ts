@@ -193,7 +193,7 @@ describe('AiPersonalizationPane', () => {
         expect(updatePersonalizationMock).toHaveBeenCalledWith({ memoryEnabled: false });
         expect(refreshMarketplaceStoreMock).toHaveBeenCalledWith(true);
 
-        // Active session refresh banner appears after local change
+        // The session in view runs an agent that cannot follow by itself: one quiet offer to sync.
         const refreshBtn = tree.root.findByProps({ testID: 'ai-personalization-refresh-session-button' });
         await act(async () => {
             await refreshBtn.props.onPress();
@@ -204,6 +204,9 @@ describe('AiPersonalizationPane', () => {
         expect(formatNoticeMock).toHaveBeenCalledWith(undefined, { isBusy: false });
         expect(modalAlertMock).not.toHaveBeenCalledWith('localFeatures.refreshConfiguration', expect.anything());
         expect(onCloseSettings).toHaveBeenCalledTimes(1);
+
+        const noteText = () => tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join('\n');
+        expect(noteText()).not.toContain('刷新会话配置');
 
         // Base style select triggers immediate patch
         const selects = tree.root.findAllByType('SettingsSelect');

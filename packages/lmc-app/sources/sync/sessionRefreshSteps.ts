@@ -103,7 +103,7 @@ export function sessionRefreshSteps(input: RefreshStepsInput): RefreshSteps {
         detail = meta.sessionConfigError ? { kind: 'runner', text: meta.sessionConfigError } : { kind: 'wait', reason: refreshWaitReason(input.session) };
     } else {
         // error: the runner says which step, or an older one leaves it to the relaunch.
-        active = ({ auth: 'preflight', preflight: 'preflight', relaunch: 'restart', verify: 'verify' } as const)[meta.sessionConfigErrorKind ?? 'relaunch'];
+        active = ({ auth: 'preflight', preflight: 'preflight', relaunch: 'restart', verify: 'verify', auto_reload_rolled_back: 'verify' } as const)[meta.sessionConfigErrorKind ?? 'relaunch'];
         detail = meta.sessionConfigErrorKind === 'auth' ? { kind: 'not-logged-in' } : undefined;
     }
 

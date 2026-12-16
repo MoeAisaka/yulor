@@ -204,6 +204,7 @@ export type SessionResourceUsage = z.infer<typeof SessionResourceUsageSchema>
 export const MachineResourcesSchema = z.object({
   sampledAt: z.number(),
   memory: z.object({ totalBytes: z.number(), availableBytes: z.number() }),
+  cpu: z.object({ cores: z.number(), usagePct: z.number(), load1m: z.number().optional() }).optional(),
   sessions: z.record(z.string(), SessionResourceUsageSchema),
   daemonRssBytes: z.number().optional()
 })
@@ -526,7 +527,11 @@ export type Metadata = {
    * login check failing in the one way the person can fix themselves; the rest
    * name the step so a client can draw the failure where it happened.
    */
-  sessionConfigErrorKind?: 'auth' | 'preflight' | 'relaunch' | 'verify';
+  sessionConfigErrorKind?: 'auth' | 'preflight' | 'relaunch' | 'verify' | 'auto_reload_rolled_back';
+  /** Revision hash of enabled MCP servers & built-ins currently loaded by this running process. */
+  appliedMcpRevision?: string;
+  /** Server/CLI-side rollback latch: last mcpRevision whose auto-reload failed and rolled back to LKG. */
+  lastFailedAutoReloadMcpRevision?: string;
   /** When the refresh was asked for — set as it enters `queued`, kept until it ends, so its duration can be measured on any device. */
   sessionConfigRequestedAt?: number;
   /**

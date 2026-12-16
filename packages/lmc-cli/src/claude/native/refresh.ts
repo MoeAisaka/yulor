@@ -3,8 +3,9 @@ import { SafeSessionRefresh } from '@/utils/safeSessionRefresh';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { EngineAuthPreflightError, RefreshRetryLaterError } from '@/utils/refreshErrors';
 import { NativeExitRefusedError } from './exitGuard';
-import { isRefreshCliRequest, readBackgroundWorkChoice, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
+import { isRefreshCliRequest, readAutoReloadRequest, readBackgroundWorkChoice, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest, type BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
 export type { BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
+import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from '../utils/claudeCheckSession';
@@ -20,6 +21,7 @@ export function nativeRefresh(session: Session, boundary: {
 }) {
     let switchSettings: ReturnType<typeof readSwitchSettings> = {};
     let backgroundWork: BackgroundWorkChoice | undefined;
+    let pendingAutoReload: AutoReloadRequest | null = null;
     const refresh = new SafeSessionRefresh({
         isIdle: () => boundary.blocker(backgroundWork) === null,
         idleBlocker: () => boundary.blocker(backgroundWork),
@@ -31,7 +33,8 @@ export function nativeRefresh(session: Session, boundary: {
         resume: seq => session.client.resumeIncomingMessagesFrom(seq),
         preflight: async target => {
             const engine = target ?? 'claude';
-            if (engine === 'claude' && (!session.sessionId || !claudeCheckSession(session.sessionId, session.path))) throw new Error('缺少 Claude 恢复记录，原会话已保留');
+            if (engine === 'claude' && !pendingAutoReload && (!session.sessionId || !claudeCheckSession(session.sessionId, session.path))) throw new Error('缺少 Claude 恢复记录，原会话已保留');
+            if (engine === 'claude' && pendingAutoReload && session.sessionId && !claudeCheckSession(session.sessionId, session.path)) throw new Error('缺少 Claude 恢复记录，原会话已保留');
             const status = await checkEngineAuth(engine, session.path, session.claudeEnvVars);
             if (engine === 'claude') await session.client.updateMetadata(m => ({ ...m, engineAuth: { status, checkedAt: Date.now() } }));
             if (status === 'required') throw new EngineAuthPreflightError(`${engine} 尚未登录，原会话已保留`, engine);
@@ -39,7 +42,12 @@ export function nativeRefresh(session: Session, boundary: {
             await boundary.flush();
         },
         prepare: async (receiveSeq, target) => {
-            const settings = target && target !== 'claude' ? { engine: target, ...switchSettings } : session.getRefreshSettings();
+            const settings = target && target !== 'claude'
+                ? { engine: target, ...switchSettings }
+                : {
+                    ...session.getRefreshSettings(),
+                    ...(pendingAutoReload ? { autoReload: true, expectedMcpRevision: pendingAutoReload.expectedMcpRevision } : {}),
+                };
             const result = await prepareDaemonSessionRefresh(session.client.sessionId, process.pid, { receiveSeq, ...settings });
             if (result.error) throw new Error(result.error);
         },
@@ -53,7 +61,10 @@ export function nativeRefresh(session: Session, boundary: {
             }
         },
         state: async (state, error, kind) => {
-            if (state === 'error' || state === 'applied') session.handoff?.disarm();
+            if (state === 'error' || state === 'applied') {
+                session.handoff?.disarm();
+                pendingAutoReload = null;
+            }
             if (state === 'applied') {
                 await session.client.updateMetadata(m => clearStaleRefreshMetadata(m));
                 return;
@@ -81,6 +92,19 @@ export function nativeRefresh(session: Session, boundary: {
         if (!isRefreshCliRequest(request)) throw new Error('模型与思考层级请在模型面板设置');
         // A plain retry while a `wait` is queued keeps waiting; a new choice replaces the old one.
         if (refresh.pending && readBackgroundWorkChoice(request) === undefined) return { status: 'queued' };
+        if (readAutoReloadRequest(request)) {
+            const guard = await evaluateAutoReloadGuard(request, {
+                isIdle: () => boundary.blocker(backgroundWork) === null,
+                isWorkerSession: session.client.getMetadata?.()?.orchestration?.role === 'worker',
+                appliedMcpRevision: session.client.getMetadata?.()?.appliedMcpRevision ?? null,
+                lastFailedAutoReloadMcpRevision: session.client.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
+                getAuthToken: () => (typeof session.client.getAuthToken === 'function' ? session.client.getAuthToken() : null),
+            });
+            if (guard.decision === 'skip') return guard.response;
+            pendingAutoReload = guard.decision === 'proceed' ? guard.autoReload : null;
+        } else {
+            pendingAutoReload = null;
+        }
         backgroundWork = readBackgroundWorkChoice(request);
         if (refresh.pending) { await refresh.cancel(); }
         await refresh.request(); return { status: 'queued' };

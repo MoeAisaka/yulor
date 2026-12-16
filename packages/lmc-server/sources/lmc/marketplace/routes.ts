@@ -210,6 +210,19 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return marketplaceStore.getView(actor.id, actor.role);
         });
 
+        scope.get('/v1/lmc/marketplace/revisions', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            return marketplaceStore.getRevisions(actor.id, actor.role, identity);
+        });
+
         scope.get('/v1/lmc/marketplace/personalization', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             return marketplaceStore.getPersonalization(actor.id, actor.role);

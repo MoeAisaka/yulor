@@ -1491,4 +1491,144 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             await app.close();
         }
     });
+
+    it('separates hotRevision from mcpRevision, keeps identity-token mcpRevision deterministic, and flags misconfigured MCPs in preflight', async () => {
+        const app = Fastify();
+        registerMarketplaceRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            loadAccountIdentity: async (userId) => ({
+                accountId: userId,
+                username: 'owner',
+                displayName: 'Owner',
+                dingtalkUserId: 'dt_emp_0001',
+                dingtalkOffboarded: false,
+            }),
+        });
+        await app.ready();
+        const prevSecret = process.env.LMC_MCP_IDENTITY_SECRET;
+        process.env.LMC_MCP_IDENTITY_SECRET = 'yulor-test-mcp-identity-secret-32-bytes-minimum!!';
+        try {
+            const rev0 = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            expect(rev0.hotRevision).toMatch(/^[a-f0-9]{16}$/);
+            expect(rev0.mcpRevision).toMatch(/^[a-f0-9]{16}$/);
+
+            // Non-MCP change (AI Personalization) mutates hotRevision ONLY, leaving mcpRevision untouched
+            const aiRes = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/marketplace/personalization',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: { baseStyle: 'concise', customInstructions: 'Always lead with conclusions.' },
+            });
+            expect(aiRes.statusCode).toBe(200);
+            const revAfterAi = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            expect(revAfterAi.hotRevision).not.toBe(rev0.hotRevision);
+            expect(revAfterAi.mcpRevision).toBe(rev0.mcpRevision);
+
+            // Non-MCP custom Skill mutates hotRevision ONLY, leaving mcpRevision untouched
+            await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: {
+                    kind: 'skill',
+                    name: 'Hot Skill',
+                    description: 'Zero restart skill',
+                    skill: { slug: 'hot-skill', content: '# Hot Skill\nUse immediately.' },
+                },
+            });
+            const revAfterSkill = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            expect(revAfterSkill.hotRevision).not.toBe(revAfterAi.hotRevision);
+            expect(revAfterSkill.mcpRevision).toBe(rev0.mcpRevision);
+
+            // Adding a team MCP with ${yulor:identityToken} mutates mcpRevision AND stays identical
+            // between /revisions (no identity) and /runtime (signed ephemeral JWT) across repeated calls
+            const teamMcpRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/admin/items',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'signed-team-mcp',
+                    kind: 'mcp',
+                    name: 'Signed Team MCP',
+                    description: 'Uses identity token',
+                    category: 'custom',
+                    policy: 'required',
+                    mcp: {
+                        serverName: 'signed-team-mcp',
+                        transport: 'http',
+                        url: 'https://gateway.example.com/mcp',
+                        headers: { Authorization: 'Bearer ${yulor:identityToken}' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(teamMcpRes.statusCode).toBe(200);
+            const revAfterMcp = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            expect(revAfterMcp.mcpRevision).not.toBe(rev0.mcpRevision);
+            const runtime1 = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            const runtime2 = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer admin-device-token' },
+            })).json();
+            expect(runtime1.mcpRevision).toBe(revAfterMcp.mcpRevision);
+            expect(runtime2.mcpRevision).toBe(revAfterMcp.mcpRevision);
+
+            // Gate A preflight flags enabled MCP missing required config
+            const brokenRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/admin/items',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'broken-cfg-mcp',
+                    kind: 'mcp',
+                    name: 'Broken Config MCP',
+                    description: 'Missing required API key',
+                    category: 'custom',
+                    policy: 'required',
+                    mcp: {
+                        serverName: 'broken-cfg-mcp',
+                        transport: 'http',
+                        url: 'https://broken.example.com/mcp',
+                        fields: [
+                            { key: 'apiKey', label: 'API Key', secret: true, required: true, target: 'header', targetName: 'X-Api-Key' },
+                        ],
+                    },
+                },
+            });
+            expect(brokenRes.statusCode).toBe(200);
+            const brokenId = brokenRes.json().item.id;
+            const preflight = marketplaceStore.validateEnabledMcpsForPreflight('acct_admin', 'admin');
+            expect(preflight.ok).toBe(false);
+            expect(preflight.failedMcpIds).toContain(brokenId);
+            const rtWithBroken = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin');
+            expect(rtWithBroken.failedPreflightMcpIds).toContain(brokenId);
+        } finally {
+            if (prevSecret === undefined) delete process.env.LMC_MCP_IDENTITY_SECRET;
+            else process.env.LMC_MCP_IDENTITY_SECRET = prevSecret;
+            await app.close();
+        }
+    });
 });

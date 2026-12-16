@@ -18,7 +18,8 @@ import { EngineAuthPreflightError, refreshErrorKind, tagRefreshError } from '@/u
 import { clearStaleRefreshMetadata, isPendingState, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { preserveRefreshSelection } from '@/daemon/sessionRefresh';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
-import { readFallbackBriefing, readSwitchEngine, readSwitchSettings } from '@/utils/engineSwitchRequest';
+import { readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
+import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { validateCodexServiceTier, type CodexServiceTier } from '@/codex/serviceTier';
 import { validateCodexContextLimits, type CodexContextLimits } from './contextLimits';
@@ -91,14 +92,18 @@ import {
 import { migrateCodexThreadIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
+    applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
     buildMarketplaceDirectMcpMap,
+    clearLastKnownGoodMcpSnapshot,
     createMarketplaceCatalogFreshnessTracker,
     extractDirectSqlMcpServers,
     fetchMarketplaceRuntimeBundle,
+    loadLastKnownGoodMcpSnapshot,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderMarketplaceSessionPromptBlocks,
+    saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
 import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
@@ -649,6 +654,7 @@ export async function runCodex(opts: {
     // Held between the request and the boundary the relaunch waits for.
     let switchTarget: 'claude' | 'codex' | 'agy' | undefined;
     let switchSettings: ReturnType<typeof readSwitchSettings> = {};
+    let pendingAutoReload: AutoReloadRequest | null = null;
     // What a queued refresh is waiting on, as this runner sees it. Published
     // into the metadata so the daemon can tell a busy session from a wedged
     // one — a queued refresh with no stated reason is counted against the
@@ -678,6 +684,19 @@ export async function runCodex(opts: {
             params = { refreshCli: true };
         }
         if (params?.refreshCli === true && configurationQueue.hasPendingRefresh && !configurationBlocked) return { status: 'queued' };
+        if (!switchEngine && params?.refreshCli === true && readAutoReloadRequest(params)) {
+            const guard = await evaluateAutoReloadGuard(params, {
+                isIdle: () => !thinking && client.turnId === null && messageQueue.size() === 0 && !permissionHandler?.hasPendingRequests?.(),
+                isWorkerSession: session.getMetadata?.()?.orchestration?.role === 'worker',
+                appliedMcpRevision: session.getMetadata?.()?.appliedMcpRevision ?? null,
+                lastFailedAutoReloadMcpRevision: session.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
+                getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            });
+            if (guard.decision === 'skip') return guard.response;
+            pendingAutoReload = guard.decision === 'proceed' ? guard.autoReload : null;
+        } else {
+            pendingAutoReload = null;
+        }
         configurationQueue.request(params?.contextLimits ?? contextLimits,
             params && Object.prototype.hasOwnProperty.call(params, 'serviceTier') ? (params.serviceTier ?? undefined) : serviceTier,
             params?.refreshCli === true);
@@ -964,11 +983,18 @@ export async function runCodex(opts: {
     const hostCodexHomeDir = process.env.CODEX_HOME || join(os.homedir(), '.codex');
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
-    const marketplaceBundle = (policyAccountId && !sharedRuntime)
+    const rawMarketplaceBundle = (policyAccountId && !sharedRuntime)
         ? null
         : await fetchMarketplaceRuntimeBundle(
             typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
         );
+    const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
+        ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+        : null;
+    let rolledBackToLkg = Boolean(lkgMcpSnapshot);
+    let marketplaceBundle = lkgMcpSnapshot
+        ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
+        : rawMarketplaceBundle;
     sharedPolicyRuntime = policyAccountId
         ? await startSharedAccountPolicyRuntime({
             accountId: policyAccountId,
@@ -994,7 +1020,7 @@ export async function runCodex(opts: {
     ownerDirectSqlBridge = !policyAccountId && marketplaceBundle
         ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
         : null;
-    const ownerMarketplaceCodexMcps = !policyAccountId && marketplaceBundle
+    let ownerMarketplaceCodexMcps = !policyAccountId && marketplaceBundle
         ? buildMarketplaceDirectMcpMap(
             [
                 ...marketplaceBundle.mcpServers,
@@ -1015,13 +1041,17 @@ export async function runCodex(opts: {
             getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
             onUpdated: (nextBundle) => {
                 if (!policyAccountId) {
+                    materializeMarketplaceSkillsAndWorkflows(nextBundle, {
+                        skillDirs: [join(hostCodexHomeDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
+                        workflowDirs: [join(hostCodexHomeDir, 'prompts')],
+                    });
                     ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
                         actorRole: 'admin',
                     });
                 } else {
                     sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
                 }
-                void publishMarketplaceSummaryToSession(session, nextBundle);
+                void publishMarketplaceSummaryToSession(session, nextBundle, { stampMcpRevision: false });
             },
         });
     if (!policyAccountId && marketplaceBundle?.builtinRequiredMcps.includes('yulor-desktop') && !ownerMarketplaceCodexMcps['yulor-desktop']) {
@@ -1566,8 +1596,50 @@ export async function runCodex(opts: {
 
     try {
         logger.debug('[codex]: client.connect begin');
-        await client.connect();
+        const connectWithAutoReloadBudget = async () => {
+            if (process.env.HAPPY_AUTO_RELOAD_MCP !== '1' || rolledBackToLkg) {
+                await client.connect();
+                return;
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    client.connect(),
+                    new Promise<never>((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('Auto-reload Codex MCP startup timed out after 15s')), 15_000);
+                    }),
+                ]);
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+        };
+        try {
+            await connectWithAutoReloadBudget();
+        } catch (connectErr) {
+            const fallbackLkg = process.env.HAPPY_AUTO_RELOAD_MCP === '1' && !rolledBackToLkg
+                ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+                : null;
+            if (!fallbackLkg) throw connectErr;
+            logger.warn('[codex] Auto-reload client.connect failed; rolling back in-process to LKG MCP allowlist', connectErr);
+            await client.disconnect().catch(() => {});
+            marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
+            if (!policyAccountId && marketplaceBundle) {
+                ownerMarketplaceCodexMcps = buildMarketplaceDirectMcpMap(
+                    [
+                        ...marketplaceBundle.mcpServers,
+                        ...(ownerDirectSqlBridge?.httpServers ?? []),
+                    ],
+                    { codexFormat: true },
+                );
+            }
+            rolledBackToLkg = true;
+            await client.connect();
+            void publishMarketplaceSummaryToSession(session, marketplaceBundle);
+        }
         resolveClientReady(true);
+        if (!rolledBackToLkg && marketplaceBundle) {
+            saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
+        }
         logger.debug('[codex]: client.connect done');
         void refreshQuota();
         quotaTimer = setInterval(() => { void refreshQuota(); }, 30_000);
@@ -1626,7 +1698,19 @@ export async function runCodex(opts: {
             const switched = process.env.HAPPY_REFRESH_ENGINE_SWITCH === '1';
             try {
                 if (!switched) await client.verifyConfigurationReady();
-                session.updateMetadata(m => ({ ...m, sessionConfigState: 'applied', sessionConfigError: undefined, sessionConfigUpdatedAt: Date.now() }));
+                if (rolledBackToLkg) {
+                    const failedRev = process.env.HAPPY_AUTO_RELOAD_EXPECTED_MCP_REV?.trim() || undefined;
+                    session.updateMetadata(m => ({
+                        ...m,
+                        sessionConfigState: 'error',
+                        sessionConfigErrorKind: 'auto_reload_rolled_back',
+                        sessionConfigError: '新 MCP 配置启动异常，已自动回退到上一份可用 MCP 配置',
+                        ...(failedRev ? { lastFailedAutoReloadMcpRevision: failedRev } : {}),
+                        sessionConfigUpdatedAt: Date.now(),
+                    }));
+                } else {
+                    session.updateMetadata(m => ({ ...m, sessionConfigState: 'applied', sessionConfigError: undefined, sessionConfigUpdatedAt: Date.now() }));
+                }
             } catch (error) {
                 session.updateMetadata(m => ({ ...m, sessionConfigState: 'error', sessionConfigErrorKind: 'verify', sessionConfigError: error instanceof Error ? error.message : 'Configuration verification failed', sessionConfigUpdatedAt: Date.now() }));
             }
@@ -1711,6 +1795,7 @@ export async function runCodex(opts: {
                                 permissionMode: remoteModeState.currentPermissionMode,
                                 codexContextLimits: config.contextLimits,
                                 codexServiceTier: remoteModeState.currentFastMode !== undefined ? (remoteModeState.currentFastMode ? 'fast' : 'default') : config.serviceTier,
+                                ...(pendingAutoReload ? { autoReload: true, expectedMcpRevision: pendingAutoReload.expectedMcpRevision } : {}),
                             };
                             prepared = switchTarget
                                 // This engine's model, effort and Codex-only settings stay behind:
@@ -1725,7 +1810,7 @@ export async function runCodex(opts: {
                                     savedMeta ? preserveRefreshSelection(codexRefreshBase, savedMeta) : codexRefreshBase,
                                 );
                             if (prepared.error) throw tagRefreshError(new Error(prepared.error), 'relaunch');
-                            } catch (error) { refreshHandoff = false; switchTarget = undefined; handoffPort.disarm(); session.resumeIncomingMessagesFrom(receiveSeq); throw error; }
+                            } catch (error) { refreshHandoff = false; switchTarget = undefined; pendingAutoReload = null; handoffPort.disarm(); session.resumeIncomingMessagesFrom(receiveSeq); throw error; }
 
                             session.updateMetadata(m => ({ ...m, sessionConfigState: 'refreshing', sessionConfigUpdatedAt: Date.now() }));
                             session.markRelaunching();
@@ -2049,6 +2134,9 @@ export async function runCodex(opts: {
                         archiveReason: 'Empty session exited',
                     };
                 });
+            }
+            if (archiveEmpty) {
+                clearLastKnownGoodMcpSnapshot(session.sessionId);
             }
             logger.debug('[codex]: sendSessionDeath');
             session.sendSessionDeath();

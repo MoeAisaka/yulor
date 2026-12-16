@@ -199,4 +199,74 @@ describe('device-bound session bootstrap', () => {
         expect(stopSession).toHaveBeenCalledWith('s-zombie');
         expect(spawn).toHaveBeenCalledTimes(1);
     });
+
+    it('exempts live-session self-refresh from concurrency caps, blocks stopped-session refresh cap bypass, and rolls back failed autoReload to LKG', async () => {
+        // Set tight concurrency limits: 1 per account, 1 per machine
+        writeFileSync(
+            join(mock.home, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, defaultPolicy: { maxConcurrentSessions: 1, maxTotalSessions: 1 } }),
+            { mode: 0o600 },
+        );
+        const { saveLastKnownGoodMcpSnapshot } = await import('@/modules/marketplace/mcpLkgSnapshot');
+        saveLastKnownGoodMcpSnapshot(
+            's-refresh',
+            {
+                mcpRevision: 'lkg-rev-0001',
+                mcpServers: [],
+            },
+            { lmcHomeDir: mock.home },
+        );
+
+        const { sharedRuntimeHandler } = await import('./sharedRuntime');
+
+        // Stopped session (never ran / not alive at entry) MUST NOT bypass machine cap via refresh: true
+        const blockedSpawn = vi.fn(async () => ({ type: 'success' as const, sessionId: 's-stopped' }));
+        const blockedHandler = sharedRuntimeHandler(
+            'device-shared',
+            'device-token',
+            blockedSpawn,
+            async () => false,
+            () => 1,
+        );
+        mock.post.mockResolvedValueOnce({ data: { ...payload(), sessionId: 's-stopped', resume: true } });
+        await expect(
+            blockedHandler({
+                sessionId: 's-stopped',
+                launchId: '44444444-1111-4111-8111-000000000000',
+                refresh: true,
+            }),
+        ).rejects.toThrow();
+        expect(blockedSpawn).not.toHaveBeenCalled();
+
+        // Live session that genuinely held a slot at entry IS exempted on self-refresh and rolls back to LKG on autoReload failure
+        let runningChecks = 0;
+        const spawn = vi.fn()
+            .mockResolvedValueOnce({ type: 'error' as const, errorMessage: 'MCP startup failed' })
+            .mockResolvedValueOnce({ type: 'success' as const, sessionId: 's-refresh' });
+        const handler = sharedRuntimeHandler(
+            'device-shared',
+            'device-token',
+            spawn,
+            async () => {
+                // Alive at handler entry, exits right after during wait loop
+                runningChecks += 1;
+                return runningChecks === 1;
+            },
+            () => 1,
+        );
+        mock.post.mockResolvedValueOnce({ data: { ...payload(), sessionId: 's-refresh', resume: true } });
+
+        await expect(
+            handler({
+                sessionId: 's-refresh',
+                launchId: '44444444-1111-4111-8111-000000000001',
+                refresh: true,
+                autoReload: true,
+                expectedMcpRevision: 'bad-rev-0002',
+            }),
+        ).resolves.toEqual({ type: 'success', sessionId: 's-refresh' });
+        expect(spawn).toHaveBeenCalledTimes(2);
+        expect(spawn.mock.calls[0][0]).toMatchObject({ autoReloadMcp: true, expectedMcpRevision: 'bad-rev-0002' });
+        expect(spawn.mock.calls[1][0]).toMatchObject({ useLkgMcpSnapshot: true, expectedMcpRevision: 'bad-rev-0002' });
+    });
 });

@@ -42,7 +42,17 @@ export { resolveSharedRuntimeLaunchModes };
 import { clusterStore } from './clusterStore';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { parseClusterEgress, parseClusterPools, rebalanceClusterRun } from './clusterRuntime';
-import { clusterBreakers, engineBreakerKey, machineBreakerKey } from './clusterScheduler';
+import {
+    clusterBreakers,
+    engineBreakerKey,
+    machineBreakerKey,
+    sanitizeHardwareHeadroom,
+    summarizeHardwareHeadroom,
+    type AdminHardwareHeadroom,
+    type SanitizedHardwareHeadroom,
+} from './clusterScheduler';
+import { marketplaceStore } from '../marketplace/store';
+import { isSessionCurrentlyThinking } from './userTelemetry';
 import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { trafficEgressStore } from './trafficEgress';
 import type { AccountRole } from './policy';
@@ -757,7 +767,7 @@ async function transformSharedSessionMetadata<T>(
     return null;
 }
 
-export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean }): Promise<void> {
+export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean; autoReload?: boolean; expectedMcpRevision?: string }): Promise<void> {
     const run = await db.lmcDeviceRun.findUniqueOrThrow({ where: { sessionId } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: run.machineId } });
     try {
@@ -770,6 +780,8 @@ export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refres
                 launchId: run.launchId,
                 ...(opts?.refresh ? { refresh: true } : {}),
                 ...(opts?.replaceZombie ? { replaceZombie: true } : {}),
+                ...(opts?.autoReload ? { autoReload: true } : {}),
+                ...(opts?.expectedMcpRevision ? { expectedMcpRevision: opts.expectedMcpRevision } : {}),
             }),
         ));
         let result: unknown;
@@ -1284,6 +1296,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 resources?: SharedMachineResources;
                 egressStatus?: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>>;
                 quotaHeadroom?: Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom>>;
+                hardwareHeadroom?: SanitizedHardwareHeadroom;
                 clusterMode?: 'pinned' | 'cluster';
                 accessSource?: 'grant' | 'cluster' | 'both';
             }> = [];
@@ -1407,6 +1420,18 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         allowedEngines,
                     })
                     : {};
+                const daemonStateRecord = daemonState && typeof daemonState === 'object' && !Array.isArray(daemonState)
+                    ? daemonState as Record<string, unknown>
+                    : null;
+                const rawDaemonResources = daemonStateRecord?.resources && typeof daemonStateRecord.resources === 'object' && !Array.isArray(daemonStateRecord.resources)
+                    ? daemonStateRecord.resources as {
+                        memory?: { totalBytes: number; availableBytes: number };
+                        cpu?: { cores: number; usagePct: number; load1m?: number };
+                    }
+                    : null;
+                const hardwareHeadroom = isMachineActive
+                    ? sanitizeHardwareHeadroom(summarizeHardwareHeadroom(rawDaemonResources))
+                    : null;
                 result.push({
                     id: machine.id,
                     name: String(displayName ?? host ?? '共享设备'),
@@ -1425,6 +1450,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(resources ? { resources } : {}),
                     ...(Object.keys(egressStatus).length > 0 ? { egressStatus } : {}),
                     ...(Object.keys(quotaHeadroom).length > 0 ? { quotaHeadroom } : {}),
+                    ...(hardwareHeadroom ? { hardwareHeadroom } : {}),
                     clusterMode: clusterStore.getMachineMode(machine.id),
                     accessSource: entry.source,
                 });
@@ -1469,6 +1495,40 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 ...(cluster ? { cluster } : {}),
                 ...(callerModelPolicy ? { modelPolicy: callerModelPolicy } : {}),
             };
+        });
+
+        scope.get('/v1/lmc/machines/hardware', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const ownedMachines = await db.machine.findMany({
+                where: { accountId: actor.userId },
+                select: { id: true, active: true, lastActiveAt: true, daemonState: true, dataEncryptionKey: true },
+            });
+            const hardwareByMachine: Record<string, AdminHardwareHeadroom> = {};
+            for (const machine of ownedMachines) {
+                if (!machine.active || !machine.daemonState || !machine.dataEncryptionKey) continue;
+                let daemonState: Record<string, unknown> | null = null;
+                try {
+                    const decrypted = await db.$transaction(tx => lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: actor.userId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                        key => decryptResourceJson(key, machine.daemonState!),
+                    ));
+                    daemonState = decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)
+                        ? decrypted as Record<string, unknown>
+                        : null;
+                } catch {
+                    continue;
+                }
+                const rawResources = daemonState?.resources && typeof daemonState.resources === 'object' && !Array.isArray(daemonState.resources)
+                    ? daemonState.resources as {
+                        memory?: { totalBytes: number; availableBytes: number };
+                        cpu?: { cores: number; usagePct: number; load1m?: number };
+                    }
+                    : null;
+                const summary = summarizeHardwareHeadroom(rawResources);
+                if (summary) hardwareByMachine[machine.id] = summary;
+            }
+            return { machines: hardwareByMachine };
         });
 
         scope.get('/v1/lmc/machines/roles', async req => {
@@ -2981,32 +3041,114 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         // drives the exact same `sessionConfigState` lifecycle (`queued/preflight` ->
         // `refreshing` -> `verifying` -> `applied`/`error`) as direct owner sessions so
         // members see the 4-step SessionRefreshBanner and never flash Archived during handoff.
+        const refreshBodySchema = z.object({
+            autoReload: z.boolean().optional(),
+            expectedMcpRevision: z.string().trim().min(1).max(64).optional(),
+        }).optional();
+
         scope.post('/v1/lmc/runtime/:id/refresh', async req => {
             const actor = await identity(req.headers.authorization, 'web');
             const { id: sessionId } = idSchema.parse(req.params);
+            const hasBody = req.body !== undefined && req.body !== null && (typeof req.body !== 'string' || req.body.trim().length > 0);
+            const refreshBody = hasBody ? refreshBodySchema.safeParse(req.body) : { success: true as const, data: undefined };
+            if (!refreshBody.success) {
+                throw new AccessError(400, 'invalid_request', '刷新会话请求参数格式无效');
+            }
+            const autoReload = refreshBody.data?.autoReload === true;
+            const expectedMcpRevision = refreshBody.data?.expectedMcpRevision;
             const launchId = randomUUID();
             const requestedAt = Date.now();
-            const prepared = await accessTransaction(async tx => {
+            type PreparedRefresh =
+                | { kind: 'skip'; status: 'queued' | 'skipped'; reason?: 'preflight_failed' | 'session_busy' | 'already_current'; failedMcpIds?: string[] }
+                | { kind: 'proceed'; runAccountId: string; dataEncryptionKey: Uint8Array | null };
+            const prepared: PreparedRefresh = await accessTransaction(async tx => {
                 const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'configure');
                 const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
                 if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
                 const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
                 if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
                 if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) {
+                    if (autoReload) {
+                        return { kind: 'skip', status: 'queued' };
+                    }
                     throw new AccessError(409, 'start_in_progress', '会话正在刷新启动中，请稍候再试');
+                }
+                if (autoReload) {
+                    if (!session.active && run.state !== 'active') {
+                        return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                    }
+                    if (isSessionCurrentlyThinking(sessionId)) {
+                        return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                    }
+                    if (session.dataEncryptionKey) {
+                        try {
+                            const { currentMeta, currentAgentState } = await lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: run.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
+                                key => {
+                                    const rawMeta = session.metadata ? decryptResourceJson(key, session.metadata) : null;
+                                    const rawState = session.agentState ? decryptResourceJson(key, session.agentState) : null;
+                                    return {
+                                        currentMeta: rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta) ? rawMeta as Record<string, unknown> : null,
+                                        currentAgentState: rawState && typeof rawState === 'object' && !Array.isArray(rawState) ? rawState as Record<string, unknown> : null,
+                                    };
+                                },
+                            );
+                            const orch = currentMeta?.orchestration && typeof currentMeta.orchestration === 'object'
+                                ? currentMeta.orchestration as { role?: unknown; board?: Array<{ state?: unknown }> }
+                                : null;
+                            if (orch?.role === 'worker') {
+                                return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                            }
+                            if (orch?.role === 'hub' && Array.isArray(orch.board) && orch.board.some((entry) => entry?.state === 'dispatched')) {
+                                return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                            }
+                            const pendingRequests = currentAgentState?.requests && typeof currentAgentState.requests === 'object'
+                                ? Object.keys(currentAgentState.requests as Record<string, unknown>).length
+                                : 0;
+                            const queuedCount = Array.isArray(currentAgentState?.queue) ? currentAgentState.queue.length : 0;
+                            if (pendingRequests > 0 || queuedCount > 0) {
+                                return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                            }
+                            if (expectedMcpRevision && currentMeta?.appliedMcpRevision === expectedMcpRevision) {
+                                return { kind: 'skip', status: 'skipped', reason: 'already_current' };
+                            }
+                            if (expectedMcpRevision && currentMeta?.lastFailedAutoReloadMcpRevision === expectedMcpRevision) {
+                                return { kind: 'skip', status: 'skipped', reason: 'preflight_failed' };
+                            }
+                        } catch {
+                            // Fail safe on unreadable state: do not interrupt a potentially busy session.
+                            return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
+                        }
+                    }
+                    const runAcct = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
+                    const runRole = (runAcct?.role === 'admin' || runAcct?.role === 'co_admin' ? runAcct.role : 'member') as AccountRole;
+                    const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole);
+                    if (!preflight.ok) {
+                        return { kind: 'skip', status: 'skipped', reason: 'preflight_failed', failedMcpIds: preflight.failedMcpIds };
+                    }
                 }
                 await tx.lmcDeviceRun.update({
                     where: { sessionId },
                     data: { state: 'pending', launchId, policyVersion: access.version },
                 });
                 await tx.lmcAccessAudit.create({
-                    data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.refresh' },
+                    data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: autoReload ? 'device.session.auto_refresh' : 'device.session.refresh' },
                 });
                 return {
+                    kind: 'proceed',
                     runAccountId: run.accountId,
                     dataEncryptionKey: session.dataEncryptionKey,
                 };
             });
+
+            if (prepared.kind === 'skip') {
+                return {
+                    status: prepared.status,
+                    ...(prepared.reason ? { reason: prepared.reason } : {}),
+                    ...(prepared.failedMcpIds?.length ? { failedMcpIds: prepared.failedMcpIds } : {}),
+                };
+            }
 
             // Stamp initial preflight/queued progress immediately before returning so the
             // 4-step SessionRefreshBanner appears at once and archive guards lock in.
@@ -3072,17 +3214,28 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         sessionConfigUpdatedAt: Date.now(),
                     }).catch(() => {});
 
-                    await dispatchSharedDeviceRun(sessionId, { refresh: true, replaceZombie: true });
+                    await dispatchSharedDeviceRun(sessionId, {
+                        refresh: true,
+                        replaceZombie: true,
+                        ...(autoReload ? { autoReload: true, ...(expectedMcpRevision ? { expectedMcpRevision } : {}) } : {}),
+                    });
 
-                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
-                        lifecycleState: 'running',
-                        archivedBy: undefined,
-                        archiveReason: undefined,
-                        sessionConfigState: 'applied',
-                        sessionConfigStage: undefined,
-                        sessionConfigError: undefined,
-                        sessionConfigErrorKind: undefined,
-                        sessionConfigUpdatedAt: Date.now(),
+                    await transformSharedSessionMetadata(sessionId, prepared.runAccountId, (currentMeta) => {
+                        if (currentMeta.sessionConfigErrorKind === 'auto_reload_rolled_back') {
+                            return { nextMeta: currentMeta, result: true, skipWrite: true };
+                        }
+                        const nextMeta: Record<string, unknown> = {
+                            ...currentMeta,
+                            lifecycleState: 'running',
+                            sessionConfigState: 'applied',
+                            sessionConfigUpdatedAt: Date.now(),
+                        };
+                        delete nextMeta.archivedBy;
+                        delete nextMeta.archiveReason;
+                        delete nextMeta.sessionConfigStage;
+                        delete nextMeta.sessionConfigError;
+                        delete nextMeta.sessionConfigErrorKind;
+                        return { nextMeta, result: true };
                     }).catch(() => {});
                 } catch (error) {
                     const errMsg = error instanceof AccessError
@@ -3385,15 +3538,22 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
 
                     await dispatchSharedDeviceRun(sessionId, { refresh: true, replaceZombie: true });
 
-                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
-                        lifecycleState: 'running',
-                        archivedBy: undefined,
-                        archiveReason: undefined,
-                        sessionConfigState: 'applied',
-                        sessionConfigStage: undefined,
-                        sessionConfigError: undefined,
-                        sessionConfigErrorKind: undefined,
-                        sessionConfigUpdatedAt: Date.now(),
+                    await transformSharedSessionMetadata(sessionId, prepared.runAccountId, (currentMeta) => {
+                        if (currentMeta.sessionConfigErrorKind === 'auto_reload_rolled_back') {
+                            return { nextMeta: currentMeta, result: true, skipWrite: true };
+                        }
+                        const nextMeta: Record<string, unknown> = {
+                            ...currentMeta,
+                            lifecycleState: 'running',
+                            sessionConfigState: 'applied',
+                            sessionConfigUpdatedAt: Date.now(),
+                        };
+                        delete nextMeta.archivedBy;
+                        delete nextMeta.archiveReason;
+                        delete nextMeta.sessionConfigStage;
+                        delete nextMeta.sessionConfigError;
+                        delete nextMeta.sessionConfigErrorKind;
+                        return { nextMeta, result: true };
                     }).catch(() => {});
                 } catch (error) {
                     const errMsg = error instanceof AccessError

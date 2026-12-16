@@ -55,13 +55,17 @@ import {
 } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import {
+  applyLastKnownGoodMcpSnapshot,
   applyManagedMarketplaceEnv,
+  clearLastKnownGoodMcpSnapshot,
   createMarketplaceCatalogFreshnessTracker,
   extractDirectSqlMcpServers,
   fetchMarketplaceRuntimeBundleWithStatus,
+  loadLastKnownGoodMcpSnapshot,
   materializeMarketplaceSkillsAndWorkflows,
   publishMarketplaceSummaryToSession,
   renderMarketplaceSessionPromptBlocks,
+  saveLastKnownGoodMcpSnapshot,
   syncOwnerAgyMarketplaceMcpConfig,
 } from '@/modules/marketplace/marketplaceRuntime';
 import {
@@ -534,7 +538,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     : await fetchMarketplaceRuntimeBundleWithStatus(
       typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
     );
-  const marketplaceBundle = initialMarketplaceFetch.bundle;
+  const rawMarketplaceBundle = initialMarketplaceFetch.bundle;
+  const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
+    ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+    : null;
+  let rolledBackToLkg = Boolean(lkgMcpSnapshot);
+  let marketplaceBundle = lkgMcpSnapshot
+    ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
+    : rawMarketplaceBundle;
   let marketplaceNeedsRecovery = initialMarketplaceFetch.fetchFailed;
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
@@ -593,6 +604,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
         onUpdated: (nextBundle) => {
           if (!policyAccountId) {
+            const hostAgyCliDir = join(os.homedir(), '.gemini', 'antigravity-cli');
+            materializeMarketplaceSkillsAndWorkflows(nextBundle, {
+              skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
+              workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
+            });
             ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
               actorRole: 'admin',
             });
@@ -600,7 +616,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
             agyIsolation?.syncMarketplaceRules(nextBundle);
           }
-          void publishMarketplaceSummaryToSession(session, nextBundle);
+          void publishMarketplaceSummaryToSession(session, nextBundle, { stampMcpRevision: false });
         },
       });
   if (!policyAccountId && transferProvenance && !transferProvenance.sourceIsHostOwner && transferProvenance.agyConversationId) {
@@ -1099,7 +1115,46 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
 
   try {
-    await backend.startSession();
+    const startWithAutoReloadBudget = async () => {
+      if (process.env.HAPPY_AUTO_RELOAD_MCP !== '1' || rolledBackToLkg) {
+        await backend.startSession();
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          backend.startSession(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Auto-reload MCP startup timed out after 15s')), 15_000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    try {
+      await startWithAutoReloadBudget();
+    } catch (startErr) {
+      const fallbackLkg = process.env.HAPPY_AUTO_RELOAD_MCP === '1' && !rolledBackToLkg
+        ? loadLastKnownGoodMcpSnapshot(session.sessionId)
+        : null;
+      if (!fallbackLkg) throw startErr;
+      logger.warn('[agy] Auto-reload backend startup failed; rolling back in-process to LKG MCP allowlist', startErr);
+      await backend.closeForHandoff().catch(() => {});
+      marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
+      if (!policyAccountId && marketplaceBundle) {
+        syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+      } else if (agyIsolation && marketplaceBundle) {
+        agyIsolation.syncMarketplaceRules(marketplaceBundle);
+        agyIsolation.syncWorkspaceMcpConfig();
+      }
+      rolledBackToLkg = true;
+      await backend.startSession();
+      void publishMarketplaceSummaryToSession(session, marketplaceBundle);
+    }
+    if (!rolledBackToLkg && marketplaceBundle) {
+      saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
+    }
     log('Backend ready');
     scheduleIdleAcpHibernate();
     if (isRefreshRelaunch) {
@@ -1112,6 +1167,18 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         || m.sessionConfigState === 'queued'
         || m.sessionConfigState === 'refreshing'
         || m.sessionConfigState === 'verifying';
+      if (rolledBackToLkg) {
+        const failedRev = process.env.HAPPY_AUTO_RELOAD_EXPECTED_MCP_REV?.trim() || undefined;
+        return {
+          ...m,
+          sessionConfigState: 'error' as const,
+          sessionConfigError: '新 MCP 配置启动异常，已自动回退到上一份可用 MCP 配置',
+          sessionConfigErrorKind: 'auto_reload_rolled_back' as const,
+          ...(failedRev ? { lastFailedAutoReloadMcpRevision: failedRev } : {}),
+          sessionConfigStage: undefined,
+          sessionConfigUpdatedAt: Date.now(),
+        };
+      }
       return {
         ...m,
         sessionConfigState: 'applied',
@@ -1298,6 +1365,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       ownershipLost,
       hadUserInteraction,
     });
+    if (archiveRequested || autoArchiveEmpty) {
+      clearLastKnownGoodMcpSnapshot(session.sessionId);
+    }
     const shutdownOutcome = await finalizeAgyRunnerShutdown({
       backend,
       onBackendMessage,

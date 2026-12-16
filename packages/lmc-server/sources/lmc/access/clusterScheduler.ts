@@ -40,6 +40,85 @@ const SIGNAL_SCOPE: Record<Exclude<ClusterHealthSignalKind, 'recovered'>, { scop
 
 export const HEARTBEAT_FRESH_MS = 90_000;
 export const MEMORY_FLOOR_BYTES = 512 * 1024 * 1024;
+export const MEMORY_DYNAMIC_MIN_FLOOR_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
+export const MEMORY_DYNAMIC_FLOOR_RATIO = 0.08;
+export const CPU_SATURATED_PCT = 90;
+
+/**
+ * Dynamic memory floor protecting large multi-session hosts from severe swap
+ * thrashing while keeping sub-4GB test VMs at the 512MB floor.
+ */
+export function dynamicMemoryFloorBytes(totalBytes: number): number {
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) return MEMORY_FLOOR_BYTES;
+    if (totalBytes < 4 * 1024 * 1024 * 1024) return MEMORY_FLOOR_BYTES;
+    return Math.max(MEMORY_DYNAMIC_MIN_FLOOR_BYTES, Math.floor(totalBytes * MEMORY_DYNAMIC_FLOOR_RATIO));
+}
+
+export type HardwareHeadroomStatus = 'ok' | 'busy' | 'tight';
+
+export interface AdminHardwareHeadroom {
+    status: HardwareHeadroomStatus;
+    memoryAvailablePct: number;
+    memoryAvailableGb: number;
+    memoryTotalGb: number;
+    cpuUsagePct: number | null;
+    cpuIdlePct: number | null;
+    cpuCores: number | null;
+    load1m?: number | null;
+}
+
+export interface SanitizedHardwareHeadroom {
+    status: HardwareHeadroomStatus;
+    memoryAvailablePct: number;
+    cpuIdlePct: number | null;
+}
+
+export function summarizeHardwareHeadroom(resources: {
+    memory?: { totalBytes: number; availableBytes: number } | null;
+    cpu?: { cores: number; usagePct: number; load1m?: number } | null;
+} | null | undefined): AdminHardwareHeadroom | null {
+    const mem = resources?.memory;
+    const cpu = resources?.cpu;
+    const total = mem && Number.isFinite(mem.totalBytes) && mem.totalBytes > 0 ? mem.totalBytes : 0;
+    const avail = mem && Number.isFinite(mem.availableBytes) && mem.availableBytes >= 0 ? Math.min(total, mem.availableBytes) : -1;
+    const hasMem = total > 0 && avail >= 0;
+    const hasCpu = Boolean(cpu && Number.isFinite(cpu.usagePct) && cpu.usagePct >= 0);
+    if (!hasMem && !hasCpu) return null;
+
+    const memoryAvailablePct = hasMem ? Math.round(clamp((avail / total) * 100, 0, 100) * 10) / 10 : 50;
+    const memoryAvailableGb = hasMem ? Math.round((avail / (1024 ** 3)) * 100) / 100 : 0;
+    const memoryTotalGb = hasMem ? Math.round((total / (1024 ** 3)) * 100) / 100 : 0;
+    const cpuUsagePct = hasCpu ? Math.round(clamp(cpu!.usagePct, 0, 100) * 10) / 10 : null;
+    const cpuIdlePct = cpuUsagePct !== null ? Math.round(clamp(100 - cpuUsagePct, 0, 100) * 10) / 10 : null;
+    const cpuCores = hasCpu && Number.isFinite(cpu!.cores) && cpu!.cores > 0 ? Math.round(cpu!.cores) : null;
+    const load1m = hasCpu && typeof cpu!.load1m === 'number' && Number.isFinite(cpu!.load1m) ? Math.round(cpu!.load1m * 100) / 100 : undefined;
+
+    const memTight = hasMem && (avail < dynamicMemoryFloorBytes(total) || memoryAvailablePct < 12);
+    const cpuTight = cpuUsagePct !== null && cpuUsagePct >= CPU_SATURATED_PCT;
+    const memBusy = hasMem && memoryAvailablePct < 22;
+    const cpuBusy = cpuUsagePct !== null && cpuUsagePct >= 75;
+    const status: HardwareHeadroomStatus = (memTight || cpuTight) ? 'tight' : (memBusy || cpuBusy) ? 'busy' : 'ok';
+
+    return {
+        status,
+        memoryAvailablePct,
+        memoryAvailableGb,
+        memoryTotalGb,
+        cpuUsagePct,
+        cpuIdlePct,
+        cpuCores,
+        ...(load1m !== undefined ? { load1m } : {}),
+    };
+}
+
+export function sanitizeHardwareHeadroom(summary: AdminHardwareHeadroom | null | undefined): SanitizedHardwareHeadroom | null {
+    if (!summary) return null;
+    return {
+        status: summary.status,
+        memoryAvailablePct: Math.round(summary.memoryAvailablePct),
+        cpuIdlePct: summary.cpuIdlePct !== null ? Math.round(summary.cpuIdlePct) : null,
+    };
+}
 const SAFE_KEY_PART = /^[A-Za-z0-9._-]{1,191}$/;
 
 export function machineBreakerKey(machineId: string): string {
@@ -181,6 +260,7 @@ export interface ClusterCandidate {
     activeAccountOnMachine?: number;
     maxSharedAccount?: number;
     memory?: { totalBytes: number; availableBytes: number } | null;
+    cpu?: { cores: number; usagePct: number; load1m?: number } | null;
     /** Outbound network egress connectivity for this engine on this host. */
     egress?: ClusterCandidateEgress | null;
     /** Non-empty model catalog for the engine, if reported. */
@@ -208,7 +288,7 @@ export interface ClusterScoredCandidate {
     machineId: string;
     score: number;
     quotaPct: number;
-    components: { quota: number; resetUrgency: number; load: number; egress: number; memory: number; affinity: number };
+    components: { quota: number; resetUrgency: number; load: number; egress: number; memory: number; hardware: number; affinity: number };
 }
 
 export interface ClusterSelectionResult {
@@ -269,6 +349,11 @@ function memScoreOf(c: ClusterCandidate): number {
     const total = c.memory?.totalBytes ?? 0;
     if (!c.memory || total <= 0) return 50;
     return clamp((c.memory.availableBytes / total) * 100, 0, 100);
+}
+export function hardwareScoreOf(c: ClusterCandidate): number {
+    const memory = memScoreOf(c);
+    const cpuIdle = c.cpu ? clamp(100 - c.cpu.usagePct, 0, 100) : 50;
+    return 0.65 * memory + 0.35 * cpuIdle;
 }
 
 /** Outbound network egress quality score in [0, 100]. */
@@ -345,12 +430,15 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
         }
     }
 
-    const hasRoomy = eligible.some((c) => !c.memory || c.memory.availableBytes >= MEMORY_FLOOR_BYTES);
+    const isMemoryTight = (c: ClusterCandidate) => Boolean(c.memory && c.memory.availableBytes < dynamicMemoryFloorBytes(c.memory.totalBytes));
+    const isCpuSaturated = (c: ClusterCandidate) => (c.cpu?.usagePct ?? 0) >= CPU_SATURATED_PCT;
+    const hasRoomy = eligible.some((c) => !isMemoryTight(c) && !isCpuSaturated(c));
     if (hasRoomy) {
         eligible = eligible.filter((c) => {
-            const low = Boolean(c.memory && c.memory.availableBytes < MEMORY_FLOOR_BYTES);
-            if (low) excluded[c.machineId] = 'memory_floor';
-            return !low;
+            const low = isMemoryTight(c);
+            const cpuHot = isCpuSaturated(c);
+            if (low || cpuHot) excluded[c.machineId] = low ? 'memory_pressure' : 'cpu_saturated';
+            return !low && !cpuHot;
         });
     }
 
@@ -364,6 +452,7 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
         const load = loadScoreOf(c);
         const egress = egressScoreOf(c);
         const memory = memScoreOf(c);
+        const hardware = hardwareScoreOf(c);
         let affinity = 0;
         const isAffine = c.machineId === input.currentMachineId || (!input.currentMachineId && c.machineId === input.preferredMachineId);
         if (isAffine) {
@@ -379,13 +468,13 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
                 affinity = Math.max(affinity, tagAffinity);
             }
         }
-        const base = 0.32 * quota + 0.1 * resetUrgency + 0.24 * load + 0.15 * egress + 0.09 * memory;
+        const base = 0.29 * quota + 0.09 * resetUrgency + 0.22 * load + 0.14 * egress + 0.16 * hardware;
         const raw = base + 0.1 * affinity;
         // Affinity capped at +12 for an existing idle session.
         const score = Math.round(clamp(Math.min(raw, base + 12), 0, 100) * 100) / 100;
         return {
             candidate: c,
-            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, resetUrgency, load, egress, memory, affinity } },
+            scored: { machineId: c.machineId, score, quotaPct: quota, components: { quota, resetUrgency, load, egress, memory, hardware, affinity } },
         };
     });
 
