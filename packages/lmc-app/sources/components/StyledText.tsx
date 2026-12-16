@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text as RNText, TextProps as RNTextProps, StyleProp, TextStyle, StyleSheet, Platform } from 'react-native';
 import { Typography } from '@/constants/Typography';
+import { CompactControlTextContext } from './textLayoutContext';
 
 interface StyledTextProps extends RNTextProps {
   /**
@@ -32,12 +33,15 @@ export const Text = React.forwardRef<RNText, StyledTextProps>(function StyledTex
   ...props
 }, ref) {
   const nested = React.useContext(TextTypographyContext);
+  const inCompactControl = React.useContext(CompactControlTextContext);
   const flat = flattenStyle(style);
   const weight = flat?.fontWeight;
-  const face = weight === 'bold' || Number(weight) >= 600 ? 'semiBold' : flat?.fontStyle === 'italic' ? 'italic' : 'regular';
+  const numericWeight = typeof weight === 'number' ? weight : typeof weight === 'string' && /^\d+$/.test(weight) ? Number(weight) : NaN;
+  const face = weight === 'bold' || numericWeight >= 600 ? 'semiBold' : flat?.fontStyle === 'italic' ? 'italic' : 'regular';
   const fontSize = typeof flat?.fontSize === 'number' ? flat.fontSize : undefined;
   const applyBodyLineHeight = useDefaultTypography
     && !nested
+    && !inCompactControl
     && flat?.lineHeight == null
     && props.numberOfLines !== 1
     && face !== 'semiBold'

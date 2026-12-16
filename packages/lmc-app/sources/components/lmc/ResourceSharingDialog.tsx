@@ -724,6 +724,8 @@ export function ResourceSharingDialog({
                                                                                 style={{
                                                                                     flexDirection: 'row',
                                                                                     alignItems: 'center',
+                                                                                    justifyContent: 'center',
+                                                                                    minHeight: 28,
                                                                                     gap: 5,
                                                                                     paddingHorizontal: 10,
                                                                                     paddingVertical: 5,
@@ -744,8 +746,10 @@ export function ResourceSharingDialog({
                                                                                     color={selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary}
                                                                                 />
                                                                                 <Text
+                                                                                    numberOfLines={1}
                                                                                     style={{
                                                                                         fontSize: 12.5,
+                                                                                        lineHeight: 17,
                                                                                         fontWeight: selected ? '600' : '500',
                                                                                         color: selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary,
                                                                                     }}

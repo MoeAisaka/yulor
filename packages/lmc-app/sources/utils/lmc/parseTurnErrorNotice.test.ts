@@ -87,8 +87,9 @@ describe('turnErrorCopy', () => {
 
     it('keeps English free of CJK', () => {
         for (const kind of kinds) {
-            const { title, hint } = turnErrorCopy(kind, false);
-            expect(title + hint).not.toMatch(/[㐀-鿿]/);
+            const { summary, title, hint } = turnErrorCopy(kind, false);
+            expect(summary.length).toBeGreaterThan(0);
+            expect(summary + title + hint).not.toMatch(/[㐀-鿿]/);
         }
     });
 });

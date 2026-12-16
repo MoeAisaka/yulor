@@ -97,7 +97,7 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
             onPress={() => onSelect(item.value)}
             style={{ flex: 1, minWidth: 0, flexDirection: 'row', gap: 4, minHeight: 38, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 6 : 12, paddingVertical: 8, borderRadius: 9 }}>
             {item.leading}
-            <Text style={{ fontSize: 13, lineHeight: compact ? 18 : undefined, textAlign: 'center', color: theme.colors.text, fontWeight: selected === item.value ? '600' : '400' }}>{item.label}</Text>
+            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, textAlign: 'center', color: theme.colors.text, fontWeight: selected === item.value ? '600' : '400' }}>{item.label}</Text>
         </InteractionPressable>)}
     </View>;
 }

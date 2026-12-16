@@ -83,11 +83,11 @@ const host = (tree: any, testID: string) => tree.root.findAll((n: any) => typeof
 describe('MessageView engine turn errors', () => {
     beforeEach(() => { mocks.zh = true; });
 
-    it('draws a turn failure as a callout with only the diagnostic copy action', () => {
+    it('draws a turn failure as quiet muted inline text with diagnostic collapsed by default', () => {
         const tree = render(ERROR, {}, `Earlier answer\n\n${ERROR}`);
         expect(host(tree, 'turn-error-callout')).toHaveLength(1);
-        expect(host(tree, 'turn-error-title')[0].props.children).toBe('当前模型暂不可用');
-        expect(host(tree, 'turn-error-detail')[0].props.children).toBe('Unknown model ID: example-model-medium');
+        expect(host(tree, 'turn-error-title')[0].props.children).toBe('当前模型暂不可用，可在下方切换其他模型或思考强度后重试。');
+        expect(host(tree, 'turn-error-detail')).toHaveLength(0);
         expect(host(tree, 'message-response-time')).toHaveLength(1);
         expect(tree.root.findAllByType('CopyButton').map((n: any) => n.props.text)).toEqual([ERROR]);
         for (const type of ['Markdown', 'RichCopyButton', 'ImageCopyButton']) expect(tree.root.findAllByType(type)).toHaveLength(0);
@@ -95,19 +95,20 @@ describe('MessageView engine turn errors', () => {
         act(() => tree.unmount());
     });
 
-    it('expands the diagnostic line on press', () => {
+    it('reveals the monospace diagnostic line when Details is pressed', () => {
         const tree = render(ERROR);
-        expect(host(tree, 'turn-error-detail')[0].props.numberOfLines).toBe(1);
+        expect(host(tree, 'turn-error-detail')).toHaveLength(0);
         act(() => host(tree, 'turn-error-detail-toggle')[0].props.onPress());
-        expect(host(tree, 'turn-error-detail')[0].props.numberOfLines).toBeUndefined();
+        expect(host(tree, 'turn-error-detail')).toHaveLength(1);
+        expect(host(tree, 'turn-error-detail')[0].props.children).toBe('Unknown model ID: example-model-medium');
         expect(host(tree, 'turn-error-detail-toggle')[0].props.accessibilityState).toEqual({ expanded: true });
         act(() => tree.unmount());
     });
 
-    it('localises the callout to English without CJK', () => {
+    it('localises the inline error notice to English without CJK', () => {
         mocks.zh = false;
         const tree = render(ERROR);
-        expect(host(tree, 'turn-error-title')[0].props.children).toBe('Model unavailable on this host');
+        expect(host(tree, 'turn-error-title')[0].props.children).toBe('Current model is unavailable. Switch model or effort below and try again.');
         expect(JSON.stringify(tree.toJSON())).not.toMatch(/[㐀-鿿]/);
         act(() => tree.unmount());
     });

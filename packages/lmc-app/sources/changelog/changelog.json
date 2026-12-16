@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.30 — 隔离浏览器按需拉起防僵尸累积、增强组件升级自愈、Antigravity 启动模型目录容错与卡片视觉精修",
+  "latestTitle": "Yulor 2.10.31 — 根治选中与未选中胶囊按钮高度不一致，回合失败改回克制灰字样式",
   "entries": [
+    {
+      "title": "Yulor 2.10.31 — 根治选中与未选中胶囊按钮高度不一致，回合失败改回克制灰字样式",
+      "summary": "2026-12-16 · 两项网页端视觉一致性精修：（1）根治全局选中与未选中胶囊按钮高度跳动问题——修复 `StyledText` 对未选中常规字重标签自动施加 `1.75` 正文行高导致未选胶囊比已选高约 6px 的缺陷，通过紧凑控件上下文与统一行高锁定让所有集群/机器 CLI 开关与页签胶囊像素级等高；（2）将对话内回合失败提示从厚重色块底框改回与系统事件一致的克制无框灰字文案，默认折叠技术诊断仅在点击「详情」时展开。本次仅更新网页端，零服务端、Agent 与数据库变更。",
+      "markdown": "- **根治全站开关胶囊与页签高度不一致（`textLayoutContext.ts` + `StyledText.tsx` + `InteractionPressable.tsx` + `ClusterAccessSection.tsx` + `MemberGovernanceEditor.tsx` + `MembersDialog.tsx` + `ResourceSharingDialog.tsx` + `SegmentedTabs.tsx`）**：\n  - 新增 `CompactControlTextContext`，在 `InteractionPressable` 的 `checkbox`/`radio`/`tab`/`switch`/`menuitem` 语义控件中关闭 `StyledText` 的 `1.75` 正文段落行高放大，彻底消除「已选 `semiBold` 紧凑、未选 `regular` 撑高 6px」的错位根因，同时完整保留普通正文行高。\n  - 同步为动态算力集群接入、固定机器授权、新成员默认策略、资源共享及 `SegmentedTabs` 胶囊统一锁定 `minHeight`、显式 `lineHeight` 与 `numberOfLines={1}`，并对齐集群与固定机器已选胶囊底色。\n- **回合失败回归克制无框灰字样式（`TurnErrorCallout.tsx` + `parseTurnErrorNotice.ts` + `MessageView.test.ts`）**：\n  - 移除厚重的棕黄/红色底框与左侧竖条，改用与系统事件一致的无框柔和灰字展示清晰的中文/英文行动提示，下方保留克制的引擎名、时间、默认折叠的「详情」开关与一键复制原文按钮。\n- **验证**：`lmc-app` 类型检查及 `MessageView.test.ts`、`parseTurnErrorNotice.test.ts`、`MembersDialog.test.ts`、`SegmentedTabs.test.ts` 与新增紧凑控件行高回归单测全绿，经独立跨模型代码复审与双中心上线核验。"
+    },
     {
       "title": "Yulor 2.10.30 — 隔离浏览器按需拉起防僵尸累积、增强组件升级自愈、Antigravity 启动模型目录容错与卡片视觉精修",
       "summary": "2026-12-16 · 升级 Agent `1.2.280` 与网页端，集中解决四项真实生产稳定性与界面杂乱问题：（1）根治共享宿主机隔离 Chrome 僵尸进程累积——将隔离浏览器升级为按需惰性拉起与本地回环 CDP 活跃代理，修复 Windows 无头启动子进程真实 PID 捕获与 `DevToolsActivePort` 孤儿进程清理，并通过跨守护进程租约避免双绑定宿主机误收割；（2）彻底修复个人电脑增强组件（Yulor Companion）升级后仍停留在旧版本的问题——监听成功后再落盘 `companion.pid`，升级脚本先停计划任务/系统服务并精准清场残留进程，安装器强制校验实时 `/health` 版本并在陈旧时自动强制重启重试；（3）修复 Antigravity ACP 启动阶段遇网络瞬断导致模型目录缓存为空而误报 `Unknown model ID` 的问题，自动回收中毒子进程并重试，同时消除聊天输出中重复的 `Antigravity:` 前缀；（4）重构「已绑定个人电脑」设备卡片与对话内回合失败报错样式，大幅收束按钮与徽章密度并结构化展示错误原因与可折叠诊断行。",

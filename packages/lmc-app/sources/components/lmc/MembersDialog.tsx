@@ -1049,9 +1049,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                                 style={{
                                                                                     flexDirection: 'row',
                                                                                     alignItems: 'center',
-                                                                                    gap: 4,
-                                                                                    paddingHorizontal: 8,
-                                                                                    paddingVertical: 3,
+                                                                                    justifyContent: 'center',
+                                                                                    minHeight: 26,
+                                                                                    gap: 5,
+                                                                                    paddingHorizontal: 9,
+                                                                                    paddingVertical: 4,
                                                                                     borderRadius: tokens.radius.pill,
                                                                                     borderWidth: 1,
                                                                                     borderColor: selected ? tokens.tones.accent.border : tokens.border,
@@ -1063,7 +1065,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                                     size={12}
                                                                                     color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                                                                 />
-                                                                                <Text style={{ fontSize: 11.5, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                                                                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                                                                     {SHARED_ENGINE_LABELS[engine]}
                                                                                 </Text>
                                                                             </Pressable>

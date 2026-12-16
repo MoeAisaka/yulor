@@ -20,6 +20,8 @@ export interface TurnErrorNotice {
 }
 
 export interface TurnErrorCopy {
+    /** Single-sentence calm muted notice shown directly in the transcript. */
+    summary: string;
     title: string;
     hint: string;
 }
@@ -112,18 +114,58 @@ export function parseTurnErrorNotice(text: string | null | undefined): TurnError
 
 const COPY: Record<'zh' | 'en', Record<TurnErrorKind, TurnErrorCopy>> = {
     zh: {
-        model: { title: '当前模型暂不可用', hint: '请在下方输入框切换其他模型或思考强度，再重新发送。' },
-        quota: { title: '模型额度或频率受限', hint: '请稍后重试，或在下方输入框切换其他模型。' },
-        auth: { title: '账号授权需要刷新', hint: '请在运行本会话的设备上重新登录该引擎，再重新发送。' },
-        timeout: { title: '本轮响应超时', hint: '可直接重新发送；任务较大时建议拆分后再试。' },
-        generic: { title: '本轮执行未完成', hint: '可重新发送；若反复出现，请复制诊断信息反馈。' },
+        model: {
+            summary: '当前模型暂不可用，可在下方切换其他模型或思考强度后重试。',
+            title: '当前模型暂不可用',
+            hint: '请在下方输入框切换其他模型或思考强度，再重新发送。',
+        },
+        quota: {
+            summary: '模型额度或频率受限，可稍后重试或切换其他模型。',
+            title: '模型额度或频率受限',
+            hint: '请稍后重试，或在下方输入框切换其他模型。',
+        },
+        auth: {
+            summary: '账号授权已过期，请在运行本会话的设备上重新登录后重试。',
+            title: '账号授权需要刷新',
+            hint: '请在运行本会话的设备上重新登录该引擎，再重新发送。',
+        },
+        timeout: {
+            summary: '本轮响应超时，可直接重新发送，或拆分任务后再试。',
+            title: '本轮响应超时',
+            hint: '可直接重新发送；任务较大时建议拆分后再试。',
+        },
+        generic: {
+            summary: '本轮执行未完成，可直接重新发送重试。',
+            title: '本轮执行未完成',
+            hint: '可重新发送；若反复出现，请复制诊断信息反馈。',
+        },
     },
     en: {
-        model: { title: 'Model unavailable on this host', hint: 'Switch to another model or effort in the composer below, then resend.' },
-        quota: { title: 'Quota or rate limit reached', hint: 'Try again later, or switch to another model in the composer below.' },
-        auth: { title: 'Engine authorization expired', hint: 'Sign in to this engine again on the device running the session, then resend.' },
-        timeout: { title: 'Turn timed out', hint: 'Resend to try again, or split a large task into smaller steps.' },
-        generic: { title: 'Turn did not complete', hint: 'Resend to try again. If it keeps happening, copy the diagnostic and report it.' },
+        model: {
+            summary: 'Current model is unavailable. Switch model or effort below and try again.',
+            title: 'Model unavailable on this host',
+            hint: 'Switch to another model or effort in the composer below, then resend.',
+        },
+        quota: {
+            summary: 'Model quota or rate limit reached. Try again later or switch models.',
+            title: 'Quota or rate limit reached',
+            hint: 'Try again later, or switch to another model in the composer below.',
+        },
+        auth: {
+            summary: 'Engine authorization expired. Sign in again on the host device and retry.',
+            title: 'Engine authorization expired',
+            hint: 'Sign in to this engine again on the device running the session, then resend.',
+        },
+        timeout: {
+            summary: 'This turn timed out. Resend to try again, or split into smaller steps.',
+            title: 'Turn timed out',
+            hint: 'Resend to try again, or split a large task into smaller steps.',
+        },
+        generic: {
+            summary: 'Turn did not complete. Resend to try again.',
+            title: 'Turn did not complete',
+            hint: 'Resend to try again. If it keeps happening, copy the diagnostic and report it.',
+        },
     },
 };
 

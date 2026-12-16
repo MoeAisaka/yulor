@@ -14,6 +14,9 @@ import {
     updateHoverTooltipText,
     type HoverTooltipPlacement,
 } from '@/components/lmc/HoverTooltip';
+import { CompactControlTextContext } from './textLayoutContext';
+
+const COMPACT_CONTROL_ROLES = new Set(['checkbox', 'radio', 'tab', 'switch', 'menuitem']);
 
 type Feedback = 'surface' | 'control' | 'none';
 type WebFeedbackProps = {
@@ -172,7 +175,7 @@ export const InteractionPressable = React.memo(React.forwardRef<
             return rest;
         })()
         : props;
-    return <NativePressable {...forwardedProps} ref={ref}
+    const pressableElement = <NativePressable {...forwardedProps} ref={ref}
         {...(Platform.OS === 'web' ? {
             onPressIn: tooltipHandlers ? tooltipHandlers.onPressIn : feedback.onPressIn,
             onPressOut: feedback.onPressOut,
@@ -189,6 +192,10 @@ export const InteractionPressable = React.memo(React.forwardRef<
                 'yulor-pressed': feedback.pressed ? 'true' : undefined,
             },
         } : {})} />;
+    if (props.accessibilityRole && COMPACT_CONTROL_ROLES.has(props.accessibilityRole)) {
+        return <CompactControlTextContext.Provider value={true}>{pressableElement}</CompactControlTextContext.Provider>;
+    }
+    return pressableElement;
 }));
 
 /** Keep legacy opacity controls on the same hover/focus system without changing actions. */

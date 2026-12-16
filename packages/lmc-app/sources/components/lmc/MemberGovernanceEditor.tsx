@@ -308,6 +308,8 @@ export function MemberGovernanceEditor({
     const chipStyle = (selected: boolean) => ({
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
+        justifyContent: 'center' as const,
+        minHeight: 26,
         gap: 5,
         paddingHorizontal: 9,
         paddingVertical: 4,
@@ -491,7 +493,7 @@ export function MemberGovernanceEditor({
                                                                 size={12}
                                                                 color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                                             />
-                                                            <Text style={{ fontSize: 11.5, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                                            <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                                                 {SHARED_ENGINE_LABELS[engine]}
                                                             </Text>
                                                         </Pressable>
@@ -570,7 +572,7 @@ export function MemberGovernanceEditor({
                                                     style={chipStyle(selected)}
                                                 >
                                                     <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: online ? tokens.tones.success.fg : theme.colors.textSecondary }} />
-                                                    <Text style={{ fontSize: 11.5, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                                         {machineDisplayName(m, m.id.slice(0, 8))}
                                                     </Text>
                                                 </Pressable>
@@ -597,7 +599,7 @@ export function MemberGovernanceEditor({
                                                     style={chipStyle(selected)}
                                                 >
                                                     <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: online ? tokens.tones.success.fg : theme.colors.textSecondary }} />
-                                                    <Text style={{ fontSize: 11.5, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                                         {machineDisplayName(m, m.id.slice(0, 8))}
                                                     </Text>
                                                 </Pressable>
@@ -626,7 +628,7 @@ export function MemberGovernanceEditor({
                                             size={13}
                                             color={val ? tokens.accentInk : theme.colors.textSecondary}
                                         />
-                                        <Text style={{ fontSize: 11.5, color: val ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(val ? 'semiBold' : 'regular') }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: val ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(val ? 'semiBold' : 'regular') }}>
                                             {label}
                                         </Text>
                                     </Pressable>

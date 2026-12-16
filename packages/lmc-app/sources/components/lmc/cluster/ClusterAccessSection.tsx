@@ -80,13 +80,15 @@ export function ClusterAccessSection({
                                 style={{
                                     flexDirection: 'row',
                                     alignItems: 'center',
+                                    justifyContent: 'center',
+                                    minHeight: 26,
                                     gap: 5,
                                     paddingHorizontal: 9,
                                     paddingVertical: 4,
                                     borderRadius: tokens.radius.pill,
                                     borderWidth: 1,
                                     borderColor: selected ? tokens.tones.accent.border : tokens.border,
-                                    backgroundColor: tokens.cardElevatedBg,
+                                    backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg,
                                 }}
                             >
                                 <Ionicons
@@ -94,7 +96,7 @@ export function ClusterAccessSection({
                                     size={12}
                                     color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                 />
-                                <Text style={{ fontSize: 11.5, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                     {SHARED_ENGINE_LABELS[engine]}
                                 </Text>
                             </Pressable>
