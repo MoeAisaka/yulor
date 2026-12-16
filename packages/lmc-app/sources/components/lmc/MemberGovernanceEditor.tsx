@@ -158,6 +158,12 @@ export function MemberGovernanceEditor({
                 setModelEffortLevelsByEngine(
                     cloneModelEffortLevelsByEngine(policyRes.policy.modelPolicy.modelEffortLevels),
                 );
+                setWorkerOnlyEngines(
+                    normalizeWorkerOnlyEngines(policyRes.policy.modelPolicy.workerOnlyEngines),
+                );
+                setWorkerOnlyModelsByEngine(
+                    cloneWorkerOnlyModelsByEngine(policyRes.policy.modelPolicy.workerOnlyModels),
+                );
                 if (grantsRes) {
                     const next: Record<string, OnboardingMachineAction[]> = {};
                     for (const g of grantsRes.grants) {
@@ -720,6 +726,7 @@ export function MemberGovernanceEditor({
                 onChangeWorkerOnlyModelsByEngine={setWorkerOnlyModelsByEngine}
                 machines={machines}
                 disabled={saving}
+                testIDPrefix="member-policy"
             />
 
             {/* Managed Secrets & Capability Provisioning */}

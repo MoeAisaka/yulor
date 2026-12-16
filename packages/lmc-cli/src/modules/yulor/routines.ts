@@ -233,7 +233,12 @@ export function formatTimeOfDay(hour: number, minute: number): string {
     return `${pad2(h)}:${pad2(m)}`;
 }
 
-export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): string | null {
+export interface RoutineDueWindow {
+    bucket: string;
+    dueAtMs: number;
+}
+
+export function computeRoutineDue(routine: ScheduledRoutine, nowMs: number): RoutineDueWindow | null {
     if (routine.scheduleKind === 'cron') {
         const parsed = parseCronExpression(routine.cronExpression);
         if (!parsed) return null;
@@ -248,14 +253,28 @@ export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): 
             if (createdMinFloor > 0 && candidateMs < createdMinFloor) continue;
             const parts = getZonedDateParts(candidateMs, tz);
             if (cronMatchesParts(parsed, parts)) {
-                return `cron:${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}@${tz ?? 'local'}`;
+                return {
+                    bucket: `cron:${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}@${tz ?? 'local'}`,
+                    dueAtMs: candidateMs,
+                };
             }
         }
         return null;
     }
     if (routine.scheduleKind === 'interval') {
         const intervalMs = Math.max(5, routine.intervalMinutes ?? 60) * 60_000;
-        return `interval:${Math.floor(nowMs / intervalMs)}`;
+        const bucketIdx = Math.floor(nowMs / intervalMs);
+        const bucketStartMs = bucketIdx * intervalMs;
+        const anchor = routine.lastRunAt ?? 0;
+        const dueAtMs = anchor > 0
+            ? Math.max(anchor + intervalMs, bucketStartMs)
+            : (typeof routine.createdAt === 'number' && routine.createdAt > 0
+                ? Math.max(routine.createdAt, bucketStartMs)
+                : bucketStartMs);
+        return {
+            bucket: `interval:${bucketIdx}`,
+            dueAtMs,
+        };
     }
     const d = new Date(nowMs);
     const day = d.getDay();
@@ -268,10 +287,18 @@ export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): 
     if (nowMinutes < targetMinutes || nowMinutes > targetMinutes + CATCHUP_WINDOW_MINUTES) {
         return null;
     }
-    return `${routine.scheduleKind}:${localDateStamp(d)}@${pad2(hour)}:${pad2(minute)}`;
+    const dueDate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute, 0, 0);
+    return {
+        bucket: `${routine.scheduleKind}:${localDateStamp(d)}@${pad2(hour)}:${pad2(minute)}`,
+        dueAtMs: dueDate.getTime(),
+    };
 }
 
-export function evaluateRoutineDueBucket(routine: ScheduledRoutine, nowMs: number): string | null {
+export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): string | null {
+    return computeRoutineDue(routine, nowMs)?.bucket ?? null;
+}
+
+export function evaluateRoutineDue(routine: ScheduledRoutine, nowMs: number): RoutineDueWindow | null {
     if (!routine.enabled) return null;
     if (!routine.sessionId.trim() || !routine.prompt.trim()) return null;
     if (typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && (routine.runCount ?? 0) >= routine.maxRuns) {
@@ -282,14 +309,18 @@ export function evaluateRoutineDueBucket(routine: ScheduledRoutine, nowMs: numbe
         const intervalMs = Math.max(5, routine.intervalMinutes ?? 60) * 60_000;
         const anchor = routine.lastRunAt ?? 0;
         if (anchor > 0 && nowMs - anchor < intervalMs) return null;
-        const bucket = computeRoutineBucket(routine, nowMs);
-        if (!bucket || bucket === routine.lastBucket) return null;
-        return bucket;
+        const due = computeRoutineDue(routine, nowMs);
+        if (!due || due.bucket === routine.lastBucket) return null;
+        return due;
     }
 
-    const bucket = computeRoutineBucket(routine, nowMs);
-    if (!bucket || bucket === routine.lastBucket) return null;
-    return bucket;
+    const due = computeRoutineDue(routine, nowMs);
+    if (!due || due.bucket === routine.lastBucket) return null;
+    return due;
+}
+
+export function evaluateRoutineDueBucket(routine: ScheduledRoutine, nowMs: number): string | null {
+    return evaluateRoutineDue(routine, nowMs)?.bucket ?? null;
 }
 
 export interface KvClient {

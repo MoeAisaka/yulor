@@ -288,7 +288,12 @@ export function createHttpYulorPort(opts: {
                 if (local.delivered) return local;
             }
             if (opts.mail && routine.sessionId !== opts.sessionId) {
-                const sent = await opts.mail.send(routine.sessionId, `[定时巡检 · ${routine.title}]\n${routine.prompt}`, 1);
+                const sent = await opts.mail.send(
+                    routine.sessionId,
+                    `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
+                    1,
+                    { kind: 'routine', routineTitle: routine.title },
+                );
                 if (sent.ok) return { delivered: true, channel: 'agent-mail' };
                 return { delivered: false, error: sent.error };
             }

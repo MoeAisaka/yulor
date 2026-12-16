@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { AgentMailClient } from './agentMail';
+import { AgentMailClient, formatIncomingMail } from './agentMail';
 import { logger } from '@/ui/logger';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 
@@ -175,5 +175,62 @@ describe('restricted session credential handling (HTTP 401/403)', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+describe('scheduled routine relay metadata and non-impersonating formatting', () => {
+    it('round-trips kind=routine through send/receive and formats without unrelated sender attribution', async () => {
+        const key = new Uint8Array(32);
+        const keyB64 = Buffer.from(key).toString('base64');
+        vi.mocked(axios.get).mockResolvedValue({ data: { key: keyB64, mailProtocol: 3 } });
+
+        const sender = new AgentMailClient('tok', 'unrelated-session-1');
+        const sent = await sender.send(
+            'target-session-2',
+            '[定时巡检 · Nightly Patrol]\nRun health checks',
+            1,
+            { kind: 'routine', routineTitle: 'Nightly Patrol' },
+        );
+        expect(sent.ok).toBe(true);
+        const postedBody = (vi.mocked(axios.post).mock.calls.at(-1)![1] as { body: string }).body;
+
+        vi.mocked(axios.get).mockImplementation(async (url: any) => ({
+            data: url.endsWith('channel-key')
+                ? { key: keyB64, mailProtocol: 3 }
+                : url.endsWith('directory')
+                    ? {
+                        entries: [{
+                            sessionId: 'unrelated-session-1',
+                            body: encodeBase64(encryptWithDataKey({ machine: 'HostA', engine: 'Antigravity', title: 'Unrelated Session' }, key)),
+                            updatedAt: '2026-12-16T09:00:00Z',
+                        }],
+                    }
+                    : {
+                        mail: [{
+                            id: 'mail-routine-1',
+                            fromSessionId: 'unrelated-session-1',
+                            body: postedBody,
+                            hop: 1,
+                            createdAt: 1000,
+                        }],
+                    },
+        }) as any);
+
+        const receiver = new AgentMailClient('tok', 'target-session-2');
+        const received = await receiver.receive();
+        expect(received).toHaveLength(1);
+        expect(received[0]).toMatchObject({
+            id: 'mail-routine-1',
+            kind: 'routine',
+            routineTitle: 'Nightly Patrol',
+        });
+
+        const formatted = formatIncomingMail(received[0]!, 'hub');
+        expect(formatted).toContain('[scheduled routine · Nightly Patrol]');
+        expect(formatted).toContain('do not reply with send_to_session');
+        expect(formatted).not.toContain('Unrelated Session');
+        expect(formatted).not.toContain('unrelated-session-1');
+        expect(formatted).not.toContain('[agent mail from');
+        expect(formatted).not.toContain('[from your hub');
     });
 });

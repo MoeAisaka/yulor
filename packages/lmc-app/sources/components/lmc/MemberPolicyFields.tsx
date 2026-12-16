@@ -277,19 +277,29 @@ export function MemberPolicyFields({
     const zh = isChineseLanguage(getCurrentLanguage());
     const accessCopy = zh
         ? {
-            engineLabel: '引擎权限',
+            engineToggleLabel: (label: string) => `整条 ${label} 仅限执行节点`,
+            engineToggleOn: '已锁定',
+            engineToggleOff: '未开启',
+            engineWorkerHint: '已锁定：成员无法直接新建或切换此 CLI，下方开关仅决定执行节点可调用的模型。',
+            modelHint: '默认全部模型完全可用；每行可单独切换「完全可用 / 仅执行节点 / 禁用」，互不影响，并可单独限制思考深度。',
+            modelHintLocked: '当前整条 CLI 仅限执行节点使用；下方可按模型选择「允许」或「禁用」，并可单独限制思考深度。',
             full: '完全可用',
             worker: '仅执行节点',
+            workerAllow: '允许',
             disabled: '禁用',
-            engineWorkerHint: '成员无法在交互会话中选择此引擎，仅中枢派发的执行节点可以调用。',
             modelAccessLabel: '模型权限',
         }
         : {
-            engineLabel: 'CLI access',
+            engineToggleLabel: (label: string) => `Restrict entire ${label} CLI to Workers only`,
+            engineToggleOn: 'Locked',
+            engineToggleOff: 'Off',
+            engineWorkerHint: 'Locked: members cannot start or switch to this CLI directly; controls below choose which models Workers may run.',
+            modelHint: 'All models default to full access; set any row to Full access, Worker only, or Disabled independently, and optionally limit thinking efforts.',
+            modelHintLocked: 'This entire CLI is restricted to Workers; choose Allow or Disabled per model below, and optionally limit thinking efforts.',
             full: 'Full access',
             worker: 'Worker only',
+            workerAllow: 'Allow',
             disabled: 'Disabled',
-            engineWorkerHint: 'Members cannot pick this CLI in interactive sessions. Only Workers dispatched by a hub can run it.',
             modelAccessLabel: 'Model access',
         };
     const selectedModelsForActive = allowedModelsByEngine[activeModelEngine] ?? [];
@@ -347,34 +357,25 @@ export function MemberPolicyFields({
         );
     };
 
-    const toggleModel = (engine: PolicyEngine, modelKey: string) => {
-        const removing = (allowedModelsByEngine[engine] ?? []).includes(modelKey);
-        onChangeAllowedModelsByEngine((prev) => {
-            const list = prev[engine] ?? [];
-            const nextList = list.includes(modelKey)
-                ? list.filter((k) => k !== modelKey)
-                : [...list, modelKey];
-            return {
-                ...prev,
-                [engine]: nextList,
-            };
-        });
-        // A model taken off the allowlist is disabled, so it cannot stay reserved for Workers.
-        const reserved = workerOnlyModelsByEngine[engine] ?? [];
-        if (removing && (allowedModelsByEngine[engine] ?? []).length > 1 && reserved.includes(modelKey)) {
-            onChangeWorkerOnlyModelsByEngine({
-                ...workerOnlyModelsByEngine,
-                [engine]: reserved.filter((k) => k !== modelKey),
-            });
+    const toggleEngineWorkerOnly = (engine: PolicyEngine) => {
+        const has = workerOnlyEngines.includes(engine);
+        if (!has) {
+            onChangeWorkerOnlyEngines(POLICY_ENGINES.filter((eng) => eng === engine || workerOnlyEngines.includes(eng)));
+        } else {
+            onChangeWorkerOnlyEngines(workerOnlyEngines.filter((eng) => eng !== engine));
         }
     };
 
-    const setEngineAccess = (engine: PolicyEngine, next: 'full' | 'worker') => {
-        const has = workerOnlyEngines.includes(engine);
-        if (next === 'worker' && !has) {
-            onChangeWorkerOnlyEngines(POLICY_ENGINES.filter((eng) => eng === engine || workerOnlyEngines.includes(eng)));
-        } else if (next === 'full' && has) {
-            onChangeWorkerOnlyEngines(workerOnlyEngines.filter((eng) => eng !== engine));
+    const resetEngineModels = (engine: PolicyEngine) => {
+        onChangeAllowedModelsByEngine((prev) => ({
+            ...prev,
+            [engine]: [],
+        }));
+        if ((workerOnlyModelsByEngine[engine]?.length ?? 0) > 0) {
+            onChangeWorkerOnlyModelsByEngine({
+                ...workerOnlyModelsByEngine,
+                [engine]: [],
+            });
         }
     };
 
@@ -391,13 +392,22 @@ export function MemberPolicyFields({
         onChangeWorkerOnlyModelsByEngine({ ...workerOnlyModelsByEngine, [engine]: result.workerOnlyModels });
     };
 
-    const accessTone = (state: ModelAccessState) => (
-        state === 'full' ? tokens.tones.accent : state === 'worker' ? tokens.tones.warning : tokens.tones.danger
+    const accessTone = (state: ModelAccessState, engineLocked: boolean) => (
+        state === 'full'
+            ? tokens.tones.accent
+            : state === 'worker'
+                ? (engineLocked ? tokens.tones.accent : tokens.tones.warning)
+                : tokens.tones.danger
+    );
+
+    const accessOptionLabel = (state: ModelAccessState, engineLocked: boolean) => (
+        state === 'worker' && engineLocked ? accessCopy.workerAllow : accessCopy[state]
     );
 
     /**
-     * Compact radio strip for the 2- and 3-state access controls. Height and
-     * font weight are fixed, so picking a state never moves the row.
+     * Compact radio strip for per-model access controls. Height and font weight
+     * are fixed, so picking a state never shifts the row. Uses function style
+     * so web pressable background updates immediately across state changes.
      */
     const renderAccessStrip = (
         options: readonly ModelAccessState[],
@@ -405,6 +415,7 @@ export function MemberPolicyFields({
         onPick: (next: ModelAccessState) => void,
         testIDBase: string,
         label: string,
+        engineLocked: boolean,
     ) => (
         <View
             accessibilityRole="radiogroup"
@@ -425,24 +436,26 @@ export function MemberPolicyFields({
         >
             {options.map((option) => {
                 const selected = option === value;
-                const tone = accessTone(option);
+                const tone = accessTone(option, engineLocked);
+                const optLabel = accessOptionLabel(option, engineLocked);
                 return (
                     <Pressable
                         key={option}
                         testID={tid(`${testIDBase}-${option}`)}
                         accessibilityRole="radio"
-                        accessibilityLabel={accessCopy[option]}
-                        accessibilityState={{ selected, disabled }}
+                        accessibilityLabel={optLabel}
+                        accessibilityState={{ checked: selected, selected, disabled }}
                         disabled={disabled}
                         onPress={() => onPick(option)}
-                        style={{
+                        style={({ pressed }) => ({
                             height: 20,
                             paddingHorizontal: 8,
                             alignItems: 'center',
                             justifyContent: 'center',
                             borderRadius: tokens.radius.pill,
                             backgroundColor: selected ? tone.bg : 'transparent',
-                        }}
+                            opacity: pressed && !selected ? 0.72 : 1,
+                        })}
                     >
                         <Text
                             numberOfLines={1}
@@ -453,7 +466,7 @@ export function MemberPolicyFields({
                                 color: selected ? tone.fg : theme.colors.textSecondary,
                             }}
                         >
-                            {accessCopy[option]}
+                            {optLabel}
                         </Text>
                     </Pressable>
                 );
@@ -630,17 +643,64 @@ export function MemberPolicyFields({
                             testIDPrefix={testIDPrefix ? `${testIDPrefix}-model-tab` : undefined}
                         />
                     </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, minHeight: 24 }}>
-                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
-                            {`${SHARED_ENGINE_LABELS[activeModelEngine]} · ${accessCopy.engineLabel}`}
+                    {/* Independent whole-CLI worker-only lock switch, visually distinct from per-model 3-state controls */}
+                    <View
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            minHeight: 28,
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 9,
+                            borderWidth: 1,
+                            borderColor: activeEngineWorkerOnly ? tokens.tones.warning.border : tokens.border,
+                            backgroundColor: activeEngineWorkerOnly ? tokens.tones.warning.bg : tokens.cardBg,
+                        }}
+                    >
+                        <Text style={{ fontSize: 12, lineHeight: 17, fontWeight: '500', color: activeEngineWorkerOnly ? tokens.tones.warning.fg : theme.colors.text }}>
+                            {accessCopy.engineToggleLabel(SHARED_ENGINE_LABELS[activeModelEngine])}
                         </Text>
-                        {renderAccessStrip(
-                            ['full', 'worker'],
-                            activeEngineWorkerOnly ? 'worker' : 'full',
-                            (next) => setEngineAccess(activeModelEngine, next === 'worker' ? 'worker' : 'full'),
-                            `engine-access-${activeModelEngine}`,
-                            accessCopy.engineLabel,
-                        )}
+                        <Pressable
+                            testID={tid(`engine-worker-only-${activeModelEngine}`)}
+                            accessibilityRole="switch"
+                            accessibilityLabel={accessCopy.engineToggleLabel(SHARED_ENGINE_LABELS[activeModelEngine])}
+                            accessibilityState={{ checked: activeEngineWorkerOnly, disabled }}
+                            disabled={disabled}
+                            onPress={() => toggleEngineWorkerOnly(activeModelEngine)}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 5,
+                                height: 24,
+                                paddingHorizontal: 9,
+                                borderRadius: tokens.radius.pill,
+                                borderWidth: 1,
+                                borderColor: activeEngineWorkerOnly ? tokens.tones.warning.border : tokens.borderStrong,
+                                backgroundColor: activeEngineWorkerOnly ? tokens.cardElevatedBg : tokens.cardElevatedBg,
+                                opacity: disabled ? 0.5 : pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <Ionicons
+                                name={activeEngineWorkerOnly ? 'lock-closed' : 'lock-open-outline'}
+                                size={12}
+                                color={activeEngineWorkerOnly ? tokens.tones.warning.fg : theme.colors.textSecondary}
+                            />
+                            <Text
+                                numberOfLines={1}
+                                style={{
+                                    fontSize: 11.2,
+                                    lineHeight: 16,
+                                    fontWeight: '500',
+                                    color: activeEngineWorkerOnly ? tokens.tones.warning.fg : theme.colors.textSecondary,
+                                }}
+                            >
+                                {activeEngineWorkerOnly ? accessCopy.engineToggleOn : accessCopy.engineToggleOff}
+                            </Text>
+                        </Pressable>
                     </View>
                     {activeEngineWorkerOnly && (
                         <Text testID={tid(`engine-worker-hint-${activeModelEngine}`)} style={{ fontSize: 11.2, lineHeight: 16, color: tokens.tones.warning.fg }}>
@@ -648,20 +708,17 @@ export function MemberPolicyFields({
                         </Text>
                     )}
                     <Text style={{ fontSize: 11.2, lineHeight: 16, color: theme.colors.textSecondary }}>
-                        {t('lmc.sharing.perModelEffortHint')}
+                        {activeEngineWorkerOnly ? accessCopy.modelHintLocked : accessCopy.modelHint}
                     </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, width: '100%', minWidth: 0 }}>
                         <Pressable
                             testID={tid(`model-all-${activeModelEngine}`)}
                             accessibilityRole="button"
                             disabled={disabled}
-                            onPress={() => onChangeAllowedModelsByEngine((prev) => ({
-                                ...prev,
-                                [activeModelEngine]: [],
-                            }))}
-                            style={chipStyle(selectedModelsForActive.length === 0, true)}
+                            onPress={() => resetEngineModels(activeModelEngine)}
+                            style={chipStyle(selectedModelsForActive.length === 0 && workerOnlyModelsForActive.length === 0, true)}
                         >
-                            <Text numberOfLines={1} style={chipTextStyle(selectedModelsForActive.length === 0, true)}>
+                            <Text numberOfLines={1} style={chipTextStyle(selectedModelsForActive.length === 0 && workerOnlyModelsForActive.length === 0, true)}>
                                 {t('lmc.sharing.policyAllowAll')}
                             </Text>
                         </Pressable>
@@ -683,19 +740,24 @@ export function MemberPolicyFields({
 
                     <View style={{ gap: 6, width: '100%', minWidth: 0 }}>
                         {activeModels.map((model) => {
-                            const selected = selectedModelsForActive.includes(model.key);
                             const accessState = resolveModelAccessState({
                                 modelKey: model.key,
                                 allowedModels: selectedModelsForActive,
                                 workerOnlyModels: workerOnlyModelsForActive,
                                 engineWorkerOnly: activeEngineWorkerOnly,
                             });
+                            const isIndividualWorkerOnly = !activeEngineWorkerOnly && accessState === 'worker';
                             const excludedByAllowlist = accessState === 'disabled';
                             const overrideEfforts = activeModelEfforts[model.key] ?? [];
                             const hasEffortOverride = overrideEfforts.length > 0;
                             const modelEffortOptions: readonly EffortLevelName[] = model.efforts.length > 0
                                 ? model.efforts
                                 : POLICY_EFFORT_LEVELS;
+                            const statusDotColor = excludedByAllowlist
+                                ? tokens.borderStrong
+                                : isIndividualWorkerOnly
+                                    ? tokens.tones.warning.fg
+                                    : tokens.accentInk;
                             return (
                                 <View
                                     key={model.key}
@@ -706,9 +768,9 @@ export function MemberPolicyFields({
                                         overflow: 'hidden',
                                         borderRadius: 10,
                                         borderWidth: 1,
-                                        borderColor: accessState === 'worker'
+                                        borderColor: isIndividualWorkerOnly
                                             ? tokens.tones.warning.border
-                                            : (selected || hasEffortOverride) ? tokens.tones.accent.border : tokens.border,
+                                            : hasEffortOverride ? tokens.tones.accent.border : tokens.border,
                                         backgroundColor: tokens.cardElevatedBg,
                                         paddingHorizontal: 10,
                                         paddingVertical: 8,
@@ -716,18 +778,18 @@ export function MemberPolicyFields({
                                     }}
                                 >
                                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, width: '100%', minWidth: 0 }}>
-                                        <Pressable
-                                            testID={tid(`model-${activeModelEngine}-${model.key}`)}
-                                            accessibilityRole="checkbox"
-                                            accessibilityState={{ checked: selected }}
-                                            disabled={disabled}
-                                            onPress={() => toggleModel(activeModelEngine, model.key)}
-                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0, maxWidth: '100%' }}
+                                        <View
+                                            testID={tid(`model-label-${activeModelEngine}-${model.key}`)}
+                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1, minWidth: 0, maxWidth: '100%' }}
                                         >
-                                            <Ionicons
-                                                name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-                                                size={14}
-                                                color={selected ? tokens.accentInk : theme.colors.textSecondary}
+                                            <View
+                                                style={{
+                                                    width: 6,
+                                                    height: 6,
+                                                    borderRadius: 3,
+                                                    backgroundColor: statusDotColor,
+                                                    flexShrink: 0,
+                                                }}
                                             />
                                             <Text
                                                 numberOfLines={1}
@@ -735,19 +797,20 @@ export function MemberPolicyFields({
                                                     fontSize: 12,
                                                     lineHeight: 17,
                                                     flexShrink: 1,
-                                                    fontWeight: (selected || hasEffortOverride) ? '600' : '500',
-                                                    color: (selected || hasEffortOverride) ? theme.colors.text : theme.colors.textSecondary,
+                                                    fontWeight: excludedByAllowlist ? '400' : '500',
+                                                    color: excludedByAllowlist ? theme.colors.textSecondary : theme.colors.text,
                                                 }}
                                             >
                                                 {model.name}
                                             </Text>
-                                        </Pressable>
+                                        </View>
                                         {renderAccessStrip(
                                             activeEngineWorkerOnly ? ['worker', 'disabled'] : ['full', 'worker', 'disabled'],
                                             accessState,
                                             (next) => setModelAccess(activeModelEngine, model.key, next),
                                             `model-access-${activeModelEngine}-${model.key}`,
                                             `${model.name} · ${accessCopy.modelAccessLabel}`,
+                                            activeEngineWorkerOnly,
                                         )}
                                     </View>
                                     <View style={{ flexDirection: 'row', alignItems: 'center', width: '100%', minWidth: 0, opacity: excludedByAllowlist ? 0.5 : 1 }}>

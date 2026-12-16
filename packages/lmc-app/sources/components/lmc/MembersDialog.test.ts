@@ -460,14 +460,28 @@ describe('accountRequest & MembersDialog', () => {
                 tree.root.findByProps({ testID: 'onboarding-policy-effort-low' }).props.onPress();
                 tree.root.findByProps({ testID: 'onboarding-policy-effort-medium' }).props.onPress();
             });
-            const modelButtons = tree.root
+            const byId = (testID: string) => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === testID);
+            // Model rows no longer render a duplicate left checkbox; the 3-state strip is the single source of truth.
+            const legacyLeftCheckboxes = tree.root
                 .findAllByType('Pressable')
                 .filter((p: any) => typeof p.props.testID === 'string' && p.props.testID.startsWith('onboarding-policy-model-agy-'));
-            expect(modelButtons.length).toBeGreaterThan(0);
-            const firstModelKey = String(modelButtons[0]!.props.testID).replace('onboarding-policy-model-agy-', '');
-            await act(async () => {
-                modelButtons[0]!.props.onPress();
-            });
+            expect(legacyLeftCheckboxes).toHaveLength(0);
+
+            const modelLabels = tree.root
+                .findAllByType('View')
+                .filter((v: any) => typeof v.props.testID === 'string' && v.props.testID.startsWith('onboarding-policy-model-label-agy-'));
+            expect(modelLabels.length).toBeGreaterThanOrEqual(2);
+            const agyModelKeys = modelLabels.map((v: any) => String(v.props.testID).replace('onboarding-policy-model-label-agy-', ''));
+            const firstModelKey = agyModelKeys[0]!;
+            const secondModelKey = agyModelKeys[1]!;
+            expect(secondModelKey).not.toBe(firstModelKey);
+
+            // Disable every agy model except the first one via the 3-state strip.
+            for (const key of agyModelKeys.slice(1)) {
+                await act(async () => {
+                    byId(`onboarding-policy-model-access-agy-${key}-disabled`)[0]!.props.onPress();
+                });
+            }
 
             const findButton = (label: string) =>
                 tree.root.findAllByType('Pressable').find((b: any) =>
@@ -509,40 +523,40 @@ describe('accountRequest & MembersDialog', () => {
             expect(textContent).toContain('思考:low/medium');
             expect(textContent).toContain('限 1 模型');
 
-            // Worker-only governance: reserve the second agy model, and all of Codex, for Workers.
-            const byId = (testID: string) => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === testID);
-            const secondModelKey = String(modelButtons[1]!.props.testID).replace('onboarding-policy-model-agy-', '');
-            expect(secondModelKey).not.toBe(firstModelKey);
+            // Worker-only governance: reserve ONLY the second agy model, and lock Codex CLI via the decoupled switch.
             // 3 states while the engine is fully available; the allowlisted model reads "full", the other "disabled".
             for (const state of ['full', 'worker', 'disabled']) {
                 expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-${state}`)).toHaveLength(1);
             }
             expect(byId(`onboarding-policy-model-access-agy-${firstModelKey}-full`)[0].props.accessibilityState.selected).toBe(true);
             expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-disabled`)[0].props.accessibilityState.selected).toBe(true);
-            expect(byId('onboarding-policy-engine-access-agy-full')[0].props.accessibilityState.selected).toBe(true);
+            expect(byId('onboarding-policy-engine-worker-only-agy')[0].props.accessibilityState.checked).toBe(false);
             await act(async () => {
                 byId(`onboarding-policy-model-access-agy-${secondModelKey}-worker`)[0].props.onPress();
             });
+            // Marking one model worker-only changes ONLY that model; the first model remains full access.
             expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-worker`)[0].props.accessibilityState.selected).toBe(true);
+            expect(byId(`onboarding-policy-model-access-agy-${firstModelKey}-full`)[0].props.accessibilityState.selected).toBe(true);
             // Every strip keeps one fixed height, whatever is selected.
             const stripHeights = new Set(
                 tree.root.findAll((n: any) => n.type === 'View' && n.props.accessibilityRole === 'radiogroup').map((n: any) => n.props.style.height),
             );
             expect([...stripHeights]).toEqual([24]);
 
+            // Locking the entire CLI via the decoupled switch shows calm 2-state Allow/Disabled per model
+            // and never mutates individual workerOnlyModels when toggled off again.
             await act(async () => {
                 byId('onboarding-policy-model-tab-codex')[0].props.onPress();
             });
             await act(async () => {
-                byId('onboarding-policy-engine-access-codex-worker')[0].props.onPress();
+                byId('onboarding-policy-engine-worker-only-codex')[0].props.onPress();
             });
-            expect(byId('onboarding-policy-engine-access-codex-worker')[0].props.accessibilityState.selected).toBe(true);
-            // A worker-only engine leaves two states per model: no "full".
+            expect(byId('onboarding-policy-engine-worker-only-codex')[0].props.accessibilityState.checked).toBe(true);
             const codexAccess = tree.root
                 .findAll((n: any) => n.type === 'Pressable' && typeof n.props.testID === 'string' && n.props.testID.startsWith('onboarding-policy-model-access-codex-'));
             expect(codexAccess.length).toBeGreaterThan(0);
             expect(codexAccess.some((n: any) => n.props.testID.endsWith('-full'))).toBe(false);
-            expect(codexAccess.filter((n: any) => n.props.testID.endsWith('-worker')).every((n: any) => n.props.accessibilityState.selected)).toBe(true);
+            expect(codexAccess.filter((n: any) => n.props.testID.endsWith('-worker')).every((n: any) => n.props.accessibilityState.selected && n.props.accessibilityLabel === '允许')).toBe(true);
 
             await act(async () => {
                 await findButton('lmc.sharing.onboardingSaveDefaults')!.props.onPress();

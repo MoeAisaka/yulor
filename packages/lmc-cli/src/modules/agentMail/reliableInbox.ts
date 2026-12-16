@@ -67,7 +67,8 @@ export async function processReliableMail(
     if (receipt?.phase === 'processed' || receipt?.phase === 'acked' || !active()) return;
     if (!receipt) {
         const metadata = session.getMetadata();
-        const relation = relationTo(metadata?.orchestration, message.fromSessionId);
+        const isRoutineMail = message.kind === 'routine';
+        const relation = isRoutineMail ? null : relationTo(metadata?.orchestration, message.fromSessionId);
         const envelope = parseEnvelope(message.text);
         const config = relation === 'hub' && !message.invalid
             ? (isConfigMail(message.text) ? configDirectives(message.text) : envelope?.kind === 'task' ? configDirectives(envelope.fields.run) : {})
@@ -84,7 +85,7 @@ export async function processReliableMail(
             const inbox = inboxOf(current);
             if (inbox[message.id]) return current; // Also protects a concurrent receiving process.
             const room = roomFor(inbox, message.id);
-            const currentRelation = relationTo(current.orchestration, message.fromSessionId);
+            const currentRelation = isRoutineMail ? null : relationTo(current.orchestration, message.fromSessionId);
             const rejected = currentRelation === 'hub' ? rejection : undefined;
             let next = current;
             if (currentRelation === 'hub' && hasConfig(config) && !rejected) next = applyWorkerConfig(next, config);

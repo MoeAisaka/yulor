@@ -52,6 +52,12 @@ function describeAgentMailError(error: unknown): string {
     return baseMsg;
 }
 
+export interface AgentMailSendOptions {
+    /** Identifies scheduled routine relay messages so they never impersonate an unrelated peer session. */
+    kind?: 'routine';
+    routineTitle?: string;
+}
+
 export interface AgentMailMessage {
     id: string;
     fromSessionId: string;
@@ -60,6 +66,8 @@ export interface AgentMailMessage {
     hop: number;
     createdAt: number;
     invalid?: boolean;
+    kind?: 'routine';
+    routineTitle?: string;
 }
 
 export interface DirectoryEntry {
@@ -181,19 +189,30 @@ export class AgentMailClient {
         }
     }
 
-    async send(toSessionId: string, text: string, hop: number): Promise<{ ok: true; id?: string; duplicate?: boolean } | { ok: false; error: string }> {
+    async send(
+        toSessionId: string,
+        text: string,
+        hop: number,
+        options?: AgentMailSendOptions,
+    ): Promise<{ ok: true; id?: string; duplicate?: boolean } | { ok: false; error: string }> {
         const key = await this.channelKey();
         if (!key) return { ok: false, error: 'Agent mail is unavailable on this center' };
         if (hop > AGENT_MAIL_MAX_HOPS) return { ok: false, error: `Message refused: it has already been relayed ${AGENT_MAIL_MAX_HOPS} times` };
         const idempotencyKey = mailIdempotencyKey(this.sessionId, toSessionId, text);
         if (idempotencyKey && this.mailProtocol < 2) return { ok: false, error: 'Upgrade the center before sending task envelopes: it does not support persistent duplicate suppression.' };
+        const routineTitle = options?.kind === 'routine' && typeof options.routineTitle === 'string'
+            ? options.routineTitle.replace(/[\r\n\]]+/g, ' ').trim().slice(0, 160)
+            : '';
+        const encryptedPayload = options?.kind === 'routine'
+            ? { text, kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}) }
+            : { text };
         try {
             const response = await axios.post<{ id: string; duplicate?: boolean }>(
                 `${configuration.serverUrl}/v1/lmc/agent/mail`,
                 {
                     toSessionId,
                     fromSessionId: this.sessionId,
-                    body: encodeBase64(encryptWithDataKey({ text }, key)),
+                    body: encodeBase64(encryptWithDataKey(encryptedPayload, key)),
                     hop,
                     ...(idempotencyKey ? { idempotencyKey } : {}),
                 },
@@ -228,9 +247,13 @@ export class AgentMailClient {
             if (response.data.mail.length === 0) return [];
             const directory = new Map((await this.list()).map((entry) => [entry.sessionId, entry.descriptor]));
             return response.data.mail.flatMap((mail) => {
-                const body = decryptWithDataKey(decodeBase64(mail.body), key) as { text?: string } | null;
+                const body = decryptWithDataKey(decodeBase64(mail.body), key) as { text?: string; kind?: string; routineTitle?: string } | null;
                 const valid = typeof body?.text === 'string' && body.text.length > 0;
                 if (!valid && this.mailProtocol < AGENT_MAIL_RECEIPT_PROTOCOL) return [];
+                const isRoutine = valid && body?.kind === 'routine';
+                const routineTitle = isRoutine && typeof body?.routineTitle === 'string'
+                    ? body.routineTitle.replace(/[\r\n\]]+/g, ' ').trim().slice(0, 160)
+                    : '';
                 return [{
                     id: mail.id,
                     fromSessionId: mail.fromSessionId,
@@ -239,6 +262,7 @@ export class AgentMailClient {
                     hop: mail.hop,
                     createdAt: mail.createdAt,
                     ...(!valid ? { invalid: true } : {}),
+                    ...(isRoutine ? { kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}) } : {}),
                 }];
             });
         } catch (error) {
@@ -270,6 +294,19 @@ export class AgentMailClient {
  * own user said, and answers the wrong person.
  */
 export function formatIncomingMail(mail: AgentMailMessage, relation: 'hub' | 'worker' | null = null): string {
+    // Scheduled routine relays must never impersonate the unrelated local session
+    // whose transport credentials forwarded them, nor invite send_to_session replies.
+    if (mail.kind === 'routine') {
+        const extracted = mail.routineTitle
+            || (/^\[定时巡检\s*·\s*([^\]]+)\]/.exec(mail.text.trimStart())?.[1]?.trim() ?? '');
+        const cleanTitle = extracted.replace(/[\r\n\]]+/g, ' ').trim();
+        return [
+            cleanTitle ? `[scheduled routine · ${cleanTitle}]` : '[scheduled routine]',
+            'This scheduled routine was triggered on behalf of your user (relayed via another online host). Run the routine directly; do not reply with send_to_session.',
+            '',
+            mail.text,
+        ].join('\n');
+    }
     const who = mail.from
         ? `${mail.from.machine} · ${mail.from.engine} · ${mail.from.title}`
         : mail.fromSessionId;

@@ -8,7 +8,7 @@ import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 import {
     createHttpKvClient,
     dispatchPromptToLocalSession,
-    evaluateRoutineDueBucket,
+    evaluateRoutineDue,
     mutateRoutinesWithCas,
     QUOTA_KV_KEY,
     readRoutinesFromKv,
@@ -17,6 +17,14 @@ import {
 } from '@/modules/yulor/routines';
 import { AgentMailClient } from '@/modules/agentMail/agentMail';
 
+/**
+ * Grace window given to the host that owns a routine's target session before
+ * another online host steps in via remote AgentMail fallback. Two 15s local
+ * ticks fit cleanly inside 30s while still falling back well within the 5m
+ * catch-up window when the owning host is offline.
+ */
+export const DEFAULT_REMOTE_FALLBACK_DELAY_MS = 30_000;
+
 export interface RoutineTickDeps {
     kv: KvClient;
     now: () => number;
@@ -24,6 +32,8 @@ export interface RoutineTickDeps {
     dispatchLocal: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
     dispatchRemote?: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
     notifyError?: (routine: ScheduledRoutine, errorMessage: string) => Promise<void>;
+    /** Minimum age (ms) after dueAt before a non-owning host may claim via dispatchRemote. */
+    remoteFallbackDelayMs?: number;
 }
 
 /**
@@ -33,16 +43,20 @@ export interface RoutineTickDeps {
  */
 export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: number; dispatched: number; errors: number }> {
     const nowMs = deps.now();
+    const remoteDelayMs = Math.max(0, deps.remoteFallbackDelayMs ?? DEFAULT_REMOTE_FALLBACK_DELAY_MS);
     const { routines } = await readRoutinesFromKv(deps.kv);
     if (!routines.length) return { claimed: 0, dispatched: 0, errors: 0 };
 
     const candidates: Array<{ routine: ScheduledRoutine; bucket: string; local: boolean }> = [];
     for (const routine of routines) {
-        const bucket = evaluateRoutineDueBucket(routine, nowMs);
-        if (!bucket) continue;
+        const due = evaluateRoutineDue(routine, nowMs);
+        if (!due) continue;
         const local = deps.hasLocalSession(routine.sessionId);
-        if (!local && !deps.dispatchRemote) continue;
-        candidates.push({ routine, bucket, local });
+        if (!local) {
+            if (!deps.dispatchRemote) continue;
+            if (nowMs - due.dueAtMs < remoteDelayMs) continue;
+        }
+        candidates.push({ routine, bucket: due.bucket, local });
     }
     if (!candidates.length) return { claimed: 0, dispatched: 0, errors: 0 };
 
@@ -53,9 +67,10 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
             const candidate = candidateMap.get(r.id);
             if (!candidate) return r;
             // Re-check inside CAS mutator in case another daemon/browser claimed it first.
-            const freshBucket = evaluateRoutineDueBucket(r, nowMs);
-            if (!freshBucket || freshBucket !== candidate.bucket) return r;
-            actuallyClaimed.push({ routine: r, bucket: freshBucket, local: candidate.local });
+            const freshDue = evaluateRoutineDue(r, nowMs);
+            if (!freshDue || freshDue.bucket !== candidate.bucket) return r;
+            if (!candidate.local && nowMs - freshDue.dueAtMs < remoteDelayMs) return r;
+            actuallyClaimed.push({ routine: r, bucket: freshDue.bucket, local: candidate.local });
             const nextRunCount = (r.runCount ?? 0) + 1;
             const exhausted = typeof r.maxRuns === 'number' && r.maxRuns > 0 && nextRunCount >= r.maxRuns;
             return {
@@ -63,7 +78,7 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
                 runCount: nextRunCount,
                 enabled: exhausted ? false : r.enabled,
                 lastRunAt: nowMs,
-                lastBucket: freshBucket,
+                lastBucket: freshDue.bucket,
                 lastStatus: 'ok' as const,
                 lastError: null,
             };
@@ -140,7 +155,12 @@ export function startDaemonRoutineRunner(opts: {
                         if (!peers.some(p => p.sessionId === routine.sessionId)) {
                             return { delivered: false, error: 'Target session is offline or on an unreachable machine' };
                         }
-                        const sent = await mail.send(routine.sessionId, `[定时巡检 · ${routine.title}]\n${routine.prompt}`, 1);
+                        const sent = await mail.send(
+                            routine.sessionId,
+                            `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
+                            1,
+                            { kind: 'routine', routineTitle: routine.title },
+                        );
                         return sent.ok ? { delivered: true } : { delivered: false, error: sent.error };
                     }
                     : undefined,
@@ -324,10 +344,12 @@ export function startSessionRoutineRunner(opts: {
                             routine.sessionId,
                             `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
                             1,
+                            { kind: 'routine', routineTitle: routine.title },
                         );
                         return sent.ok ? { delivered: true } : { delivered: false, error: sent.error };
                     }
                     : undefined,
+                remoteFallbackDelayMs: 45_000,
                 notifyError: async (routine, errorMessage) => {
                     await postSessionPushEvent({
                         token: opts.token,

@@ -146,4 +146,90 @@ describe('daemon routineRunner', () => {
         });
         expect(tick).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
     });
+
+    it('defers remote fallback during the local-owner grace window and takes over once elapsed', async () => {
+        const kv = createMemoryKv();
+        const createdAt = Date.UTC(2026, 11, 16, 9, 0, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-owner-priority',
+            title: '15m regression patrol',
+            sessionId: 'sess-owner-host',
+            prompt: 'check nightly queue',
+            scheduleKind: 'cron',
+            cronExpression: '10 9 * * *',
+            timezone: 'UTC',
+            createdAt,
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const dispatchLocal = vi.fn(async () => ({ delivered: true }));
+        const dispatchRemote = vi.fn(async () => ({ delivered: true }));
+
+        // At 09:10:15 (15s after dueAt), a non-owning remote host defers to the owning host.
+        const remoteEarly = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 16, 9, 10, 15),
+            hasLocalSession: () => false,
+            dispatchLocal,
+            dispatchRemote,
+        });
+        expect(remoteEarly).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+        expect(dispatchRemote).not.toHaveBeenCalled();
+
+        // At 09:10:29 (still < 30s), remote host still defers; owning host at 09:10:20 would claim immediately.
+        const remoteStillEarly = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 16, 9, 10, 29),
+            hasLocalSession: () => false,
+            dispatchLocal,
+            dispatchRemote,
+        });
+        expect(remoteStillEarly).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+
+        // Once >= 30s past dueAt with owning host still absent, remote host steps in as failover.
+        const remoteFallback = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 16, 9, 10, 30),
+            hasLocalSession: () => false,
+            dispatchLocal,
+            dispatchRemote,
+        });
+        expect(remoteFallback).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        expect(dispatchRemote).toHaveBeenCalledTimes(1);
+        expect(dispatchLocal).not.toHaveBeenCalled();
+    });
+
+    it('lets the owning local host claim immediately without waiting for the remote grace window', async () => {
+        const kv = createMemoryKv();
+        const routine: ScheduledRoutine = {
+            id: 'rt-local-immediate',
+            title: 'Immediate local check',
+            sessionId: 'sess-local',
+            prompt: 'run local check',
+            scheduleKind: 'cron',
+            cronExpression: '15 9 * * *',
+            timezone: 'UTC',
+            createdAt: Date.UTC(2026, 11, 16, 9, 0, 0),
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const dispatchLocal = vi.fn(async () => ({ delivered: true }));
+        const dispatchRemote = vi.fn(async () => ({ delivered: true }));
+        const localHit = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 16, 9, 15, 2),
+            hasLocalSession: (sid) => sid === 'sess-local',
+            dispatchLocal,
+            dispatchRemote,
+        });
+        expect(localHit).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        expect(dispatchLocal).toHaveBeenCalledTimes(1);
+        expect(dispatchRemote).not.toHaveBeenCalled();
+    });
 });

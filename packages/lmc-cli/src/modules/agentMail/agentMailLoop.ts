@@ -226,7 +226,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     }
                     try {
                     logger.debug(`[agent-mail] Delivering mail from ${message.fromSessionId}`);
-                    let relation = relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
+                    const isRoutineMail = message.kind === 'routine';
+                    let relation = isRoutineMail ? null : relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
                     const envelope = parseEnvelope(message.text);
                     // The hub's word on how this worker runs: a [config …] mail,
                     // or model=/effort= directives in a task's run line. Record
@@ -245,7 +246,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     // Accepted settings reach the runner through its metadata
                     // subscription; never replay a captured configuration in a
                     // later user message (which could undo a newer choice).
-                    relation = relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
+                    relation = isRoutineMail ? null : relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
                     let projectionError: unknown;
                     if (relation) {
                         const update = boardUpdate(message.text, message.fromSessionId);
@@ -255,7 +256,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                             await session.updateMetadata(m => relationTo(m.orchestration, message.fromSessionId) ? update(m) : m, { strict: true });
                         } catch (error) { projectionError = error; }
                     }
-                    relation = relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
+                    relation = isRoutineMail ? null : relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
                     if (relation === 'hub' && (isConfigMail(message.text) || envelope?.kind === 'review')) {
                         // Store/notify only. A review or configuration is not a
                         // fresh assignment and must not bill another model turn.

@@ -19,6 +19,7 @@ export interface QueueFeedbackCopy {
     holding: string;
     saving: string;
     switchingMode: string;
+    kindRoutine: string;
     attachmentOnlyPreview: (count: number) => string;
 }
 
@@ -37,6 +38,7 @@ const zhHans: QueueFeedbackCopy = {
     holding: '锁定中…',
     saving: '保存中…',
     switchingMode: '切换中…',
+    kindRoutine: '定时巡检',
     attachmentOnlyPreview: (count) => (count > 1 ? `附件 × ${count}` : '附件'),
 };
 
@@ -55,6 +57,7 @@ const zhHant: QueueFeedbackCopy = {
     holding: '鎖定中…',
     saving: '儲存中…',
     switchingMode: '切換中…',
+    kindRoutine: '定時巡檢',
     attachmentOnlyPreview: (count) => (count > 1 ? `附件 × ${count}` : '附件'),
 };
 
@@ -73,6 +76,7 @@ const en: QueueFeedbackCopy = {
     holding: 'Pausing…',
     saving: 'Saving…',
     switchingMode: 'Updating…',
+    kindRoutine: 'Scheduled routine',
     attachmentOnlyPreview: (count) => (count > 1 ? `Attachments (${count})` : 'Attachment'),
 };
 
@@ -91,6 +95,7 @@ const ja: QueueFeedbackCopy = {
     holding: '一時停止中…',
     saving: '保存中…',
     switchingMode: '切り替え中…',
+    kindRoutine: '定期巡回',
     attachmentOnlyPreview: (count) => (count > 1 ? `添付 × ${count}` : '添付'),
 };
 
@@ -109,6 +114,7 @@ const es: QueueFeedbackCopy = {
     holding: 'Pausando…',
     saving: 'Guardando…',
     switchingMode: 'Cambiando…',
+    kindRoutine: 'Rutina programada',
     attachmentOnlyPreview: (count) => (count > 1 ? `Adjuntos (${count})` : 'Adjunto'),
 };
 
@@ -127,6 +133,7 @@ const de: QueueFeedbackCopy = {
     holding: 'Wird pausiert…',
     saving: 'Wird gespeichert…',
     switchingMode: 'Wird geändert…',
+    kindRoutine: 'Geplante Routine',
     attachmentOnlyPreview: (count) => (count > 1 ? `Anhänge (${count})` : 'Anhang'),
 };
 
@@ -145,6 +152,7 @@ const fr: QueueFeedbackCopy = {
     holding: 'Mise en pause…',
     saving: 'Enregistrement…',
     switchingMode: 'Mise à jour…',
+    kindRoutine: 'Routine planifiée',
     attachmentOnlyPreview: (count) => (count > 1 ? `Pièces jointes (${count})` : 'Pièce jointe'),
 };
 
@@ -163,6 +171,7 @@ const ru: QueueFeedbackCopy = {
     holding: 'Пауза…',
     saving: 'Сохранение…',
     switchingMode: 'Обновление…',
+    kindRoutine: 'Плановая задача',
     attachmentOnlyPreview: (count) => (count > 1 ? `Вложения (${count})` : 'Вложение'),
 };
 

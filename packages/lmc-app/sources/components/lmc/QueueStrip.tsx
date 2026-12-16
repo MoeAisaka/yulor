@@ -60,7 +60,7 @@ const QUEUE_KIND_LABEL = {
     hubTask: 'lmc.queue.kindHubTask',
     agentMail: 'lmc.queue.kindAgentMail',
     handoff: 'lmc.queue.kindHandoff',
-} as const satisfies Record<QueuePreviewKind, string>;
+} as const satisfies Record<Exclude<QueuePreviewKind, 'routine'>, string>;
 
 export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps) {
     const { theme } = useUnistyles();
@@ -398,10 +398,16 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     );
                 }
 
-                // Mail between sessions is named by what it is and who sent it,
-                // not by the routing header written for the engine.
-                const mail = parseQueuePreview(item.preview);
-                const mailLabel = mail ? [t(QUEUE_KIND_LABEL[mail.kind]), mail.from].filter(Boolean).join(' · ') : null;
+                // Mail between sessions and scheduled routines are named cleanly
+                // instead of showing raw routing headers written for the engine.
+                const fullParsed = parseQueuePreview(item.copyText);
+                const mail = fullParsed?.kind === 'routine'
+                    ? fullParsed
+                    : (parseQueuePreview(item.preview) ?? fullParsed);
+                const mailKindTitle = mail
+                    ? (mail.kind === 'routine' ? feedbackCopy.kindRoutine : t(QUEUE_KIND_LABEL[mail.kind]))
+                    : null;
+                const mailLabel = mail && mailKindTitle ? [mailKindTitle, mail.from].filter(Boolean).join(' · ') : null;
                 const orphanAt = orphanWithdrawableAt(item, props.orphanWithdraw === true);
                 const orphan = orphanAt !== null && orphanAt <= now;
 
@@ -449,7 +455,11 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         ) : isHeld ? (
                             <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
                         ) : (
-                            <Ionicons name={mail ? 'mail-unread-outline' : 'time-outline'} size={14} color={colors.placeholder} />
+                            <Ionicons
+                                name={mail?.kind === 'routine' ? 'alarm-outline' : mail ? 'mail-unread-outline' : 'time-outline'}
+                                size={14}
+                                color={colors.placeholder}
+                            />
                         )}
                         <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>
                             {mailLabel ?? item.preview}

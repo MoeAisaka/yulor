@@ -393,4 +393,39 @@ describe('send feedback and canvas seam (static source guards)', () => {
         expect(light).toContain('mask-image');
         expect(css.slice(css.indexOf('@media (prefers-color-scheme: dark) {\n    html:not(.light) [data-yulor-ambient-mist'))).toContain('mask-image');
     });
+
+    it('renders scheduled routines with alarm icon and localized routine label instead of unrelated peer mail', async () => {
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(QueueStrip, makeProps({
+                    items: [
+                        {
+                            key: 'rt-new',
+                            preview: '[scheduled routine · Nightly Patrol] This scheduled routine was triggered',
+                            copyText: '[scheduled routine · Nightly Patrol]\nThis scheduled routine was triggered\n\n[定时巡检 · Nightly Patrol]\nCheck status',
+                            createdAt: 1000,
+                            awaitingAgent: false,
+                        },
+                        {
+                            key: 'rt-legacy',
+                            preview: '[agent mail from HostA · Antigravity · Unrelated] This is another…',
+                            copyText: '[agent mail from HostA · Antigravity · Unrelated]\nThis is another agent.\n\n[定时巡检 · Legacy Check]\nRun check',
+                            createdAt: 2000,
+                            awaitingAgent: false,
+                        },
+                    ],
+                })));
+            });
+            const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+            expect(texts).toContain('定时巡检 · Nightly Patrol');
+            expect(texts).toContain('定时巡检 · Legacy Check');
+            expect(texts.join(' ')).not.toContain('Unrelated');
+            expect(texts.join(' ')).not.toContain('lmc.queue.kindAgentMail');
+            const alarmIcons = tree.root.findAllByType('Ionicons').filter((n: any) => n.props.name === 'alarm-outline');
+            expect(alarmIcons).toHaveLength(2);
+        } finally {
+            await act(async () => tree?.unmount());
+        }
+    });
 });
