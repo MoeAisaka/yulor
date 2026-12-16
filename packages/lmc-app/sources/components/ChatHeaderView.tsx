@@ -50,7 +50,7 @@ interface ChatHeaderViewProps {
 }
 
 /** Height of the soft fade the Web header veil trails below its bar. */
-export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 40;
+export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 36;
 const CHAT_HEADER_FEATHER_STEPS = 8;
 
 /** C2-continuous easing (zero slope and curvature at both ends): no Mach band where the fade starts or stops. */
@@ -58,14 +58,13 @@ const smootherstep = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 const pct = (value: number) => Number(value.toFixed(2));
 
 export interface ChatHeaderWebScrimStyles {
-    /** Starts strictly below the solid header plate so blur never overlaps header controls. */
+    /** Starts strictly below the solid header plate so the veil never overlaps header controls. */
     top: number;
     /** Height of the below-bar feather veil (`featherHeight`). */
     height: number;
     /** Combined height of the solid header plate plus the feather veil. */
     totalHeight: number;
-    maskImage: string;
-    WebkitMaskImage: string;
+    /** Pure surface-to-transparent C2-continuous fade (zero backdrop-filter blur smear). */
     backgroundImage: string;
 }
 
@@ -74,22 +73,21 @@ export interface ChatHeaderWebScrimStyles {
  * (effective top safe area plus header bar height). The bar itself is backed by
  * an opaque solid-color plate (`webHeaderPlate`, zero backdrop-filter), so iOS
  * WebKit samples an opaque top surface and never blurs header buttons or title.
- * Immediately below the bar, this `featherHeight` smootherstep veil fades out
- * to `transparent 100%` with zero seam.
+ * Immediately below the bar, this `featherHeight` pure surface-to-transparent
+ * smootherstep veil dissolves scrolled text cleanly without any blur smudge.
  */
 export function buildChatHeaderWebScrimStyles(barBottom: number, featherHeight: number, surfaceColor: string): ChatHeaderWebScrimStyles {
     const top = Math.max(0, barBottom);
     const height = Math.max(1, featherHeight);
-    const maskStops = ['#000 0%'];
+    const stops = [`${surfaceColor} 0%`];
     for (let i = 1; i < CHAT_HEADER_FEATHER_STEPS; i += 1) {
         const t = i / CHAT_HEADER_FEATHER_STEPS;
-        maskStops.push(`rgba(0, 0, 0, ${(1 - smootherstep(t)).toFixed(3)}) ${pct(t * 100)}%`);
+        const alpha = Number(((1 - smootherstep(t)) * 100).toFixed(1));
+        stops.push(`color-mix(in srgb, ${surfaceColor} ${alpha}%, transparent) ${pct(t * 100)}%`);
     }
-    maskStops.push('transparent 100%');
-    const mask = `linear-gradient(to bottom, ${maskStops.join(', ')})`;
-    const mix = (amount: number) => `color-mix(in srgb, ${surfaceColor} ${amount}%, transparent)`;
-    const backgroundImage = `linear-gradient(to bottom, ${surfaceColor} 0%, ${mix(72)} 30%, ${mix(38)} 62%, ${mix(10)} 100%)`;
-    return { top, height, totalHeight: top + height, maskImage: mask, WebkitMaskImage: mask, backgroundImage };
+    stops.push('transparent 100%');
+    const backgroundImage = `linear-gradient(to bottom, ${stops.join(', ')})`;
+    return { top, height, totalHeight: top + height, backgroundImage };
 }
 
 // The title is a control like the two beside it: same capsule, same height,
@@ -170,8 +168,6 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                     style={[styles.webScrim, {
                         top: scrim.top,
                         height: scrim.height,
-                        maskImage: scrim.maskImage,
-                        WebkitMaskImage: scrim.WebkitMaskImage,
                         backgroundImage: scrim.backgroundImage,
                         opacity: backdropVisible ? 1 : 0,
                         transition: scrimFade > 0 ? `opacity ${scrimFade}ms ease` : 'none',
@@ -419,16 +415,8 @@ const styles = StyleSheet.create((theme) => ({
         zIndex: 0,
         left: 0,
         right: 0,
-        ...Platform.select({
-            web: {
-                // Frosted glass strictly below barBottom; mask and tint come from
-                // buildChatHeaderWebScrimStyles. No transform here and zero overlap
-                // with header buttons/title above it.
-                backdropFilter: 'blur(10px) saturate(1.08)',
-                WebkitBackdropFilter: 'blur(10px) saturate(1.08)',
-            } as any,
-            default: {},
-        }),
+        // Pure surface-to-transparent gradient veil strictly below barBottom:
+        // zero backdrop-filter blur over dark transcript text (avoids ink-bleed smudge).
     },
     contentWrapper: {
         width: '100%',

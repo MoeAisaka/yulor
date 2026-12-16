@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.39 — 设置面板按需拆包瘦身 574 KB、浏览器与时间线减法精修、合成层微光与设计防回退守卫",
+  "latestTitle": "Yulor 2.10.40 — 会话顶部与侧栏滚动边缘纯渐变淡出及账户菜单左侧滚动条对齐",
   "entries": [
+    {
+      "title": "Yulor 2.10.40 — 会话顶部与侧栏滚动边缘纯渐变淡出及账户菜单左侧滚动条对齐",
+      "summary": "2026-12-16 · 消除四处视觉边缘与对齐瑕疵：（1）移除会话正文顶栏下沿 `webScrim` 的 `backdrop-filter: blur(10px)` 高斯模糊，改为 36px 纯底色到透明的 C2 连续渐变羽化，彻底消除滚动正文在顶栏下方发糊晕墨的脏感并减少合成层开销；（2）将左侧会话列表滚动边缘淡出由 78% 起步升级为 100% 满不透明底色起步的 36px 柔和渐变并加快起效距离（10px），消除筛选栏下方列表项被硬切截断的生硬边界；（3）账户弹出菜单滚动条改至左侧并与会话列表精确对齐，不再挤压右侧分段控件、卡片与刷新按钮；（4）移动端抽屉内账户菜单顶部分段胶囊按同心圆角（`R_外 - 8px = 16px` / 滑块 `13px`）与 24px 侧栏外框自然呼应，消除方形小圆角贴靠大圆角外框的突兀感。",
+      "markdown": "- **会话正文顶部零模糊纯渐变羽化（`ChatHeaderView.tsx` + `ChatHeaderView.test.ts`）**：\n  - 移除 Web 端 `webScrim` 上的 `backdropFilter: 'blur(10px) saturate(1.08)'`，避免深色文字滚动至顶栏下方时被高斯模糊晕开成灰黑污渍。\n  - 将 `buildChatHeaderWebScrimStyles` 升级为 36px 8 段 smootherstep 纯底色（`100%`）到透明（`0%`）渐变，与顶栏不透明底板无缝衔接，滚动文字干干净净淡出且免去逐帧背景回读开销。\n- **左侧会话列表上边缘柔和淡出（`DeviceEngineSessionList.tsx` + `webPerformanceGuards.test.ts`）**：\n  - 将 `SidebarScrollFades` 起步不透明度由 `78%` 提升至满 `100%` 表面底色、高度由 28px 增至 36px、顶部起效坡道由 24px 收紧至 10px 并避让左侧滚动条通道（`left: 4`），让筛选栏下方的滚动会话行自然融出而不被硬切截断或遮挡滚动条滑块。\n- **账户弹出菜单左侧滚动条对齐与移动端同心胶囊圆角（`AccountMenu.tsx` + `ExternalQuotaPanel.tsx` + `SegmentedTabs.tsx` + `AccountMenu.test.ts`）**：\n  - Web 端 `account-menu-scroll` 与侧栏会话列表保持一致，通过容器 `direction: 'rtl'` 将纵向滚动条移至卡片左内侧 2px 通道并由内容区 `direction: 'ltr'` 保持全部内容正常从左向右排布，释放右侧空间不再贴压分段控件与卡片。\n  - `SegmentedTabs` 支持同心圆角推导 `trackRadius`，移动端 24px 抽屉内自动按 `24 - 8 = 16px` 轨道圆角与 `13px` 滑块圆角渲染（桌面 16px 卡片保持 `8px` / `5px`），内外曲率完全同心协调。\n- **验证**：`lmc-app` 类型检查、`ChatHeaderView.test.ts`、`AccountMenu.test.ts`、`SegmentedTabs.test.ts` 与 `webPerformanceGuards.test.ts` 全绿，经独立跨模型复审与双中心真实浏览器核验。"
+    },
     {
       "title": "Yulor 2.10.39 — 设置面板按需拆包瘦身 574 KB、浏览器与时间线减法精修、合成层微光与设计防回退守卫",
       "summary": "2026-12-16 · 落地全平台视觉与性能审计第三批闭环改造：（1）重型设置与管理面板（成员、设备、能力市场、局域网 SSH、资源共享等）改为 `React.lazy` 按需拆包并支持悬停/聚焦/按压预取与失败重试，首包瘦身 574 KB；（2）隔离浏览器面板隐去单标签页横栏并将隐私说明收进盾牌图标开关，时间线去三层嵌套、统一全站 1.2s 转圈节奏；（3）文字微光全面升级为纯 `transform` GPU 合成层动画，引入页面不可见自动暂停的共享 `useTicker` 计时器；（4）补全浅色危险色与琥珀小字 WCAG 对比度、移除 `#999` 低对比状态字、合并新建页重复设备图标、精简登录引导与 11 语种长说明，并上线只降不升的设计规范防回退守卫。",

@@ -83,6 +83,66 @@ describe('SegmentedTabs Web Frame-0 layout', () => {
         vi.unstubAllGlobals();
     });
 
+    it('derives concentric track and thumb borderRadius from trackRadius with safe clamping', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const items = [
+            { value: 'ai', label: 'AI 额度' },
+            { value: 'traffic', label: '套餐流量' },
+        ];
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(SegmentedTabs, {
+                testID: 'quota-tabs',
+                selected: 'ai',
+                onSelect: vi.fn(),
+                items,
+            }));
+        });
+        expect(tree.root.findByProps({ accessibilityRole: 'tablist' }).props.style.borderRadius).toBe(8);
+        expect(tree.root.findByProps({ 'data-testid': 'quota-tabs-indicator' }).props.style.borderRadius).toBe(5);
+        expect(tree.root.findAllByProps({ accessibilityRole: 'tab' })[0].props.style.borderRadius).toBe(5);
+
+        await act(async () => {
+            tree.update(React.createElement(SegmentedTabs, {
+                testID: 'quota-tabs',
+                selected: 'ai',
+                onSelect: vi.fn(),
+                items,
+                trackRadius: 16,
+            }));
+        });
+        expect(tree.root.findByProps({ accessibilityRole: 'tablist' }).props.style.borderRadius).toBe(16);
+        expect(tree.root.findByProps({ 'data-testid': 'quota-tabs-indicator' }).props.style.borderRadius).toBe(13);
+        expect(tree.root.findAllByProps({ accessibilityRole: 'tab' })[0].props.style.borderRadius).toBe(13);
+
+        await act(async () => {
+            tree.update(React.createElement(SegmentedTabs, {
+                testID: 'quota-tabs',
+                selected: 'ai',
+                onSelect: vi.fn(),
+                items,
+                trackRadius: 40,
+            }));
+        });
+        expect(tree.root.findByProps({ accessibilityRole: 'tablist' }).props.style.borderRadius).toBe(16);
+        expect(tree.root.findByProps({ 'data-testid': 'quota-tabs-indicator' }).props.style.borderRadius).toBe(13);
+
+        await act(async () => {
+            tree.update(React.createElement(SegmentedTabs, {
+                testID: 'quota-tabs',
+                selected: 'ai',
+                onSelect: vi.fn(),
+                items,
+                trackRadius: 2,
+            }));
+        });
+        expect(tree.root.findByProps({ accessibilityRole: 'tablist' }).props.style.borderRadius).toBe(8);
+        expect(tree.root.findByProps({ 'data-testid': 'quota-tabs-indicator' }).props.style.borderRadius).toBe(5);
+
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
     it('keeps fitContent active tab in flow without permanent height transition so inner collapsibles never double-lag', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;

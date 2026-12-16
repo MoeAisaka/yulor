@@ -128,17 +128,23 @@ function bracketTrim(title: string) {
 type SidebarScrollFadesHandle = { update: (scrolledFromTop: number, remainingBelow: number) => void };
 
 /** Scroll distances over which each edge fade reaches full strength. */
-const SIDEBAR_FADE_TOP_RAMP = 24;
-const SIDEBAR_FADE_BOTTOM_RAMP = 28;
-const SIDEBAR_FADE_HEIGHT = 28;
-/** Eight stops of a smootherstep from 78 % ink: no slope break, so no bright Mach band at either end. */
+const SIDEBAR_FADE_TOP_RAMP = 10;
+const SIDEBAR_FADE_BOTTOM_RAMP = 16;
+const SIDEBAR_FADE_HEIGHT = 36;
+/** Eight stops of a C2-continuous smootherstep from 100% surface to transparent: dissolves clipped rows with zero hard seam. */
 const SIDEBAR_FADE_STOPS = Array.from({ length: 8 }, (_, index) => {
     const x = index / 7;
     const eased = x * x * x * (x * (x * 6 - 15) + 10);
-    return { alpha: Number((78 * (1 - eased)).toFixed(1)), at: Number((x * 100).toFixed(1)) };
+    return { alpha: Number((100 * (1 - eased)).toFixed(1)), at: Number((x * 100).toFixed(1)) };
 });
-const sidebarFadeGradient = (direction: 'top' | 'bottom', color: string) =>
-    `linear-gradient(to ${direction}, ${SIDEBAR_FADE_STOPS.map(stop => `color-mix(in srgb, ${color} ${stop.alpha}%, transparent) ${stop.at}%`).join(', ')})`;
+export const sidebarFadeGradient = (direction: 'top' | 'bottom', color: string) =>
+    `linear-gradient(to ${direction}, ${SIDEBAR_FADE_STOPS.map((stop, idx) => (
+        idx === 0
+            ? `${color} 0%`
+            : idx === SIDEBAR_FADE_STOPS.length - 1
+                ? 'transparent 100%'
+                : `color-mix(in srgb, ${color} ${stop.alpha}%, transparent) ${stop.at}%`
+    )).join(', ')})`;
 const rampStrength = (distance: number, ramp: number) => Math.round(Math.max(0, Math.min(1, distance / ramp)) * 100) / 100;
 
 /** Web-only scroll edge fades. They own their strength so scrolling never re-renders the list. */
@@ -154,7 +160,7 @@ const SidebarScrollFades = React.memo(React.forwardRef<SidebarScrollFadesHandle,
     }), []);
     const duration = motionDuration(motion, 120);
     const fade = {
-        position: 'absolute', left: 0, right: 0, height: SIDEBAR_FADE_HEIGHT, zIndex: 4,
+        position: 'absolute', left: 4, right: 0, height: SIDEBAR_FADE_HEIGHT, zIndex: 4,
         transition: duration > 0 ? `opacity ${duration}ms linear` : 'none',
     } as const;
     return (

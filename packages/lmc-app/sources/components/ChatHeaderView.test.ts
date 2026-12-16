@@ -36,13 +36,13 @@ import {
 } from './navigation/headerMetrics';
 
 type Stop = { alpha: number; at: number };
-function parseMask(mask: string): Stop[] {
-    const body = mask.replace(/^linear-gradient\(to bottom, /, '').replace(/\)$/, '');
+function parseGradient(gradient: string, surfaceColor: string): Stop[] {
+    const body = gradient.replace(/^linear-gradient\(to bottom, /, '').replace(/\)$/, '');
     return body.split(/,\s(?![^()]*\))/).map((stop) => {
         const at = Number(stop.match(/([\d.]+)%$/)![1]);
-        if (stop.startsWith('#000')) return { alpha: 1, at };
+        if (stop.startsWith(surfaceColor)) return { alpha: 100, at };
         if (stop.startsWith('transparent')) return { alpha: 0, at };
-        return { alpha: Number(stop.match(/rgba\(0, 0, 0, ([\d.]+)\)/)![1]), at };
+        return { alpha: Number(stop.match(/([\d.]+)%, transparent\)/)![1]), at };
     });
 }
 
@@ -51,25 +51,22 @@ describe('buildChatHeaderWebScrimStyles', () => {
         { label: 'desktop / no safe area (insets.top = 0)', barBottom: 48 },
         { label: 'iPhone standalone PWA (30px clearance + 56px bar)', barBottom: 86 },
         { label: 'iPhone notch PWA with safe area + clearance', barBottom: 145 },
-    ])('positions the frosted feather strictly below barBottom with zero control overlap: $label', ({ barBottom }) => {
+    ])('positions the pure-alpha surface feather strictly below barBottom with zero control overlap: $label', ({ barBottom }) => {
         const out = buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, '#FAFAFA');
-        expect(CHAT_HEADER_WEB_FEATHER_HEIGHT).toBe(40);
+        expect(CHAT_HEADER_WEB_FEATHER_HEIGHT).toBe(36);
         expect(out.top).toBe(barBottom);
-        expect(out.height).toBe(40);
-        expect(out.totalHeight).toBe(barBottom + 40);
-        expect(out.WebkitMaskImage).toBe(out.maskImage);
+        expect(out.height).toBe(36);
+        expect(out.totalHeight).toBe(barBottom + 36);
 
-        const stops = parseMask(out.maskImage);
-        expect(stops[0]).toEqual({ alpha: 1, at: 0 });
+        const stops = parseGradient(out.backgroundImage, '#FAFAFA');
+        expect(stops[0]).toEqual({ alpha: 100, at: 0 });
         for (let i = 1; i < stops.length; i += 1) {
             expect(stops[i].alpha).toBeLessThanOrEqual(stops[i - 1].alpha);
             expect(stops[i].at).toBeGreaterThanOrEqual(stops[i - 1].at);
         }
-        expect(out.maskImage.endsWith('transparent 100%)')).toBe(true);
-        expect(stops.at(-1)).toEqual({ alpha: 0, at: 100 });
-
         expect(out.backgroundImage.startsWith('linear-gradient(to bottom, #FAFAFA 0%, ')).toBe(true);
-        expect(out.backgroundImage).toContain('color-mix(in srgb, #FAFAFA 10%, transparent) 100%');
+        expect(out.backgroundImage.endsWith('transparent 100%)')).toBe(true);
+        expect(stops.at(-1)).toEqual({ alpha: 0, at: 100 });
     });
 
     it('guards degenerate input', () => {
@@ -77,7 +74,7 @@ describe('buildChatHeaderWebScrimStyles', () => {
         expect(out.top).toBe(0);
         expect(out.height).toBe(1);
         expect(out.totalHeight).toBe(1);
-        expect(out.maskImage.endsWith('transparent 100%)')).toBe(true);
+        expect(out.backgroundImage.endsWith('transparent 100%)')).toBe(true);
     });
 });
 

@@ -260,6 +260,13 @@ describe('AccountMenu and Settings consolidation', () => {
             const membersIdx = texts.indexOf('成员与权限');
             expect(usageIdx).toBeGreaterThanOrEqual(0);
             expect(membersIdx).toBe(usageIdx + 1);
+            const scroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
+            const flatScrollStyle = Array.isArray(scroll.props.style) ? Object.assign({}, ...scroll.props.style.filter(Boolean)) : scroll.props.style;
+            const flatContentStyle = Array.isArray(scroll.props.contentContainerStyle)
+                ? Object.assign({}, ...scroll.props.contentContainerStyle.filter(Boolean))
+                : scroll.props.contentContainerStyle;
+            expect(flatScrollStyle.direction).toBe('rtl');
+            expect(flatContentStyle.direction).toBe('ltr');
             const row = tree.root.findAllByType('Pressable').find((b: any) =>
                 b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
             );

@@ -62,7 +62,7 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(src('interaction.css')).toContain('overflow: clip;');
     });
 
-    it('keeps bottom transcript fade blur-free while frosting the top header veil against text bleed-through', () => {
+    it('keeps both bottom and top transcript fades blur-free with pure alpha gradients against text bleed-through', () => {
         const themeCss = src('theme.css');
         const fadeStart = themeCss.indexOf('[data-lmc-composer-fade]::before');
         const fadeEnd = themeCss.indexOf('}', fadeStart);
@@ -70,15 +70,13 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(fadeRule).not.toContain('backdrop-filter');
 
         const chatHeader = src('components/ChatHeaderView.tsx');
-        expect(chatHeader).toContain("backdropFilter: 'blur(10px) saturate(1.08)'");
-        expect(chatHeader).toContain("maskStops.push('transparent 100%')");
-        expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 40;');
+        expect(chatHeader).toContain("stops.push('transparent 100%')");
+        expect(chatHeader).toContain('export const CHAT_HEADER_WEB_FEATHER_HEIGHT = 36;');
         expect(chatHeader).toContain('buildChatHeaderWebScrimStyles(barBottom, CHAT_HEADER_WEB_FEATHER_HEIGHT, theme.colors.surface)');
         expect(chatHeader).toContain("lmcChatHeaderPlate: 'true'");
         expect(chatHeader).toContain("lmcChatBackdrop: 'true'");
-        // iOS Safari / PWA WebKit: the header plate stays solid (no backdropFilter),
-        // the below-bar veil starts strictly below barBottom with zero transform,
-        // and controls ride their own composited layer above both.
+        // Web header stays crisp with zero backdropFilter blur smear over scrolling transcript text:
+        // solid opaque plate behind bar controls + pure surface-to-transparent smootherstep fade below barBottom.
         const code = stripComments(chatHeader);
         const block = (name: string) => {
             const start = code.indexOf(`    ${name}: {`);
@@ -91,8 +89,12 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(plate).not.toContain('backdropFilter');
         const scrim = block('webScrim');
         expect(scrim).toContain('zIndex: 0');
+        expect(scrim).not.toMatch(/backdropFilter|maskImage/i);
         expect(scrim).not.toContain('transform');
         expect(scrim).not.toContain('top: 0');
+        const backdropJsxStart = code.indexOf("lmcChatBackdrop: 'true'");
+        const backdropJsxEnd = code.indexOf('/>', backdropJsxStart);
+        expect(code.slice(backdropJsxStart, backdropJsxEnd)).not.toMatch(/backdropFilter|maskImage/i);
         const wrapper = block('contentWrapper');
         expect(wrapper).toContain("position: 'relative'");
         expect(wrapper).toContain('zIndex: 2');
@@ -100,8 +102,15 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(wrapper).toContain("transform: 'translate3d(0, 0, 0)'");
         expect(chatHeader).not.toContain('{!isTablet && (');
 
+        // Sidebar scroll edge fades start at full 100% surface color and stay clear of the left scrollbar lane.
+        const sidebarList = stripComments(src('components/lmc/DeviceEngineSessionList.tsx'));
+        expect(sidebarList).toContain('const SIDEBAR_FADE_HEIGHT = 36;');
+        expect(sidebarList).toContain('100 * (1 - eased)');
+        expect(sidebarList).toContain("? `${color} 0%`");
+        expect(sidebarList).toContain("position: 'absolute', left: 4, right: 0, height: SIDEBAR_FADE_HEIGHT");
+
         // Floating top notices/banners, resource popover, and tool overlay must sit above
-        // the header's zIndex 1000 frosted webScrim so they are never blurred by it.
+        // the header's zIndex 1000 surface scrim so they are never occluded by it.
         const sessionView = src('-session/SessionView.tsx');
         const headerIdx = sessionView.indexOf("lmcSessionHeader: 'true'");
         const noticeIdx = sessionView.indexOf('<EngineDiagnosticBanner ');

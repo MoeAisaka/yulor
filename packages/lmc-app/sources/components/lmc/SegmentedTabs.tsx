@@ -16,7 +16,7 @@ type Tab<T extends string> = { value: T; label: string; accessibilityLabel?: str
 type Panel<T extends string> = { value: T; children: React.ReactNode };
 
 /** A single moving selection surface, with stable button hit areas. */
-export function SegmentedTabs<T extends string>({ items, selected, onSelect, idPrefix, testID, compact = false }: {
+export function SegmentedTabs<T extends string>({ items, selected, onSelect, idPrefix, testID, compact = false, trackRadius }: {
     items: Tab<T>[];
     selected: T;
     onSelect: (value: T) => void;
@@ -24,10 +24,16 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
     testID?: string;
     /** Keep longer labels readable in narrow, three-way controls. */
     compact?: boolean;
+    /** Optional concentric radius override (e.g. R_card - inset inside rounded drawers). */
+    trackRadius?: number;
 }) {
     const { theme } = useUnistyles();
     const palette = uiSegmentedColors(theme);
     const motion = usePersonalizationMotion();
+    const resolvedTrackRadius = trackRadius !== undefined
+        ? Math.max(uiSegmented.trackRadius, Math.min(uiSegmented.trackHeight / 2, Math.round(trackRadius)))
+        : uiSegmented.trackRadius;
+    const resolvedThumbRadius = Math.max(uiSegmented.thumbRadius, resolvedTrackRadius - TRACK_INSET);
     const [width, setWidth] = React.useState(0);
     const [webTransitionReady, setWebTransitionReady] = React.useState(false);
     const refs = React.useRef<Array<View | null>>([]);
@@ -65,7 +71,7 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
     };
 
     return <View accessibilityRole="tablist" testID={testID} onLayout={Platform.OS === 'web' ? undefined : event => setWidth(event.nativeEvent.layout.width)}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: SEGMENT_GAP, height: uiSegmented.trackHeight, padding: TRACK_INSET, borderRadius: uiSegmented.trackRadius, backgroundColor: palette.track }}>
+        style={{ flexDirection: 'row', alignItems: 'center', gap: SEGMENT_GAP, height: uiSegmented.trackHeight, padding: TRACK_INSET, borderRadius: resolvedTrackRadius, backgroundColor: palette.track }}>
         {Platform.OS === 'web' ? (
             <div
                 aria-hidden="true"
@@ -77,7 +83,7 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
                     bottom: TRACK_INSET,
                     pointerEvents: 'none',
                     width: `calc((100% - ${TRACK_INSET * 2 + SEGMENT_GAP * (count - 1)}px) / ${count})`,
-                    borderRadius: uiSegmented.thumbRadius,
+                    borderRadius: resolvedThumbRadius,
                     backgroundColor: palette.thumb,
                     boxShadow: palette.thumbShadow,
                     transform: `translateX(calc(${index * 100}% + ${index * SEGMENT_GAP}px))`,
@@ -89,7 +95,7 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
             />
         ) : (
             <Animated.View pointerEvents="none" testID={testID ? `${testID}-indicator` : undefined}
-                style={[{ position: 'absolute', left: TRACK_INSET, top: TRACK_INSET, bottom: TRACK_INSET, width: segmentWidth, borderRadius: uiSegmented.thumbRadius, backgroundColor: palette.thumb }, indicatorStyle]} />
+                style={[{ position: 'absolute', left: TRACK_INSET, top: TRACK_INSET, bottom: TRACK_INSET, width: segmentWidth, borderRadius: resolvedThumbRadius, backgroundColor: palette.thumb }, indicatorStyle]} />
         )}
         {items.map((item, i) => <InteractionPressable key={item.value} ref={node => { refs.current[i] = node; }}
             interaction="none" hitSlop={{ top: 9, bottom: 9 }} dataSet={{ 'yulor-tab': 'true', yulorHit: 'row' }}
@@ -102,7 +108,7 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
                 onKeyDown: (event: React.KeyboardEvent) => keyDown(event, i),
             } : {})}
             onPress={() => onSelect(item.value)}
-            style={{ flex: 1, minWidth: 0, flexDirection: 'row', gap: uiSpace.xs, height: uiSegmented.thumbHeight, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 6 : uiSpace.md, borderRadius: uiSegmented.thumbRadius }}>
+            style={{ flex: 1, minWidth: 0, flexDirection: 'row', gap: uiSpace.xs, height: uiSegmented.thumbHeight, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 6 : uiSpace.md, borderRadius: resolvedThumbRadius }}>
             {item.leading}
             <Text numberOfLines={1} style={{
                 ...uiSegmented.text,

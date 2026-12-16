@@ -245,7 +245,10 @@ export function ExternalQuotaCardsView({
  * (backed by Streamable HTTP MCP or HTTP JSON providers). When no external tabs
  * are configured or authorized for the current account, renders AI quota cards directly.
  */
-export function ExternalQuotaPanel(props: React.ComponentProps<typeof AccountQuotaCards>) {
+export function ExternalQuotaPanel({
+    tabTrackRadius,
+    ...props
+}: React.ComponentProps<typeof AccountQuotaCards> & { tabTrackRadius?: number }) {
     const { theme } = useUnistyles();
     const { tabs, tabStates, refreshTab } = useExternalQuotaTabs(true);
     const [selectedTab, setSelectedTab] = React.useState<string>('ai');
@@ -306,6 +309,7 @@ export function ExternalQuotaPanel(props: React.ComponentProps<typeof AccountQuo
                 onSelect={setSelectedTab}
                 idPrefix={idPrefix}
                 testID="quota-tabs"
+                trackRadius={tabTrackRadius}
             />
             <StableTabPanels
                 fitContent

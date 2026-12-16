@@ -84,9 +84,9 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
     );
 });
 
-const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection() {
+const AccountMenuQuotaSection = React.memo(function AccountMenuQuotaSection({ tabTrackRadius }: { tabTrackRadius?: number }) {
     const quota = useAccountQuota({ enabled: true });
-    return <ExternalQuotaPanel {...quota} onRefresh={quota.refresh} collapsible />;
+    return <ExternalQuotaPanel {...quota} onRefresh={quota.refresh} collapsible tabTrackRadius={tabTrackRadius} />;
 });
 
 /**
@@ -149,17 +149,33 @@ export function AccountMenu({
             },
         }
         : {};
+    const resolvedCardRadius = anchor.cardRadius ?? 24;
+    // Concentric geometry: AccountMenu insets content by 8px (2px card + 6px scroll content).
+    const concentricTabTrackRadius = Math.max(8, resolvedCardRadius - 8);
     const cardPositionStyle = [
         styles.menu,
-        { left, width: menuWidth, maxHeight, bottom, borderRadius: anchor.cardRadius ?? 24 },
+        { left, width: menuWidth, maxHeight, bottom, borderRadius: resolvedCardRadius },
     ];
     const cardBody = (
         <>
-                {/* Keep content at its original 12px inset, with the overlay scrollbar
-                    in the outer 8px lane instead of on top of quota cards. */}
-                <ScrollView testID="account-menu-scroll" showsVerticalScrollIndicator style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 6, paddingVertical: 2 }}>
+                {/* Match the sidebar session list: place the web scrollbar on the
+                    left gutter (2px inside the card edge) and flip content back to
+                    LTR so right-aligned chevrons, refresh buttons, and segmented
+                    tabs never collide with the scrollbar track. */}
+                <ScrollView
+                    testID="account-menu-scroll"
+                    showsVerticalScrollIndicator
+                    style={[
+                        { flexGrow: 0 },
+                        Platform.OS === 'web' && ({ direction: 'rtl' } as any),
+                    ]}
+                    contentContainerStyle={[
+                        { paddingHorizontal: 6, paddingVertical: 2 },
+                        Platform.OS === 'web' && ({ direction: 'ltr' } as any),
+                    ]}
+                >
                 {showQuota ? (
-                    <AccountMenuQuotaSection />
+                    <AccountMenuQuotaSection tabTrackRadius={concentricTabTrackRadius} />
                 ) : (
                     <>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8 }}>
