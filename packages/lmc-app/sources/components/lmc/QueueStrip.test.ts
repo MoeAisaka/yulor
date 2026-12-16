@@ -351,6 +351,11 @@ describe('send feedback and canvas seam (static source guards)', () => {
         expect(input).not.toContain('composer-send-feedback-pill');
         expect(input).not.toContain('yulorSendPill');
         expect(input.match(/composer-send-sent-check/g)?.length).toBe(2);
+        // Sent confirmation stays on the same active button surface and monochrome icon ink as the sending spinner
+        expect(input).not.toContain('sentCheckColor');
+        expect(input).toMatch(/desktopPrimarySendActive\s*=\s*hasComposerContent[^;]*?showSentCheck/);
+        expect(input).toContain('canSendMessage || props.isSending || showSentCheck || shouldShowVoiceButton');
+        expect(input.match(/yulorGlyphIn:\s*'check'/g)?.length).toBe(2);
         const session = read('../../-session/SessionView.tsx');
         expect(session).not.toContain('showPillTimer');
         expect(session).not.toContain('pillVisible');

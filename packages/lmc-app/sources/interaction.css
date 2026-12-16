@@ -290,6 +290,9 @@ html.dark [data-yulor-stop-pulse="true"]::before {
 [data-yulor-glyph-in="send"] {
     animation: yulor-glyph-in-send 240ms cubic-bezier(.22, 1.32, .36, 1) both;
 }
+[data-yulor-glyph-in="check"] {
+    animation: yulor-glyph-in-check 180ms cubic-bezier(.22, 1, .36, 1) both;
+}
 [data-yulor-glyph-in="sparkles"] {
     animation: yulor-glyph-in-sparkles 270ms cubic-bezier(.22, 1.42, .36, 1) both;
 }
@@ -307,6 +310,10 @@ html.dark [data-yulor-stop-pulse="true"]::before {
 @keyframes yulor-glyph-in-send {
     from { opacity: 0; transform: translate3d(0, 6px, 0) scale(.52); }
     to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes yulor-glyph-in-check {
+    from { opacity: 0; transform: scale(.68); }
+    to { opacity: 1; transform: scale(1); }
 }
 @keyframes yulor-glyph-in-sparkles {
     from { opacity: 0; transform: scale(.36) rotate(-36deg); }

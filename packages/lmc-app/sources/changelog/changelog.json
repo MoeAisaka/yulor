@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.26 — 能力市场长会话热刷新、Antigravity 1.5.31 ACP 用量与指令直通、Codex 动态默认模型与 Claude 2.1.347+ 后台任务边界加固",
+  "latestTitle": "Yulor 2.10.27 — 发送按钮转圈至打勾同色系视觉衔接精修",
   "entries": [
+    {
+      "title": "Yulor 2.10.27 — 发送按钮转圈至打勾同色系视觉衔接精修",
+      "summary": "2026-12-16 · 统一输入框发送按钮在「发送中转圈」「已送达打勾」「红色停止」三态之间的视觉衔接：将送达打勾态纳入桌面端与移动端活跃圆钮底色判定，彻底消除转圈结束瞬间圆钮掉灰塌陷的断层感；同步将打勾图标由旧版绿色粗线勾升级为与发送箭头同源、与转圈同前景色的高对比细线 `YulorIcon(\"check\")`，并微调转圈视觉比例至 1:1 匹配及补齐 180ms 克制缩放淡入与移动端圆钮底色过渡。本次仅更新网页端，零服务端、Agent 与数据库变更。",
+      "markdown": "- **发送按钮转圈与打勾同载体同色系无缝衔接（`AgentInput.tsx` + `interaction.css` + `QueueStrip.test.ts`）**：\n  - 将 `showSentCheck` 纳入桌面端 `desktopPrimarySendActive` 与移动端 `mobilePrimaryButtonActive` 活跃判定，使「发送点击 → 转圈 → 送达打勾」全程保持在同一颗主色实心圆钮上，直至平滑溶变为红色停止按钮或回归空闲，消除原打勾瞬间底色掉灰的割裂感。\n  - 移除突兀的亮绿色粗线 `Ionicons` 勾号，统一换为与发送箭头同体系的细线 `YulorIcon(\"check\")`（`size=15.5`、`strokeWidth=2.2`）并复用与转圈完全一致的前景色，同时按 `0.78` 比例收细转圈体量使两者视觉重心一致。\n  - 为打勾入场新增 180ms 克制缩放淡入 `yulor-glyph-in=\"check\"`（完整尊重 `off` 与系统 `prefers-reduced-motion`），并为移动端发送圆钮补齐 `yulorMorphBtn` 平滑底色过渡。\n- **验证**：`lmc-app` 类型检查及 `QueueStrip.test.ts`、`queueActionState.test.ts` 16/16 全绿，经独立 Claude Sonnet 5.5 跨模型复审（`ACCEPTED · 0 P0 / 0 P1`）与双中心真浏览器验收。"
+    },
     {
       "title": "Yulor 2.10.26 — 能力市场长会话热刷新、Antigravity 1.5.31 ACP 用量与指令直通、Codex 动态默认模型与 Claude 2.1.347+ 后台任务边界加固",
       "summary": "2026-12-15 · 升级 Agent `1.2.279` 与网页端版本清单，围绕三家最新 CLI 运行时与能力市场规则保鲜完成 4 项通用适配：（1）新增跨 Claude / Codex / Antigravity 三引擎的节流式能力市场长会话热刷新（5 分钟 TTL、无变更零额外 token），管理员或成员在中途新增、启停或调整能力市场条目与置顶规则后，自动同步本地全局规则文件并附带一次性的精简增量变更提示，同时补齐 v2.10.25 新能力指引与 Antigravity 成员用户名标识；（2）原生接入 Antigravity 1.5.31 ACP 的 `available_commands_update`（直通 `/usage` 等实时斜杠指令补全）与 `usage_update` 上下文窗口实时回传（含首包抢跑缓冲与 SQLite 窗口回退）；（3）Codex 默认启动模型改由当前账号实时探测目录中的 `isDefault` 条目动态解析（免费账号与付费账号各取可用默认模型，未缓存时回退 `gpt-6.3-astra`）；（4）加固 Claude 2.1.347+ 长任务状态机，支持 `task_updated.patch.is_backgrounded` 中途转后台保活、`cancelled` 终态识别与 `ambient` 守护任务豁免，防止会话刷新被误卡死或提前中断。",

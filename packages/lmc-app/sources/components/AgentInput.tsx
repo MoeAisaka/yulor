@@ -1136,8 +1136,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const hasQuotes = (props.quotes?.length ?? 0) > 0;
     const hasStructuredExtras = hasAttachments || hasQuotes;
     const hasComposerContent = hasText || hasStructuredExtras;
-    const desktopPrimarySendActive = hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive);
-    const desktopSendIconColor = desktopPrimarySendActive ? sendActiveIconColor : sendInactiveIconColor;
 
     // Check if this is a Codex, Gemini, or OpenClaw session
     // Use metadata.flavor for existing sessions, agentType prop for new sessions
@@ -1243,12 +1241,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const sendLaunchParity = props.sendLaunchSeq && props.sendLaunchSeq > 0
         ? (props.sendLaunchSeq % 2 === 1 ? 'a' : 'b')
         : undefined;
-    // A brief, quiet confirmation folded into the fixed-size send circle: no extra row, no layout shift.
+    // A brief, quiet confirmation folded into the fixed-size send circle: stays on the same
+    // active surface and monochrome icon ink as the sending spinner so send -> spin -> check -> stop
+    // reads as one continuous gesture with zero layout shift.
     const showSentCheck = !shouldShowStopButton
         && !props.isSending
         && !hasComposerContent
         && props.sendFeedback?.phase === 'sent';
-    const sentCheckColor = theme.dark ? 'rgba(74, 222, 128, 0.88)' : 'rgba(21, 128, 61, 0.88)';
+    const desktopPrimarySendActive = hasComposerContent
+        || props.isSending
+        || showSentCheck
+        || (props.onMicPress && !props.isMicActive);
+    const desktopSendIconColor = desktopPrimarySendActive ? sendActiveIconColor : sendInactiveIconColor;
     const mobileCanPressSendButton = shouldShowStopButton
         ? !isAborting
         : !isAborting && !props.isSending && primaryAction !== 'idle';
@@ -1879,7 +1883,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         ? styles.mobileStopButton
                                         : isSendBlocked
                                             ? styles.sendButtonLocked
-                                            : (hasComposerContent || props.isSending || (props.onMicPress && !props.isMicActive))
+                                            : desktopPrimarySendActive
                                                 ? styles.sendButtonActive
                                                 : styles.sendButtonInactive,
                                 ]}
@@ -1936,9 +1940,26 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             <StopSquareGlyph size={10} color="#FFFFFF" />
                                         </View>
                                     ) : props.isSending ? (
-                                        <ActivityIndicator size="small" color={desktopSendIconColor} />
+                                        <ActivityIndicator
+                                            size="small"
+                                            color={desktopSendIconColor}
+                                            style={{ transform: [{ scale: 0.78 }] }}
+                                        />
                                     ) : showSentCheck ? (
-                                        <Ionicons testID="composer-send-sent-check" name="checkmark" size={16} color={sentCheckColor} />
+                                        <View
+                                            testID="composer-send-sent-check"
+                                            {...(Platform.OS === 'web'
+                                                ? ({ dataSet: { yulorGlyphIn: 'check' } } as any)
+                                                : {})}
+                                            style={{ alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <YulorIcon
+                                                name="check"
+                                                size={15.5}
+                                                strokeWidth={2.2}
+                                                color={desktopSendIconColor}
+                                            />
+                                        </View>
                                     ) : isSendBlocked ? (
                                         <YulorIcon name="lock" size={14.5} color={theme.colors.textSecondary} />
                                     ) : hasComposerContent ? (
@@ -2362,8 +2383,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
                             <Shaker ref={shakerRef}>
                             <View
-                                {...(Platform.OS === 'web' && !shouldShowStopButton && sendLaunchParity
-                                    ? ({ dataSet: { yulorSendLaunch: sendLaunchParity } } as any)
+                                {...(Platform.OS === 'web'
+                                    ? ({
+                                        dataSet: {
+                                            yulorMorphBtn: 'true',
+                                            ...(!shouldShowStopButton && sendLaunchParity
+                                                ? { yulorSendLaunch: sendLaunchParity }
+                                                : {}),
+                                        },
+                                    } as any)
                                     : {})}
                                 style={[
                                     styles.sendButton,
@@ -2374,7 +2402,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     // abortable, and it must not look locked.
                                     shouldShowStopButton ? styles.mobileStopButton
                                         : isSendBlocked ? styles.sendButtonLocked
-                                            : canSendMessage || props.isSending || shouldShowVoiceButton ? styles.mobilePrimaryButtonActive
+                                            : canSendMessage || props.isSending || showSentCheck || shouldShowVoiceButton ? styles.mobilePrimaryButtonActive
                                                 : styles.mobilePrimaryButtonInactive,
                                 ]}
                             >
@@ -2407,9 +2435,23 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         <ActivityIndicator
                                             size="small"
                                             color={activeSendIconColor}
+                                            style={{ transform: [{ scale: 0.78 }] }}
                                         />
                                     ) : showSentCheck ? (
-                                        <Ionicons testID="composer-send-sent-check" name="checkmark" size={16} color={sentCheckColor} />
+                                        <View
+                                            testID="composer-send-sent-check"
+                                            {...(Platform.OS === 'web'
+                                                ? ({ dataSet: { yulorGlyphIn: 'check' } } as any)
+                                                : {})}
+                                            style={{ alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <YulorIcon
+                                                name="check"
+                                                size={15.5}
+                                                strokeWidth={2.2}
+                                                color={activeSendIconColor}
+                                            />
+                                        </View>
                                     ) : isSendBlocked ? (
                                         <YulorIcon
                                             name="lock"
