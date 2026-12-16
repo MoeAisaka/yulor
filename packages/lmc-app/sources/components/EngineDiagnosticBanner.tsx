@@ -7,6 +7,7 @@ import { useSession, useSessionMessages } from '@/sync/storage';
 import { turnStartOf } from '@/sync/turnLiveness';
 import { engineDiagnosticNotice, latestRunningTool, quietStretch } from '@/sync/engineDiagnosticNotice';
 import { lmcSurfaceBorder } from '@/components/lmc/elevation';
+import { useReportTopNotice } from '@/components/lmc/topNoticeReport';
 import { t } from '@/text';
 import { supportsNativeAppApproval } from '@/sync/nativeAppApproval';
 import { useNativeAppApproval } from '@/hooks/useNativeAppApproval';
@@ -40,8 +41,9 @@ export function EngineDiagnosticBanner({ sessionId, maxWidth, visible = true }: 
     const notice = engineDiagnosticNotice(diagnostics, now);
     const stretch = quietStretch(notice?.noProgress, running, now);
     const quiet = stretch?.kind === 'approval' ? stretch : null;
-    if (approval.prompt) return <NativeAppApprovalCard sessionId={sessionId} state={approval} respond={approval.respond} maxWidth={maxWidth} />;
     const dialogOpen = notice?.systemPrompt?.status === 'detected';
+    useReportTopNotice(Boolean(approval.prompt || quiet || dialogOpen || notice?.delivery || notice?.nativeExit));
+    if (approval.prompt) return <NativeAppApprovalCard sessionId={sessionId} state={approval} respond={approval.respond} maxWidth={maxWidth} />;
     if (!quiet && !dialogOpen && !notice?.delivery && !notice?.nativeExit) return null;
     const color = { color: theme.colors.text };
     const secondary = { color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 };

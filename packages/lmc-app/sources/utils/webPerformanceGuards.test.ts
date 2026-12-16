@@ -210,4 +210,30 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         // Service status lives in its own store, so a countdown wakes no session list.
         expect(stripComments(src('sync/platformNotice.ts'))).not.toContain("from './storage'");
     });
+
+    it('keeps the turn timeline clock in one leaf so an open timeline never re-renders whole', () => {
+        expect(stripComments(src('components/ToolGroupView.tsx'))).not.toMatch(/useElapsedTime|Date\.now\(\)/);
+        const timeline = stripComments(src('components/TurnTimeline.tsx'));
+        expect(timeline.match(/useElapsedTime\(/g)).toHaveLength(1);
+        expect(timeline).toMatch(/const StepElapsed = React\.memo\([^]*?useElapsedTime\(since\)/);
+        expect(timeline).toMatch(/const TimelineRow = React\.memo\([^]*?, sameTimelineRow\);/);
+        // A per-row closure here would defeat the memo.
+        expect(timeline).toContain('onOpen={open}');
+    });
+
+    it('keeps one offline notice, toast-only copy feedback and one session top slot', () => {
+        const newSession = stripComments(src('app/(app)/new/index.tsx'));
+        expect(newSession.match(/<OfflineNotice /g)).toHaveLength(1);
+        expect(newSession).not.toContain('cloud-offline-outline');
+
+        const copyAlert = /Clipboard\.setStringAsync\([^\n]*\n\s*Modal\.alert/;
+        for (const file of ['app/(app)/session/[id]/info.tsx', 'components/lmc/settings/DevicesUpgradePane.tsx', 'utils/copySessionMetadataToClipboard.ts']) {
+            expect(src(file)).not.toMatch(copyAlert);
+            expect(src(file)).toContain('showToast(');
+        }
+
+        const sessionView = stripComments(src('-session/SessionView.tsx'));
+        expect(sessionView.match(/<SessionTopBannerSlot /g)).toHaveLength(1);
+        expect(sessionView).not.toMatch(/#FFF3CD|#856404/);
+    });
 });

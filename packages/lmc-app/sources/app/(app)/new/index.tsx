@@ -1,5 +1,6 @@
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { CreationPicker } from '@/components/lmc/CreationPicker';
+import { OfflineNotice } from '@/components/OfflineNotice';
 import { SlidingDeviceSegmentedControl } from '@/components/lmc/SlidingDeviceSegmentedControl';
 import { ComposerModelPanel } from '@/components/lmc/ComposerModelPanel';
 import { ComposerPlusSheet } from '@/components/lmc/ComposerPlusSheet';
@@ -2290,19 +2291,8 @@ function NewSessionScreen() {
         ? clusterCopy.offlineHint
         : `${t('machine.offlineHelp')}\n${t('newSession.switchMachinesHint')}`;
 
-    const offlineBannerNode = isOffline ? (
-        <View style={styles.offlineHelp}>
-            <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
-            <View style={{ flex: 1 }}>
-                <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                    {offlineTitle}
-                </Text>
-                <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                    {isClusterSelected ? clusterCopy.offlineHint : t('machine.offlineHelp')}
-                </Text>
-            </View>
-        </View>
-    ) : null;
+    // One notice for every layout: the device row, the collapsed row and the hero all show this node.
+    const offlineNotice = isOffline ? <OfflineNotice title={offlineTitle} hint={offlineHint} /> : null;
 
     const configContent = (
         <>
@@ -2342,19 +2332,7 @@ function NewSessionScreen() {
                         </View>
                         {renderActivePickerPopover('machine')}
 
-                        {isOffline && (
-                            <View style={styles.offlineHelp}>
-                                <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
-                                <View style={{ flex: 1 }}>
-                                    <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                                        {offlineTitle}
-                                    </Text>
-                                    <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                                        {offlineHint}
-                                    </Text>
-                                </View>
-                            </View>
-                        )}
+                        {offlineNotice}
 
                         <View style={{ opacity: isOffline ? 0.4 : 1 }} pointerEvents={isOffline ? 'none' : 'auto'}>
                             {!isNativeMobile && (
@@ -2516,19 +2494,7 @@ function NewSessionScreen() {
                         {!isNativeMobile && renderActivePickerPopover('agent')}
                         {!isNativeMobile && renderActivePickerPopover('permission')}
 
-                        {isOffline && (
-                            <View style={styles.offlineHelp}>
-                                <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.status.disconnected} />
-                                <View style={{ flex: 1 }}>
-                                    <Text style={[styles.offlineHelpTitle, { color: theme.colors.status.disconnected }]}>
-                                        {offlineTitle}
-                                    </Text>
-                                    <Text style={[styles.offlineHelpText, { color: theme.colors.textSecondary }]}>
-                                        {offlineHint}
-                                    </Text>
-                                </View>
-                            </View>
-                        )}
+                        {offlineNotice}
                     </>
                 )}
             </View>
@@ -2798,7 +2764,7 @@ function NewSessionScreen() {
                             <View ref={composerAreaRef} style={{ width: '100%' }}>
                                 {composerNode}
                             </View>
-                            {offlineBannerNode}
+                            {offlineNotice}
                             {concurrencyBannerNode}
                         </View>
                     </ScrollView>
@@ -2859,7 +2825,7 @@ function NewSessionScreen() {
                                 }}
                                 style={[styles.inlineConfigWrap, styles.mobileInlineConfigWrap]}
                             >
-                                {offlineBannerNode}
+                                {offlineNotice}
                                 {concurrencyBannerNode}
                                 </View>
                         </Pressable>
@@ -3668,24 +3634,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     sendButtonInnerPressed: {
         opacity: 0.7,
-    },
-    offlineHelp: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        borderRadius: 12,
-    },
-    offlineHelpTitle: {
-        fontSize: 13,
-        ...Typography.default('semiBold'),
-        marginBottom: 4,
-    },
-    offlineHelpText: {
-        fontSize: 12,
-        lineHeight: 18,
-        ...Typography.default(),
     },
 }));
 

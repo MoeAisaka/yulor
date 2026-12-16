@@ -14,6 +14,7 @@ import {
 } from '@/sync/workspaceFeatures';
 import { t } from '@/text';
 import { lmcColors } from './lmcColors';
+import { useReportTopNotice } from './topNoticeReport';
 import { showToast } from './Toast';
 
 const styles = StyleSheet.create((theme) => ({
@@ -69,6 +70,7 @@ export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(pro
         void refresh();
     }, [refresh]);
 
+    useReportTopNotice(Boolean(status?.isWorktree));
     if (!status?.isWorktree) return null;
 
     const handleMerge = () => {

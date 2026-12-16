@@ -25,6 +25,11 @@ import { DingtalkLinkPrompt } from './lmc/dingtalk/DingtalkLinkPrompt';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
 import { useSidebarMetrics } from './lmc/sidebarMetrics';
 import { PinnedMiniAppsShelf } from './lmc/PinnedMiniAppsShelf';
+import { touchTarget, uiFont, uiHeight, uiRadius } from './ui/tokens';
+
+const ACTION_GAP = 2;
+// Full 44px height; sideways it stops halfway to the next icon so presses never cross over.
+const ACTION_TOUCH_TARGET = touchTarget(uiHeight.sm, ACTION_GAP);
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -73,8 +78,32 @@ const stylesheet = StyleSheet.create((theme) => ({
     brandActions: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 2,
+        gap: ACTION_GAP,
         flexShrink: 0,
+    },
+    brandAction: {
+        width: uiHeight.sm,
+        height: uiHeight.sm,
+        borderRadius: uiRadius.control,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    actionBadge: {
+        position: 'absolute',
+        top: -2,
+        right: -2,
+        minWidth: 16,
+        height: 16,
+        borderRadius: uiRadius.pill,
+        paddingHorizontal: 4,
+        backgroundColor: '#DC2626',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    actionBadgeText: {
+        ...uiFont.micro,
+        color: '#FFFFFF',
+        ...Typography.mono('semiBold'),
     },
     listCard: {
         flex: 1,
@@ -130,18 +159,11 @@ export const SidebarView = React.memo(() => {
                         <Pressable
                             testID="sidebar-review-queue-button"
                             accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.reviewQueueTitle')}
+                            accessibilityLabel={openReviewCount > 0 ? `${t('lmc.workspace.reviewQueueTitle')} (${openReviewCount})` : t('lmc.workspace.reviewQueueTitle')}
                             tooltip={t('lmc.workspace.reviewQueueTitle')}
                             onPress={openReviewQueueDialog}
-                            style={({ pressed }) => ({
-                                width: 28,
-                                height: 28,
-                                borderRadius: 8,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                position: 'relative',
-                                opacity: pressed ? 0.6 : 0.85,
-                            })}
+                            {...ACTION_TOUCH_TARGET}
+                            style={({ pressed }) => [styles.brandAction, { opacity: pressed ? 0.6 : 0.85 }]}
                         >
                             <Ionicons
                                 name={openReviewCount > 0 ? 'file-tray-full-outline' : 'file-tray-outline'}
@@ -150,20 +172,10 @@ export const SidebarView = React.memo(() => {
                             />
                             {openReviewCount > 0 ? (
                                 <View
-                                    style={{
-                                        position: 'absolute',
-                                        top: 1,
-                                        right: 0,
-                                        minWidth: 14,
-                                        height: 14,
-                                        borderRadius: 7,
-                                        paddingHorizontal: 3,
-                                        backgroundColor: '#DC2626',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                    }}
+                                    pointerEvents="none"
+                                    style={styles.actionBadge}
                                 >
-                                    <Text style={{ ...Typography.mono('semiBold'), fontSize: 9, color: '#FFFFFF' }}>
+                                    <Text style={styles.actionBadgeText}>
                                         {openReviewCount > 9 ? '9+' : openReviewCount}
                                     </Text>
                                 </View>
@@ -175,14 +187,8 @@ export const SidebarView = React.memo(() => {
                             accessibilityLabel={t('lmc.workspace.routinesTitle')}
                             tooltip={t('lmc.workspace.routinesTitle')}
                             onPress={openScheduledRoutines}
-                            style={({ pressed }) => ({
-                                width: 28,
-                                height: 28,
-                                borderRadius: 8,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                opacity: pressed ? 0.6 : 0.85,
-                            })}
+                            {...ACTION_TOUCH_TARGET}
+                            style={({ pressed }) => [styles.brandAction, { opacity: pressed ? 0.6 : 0.85 }]}
                         >
                             <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
                         </Pressable>
@@ -192,14 +198,8 @@ export const SidebarView = React.memo(() => {
                             accessibilityLabel={t('lmc.workspace.reflectTitle')}
                             tooltip={t('lmc.workspace.reflectTitle')}
                             onPress={openReflectDialog}
-                            style={({ pressed }) => ({
-                                width: 28,
-                                height: 28,
-                                borderRadius: 8,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                opacity: pressed ? 0.6 : 0.85,
-                            })}
+                            {...ACTION_TOUCH_TARGET}
+                            style={({ pressed }) => [styles.brandAction, { opacity: pressed ? 0.6 : 0.85 }]}
                         >
                             <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
                         </Pressable>
@@ -210,14 +210,8 @@ export const SidebarView = React.memo(() => {
                             accessibilityState={{ expanded: true }}
                             tooltip={t('lmc.common.collapseList')}
                             onPress={handleCollapseSidebar}
-                            style={({ pressed }) => ({
-                                width: 28,
-                                height: 28,
-                                borderRadius: 8,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                opacity: pressed ? 0.6 : 0.85,
-                            })}
+                            {...ACTION_TOUCH_TARGET}
+                            style={({ pressed }) => [styles.brandAction, { opacity: pressed ? 0.6 : 0.85 }]}
                         >
                             <YulorIcon name="panel-left" size={16.5} color={theme.colors.textSecondary} strokeWidth={1.75} />
                         </Pressable>

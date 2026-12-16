@@ -6,28 +6,10 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { MachineDeviceRole } from '@/sync/apiAccounts';
+import { touchSlop, uiFont, uiHeight, uiRadius, uiSegmented, uiSegmentedColors, uiTones, type UiTone } from '@/components/ui/tokens';
 import { lmcColors } from '../lmcColors';
 
-export type SettingsTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
-
-function hexToRgba(hex: string, alpha: number): string {
-    const clean = hex.trim().replace(/^#/, '');
-    if (clean.length === 3) {
-        const r = parseInt(clean[0] + clean[0], 16);
-        const g = parseInt(clean[1] + clean[1], 16);
-        const b = parseInt(clean[2] + clean[2], 16);
-        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-    if (clean.length >= 6) {
-        const r = parseInt(clean.slice(0, 2), 16);
-        const g = parseInt(clean.slice(2, 4), 16);
-        const b = parseInt(clean.slice(4, 6), 16);
-        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
-            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-        }
-    }
-    return `rgba(0, 96, 240, ${alpha})`;
-}
+export type SettingsTone = UiTone;
 
 export function useSettingsTokens() {
     const { theme } = useUnistyles();
@@ -39,33 +21,7 @@ export function useSettingsTokens() {
     const accentInk = colors.brandInk;
 
     return React.useMemo(() => {
-        const tones: Record<SettingsTone, { fg: string; bg: string; border: string }> = {
-            neutral: {
-                fg: theme.colors.textSecondary,
-                bg: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)',
-                border: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.09)',
-            },
-            accent: {
-                fg: accentInk,
-                bg: hexToRgba(accent, dark ? 0.18 : 0.09),
-                border: hexToRgba(accent, dark ? 0.42 : 0.28),
-            },
-            success: {
-                fg: dark ? '#4ADE80' : '#15803D',
-                bg: dark ? 'rgba(34, 197, 94, 0.14)' : 'rgba(22, 163, 74, 0.09)',
-                border: dark ? 'rgba(74, 222, 128, 0.34)' : 'rgba(22, 163, 74, 0.26)',
-            },
-            warning: {
-                fg: dark ? '#FBBF24' : '#B45309',
-                bg: dark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(217, 119, 6, 0.09)',
-                border: dark ? 'rgba(251, 191, 36, 0.34)' : 'rgba(217, 119, 6, 0.26)',
-            },
-            danger: {
-                fg: dark ? '#F87171' : '#DC2626',
-                bg: dark ? 'rgba(239, 68, 68, 0.14)' : 'rgba(220, 38, 38, 0.08)',
-                border: dark ? 'rgba(248, 113, 113, 0.34)' : 'rgba(220, 38, 38, 0.24)',
-            },
-        };
+        const tones = uiTones(theme);
 
         return {
             dark,
@@ -75,8 +31,9 @@ export function useSettingsTokens() {
             accentInk,
             cardBg: dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
             cardElevatedBg: dark ? 'rgba(255, 255, 255, 0.055)' : theme.colors.surface,
-            trackBg: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)',
-            thumbBg: dark ? 'rgba(255, 255, 255, 0.13)' : theme.colors.surface,
+            trackBg: uiSegmentedColors(theme).track,
+            thumbBg: uiSegmentedColors(theme).thumb,
+            thumbShadow: uiSegmentedColors(theme).thumbShadow,
             border: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)',
             borderStrong: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.13)',
             divider: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.07)',
@@ -84,9 +41,9 @@ export function useSettingsTokens() {
             codeBg: dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(15, 23, 42, 0.035)',
             tones,
             radius: {
-                card: 14,
-                control: 9,
-                pill: 999,
+                card: uiRadius.card,
+                control: uiRadius.control,
+                pill: uiRadius.pill,
             },
         };
     }, [accent, accentInk, dark, onAccent, theme]);
@@ -112,7 +69,7 @@ export const SettingsRowIcon = React.memo(function SettingsRowIcon({
             style={{
                 width: 28,
                 height: 28,
-                borderRadius: 8,
+                borderRadius: uiRadius.control,
                 alignItems: 'center',
                 justifyContent: 'center',
                 backgroundColor: palette.bg,
@@ -157,8 +114,7 @@ export const SettingsBadge = React.memo(function SettingsBadge({
             <Text
                 numberOfLines={1}
                 style={{
-                    fontSize: 11,
-                    lineHeight: 15,
+                    ...uiFont.micro,
                     color: palette.fg,
                     ...Typography.default('semiBold'),
                     ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
@@ -186,24 +142,50 @@ export function SettingsSegmentedControl<T extends string>({
     testIDPrefix?: string;
 }) {
     const tokens = useSettingsTokens();
-    const padY = size === 'sm' ? 4 : 6;
-    const padX = size === 'sm' ? 9 : 12;
-    const fontSize = size === 'sm' ? 12 : 12.5;
+    const text = size === 'sm' ? uiSegmented.textSm : uiSegmented.text;
+    // Segments size to their own labels, so the sliding thumb needs measured
+    // widths. Offsets are summed rather than read from `x`: a relabelled sibling
+    // reports its new width, but the ones it pushes along report nothing.
+    const [widths, setWidths] = React.useState<Partial<Record<string, number>>>({});
+    const activeIndex = options.findIndex((opt) => opt.value === value);
+    const before = options.slice(0, Math.max(0, activeIndex)).map((opt) => widths[opt.value]);
+    const thumbWidth = activeIndex >= 0 ? widths[value] : undefined;
+    const thumb = thumbWidth && before.every(Boolean)
+        ? { width: thumbWidth, x: before.reduce<number>((sum, w) => sum + (w ?? 0) + uiSegmented.gap, 0) }
+        : null;
+    const slop = touchSlop(uiSegmented.thumbHeight);
     return (
         <View
             style={{
                 flexDirection: 'row',
                 alignItems: 'center',
-                padding: 3,
-                borderRadius: 10,
+                height: uiSegmented.trackHeight,
+                padding: uiSegmented.trackPadding,
+                borderRadius: uiSegmented.trackRadius,
                 backgroundColor: tokens.trackBg,
-                borderWidth: 1,
-                borderColor: tokens.border,
                 alignSelf: 'flex-start',
-                gap: 2,
+                maxWidth: '100%',
+                gap: uiSegmented.gap,
                 opacity: disabled ? 0.55 : 1,
             }}
         >
+            {thumb ? (
+                <View
+                    pointerEvents="none"
+                    {...(Platform.OS === 'web' ? ({ dataSet: { yulorSegmentThumb: 'true' } } as any) : {})}
+                    style={{
+                        position: 'absolute',
+                        left: uiSegmented.trackPadding,
+                        top: uiSegmented.trackPadding,
+                        height: uiSegmented.thumbHeight,
+                        width: thumb.width,
+                        borderRadius: uiSegmented.thumbRadius,
+                        backgroundColor: tokens.thumbBg,
+                        transform: [{ translateX: thumb.x }],
+                        ...(Platform.OS === 'web' ? ({ boxShadow: tokens.thumbShadow } as any) : {}),
+                    }}
+                />
+            ) : null}
             {options.map((opt) => {
                 const active = opt.value === value;
                 return (
@@ -213,6 +195,12 @@ export function SettingsSegmentedControl<T extends string>({
                         accessibilityRole="radio"
                         accessibilityState={{ checked: active, disabled }}
                         disabled={disabled}
+                        hitSlop={{ top: slop, bottom: slop }}
+                        dataSet={{ yulorHit: 'row' }}
+                        onLayout={(event) => {
+                            const next = event.nativeEvent.layout.width;
+                            setWidths((prev) => (prev[opt.value] === next ? prev : { ...prev, [opt.value]: next }));
+                        }}
                         onPress={() => {
                             if (!active) onChange(opt.value);
                         }}
@@ -221,12 +209,12 @@ export function SettingsSegmentedControl<T extends string>({
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: 5,
-                            paddingHorizontal: padX,
-                            paddingVertical: padY,
-                            borderRadius: 7.5,
-                            backgroundColor: active ? tokens.thumbBg : 'transparent',
-                            borderWidth: active ? 1 : 1,
-                            borderColor: active ? tokens.borderStrong : 'transparent',
+                            flexShrink: 1,
+                            minWidth: 0,
+                            height: uiSegmented.thumbHeight,
+                            paddingHorizontal: size === 'sm' ? 8 : 12,
+                            borderRadius: uiSegmented.thumbRadius,
+                            backgroundColor: active && !thumb ? tokens.thumbBg : 'transparent',
                             opacity: pressed && !active ? 0.72 : 1,
                         })}
                     >
@@ -240,10 +228,10 @@ export function SettingsSegmentedControl<T extends string>({
                         <Text
                             numberOfLines={1}
                             style={{
-                                fontSize,
-                                lineHeight: 16,
+                                ...text,
                                 color: active ? tokens.theme.colors.text : tokens.theme.colors.textSecondary,
-                                ...Typography.default(active ? 'semiBold' : 'regular'),
+                                // One weight for every state: a bolder active label would resize the segment.
+                                ...Typography.default('semiBold'),
                                 ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
                             }}
                         >
@@ -312,12 +300,13 @@ export const SettingsButton = React.memo(function SettingsButton({
             accessibilityLabel={label}
             disabled={disabled || loading}
             onPress={onPress}
+            hitSlop={touchSlop(size === 'sm' ? uiHeight.sm : uiHeight.md, uiHeight.lg)}
             style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 5,
-                minHeight: size === 'sm' ? 28 : 34,
+                minHeight: size === 'sm' ? uiHeight.sm : uiHeight.md,
                 paddingHorizontal: size === 'sm' ? 10 : 12,
                 paddingVertical: size === 'sm' ? 4 : 6,
                 borderRadius: tokens.radius.control,
@@ -336,8 +325,8 @@ export const SettingsButton = React.memo(function SettingsButton({
             <Text
                 numberOfLines={1}
                 style={{
-                    fontSize: size === 'sm' ? 12 : 12.5,
-                    lineHeight: 16,
+                    fontSize: size === 'sm' ? uiFont.caption.fontSize : uiFont.bodySm.fontSize,
+                    lineHeight: 18,
                     color: textColor,
                     ...Typography.default('semiBold'),
                     ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
@@ -407,7 +396,7 @@ export const SettingsBanner = React.memo(function SettingsBanner({
                 gap: 10,
                 paddingHorizontal: 12,
                 paddingVertical: 10,
-                borderRadius: 11,
+                borderRadius: uiRadius.card,
                 borderWidth: 1,
                 borderColor: palette.border,
                 backgroundColor: palette.bg,
@@ -416,11 +405,11 @@ export const SettingsBanner = React.memo(function SettingsBanner({
             {icon ? <Ionicons name={icon} size={16} color={palette.fg} style={{ flexShrink: 0 }} /> : null}
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 {title ? (
-                    <Text style={{ fontSize: 12.5, lineHeight: 17, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>
+                    <Text style={{ ...uiFont.bodySm, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>
                         {title}
                     </Text>
                 ) : null}
-                <Text style={{ fontSize: 12, lineHeight: 17, color: tone === 'danger' ? palette.fg : tokens.theme.colors.textSecondary }}>
+                <Text style={{ ...uiFont.caption, color: tone === 'danger' ? palette.fg : tokens.theme.colors.textSecondary }}>
                     {message}
                 </Text>
             </View>

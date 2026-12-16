@@ -244,7 +244,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     const copyQuickConnect = React.useCallback(async () => {
         const cmd = `yulor connect ${getServerUrl()}`;
         await Clipboard.setStringAsync(cmd);
-        Modal.alert(t('common.copied'), t('lmc.account.quickConnectCopied', { command: cmd }));
+        void import('../Toast').then((m) => m.showToast(t('common.copied'), 'success')).catch(() => {});
     }, []);
 
     const openSetupGuide = React.useCallback(() => {

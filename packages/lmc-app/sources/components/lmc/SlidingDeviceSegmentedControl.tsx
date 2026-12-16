@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
+import { uiEmphasizedBezier, uiSegmented, uiSegmentedColors } from '@/components/ui/tokens';
 
 export interface SlidingDeviceOption {
     id: string;
@@ -101,7 +102,7 @@ export interface SlidingDeviceSegmentedControlProps {
     onSelect: (id: string) => void;
 }
 
-const SLIDE_DURATION_MS = 240;
+const SLIDE_DURATION_MS = uiSegmented.motion.duration;
 const useIsomorphicLayoutEffect = Platform.OS === 'web' && typeof window !== 'undefined'
     ? React.useLayoutEffect
     : React.useEffect;
@@ -219,7 +220,7 @@ export const SlidingDeviceSegmentedControl = React.memo(function SlidingDeviceSe
                 thumbX.value = target.rect.x;
                 thumbW.value = target.rect.width;
             } else {
-                const timing = { duration, easing: Easing.out(Easing.cubic) };
+                const timing = { duration, easing: Easing.bezier(...uiEmphasizedBezier) };
                 thumbX.value = withTiming(target.rect.x, timing);
                 thumbW.value = withTiming(target.rect.width, timing);
             }
@@ -312,7 +313,7 @@ export const SlidingDeviceSegmentedControl = React.memo(function SlidingDeviceSe
                                         transform: [{ translateX: webThumb.x }],
                                         transitionProperty: 'transform, width',
                                         transitionDuration: webThumb.animate ? `${motionDuration(motion, SLIDE_DURATION_MS)}ms` : '0ms',
-                                        transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                                        transitionTimingFunction: uiSegmented.motion.easing,
                                         willChange: 'transform, width',
                                     } as any,
                                 ]}
@@ -338,6 +339,7 @@ export const SlidingDeviceSegmentedControl = React.memo(function SlidingDeviceSe
                                     }
                                 }}
                                 testID={`new-session-device-${option.id}`}
+                                hitSlop={{ top: 9, bottom: 9 }}
                                 accessibilityRole="tab"
                                 accessibilityLabel={option.accessibilityLabel}
                                 accessibilityState={{ selected: isSelected }}
@@ -383,13 +385,11 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 7,
-        height: 34,
+        height: uiSegmented.trackHeight,
         maxWidth: '100%',
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.09)',
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.055)' : theme.colors.surface,
+        paddingHorizontal: 12,
+        borderRadius: uiSegmented.trackRadius,
+        backgroundColor: uiSegmentedColors(theme).track,
         ...Platform.select({
             web: { userSelect: 'none' } as any,
             default: {},
@@ -397,11 +397,10 @@ const styles = StyleSheet.create((theme) => ({
     },
     track: {
         maxWidth: '100%',
-        borderRadius: 999,
-        padding: 3,
-        borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.045)',
+        height: uiSegmented.trackHeight,
+        borderRadius: uiSegmented.trackRadius,
+        padding: uiSegmented.trackPadding,
+        backgroundColor: uiSegmentedColors(theme).track,
     },
     content: {
         flexDirection: 'row',
@@ -410,7 +409,7 @@ const styles = StyleSheet.create((theme) => ({
     contentInner: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 2,
+        gap: uiSegmented.gap,
         position: 'relative',
     },
     slidingThumb: {
@@ -418,16 +417,12 @@ const styles = StyleSheet.create((theme) => ({
         left: 0,
         top: 0,
         bottom: 0,
-        borderRadius: 999,
-        borderWidth: 1,
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.12)' : theme.colors.surface,
-        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.07)',
+        borderRadius: uiSegmented.thumbRadius,
+        backgroundColor: uiSegmentedColors(theme).thumb,
         zIndex: 0,
         ...Platform.select({
             web: {
-                boxShadow: theme.dark
-                    ? '0 1px 4px rgba(0, 0, 0, 0.28)'
-                    : '0 1px 3px rgba(15, 23, 42, 0.10)',
+                boxShadow: uiSegmentedColors(theme).thumbShadow,
             } as any,
             default: {
                 shadowColor: '#000',
@@ -443,11 +438,9 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexShrink: 0,
         gap: 6,
-        height: 30,
-        paddingHorizontal: 14,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: 'transparent',
+        height: uiSegmented.thumbHeight,
+        paddingHorizontal: 12,
+        borderRadius: uiSegmented.thumbRadius,
         zIndex: 1,
         ...Platform.select({
             web: { cursor: 'pointer', userSelect: 'none' } as any,
@@ -455,8 +448,7 @@ const styles = StyleSheet.create((theme) => ({
         }),
     },
     segmentFallbackActive: {
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.12)' : theme.colors.surface,
-        borderColor: theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.07)',
+        backgroundColor: uiSegmentedColors(theme).thumb,
     },
     dot: {
         width: 6,
@@ -465,8 +457,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
     },
     segmentText: {
-        fontSize: 13,
-        lineHeight: 18,
+        ...uiSegmented.text,
         color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
         ...Platform.select({
@@ -475,8 +466,7 @@ const styles = StyleSheet.create((theme) => ({
         }),
     },
     segmentTextActive: {
-        fontSize: 13,
-        lineHeight: 18,
+        ...uiSegmented.text,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
         ...Platform.select({

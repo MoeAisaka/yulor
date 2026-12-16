@@ -522,6 +522,19 @@ describe('MarketplacePane', () => {
         const scrollBody = tree.root.findByProps({ testID: 'marketplace-scroll-body' });
         expect(scrollBody.findAllByProps({ testID: 'marketplace-scroll-controls' })).toHaveLength(1);
 
+        // Phone policy buttons wrap into a grid of real buttons instead of a cramped row of four.
+        await act(async () => {
+            tree.root.findByProps({ testID: 'marketplace-admin-mode-toggle' }).props.onPress();
+        });
+        expect(tree.root.findByProps({ testID: 'marketplace-policy-bar-fetch' }).props.style.flexWrap).toBe('wrap');
+        for (const policy of ['required', 'default_on', 'optional', 'disabled']) {
+            const button = tree.root.findByProps({ testID: `marketplace-policy-fetch-${policy}` });
+            expect(button.props.style.height).toBeGreaterThanOrEqual(32);
+            const label = button.findAll((n: any) => n.type === 'Text')[0].props.style;
+            expect(label.fontSize).toBeGreaterThanOrEqual(12);
+            expect(Number.isInteger(label.fontSize)).toBe(true);
+        }
+
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

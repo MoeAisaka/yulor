@@ -17,7 +17,9 @@ const {
     mockSessions,
     mockLanguage,
     mockCurrentAccount,
+    mockWindow,
 } = vi.hoisted(() => ({
+    mockWindow: { width: 1280, height: 900 },
     modalShow: vi.fn(),
     routerPush: vi.fn(),
     navigateToSession: vi.fn(),
@@ -94,7 +96,7 @@ vi.mock('react-native', () => ({
         OS: 'web',
         select: (map: Record<string, unknown>) => map.web ?? map.default,
     },
-    useWindowDimensions: () => ({ width: 1280, height: 900 }),
+    useWindowDimensions: () => ({ ...mockWindow }),
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
 vi.mock('expo-image', () => ({ Image: 'ExpoImage' }));
@@ -401,6 +403,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockLanguage.current = 'zh-Hans';
+        mockWindow.width = 1280;
         mockCurrentAccount.current = {
             isAdmin: true,
             isCoAdmin: false,
@@ -882,5 +885,93 @@ describe('LmcSettingsDialog single-window navigation', () => {
         expect(itemTitles).toEqual(['个人局域网设备（SSH 免密）']);
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+});
+
+describe('LmcSettingsDialog on phones', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockLanguage.current = 'zh-Hans';
+        mockWindow.width = 390;
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    });
+
+    const host = (tree: any, testID: string) =>
+        tree.root.findAll((n: any) => n.props?.testID === testID && typeof n.type === 'string');
+    const flat = (style: any): any => Array.isArray(style) ? Object.assign({}, ...style.map(flat)) : (style || {});
+    const pressStyle = (node: any) => flat(typeof node.props.style === 'function' ? node.props.style({ pressed: false }) : node.props.style);
+    const textOf = (node: any): string => node.findAll((n: any) => n.type === 'Text').map((n: any) => [n.props.children].flat().join('')).join('|') || [node.props.children].flat().join('');
+
+    async function mount(section: any) {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section })); });
+        return tree;
+    }
+
+    it('gives every section, Marketplace included, the same header, search entry and large title', async () => {
+        const shape = async (section: string) => {
+            const tree = await mount(section);
+            const result = {
+                title: textOf(host(tree, 'settings-mobile-title')[0]),
+                toggles: host(tree, 'settings-mobile-search-toggle').length,
+                permanentSearch: tree.root.findAll((n: any) => n.type === 'TextInput').length,
+                largeTitles: host(tree, 'settings-mobile-large-title').length,
+            };
+            await act(async () => tree.unmount());
+            return result;
+        };
+        const general = await shape('general');
+        expect(general).toMatchObject({ toggles: 1, permanentSearch: 0, largeTitles: 1 });
+        expect(await shape('marketplace')).toEqual(general);
+    });
+
+    it('opens search from a 34px header icon in the title row and clears it on close or navigation', async () => {
+        const tree = await mount('general');
+        const toggle = () => host(tree, 'settings-mobile-search-toggle')[0];
+        expect(pressStyle(toggle())).toMatchObject({ width: 34, height: 34 });
+        expect(toggle().props.hitSlop).toBeTruthy();
+        expect(toggle().props.accessibilityState).toEqual({ expanded: false });
+        expect(host(tree, 'settings-mobile-search-input')).toHaveLength(0);
+
+        await act(async () => { toggle().props.onPress(); });
+        expect(host(tree, 'settings-mobile-search-input')[0].props.autoFocus).toBe(true);
+        expect(host(tree, 'settings-mobile-title')).toHaveLength(0);
+        expect(toggle().props.accessibilityState).toEqual({ expanded: true });
+
+        await act(async () => { host(tree, 'settings-mobile-search-input')[0].props.onChangeText('MCP'); });
+        expect(host(tree, 'settings-root-pane')).toHaveLength(0);
+        await act(async () => { toggle().props.onPress(); });
+        expect(host(tree, 'settings-mobile-search-input')).toHaveLength(0);
+        expect(host(tree, 'settings-root-pane')).toHaveLength(1);
+
+        // Choosing a tab also leaves search.
+        await act(async () => { toggle().props.onPress(); });
+        await act(async () => { host(tree, 'settings-mobile-search-input')[0].props.onChangeText('MCP'); });
+        await act(async () => { host(tree, 'settings-tab-marketplace')[0].props.onPress(); });
+        expect(host(tree, 'settings-mobile-search-input')).toHaveLength(0);
+        expect(host(tree, 'marketplace-pane')).toHaveLength(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('pads the tab strip evenly and keeps the floating indicator exactly on the measured tab', async () => {
+        const tree = await mount('general');
+        const tab = (key: string) => host(tree, `settings-tab-${key}`)[0];
+        const strip = tree.root.findAll((n: any) => n.type === 'ScrollView' && n.props.horizontal)[0];
+        const content = flat(strip.props.contentContainerStyle);
+        expect(content.paddingVertical).toBe(8);
+        expect(content).not.toHaveProperty('paddingTop');
+        expect(content).not.toHaveProperty('paddingBottom');
+
+        const indicator = () => tree.root.findByProps({ 'data-testid': 'settings-mobile-tab-indicator' }).props.style;
+        await act(async () => { tab('general').props.onLayout({ nativeEvent: { layout: { x: 12, y: 8, width: 80, height: 32 } } }); });
+        expect(indicator()).toMatchObject({ top: 8, height: 32, width: 80, transform: 'translate3d(12px, 0, 0)' });
+        // Equal space above and below inside the strip.
+        expect(indicator().top).toBe(content.paddingVertical);
+        expect(indicator().height).toBe(pressStyle(tab('general')).height);
+
+        // A taller tab (larger text) moves the indicator with it.
+        await act(async () => { tab('general').props.onLayout({ nativeEvent: { layout: { x: 12, y: 10, width: 96, height: 36 } } }); });
+        expect(indicator()).toMatchObject({ top: 10, height: 36, width: 96 });
+        await act(async () => tree.unmount());
     });
 });

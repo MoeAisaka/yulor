@@ -15,19 +15,31 @@ import { LiveStepChecklistBar } from './lmc/LiveStepChecklistBar';
 import { SmoothCollapsible } from './lmc/SmoothCollapsible';
 import { MessageView } from './MessageView';
 import { extractTurnStepChecklist } from '@/utils/liveSteps';
+import { useElapsedTime } from '@/hooks/useElapsedTime';
+import { uiFont } from './ui/tokens';
 import { t } from '@/text';
 
 export function timelineStatusLabel(status: TimelineStatus): string {
     return t(`toolGroup.timeline.${status}`);
 }
 
-export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, now, expanded, header }: {
-    group: AgentWorkGroupItem; metadata: Metadata | null; sessionId: string; now: number; expanded: boolean; header: React.ReactNode;
+export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, expanded, header }: {
+    group: AgentWorkGroupItem; metadata: Metadata | null; sessionId: string; expanded: boolean; header: React.ReactNode;
 }) {
     const [showEarlier, setShowEarlier] = React.useState(false);
     const [selected, setSelected] = React.useState<string | null>(null);
     const active = group.completedAt === null;
-    const items = React.useMemo(() => buildTurnTimeline(group.messages, group.startedAt, active, now), [group, active, now]);
+    // A snapshot is enough to order and group the steps. Live durations belong to
+    // `StepElapsed`; ticking here would rebuild and re-render the whole timeline.
+    const items = React.useMemo(() => {
+        // Device clocks drift: the snapshot must not predate a step that already started,
+        // or two running steps would not read as parallel.
+        const snapshot = group.completedAt ?? group.messages.reduce(
+            (latest, message) => Math.max(latest, message.kind === 'tool-call' ? (message.tool.startedAt ?? 0) + 1 : 0),
+            Date.now(),
+        );
+        return buildTurnTimeline(group.messages, group.startedAt, active, snapshot);
+    }, [group, active]);
     const expandedSelection = selectTimelineItems(items, true, active, showEarlier);
     const turnChecklist = React.useMemo(() => extractTurnStepChecklist(group.messages), [group.messages]);
     const router = useRouter();
@@ -37,7 +49,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
     }, [router, sessionId]);
     const renderStep = (step: TimelineStep) => (
         <TimelineRow key={step.id} step={step}
-            selected={selected === step.id} onPress={() => open(step.id)} metadata={metadata} sessionId={sessionId} />
+            selected={selected === step.id} onOpen={open} metadata={metadata} sessionId={sessionId} />
     );
     // Progress prose stays outside process surfaces and never disappears on fold.
     // Completed steps glide smoothly open/shut inside SmoothCollapsible while the
@@ -131,16 +143,38 @@ const typeIcons: Record<ToolSummaryCategory, YulorIconName> = {
     terminal: 'terminal', web: 'globe', task: 'layers', other: 'wrench',
 };
 
-function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
-    step: TimelineStep; selected: boolean; onPress: () => void;
+/** The only part of the timeline that runs on the clock. */
+const StepElapsed = React.memo(function StepElapsed({ since }: { since: number }) {
+    return <Text style={styles.elapsed} testID="timeline-step-elapsed">{formatWorkDuration(useElapsedTime(since) * 1000)}</Text>;
+});
+
+type TimelineRowProps = {
+    step: TimelineStep; selected: boolean; onOpen: (id: string) => void;
     metadata: Metadata | null; sessionId: string;
-}) {
+};
+
+/** Steps are rebuilt with every message; only what a row actually draws counts as a change. */
+export function sameTimelineRow(prev: TimelineRowProps, next: TimelineRowProps): boolean {
+    return prev.step.id === next.step.id
+        && prev.step.message === next.step.message
+        && prev.step.status === next.step.status
+        && prev.step.startedAt === next.step.startedAt
+        && prev.step.endedAt === next.step.endedAt
+        && prev.selected === next.selected
+        && prev.onOpen === next.onOpen
+        && prev.metadata === next.metadata
+        && prev.sessionId === next.sessionId;
+}
+
+const TimelineRow = React.memo(function TimelineRow({ step, selected, onOpen, metadata, sessionId }: TimelineRowProps) {
     const { theme } = useUnistyles();
     const { tool } = step.message;
     const running = step.status === 'running';
     const needsExplanation = step.status !== 'completed' && !running;
     const title = getTimelineToolLabel(tool);
-    const duration = step.durationMs === null ? t('toolGroup.timeline.unrecorded') : formatWorkDuration(step.durationMs);
+    // A running or waiting step's snapshot goes stale at once, so only finished steps announce a duration.
+    const duration = running || step.status === 'waiting' ? null
+        : step.durationMs === null ? t('toolGroup.timeline.unrecorded') : formatWorkDuration(step.durationMs);
     const color = step.status === 'error' ? theme.colors.textDestructive
         : running || step.status === 'waiting' ? theme.colors.textLink : theme.colors.textSecondary;
     const typeIcon = typeIcons[tool.name === 'WebSearch' ? 'web' : getToolSummaryCategory(tool.name)];
@@ -148,8 +182,8 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
         : step.status === 'waiting' ? 'clock' : step.status === 'stopped' ? 'square' : 'help-circle';
     return (
         <View>
-            <Pressable onPress={onPress} accessibilityRole="button"
-                accessibilityLabel={`${title}, ${timelineStatusLabel(step.status)}, ${duration}`}
+            <Pressable onPress={() => onOpen(step.id)} accessibilityRole="button"
+                accessibilityLabel={[title, timelineStatusLabel(step.status), duration].filter(Boolean).join(', ')}
                 style={({ pressed }) => [styles.row, (running || selected || pressed) && styles.highlight]}
                 testID={`timeline-step-${step.id}`}>
                 <View style={[styles.status, step.status === 'completed' && styles.subdued]} testID={`timeline-status-${step.id}`}>
@@ -165,6 +199,7 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
                         {timelineStatusLabel(step.status)}
                     </Text>}
                 </View>
+                {running && step.startedAt !== null && <StepElapsed since={step.startedAt} />}
                 <View style={styles.subdued}>
                     <YulorIcon name="chevron-right" size={14} color={theme.colors.textSecondary} strokeWidth={1.75} />
                 </View>
@@ -174,7 +209,7 @@ function TimelineRow({ step, selected, onPress, metadata, sessionId }: {
             )}
         </View>
     );
-}
+}, sameTimelineRow);
 
 const styles = StyleSheet.create(theme => ({
     process: { marginHorizontal: 16, marginVertical: 4, paddingHorizontal: 14, paddingVertical: 10, gap: 4, borderRadius: 10, backgroundColor: theme.colors.processSurface },
@@ -187,6 +222,7 @@ const styles = StyleSheet.create(theme => ({
     body: { flex: 1, minWidth: 0, gap: 2, paddingVertical: 5 },
     title: { fontSize: 14, lineHeight: 22, color: theme.colors.textSecondary, ...Typography.default() },
     subtitle: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
+    elapsed: { ...uiFont.micro, flexShrink: 0, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() },
     spinner: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center' },
     spinnerScale: { transform: [{ scale: 0.7 }] },
     parallel: {

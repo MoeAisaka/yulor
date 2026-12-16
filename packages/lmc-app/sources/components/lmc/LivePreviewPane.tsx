@@ -17,6 +17,7 @@ import {
     type PreviewSnapshotPayload,
 } from '@/sync/workspaceFeatures';
 import { lmcColors } from './lmcColors';
+import { PANE_CONTROL_GAP, PANE_CONTROL_SIZE, PaneIconButton, PaneToolbarRow, paneControlFrame, paneControlText, paneControlTouch } from './PaneToolbar';
 import { showToast } from './Toast';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
@@ -149,14 +150,12 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
             <View
                 style={{
                     paddingHorizontal: 10,
-                    paddingVertical: 8,
                     borderBottomWidth: 1,
                     borderBottomColor: theme.colors.divider,
                     backgroundColor: theme.colors.surfaceHigh,
-                    gap: 8,
                 }}
             >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <PaneToolbarRow>
                     <TextInput
                         value={urlDraft}
                         onChangeText={setUrlDraft}
@@ -167,7 +166,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                         style={{
                             flex: 1,
                             minWidth: 0,
-                            height: 32,
+                            height: PANE_CONTROL_SIZE,
                             borderRadius: 8,
                             borderWidth: 1,
                             borderColor: theme.colors.divider,
@@ -179,15 +178,13 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                         }}
                     />
                     <Pressable
+                        accessibilityRole="button"
+                        {...paneControlTouch}
                         onPress={handleAttach}
                         disabled={loading || isSharedRestricted}
                         style={({ pressed }) => ({
-                            height: 32,
-                            paddingHorizontal: 10,
-                            borderRadius: 8,
+                            ...paneControlFrame,
                             backgroundColor: colors.brand,
-                            alignItems: 'center',
-                            justifyContent: 'center',
                             opacity: loading ? 0.6 : pressed ? 0.8 : 1,
                         })}
                     >
@@ -196,26 +193,20 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                         </Text>
                     </Pressable>
                     {onClose && (
-                        <Pressable
-                            onPress={onClose}
-                            style={{ width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }}
-                        >
-                            <Ionicons name="close-outline" size={18} color={theme.colors.textSecondary} />
-                        </Pressable>
+                        <PaneIconButton icon="close-outline" size={18} label={t('lmc.common.close')} onPress={onClose} />
                     )}
-                </View>
+                </PaneToolbarRow>
 
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <PaneToolbarRow style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: PANE_CONTROL_GAP }}>
                         <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.workspace.previewDesktopView')}
+                            accessibilityState={{ selected: viewportPreset === 'desktop' }}
+                            {...paneControlTouch}
                             onPress={() => handleViewportSwitch('desktop')}
                             style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 4,
-                                paddingHorizontal: 8,
-                                paddingVertical: 4,
-                                borderRadius: 7,
+                                ...paneControlFrame,
                                 borderWidth: 1,
                                 borderColor: viewportPreset === 'desktop' ? colors.brand : theme.colors.divider,
                                 backgroundColor: viewportPreset === 'desktop' ? `${colors.brand}16` : theme.colors.surface,
@@ -224,14 +215,13 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                             <Ionicons name="desktop-outline" size={13} color={viewportPreset === 'desktop' ? colors.brand : theme.colors.textSecondary} />
                         </Pressable>
                         <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.workspace.previewMobileView')}
+                            accessibilityState={{ selected: viewportPreset === 'mobile' }}
+                            {...paneControlTouch}
                             onPress={() => handleViewportSwitch('mobile')}
                             style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 4,
-                                paddingHorizontal: 8,
-                                paddingVertical: 4,
-                                borderRadius: 7,
+                                ...paneControlFrame,
                                 borderWidth: 1,
                                 borderColor: viewportPreset === 'mobile' ? colors.brand : theme.colors.divider,
                                 backgroundColor: viewportPreset === 'mobile' ? `${colors.brand}16` : theme.colors.surface,
@@ -242,84 +232,80 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
 
                         {Platform.OS === 'web' && activeUrl ? (
                             <Pressable
+                                accessibilityRole="button"
+                                {...paneControlTouch}
                                 onPress={() => setViewMode((m) => (m === 'inspect' ? 'iframe' : 'inspect'))}
                                 style={{
-                                    paddingHorizontal: 8,
-                                    paddingVertical: 4,
-                                    borderRadius: 7,
+                                    ...paneControlFrame,
                                     borderWidth: 1,
                                     borderColor: theme.colors.divider,
                                     backgroundColor: theme.colors.surface,
                                 }}
                             >
-                                <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 11.5, color: theme.colors.text }}>
+                                <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), ...paneControlText, color: theme.colors.text }}>
                                     {viewMode === 'inspect' ? t('lmc.workspace.previewModeInspect') : t('lmc.workspace.previewModeIframe')}
                                 </Text>
                             </Pressable>
                         ) : null}
                     </View>
 
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: PANE_CONTROL_GAP }}>
                         {activeUrl ? (
                             <>
                                 <Pressable
                                     onPress={() => void doInspect()}
                                     disabled={loading}
+                                    accessibilityRole="button"
+                                    {...paneControlTouch}
                                     style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        paddingHorizontal: 8,
-                                        paddingVertical: 4,
-                                        borderRadius: 7,
+                                        ...paneControlFrame,
                                         borderWidth: 1,
                                         borderColor: theme.colors.divider,
                                         backgroundColor: theme.colors.surface,
                                     }}
                                 >
                                     <Ionicons name="refresh-outline" size={13} color={theme.colors.text} />
-                                    <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 11.5, color: theme.colors.text }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), ...paneControlText, color: theme.colors.text }}>
                                         {t('lmc.workspace.previewRefresh')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={() => setShowDiagnostics((v) => !v)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.workspace.previewIssues', { count: totalIssues })}
+                                    accessibilityState={{ expanded: showDiagnostics }}
+                                    {...paneControlTouch}
                                     style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        paddingHorizontal: 8,
-                                        paddingVertical: 4,
-                                        borderRadius: 7,
+                                        ...paneControlFrame,
                                         borderWidth: 1,
                                         borderColor: totalIssues > 0 ? 'rgba(220, 38, 38, 0.45)' : theme.colors.divider,
                                         backgroundColor: totalIssues > 0 ? 'rgba(220, 38, 38, 0.1)' : theme.colors.surface,
                                     }}
                                 >
                                     <Ionicons name="bug-outline" size={13} color={totalIssues > 0 ? '#DC2626' : theme.colors.textSecondary} />
-                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 11, color: totalIssues > 0 ? '#DC2626' : theme.colors.textSecondary }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), ...paneControlText, color: totalIssues > 0 ? '#DC2626' : theme.colors.textSecondary }}>
                                         {totalIssues}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleStop}
+                                    accessibilityRole="button"
+                                    {...paneControlTouch}
                                     style={{
-                                        paddingHorizontal: 8,
-                                        paddingVertical: 4,
-                                        borderRadius: 7,
+                                        ...paneControlFrame,
                                         borderWidth: 1,
                                         borderColor: 'rgba(220, 38, 38, 0.35)',
                                         backgroundColor: 'rgba(220, 38, 38, 0.08)',
                                     }}
                                 >
-                                    <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 11.5, color: '#DC2626' }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), ...paneControlText, color: '#DC2626' }}>
                                         {t('lmc.workspace.previewStop')}
                                     </Text>
                                 </Pressable>
                             </>
                         ) : null}
                     </View>
-                </View>
+                </PaneToolbarRow>
             </View>
 
             {/* Body */}

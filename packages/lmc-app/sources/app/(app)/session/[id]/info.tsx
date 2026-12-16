@@ -2,6 +2,7 @@ import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openSessionChanges } from '@/components/lmc/SessionChangesDialog';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { showToast } from '@/components/lmc/Toast';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { Text } from '@/components/StyledText';
@@ -189,9 +190,9 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
         if (!session) return;
         try {
             await Clipboard.setStringAsync(session.id);
-            Modal.alert(t('common.success'), t('sessionInfo.happySessionIdCopied'));
+            showToast(t('sessionInfo.happySessionIdCopied'), 'success');
         } catch (error) {
-            Modal.alert(t('common.error'), t('sessionInfo.failedToCopySessionId'));
+            showToast(t('sessionInfo.failedToCopySessionId'), 'error');
         }
     }, [session]);
 
@@ -370,9 +371,9 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             onPress={async () => {
                                 try {
                                     await Clipboard.setStringAsync(session.metadata!.claudeSessionId!);
-                                    Modal.alert(t('common.success'), t('sessionInfo.claudeCodeSessionIdCopied'));
+                                    showToast(t('sessionInfo.claudeCodeSessionIdCopied'), 'success');
                                 } catch (error) {
-                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyClaudeCodeSessionId'));
+                                    showToast(t('sessionInfo.failedToCopyClaudeCodeSessionId'), 'error');
                                 }
                             }}
                         />
@@ -385,9 +386,9 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             onPress={async () => {
                                 try {
                                     await Clipboard.setStringAsync(session.metadata!.codexThreadId!);
-                                    Modal.alert(t('common.success'), t('sessionInfo.codexThreadIdCopied'));
+                                    showToast(t('sessionInfo.codexThreadIdCopied'), 'success');
                                 } catch (error) {
-                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyCodexThreadId'));
+                                    showToast(t('sessionInfo.failedToCopyCodexThreadId'), 'error');
                                 }
                             }}
                         />
@@ -400,9 +401,9 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             onPress={async () => {
                                 try {
                                     await Clipboard.setStringAsync(session.metadata!.agyConversationId!);
-                                    Modal.alert(t('common.success'), t('common.copied'));
+                                    showToast(t('common.copied'), 'success');
                                 } catch {
-                                    Modal.alert(t('common.error'), t('common.error'));
+                                    showToast(t('common.error'), 'error');
                                 }
                             }}
                         />

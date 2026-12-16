@@ -8,6 +8,7 @@ import { useAllMachines, useSharedMachines } from '@/sync/storage';
 import type { Metadata } from '@/sync/storageTypes';
 import { getCurrentLanguage } from '@/text';
 import { resolveClusterSessionStatus } from '@/utils/lmc/clusterNewSession';
+import { useReportTopNotice } from '@/components/lmc/topNoticeReport';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 
@@ -28,6 +29,7 @@ export function ClusterSessionPill({ metadata }: { metadata: Metadata | null | u
         { current: metadata?.machineId ? nameOf(metadata.machineId) : null, previous: nameOf },
         Date.now(),
     );
+    useReportTopNotice(Boolean(status));
     if (!status) return null;
 
     const copy = getV290Copy(getCurrentLanguage()).session;

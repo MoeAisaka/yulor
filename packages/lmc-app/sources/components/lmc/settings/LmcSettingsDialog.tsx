@@ -22,7 +22,7 @@ import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
-import { lmcElevation, lmcSurfaceBorder } from '../elevation';
+import { lmcElevation, lmcSurfaceBorder, touchSlop, uiFont, uiHeight, uiMotion, uiRadius, uiSpace } from '@/components/ui/tokens';
 import { FlatSettingsContext } from './flatSettings';
 import {
     SettingsNavigationContext,
@@ -53,6 +53,10 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
     { key: 'workspace', sections: ['devices', 'agents', 'marketplace'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
+
+const HEADER_ICON_SIZE = 34;
+const NAV_PADDING_Y = uiSpace.sm;
+const NAV_ITEM_HEIGHT = uiHeight.md;
 
 const styles = StyleSheet.create((theme) => ({
     dialog: { borderRadius: 20, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcElevation(theme, 3), ...lmcSurfaceBorder(theme) },
@@ -102,13 +106,13 @@ const styles = StyleSheet.create((theme) => ({
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 10, minHeight: 50 },
     headerScrolled: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
     title: { fontSize: 17, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
-    paneLargeTitle: { fontSize: 23, lineHeight: 30, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
-    close: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-    search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 34, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, marginHorizontal: 12, marginTop: 7, marginBottom: 6 },
-    searchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 14.5, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
-    nav: { flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
-    navContent: { gap: 4, paddingHorizontal: 12, paddingBottom: 6 },
-    navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 6, minHeight: 34, borderRadius: 9 },
+    paneLargeTitle: { ...uiFont.display, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
+    close: { width: HEADER_ICON_SIZE, height: HEADER_ICON_SIZE, borderRadius: uiRadius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    // 16px text keeps iOS Safari from zooming the whole dialog on focus.
+    mobileSearchInput: { flex: 1, minWidth: 0, height: HEADER_ICON_SIZE, fontSize: uiFont.title.fontSize, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
+    nav: { flexGrow: 0, flexShrink: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
+    navContent: { position: 'relative', alignItems: 'center', gap: uiSpace.xs, paddingHorizontal: uiSpace.md, paddingVertical: NAV_PADDING_Y },
+    navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: uiSpace.md, height: NAV_ITEM_HEIGHT, borderRadius: uiRadius.control },
     navLabel: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
     pane: { flex: 1, minWidth: 0, minHeight: 0 },
     scrollPaneContent: { paddingBottom: 14 },
@@ -138,6 +142,12 @@ const styles = StyleSheet.create((theme) => ({
     resultDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, opacity: 0.55, marginHorizontal: 12 },
     resultHint: { fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 3, ...Typography.default() },
 }));
+
+interface TabRect { x: number; y: number; width: number; height: number }
+
+function sameTabRect(a: TabRect | null, b: TabRect): boolean {
+    return Boolean(a) && a!.x === b.x && a!.y === b.y && a!.width === b.width && a!.height === b.height;
+}
 
 interface MountedSubpage {
     id: number;
@@ -176,15 +186,16 @@ export function LmcSettingsDialog({
     const isSectionAvailable = (key: LmcSettingsSection) => key !== 'members' || currentAccount.isAdmin === true;
     const [sectionSwitchDir, setSectionSwitchDir] = React.useState<'left' | 'right' | 'up' | null>(null);
     const [query, setQuery] = React.useState('');
+    const [mobileSearchOpen, setMobileSearchOpen] = React.useState(false);
     const [subpages, setSubpages] = React.useState<MountedSubpage[]>([]);
     const [paneScrolled, setPaneScrolled] = React.useState(false);
-    const [activeHorizontalTabRect, setActiveHorizontalTabRect] = React.useState<{ x: number; width: number } | null>(null);
+    const [activeHorizontalTabRect, setActiveHorizontalTabRect] = React.useState<TabRect | null>(null);
     const [activeSidebarRect, setActiveSidebarRect] = React.useState<{ y: number; height: number } | null>(null);
     const [tabIndicatorReady, setTabIndicatorReady] = React.useState(false);
     const paneHostRef = React.useRef<View>(null);
     const nextSubpageId = React.useRef(1);
     const nav = React.useRef<ScrollView>(null);
-    const tabPositions = React.useRef<Partial<Record<LmcSettingsSection, { x: number; width: number }>>>({});
+    const tabPositions = React.useRef<Partial<Record<LmcSettingsSection, TabRect>>>({});
     const sidebarPositions = React.useRef<Partial<Record<LmcSettingsSection, { y: number; height: number }>>>({});
     const q = query.trim().toLowerCase();
     // Search the names people see in the panes, as well as category aliases.
@@ -344,12 +355,13 @@ export function LmcSettingsDialog({
         });
         onSectionChange?.(next);
         setQuery('');
+        setMobileSearchOpen(false);
     }, [isWide, onSectionChange]);
     selectRef.current = select;
     React.useEffect(() => {
         const rect = tabPositions.current[section];
         if (rect) {
-            setActiveHorizontalTabRect((prev) => (prev && prev.x === rect.x && prev.width === rect.width ? prev : rect));
+            setActiveHorizontalTabRect((prev) => (sameTabRect(prev, rect) ? prev : rect));
             nav.current?.scrollTo({ x: Math.max(0, rect.x - 24), animated: tabIndicatorReady });
         }
         const sideRect = sidebarPositions.current[section];
@@ -366,6 +378,11 @@ export function LmcSettingsDialog({
         const id = requestAnimationFrame(() => setTabIndicatorReady(true));
         return () => cancelAnimationFrame(id);
     }, [isWide]);
+    const toggleMobileSearch = React.useCallback(() => {
+        Keyboard.dismiss();
+        setQuery('');
+        setMobileSearchOpen((open) => !open);
+    }, []);
     const availableHeight = Math.max(0, height - insets.top - insets.bottom);
     const tabLabel = (item: typeof current) => item.key === 'devices' ? t('settings.machines')
         : item.key === 'account' ? t('settings.account') : item.label;
@@ -491,7 +508,7 @@ export function LmcSettingsDialog({
     }, [section, subpages.length, q]);
 
     const closeButtonNode = (
-        <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.settings.close')} onPress={close} style={({ pressed }) => [styles.close, pressed && { backgroundColor: colors.rowSelected }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.settings.close')} hitSlop={touchSlop(HEADER_ICON_SIZE)} dataSet={{ yulorHit: 'icon' }} onPress={close} style={({ pressed }) => [styles.close, pressed && { backgroundColor: colors.rowSelected }]}>
             <YulorIcon name="x" size={18} color={theme.colors.text} />
         </Pressable>
     );
@@ -614,22 +631,43 @@ export function LmcSettingsDialog({
     return (
         <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92), borderRadius: 22 }]}>
             <View style={[styles.header, paneScrolled && styles.headerScrolled]}>
-                <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
-                        {section === 'marketplace' && !q && !activeSubpage
-                            ? sectionLabel(current)
-                            : (paneScrolled && !q && !activeSubpage ? sectionLabel(current) : t('settings.title'))}
+                {mobileSearchOpen ? (
+                    // Takes the title's place, so opening search never moves the tabs or the pane.
+                    <TextInput
+                        testID="settings-mobile-search-input"
+                        accessibilityLabel={t('lmc.settings.search')}
+                        placeholder={t('lmc.settings.search')}
+                        placeholderTextColor={colors.tertiary}
+                        value={query}
+                        onChangeText={setQuery}
+                        autoFocus
+                        autoCorrect={false}
+                        autoCapitalize="none"
+                        returnKeyType="search"
+                        style={styles.mobileSearchInput}
+                    />
+                ) : (
+                    <Text testID="settings-mobile-title" accessibilityRole="header" numberOfLines={1} style={[styles.title, { flex: 1, minWidth: 0 }]}>
+                        {paneScrolled && !activeSubpage ? sectionLabel(current) : t('settings.title')}
                     </Text>
+                )}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, flexShrink: 0 }}>
+                    <Pressable
+                        testID="settings-mobile-search-toggle"
+                        accessibilityRole="button"
+                        accessibilityLabel={mobileSearchOpen ? t('lmc.list.closeSearch') : t('lmc.settings.search')}
+                        accessibilityState={{ expanded: mobileSearchOpen }}
+                        hitSlop={{ top: touchSlop(HEADER_ICON_SIZE), bottom: touchSlop(HEADER_ICON_SIZE), left: touchSlop(HEADER_ICON_SIZE), right: uiSpace.xs }}
+                        dataSet={{ yulorHit: 'icon' }}
+                        onPress={toggleMobileSearch}
+                        style={({ pressed }) => [styles.close, (pressed || mobileSearchOpen) && { backgroundColor: colors.rowSelected }]}
+                    >
+                        <YulorIcon name="search" size={18} color={theme.colors.text} />
+                    </Pressable>
+                    {closeButtonNode}
                 </View>
-                {closeButtonNode}
             </View>
-            {section !== 'marketplace' || Boolean(q) ? (
-                <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.search}>
-                    <YulorIcon name="search" size={16} color={colors.tertiary} />
-                    <TextInput accessibilityLabel={t('lmc.settings.search')} placeholder={t('lmc.settings.search')} placeholderTextColor={colors.tertiary} value={query} onChangeText={setQuery} autoCorrect={false} autoCapitalize="none" style={styles.searchInput} />
-                </View>
-            ) : null}
-            <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={[styles.navContent, { position: 'relative' }]} keyboardShouldPersistTaps="handled">
+            <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={styles.navContent} keyboardShouldPersistTaps="handled">
                 {Platform.OS === 'web' && !q && activeHorizontalTabRect && (
                     <div
                         aria-hidden="true"
@@ -637,15 +675,15 @@ export function LmcSettingsDialog({
                         style={{
                             position: 'absolute',
                             left: 0,
-                            top: 0,
-                            height: 34,
+                            top: activeHorizontalTabRect.y,
+                            height: activeHorizontalTabRect.height,
                             width: activeHorizontalTabRect.width,
-                            borderRadius: 9,
+                            borderRadius: uiRadius.control,
                             backgroundColor: colors.rowSelected,
                             pointerEvents: 'none',
                             transform: `translate3d(${activeHorizontalTabRect.x}px, 0, 0)`,
                             transition: tabIndicatorReady
-                                ? 'transform 220ms cubic-bezier(.22, 1, .36, 1), width 220ms cubic-bezier(.22, 1, .36, 1)'
+                                ? `transform ${uiMotion.base.duration}ms ${uiMotion.base.easing}, width ${uiMotion.base.duration}ms ${uiMotion.base.easing}`
                                 : 'none',
                             willChange: 'transform, width',
                         }}
@@ -662,10 +700,11 @@ export function LmcSettingsDialog({
                             accessibilityRole="tab"
                             accessibilityState={{ selected: isSelected }}
                             onLayout={(event) => {
-                                const { x, width: tabWidth } = event.nativeEvent.layout;
-                                tabPositions.current[item.key] = { x, width: tabWidth };
+                                const { x, y, width: tabWidth, height: tabHeight } = event.nativeEvent.layout;
+                                const rect: TabRect = { x, y: y ?? NAV_PADDING_Y, width: tabWidth, height: tabHeight ?? NAV_ITEM_HEIGHT };
+                                tabPositions.current[item.key] = rect;
                                 if (item.key === section) {
-                                    setActiveHorizontalTabRect((prev) => (prev && prev.x === x && prev.width === tabWidth ? prev : { x, width: tabWidth }));
+                                    setActiveHorizontalTabRect((prev) => (sameTabRect(prev, rect) ? prev : rect));
                                     nav.current?.scrollTo({ x: Math.max(0, x - 24), animated: false });
                                 }
                             }}
@@ -689,7 +728,7 @@ export function LmcSettingsDialog({
                         <View testID="settings-subpage-header" style={styles.subpageHeader}>
                             {subpageHeaderInner}
                         </View>
-                    ) : section !== 'marketplace' ? (
+                    ) : (
                         <View
                             style={[
                                 Platform.OS === 'web'
@@ -703,9 +742,9 @@ export function LmcSettingsDialog({
                                     : (paneScrolled ? { height: 0, overflow: 'hidden', opacity: 0 } : undefined),
                             ]}
                         >
-                            <Text accessibilityRole="header" style={styles.paneLargeTitle}>{sectionLabel(current)}</Text>
+                            <Text testID="settings-mobile-large-title" accessibilityRole="header" style={styles.paneLargeTitle}>{sectionLabel(current)}</Text>
                         </View>
-                    ) : null}
+                    )}
                     {mountedPaneNode}
                 </>}
             </View>

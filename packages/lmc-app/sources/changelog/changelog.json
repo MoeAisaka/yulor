@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.37 — 存量账号历史 MiSans 字体自动平滑迁移至系统默认栈",
+  "latestTitle": "Yulor 2.10.38 — 移动端设置顶栏统一与对称 Tab、全站设计底座、分段控件与会话顶部横幅收口",
   "entries": [
+    {
+      "title": "Yulor 2.10.38 — 移动端设置顶栏统一与对称 Tab、全站设计底座、分段控件与会话顶部横幅收口",
+      "summary": "2026-12-16 · 落地全平台视觉规范第二批核心改造：（1）移动端设置弹窗移除能力市场顶部特例，统一收起为顶栏搜索图标按钮（行内原位展开不跳动、消除成员与市场页双搜索框），横向 Tab 改为上下 8px 对称留白并按实测坐标精确对齐选中滑块；（2）沉淀全站 `components/ui/tokens.ts` 设计底座并统一三套分段控件高度、圆角、字阶与 200ms 滑动动效；（3）会话顶部多横幅收口进单槽优先级展示 + `+N` 折叠（隐藏项保活不中断恢复检测），旧版 CLI 提示换用深浅双模语义警告样式；（4）补齐 Web 触屏 44px 扩展热区、能力市场手机端 2×2 策略网格、工作台统一工具栏、复制轻提示 Toast、去重离线提示卡片及时间线秒表叶子下沉与行记忆化。",
+      "markdown": "- **移动端设置弹窗结构统一与对称 Tab（`LmcSettingsDialog.tsx` + `MarketplacePane.tsx` + `LmcSettingsDialog.test.ts`）**：\n  - 移除移动端针对 `marketplace` 的三处顶部特例，使全部设置分类共享一致的顶栏标题、搜索入口与页内大标题；将常驻顶部「搜索设置」收敛为 34px 顶栏搜索图标按钮并在标题行内原位展开，切换分类不再上下跳动，同时消除成员页与市场页双搜索框。\n  - 横向分类 Tab 改为上下 8px 对称内边距，高亮滑块跟随实测 Tab 的 `y` 与高度精确定位，滚动出现顶部分割线时保持垂直居中。\n- **全站设计底座与三套分段控件统一（`components/ui/tokens.ts` + `settingsPrimitives.tsx` + `SegmentedTabs.tsx` + `SlidingDeviceSegmentedControl.tsx` + `interaction.css`）**：\n  - 沉淀统一字阶、5 档高度/圆角/间距、语义色（浅色警告文字 `#B45309` 对比度 ≥ 5.0:1）与动效节奏，并新增 `touchTarget()` 与 CSS 扩展热区层弥补 `react-native-web` 忽略 `hitSlop` 的缺口（鼠标 32px / 触屏 44px）。\n  - 三套分段控件对齐至 32px 轨道、26px 滑块、8/5 圆角、13px 半粗体与 `200ms cubic-bezier(.16, 1, .3, 1)` 滑块动画，`SettingsSegmentedControl` 补齐平滑滑块并消除选中字重跳动。\n- **会话顶部横幅单槽优先级与深色模式适配（`SessionTopBannerSlot.tsx` + `topNoticeReport.ts` + `SessionView.tsx`）**：\n  - 新增 `SessionTopBannerSlot` 仅显式展示最高优先级通知并将次级提示收进 `+N` 折叠开关，同时保持隐藏横幅挂载以确保认证恢复等检测正常运转；CLI 过旧横幅迁入统一语义警告色，消除深色下刺眼浅黄底。\n- **移动端热区、工具栏统一与时间线流畅度（`PaneToolbar.tsx` + `RemoteBrowserPane.tsx` + `LivePreviewPane.tsx` + `SidebarView.tsx` + `ChatList.tsx` + `OfflineNotice.tsx` + `TurnTimeline.tsx` + `ToolGroupView.tsx`）**：\n  - 能力市场手机端策略按钮由 22px 紧挤排布改为 32px 高、12px 字号的 2×2 网格并修复深色选中态对比度；侧栏图标与角标字号（≥ 11px）、回到底部按钮及浏览器/预览面板统一 40px 工具栏与 28px 控件热区和朗读标签。\n  - 复制成功反馈改为非打断 `Toast`，三处重复离线提示合并为统一 `OfflineNotice`，并将进行中时间线的每秒计时下沉至 `StepElapsed` 叶子组件且对 `TimelineRow` 启用 `React.memo`。\n- **验证**：`lmc-app` 类型检查零报错，9 组关联单测 53 项全绿，12 语种词条齐全、纯开源隐私干净，经异构跨模型独立审查（0 P0 / 0 P1）及双中心网页端与真实浏览器核验。"
+    },
     {
       "title": "Yulor 2.10.37 — 存量账号历史 MiSans 字体自动平滑迁移至系统默认栈",
       "summary": "2026-12-16 · 为先前已保存旧默认 `MiSans` 界面与代码字体的存量账号补齐一次性平滑迁移：加载云端设置、本地旧版缓存及离线待同步队列时自动将历史 `misans` 切换为现代原生系统界面与等宽代码字体栈（`system`），同时保留其他已选字体，并在用户后续显式于设置中重新选择时永久尊重其偏好。",

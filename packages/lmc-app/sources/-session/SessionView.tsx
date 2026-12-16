@@ -27,6 +27,7 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { openPlanReviewDialog } from '@/components/lmc/PlanReviewPane';
 import { openInteractivePanelDialog } from '@/components/lmc/InteractivePanelDialog';
 import { WorktreeStatusBanner } from '@/components/lmc/WorktreeStatusBanner';
+import { CliOutdatedNotice, SessionTopBannerSlot, SessionTopPill, useCliOutdated } from '@/components/lmc/SessionTopBannerSlot';
 import { ClusterSessionPill } from '@/components/lmc/cluster/ClusterSessionPill';
 import { fetchInteractivePanelHtml } from '@/sync/workspaceFeatures';
 import { isRefreshPending } from '@/sync/sessionRefreshProgress';
@@ -101,7 +102,6 @@ import { SessionToolOverlay } from '@/components/lmc/SessionToolOverlay';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { useSessionQuickActions } from '@/hooks/useSessionQuickActions';
-import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { isWorkerSessionMetadata, resolvePolicySafeSessionSelection } from '@/utils/lmc/policySessionGuard';
 import { continueSessionWhereAllowed } from '@/sync/sessionRelocation';
@@ -843,6 +843,7 @@ export const SessionView = React.memo((props: { id: string }) => {
         ? resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth)
         : 0;
     const platformPillClearance = usePlatformPillClearance();
+    const cliOutdated = useCliOutdated(session?.metadata);
     const inChatSearchOpen = useWorkspaceBus((state) => state.inChatSearchSessionId === sessionId);
     const handleToggleInChatSearch = React.useCallback(() => {
         if (inChatSearchOpen) useWorkspaceBus.getState().closeInChatSearch();
@@ -1225,187 +1226,162 @@ export const SessionView = React.memo((props: { id: string }) => {
                             }),
                     }}
                 >
-                    {!session.shared && !session.metadata?.sharedDevice && (
-                        <EngineAuthBanner
-                            sessionId={sessionId}
-                            maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth}
-                            minHeight={paneHasGutter ? sidebarCardHeight : undefined}
-                        />
-                    )}
-                    <SessionRefreshBanner
-                        sessionId={sessionId}
-                        maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth}
-                        minHeight={paneHasGutter ? sidebarCardHeight : undefined}
-                    />
-                    <EngineDiagnosticBanner sessionId={sessionId} visible={isFocused} maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth} />
-                    <ClusterSessionPill metadata={session.metadata} />
-                    <WorktreeStatusBanner
-                        sessionId={sessionId}
-                        active={Boolean(session.active)}
-                        path={session.metadata?.path}
-                        shared={Boolean(session.shared)}
-                    />
-                    {liveActivePlan && (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={handleOpenPlanReview}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 8,
-                                maxWidth: '100%',
-                                minWidth: 0,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: liveActivePlan.status === 'pending_review' ? lmcColors(theme).brandInk : theme.colors.divider,
-                                backgroundColor: theme.colors.surfaceHigh,
-                            }}
-                            testID="session-active-plan-pill"
-                        >
-                            <SidebarIcon name="document-text-outline" size={14} color={lmcColors(theme).brandInk} />
-                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {t('lmc.workspace.planReviewPill', { version: liveActivePlan.version, title: liveActivePlan.title })}
-                            </Text>
-                            <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
-                        </Pressable>
-                    )}
-                    {showInteractivePanelPill && liveInteractivePanel && (
-                        <View
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                maxWidth: '100%',
-                                minWidth: 0,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
-                                backgroundColor: theme.colors.surfaceHigh,
-                                overflow: 'hidden',
-                            }}
-                        >
-                            <Pressable
-                                accessibilityRole="button"
-                                onPress={handleOpenLivePanel}
-                                style={{
-                                    flex: 1,
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 8,
-                                    minWidth: 0,
-                                    paddingLeft: 10,
-                                    paddingRight: 8,
-                                    paddingVertical: 7,
-                                }}
-                                testID="session-interactive-panel-pill"
-                            >
-                                <SidebarIcon name="browsers-outline" size={14} color={lmcColors(theme).brandInk} />
-                                <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {t('lmc.workspace.interactivePanelOpenPill', { title: liveInteractivePanel.title })}
-                                </Text>
-                                <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
-                            </Pressable>
-                            <View style={{ width: 1, alignSelf: 'stretch', backgroundColor: theme.colors.divider }} />
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.workspace.artifactUnpin')}
-                                tooltip={t('lmc.workspace.artifactUnpin')}
-                                hitSlop={6}
-                                onPress={handleDismissLivePanel}
-                                style={({ pressed }) => ({
-                                    minWidth: 36,
-                                    minHeight: 34,
-                                    paddingHorizontal: 9,
-                                    paddingVertical: 7,
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    opacity: pressed ? 0.6 : 1,
-                                })}
-                                testID="session-interactive-panel-dismiss"
-                            >
-                                <SidebarIcon name="close" size={14} color={theme.colors.textSecondary} />
-                            </Pressable>
-                        </View>
-                    )}
-                    {!isSharedRestricted && livePreview?.status === 'running' && !showPreviewInSplit && (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={handleOpenPreview}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 8,
-                                maxWidth: '100%',
-                                minWidth: 0,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: theme.colors.divider,
-                                backgroundColor: theme.colors.surfaceHigh,
-                            }}
-                            testID="session-live-preview-pill"
-                        >
-                            <SidebarIcon name="globe-outline" size={14} color={lmcColors(theme).brandInk} />
-                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {`${t('lmc.workspace.previewPaneTitle')}: ${livePreview.url}`}
-                            </Text>
-                            <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
-                        </Pressable>
-                    )}
-                    {!isSharedRestricted && liveTerminal?.status === 'awaiting_handoff' && !showTerminalInSplit && (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={handleOpenTerminal}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 8,
-                                maxWidth: '100%',
-                                minWidth: 0,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: '#D97706',
-                                backgroundColor: theme.colors.surfaceHigh,
-                            }}
-                            testID="session-terminal-handoff-pill"
-                        >
-                            <SidebarIcon name="terminal-outline" size={14} color="#D97706" />
-                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {`${t('lmc.workspace.terminalHandoffBanner')}${liveTerminal.reason ? ` · ${liveTerminal.reason}` : ''}`}
-                            </Text>
-                            <SidebarIcon name="chevron-forward" size={14} color="#D97706" />
-                        </Pressable>
-                    )}
-                    {!isSharedRestricted && liveBrowserHandoff?.status === 'awaiting_handoff' && !showBrowserInSplit && (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={handleOpenBrowser}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 8,
-                                maxWidth: '100%',
-                                minWidth: 0,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: '#D97706',
-                                backgroundColor: theme.colors.surfaceHigh,
-                            }}
-                            testID="session-browser-handoff-pill"
-                        >
-                            <SidebarIcon name="browsers-outline" size={14} color="#D97706" />
-                            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {`${t('lmc.workspace.browserHandoffBanner')}${liveBrowserHandoff.reason ? ` · ${liveBrowserHandoff.reason}` : ''}`}
-                            </Text>
-                            <SidebarIcon name="chevron-forward" size={14} color="#D97706" />
-                        </Pressable>
-                    )}
+                    <SessionTopBannerSlot key={sessionId} centered={!paneHasGutter} notices={[
+                        {
+                            key: 'diagnostic',
+                            node: <EngineDiagnosticBanner sessionId={sessionId} visible={isFocused} maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth} />,
+                        },
+                        {
+                            key: 'engine-auth',
+                            node: !session.shared && !session.metadata?.sharedDevice ? (
+                                <EngineAuthBanner
+                                    sessionId={sessionId}
+                                    maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth}
+                                    minHeight={paneHasGutter ? sidebarCardHeight : undefined}
+                                />
+                            ) : null,
+                        },
+                        {
+                            key: 'browser-handoff',
+                            visible: !isSharedRestricted && liveBrowserHandoff?.status === 'awaiting_handoff' && !showBrowserInSplit,
+                            node: (
+                                <SessionTopPill
+                                    testID="session-browser-handoff-pill"
+                                    tone="warning"
+                                    icon="browsers-outline"
+                                    label={`${t('lmc.workspace.browserHandoffBanner')}${liveBrowserHandoff?.reason ? ` · ${liveBrowserHandoff.reason}` : ''}`}
+                                    onPress={handleOpenBrowser}
+                                />
+                            ),
+                        },
+                        {
+                            key: 'terminal-handoff',
+                            visible: !isSharedRestricted && liveTerminal?.status === 'awaiting_handoff' && !showTerminalInSplit,
+                            node: (
+                                <SessionTopPill
+                                    testID="session-terminal-handoff-pill"
+                                    tone="warning"
+                                    icon="terminal-outline"
+                                    label={`${t('lmc.workspace.terminalHandoffBanner')}${liveTerminal?.reason ? ` · ${liveTerminal.reason}` : ''}`}
+                                    onPress={handleOpenTerminal}
+                                />
+                            ),
+                        },
+                        {
+                            // A plan waiting for a verdict outranks one that is merely on file.
+                            key: liveActivePlan?.status === 'pending_review' ? 'plan-review' : 'plan',
+                            visible: Boolean(liveActivePlan),
+                            node: liveActivePlan ? (
+                                <SessionTopPill
+                                    testID="session-active-plan-pill"
+                                    tone={liveActivePlan.status === 'pending_review' ? 'accent' : 'neutral'}
+                                    icon="document-text-outline"
+                                    label={t('lmc.workspace.planReviewPill', { version: liveActivePlan.version, title: liveActivePlan.title })}
+                                    onPress={handleOpenPlanReview}
+                                />
+                            ) : null,
+                        },
+                        {
+                            key: 'refresh',
+                            node: (
+                                <SessionRefreshBanner
+                                    sessionId={sessionId}
+                                    maxWidth={paneHasGutter ? statusCardWidth : chatColumnWidth}
+                                    minHeight={paneHasGutter ? sidebarCardHeight : undefined}
+                                />
+                            ),
+                        },
+                        {
+                            key: 'cli-outdated',
+                            visible: cliOutdated.outdated && !(isLandscape && deviceType === 'phone'),
+                            node: <CliOutdatedNotice onDismiss={cliOutdated.dismiss} />,
+                        },
+                        {
+                            key: 'worktree',
+                            node: (
+                                <WorktreeStatusBanner
+                                    sessionId={sessionId}
+                                    active={Boolean(session.active)}
+                                    path={session.metadata?.path}
+                                    shared={Boolean(session.shared)}
+                                />
+                            ),
+                        },
+                        {
+                            key: 'interactive-panel',
+                            visible: Boolean(showInteractivePanelPill && liveInteractivePanel),
+                            node: liveInteractivePanel ? (
+                                <View
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        maxWidth: '100%',
+                                        minWidth: 0,
+                                        borderRadius: 12,
+                                        backgroundColor: theme.colors.surface,
+                                        ...lmcSurfaceBorder(theme),
+                                        ...lmcElevation(theme, 1),
+                                        overflow: 'hidden',
+                                    }}
+                                >
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={handleOpenLivePanel}
+                                        style={{
+                                            flex: 1,
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 8,
+                                            minWidth: 0,
+                                            paddingLeft: 10,
+                                            paddingRight: 8,
+                                            paddingVertical: 7,
+                                        }}
+                                        testID="session-interactive-panel-pill"
+                                    >
+                                        <SidebarIcon name="browsers-outline" size={14} color={lmcColors(theme).brandInk} />
+                                        <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                            {t('lmc.workspace.interactivePanelOpenPill', { title: liveInteractivePanel.title })}
+                                        </Text>
+                                        <SidebarIcon name="chevron-forward" size={14} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                    <View style={{ width: 1, alignSelf: 'stretch', backgroundColor: theme.colors.divider }} />
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('lmc.workspace.artifactUnpin')}
+                                        tooltip={t('lmc.workspace.artifactUnpin')}
+                                        hitSlop={6}
+                                        onPress={handleDismissLivePanel}
+                                        style={({ pressed }) => ({
+                                            minWidth: 36,
+                                            minHeight: 34,
+                                            paddingHorizontal: 9,
+                                            paddingVertical: 7,
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            opacity: pressed ? 0.6 : 1,
+                                        })}
+                                        testID="session-interactive-panel-dismiss"
+                                    >
+                                        <SidebarIcon name="close" size={14} color={theme.colors.textSecondary} />
+                                    </Pressable>
+                                </View>
+                            ) : null,
+                        },
+                        {
+                            key: 'live-preview',
+                            visible: !isSharedRestricted && livePreview?.status === 'running' && !showPreviewInSplit,
+                            node: (
+                                <SessionTopPill
+                                    testID="session-live-preview-pill"
+                                    icon="globe-outline"
+                                    label={`${t('lmc.workspace.previewPaneTitle')}: ${livePreview?.url ?? ''}`}
+                                    onPress={handleOpenPreview}
+                                />
+                            ),
+                        },
+                        { key: 'cluster', node: <ClusterSessionPill metadata={session.metadata} /> },
+                    ]} />
                 </View>
             )}
 
@@ -1666,7 +1642,6 @@ export function SessionViewLoaded({
     const realtimeStatus = useRealtimeStatus();
     const { messages, isLoaded } = useSessionMessages(sessionId);
     const pendingCommunications = useSessionPendingCommunications(sessionId);
-    const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
     // Match AgentInput's viewport breakpoint, including a narrow web browser.
     const sessionInputHorizontalPadding = inputWindowWidth > 700 ? 12 : 8;
     const chatListTopContentInset = embedded || (isLandscape && deviceType === 'phone' && Platform.OS !== 'web')
@@ -1721,9 +1696,7 @@ export function SessionViewLoaded({
         [session.metadata, catalogMachine?.metadata, sharedMachineFallbackMeta],
     );
     const platformPillClearance = usePlatformPillClearance();
-    const isCliOutdated = cliVersion && !isVersionSupported(cliVersion, MINIMUM_CLI_VERSION);
-    const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
-    const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
+    const cliOutdated = useCliOutdated(session.metadata);
     const flavor = session.metadata?.flavor;
     const isRig = isRigMetadata(session.metadata);
     const sharedCanSend = !session.shared || Boolean(session.accessActions?.includes('send'));
@@ -1932,18 +1905,6 @@ export function SessionViewLoaded({
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [embedded, sessionId]);
-
-    // Handle dismissing CLI version warning
-    const handleDismissCliWarning = React.useCallback(() => {
-        if (machineId && cliVersion) {
-            storage.getState().applyLocalSettings({
-                acknowledgedCliVersions: {
-                    ...acknowledgedCliVersions,
-                    [machineId]: cliVersion
-                }
-            });
-        }
-    }, [machineId, cliVersion, acknowledgedCliVersions]);
 
     const fastModeSupported = React.useMemo(
         () => !isRig && isFastModeAllowedByPolicy(memberPolicy) && supportsModelFastMode(flavor, modelKey, catalogMetadata),
@@ -2703,40 +2664,11 @@ export function SessionViewLoaded({
     return (
         <>
             <QuoteReplyBar sessionId={sessionId} allowSideAsk={!embedded && Boolean(getSessionForkSource(session))} />
-            {/* CLI Version Warning Overlay - Subtle centered pill */}
-            {shouldShowCliWarning && !(isLandscape && deviceType === 'phone') && (
-                <Pressable
-                    onPress={handleDismissCliWarning}
-                    style={{
-                        position: 'absolute',
-                        top: (chatListTopContentInset ?? 12) + 8 + platformPillClearance,
-                        alignSelf: 'center',
-                        maxWidth: '92%',
-                        backgroundColor: '#FFF3CD',
-                        borderRadius: 100, // Fully rounded pill
-                        paddingHorizontal: 14,
-                        paddingVertical: 7,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        zIndex: 1055,
-                        shadowColor: '#000',
-                        shadowOffset: { width: 0, height: 2 },
-                        shadowOpacity: 0.15,
-                        shadowRadius: 4,
-                        elevation: 4,
-                    }}
-                >
-                    <Ionicons name="warning-outline" size={14} color="#FF9500" style={{ marginRight: 6, flexShrink: 0 }} />
-                    <Text style={{
-                        fontSize: 12,
-                        color: '#856404',
-                        fontWeight: '600',
-                        flexShrink: 1,
-                    }}>
-                        {t('sessionInfo.cliVersionOutdated')}
-                    </Text>
-                    <Ionicons name="close" size={14} color="#856404" style={{ marginLeft: 8, flexShrink: 0 }} />
-                </Pressable>
+            {/* The primary pane reports this in SessionTopBannerSlot; a split pane has no slot of its own. */}
+            {embedded && cliOutdated.outdated && !(isLandscape && deviceType === 'phone') && (
+                <View pointerEvents="box-none" style={{ position: 'absolute', top: (chatListTopContentInset ?? 12) + 8 + platformPillClearance, left: 12, right: 12, alignItems: 'center', zIndex: 1055 }}>
+                    <CliOutdatedNotice onDismiss={cliOutdated.dismiss} />
+                </View>
             )}
 
             {/* Main content area - no padding since header is overlay */}

@@ -1,28 +1,28 @@
 import * as Clipboard from 'expo-clipboard';
-import { Modal } from '@/modal';
+import { showToast } from '@/components/lmc/Toast';
 import { Session } from '@/sync/storageTypes';
 import { t } from '@/text';
 import { log } from '@/log';
 
 export async function copySessionMetadataToClipboard(session: Session): Promise<boolean> {
     if (!session.metadata) {
-        Modal.alert(t('common.error'), t('sessionInfo.failedToCopyMetadata'));
+        showToast(t('sessionInfo.failedToCopyMetadata'), 'error');
         return false;
     }
 
     try {
         await Clipboard.setStringAsync(JSON.stringify(session.metadata, null, 2));
-        Modal.alert(t('common.success'), t('sessionInfo.metadataCopied'));
+        showToast(t('sessionInfo.metadataCopied'), 'success');
         return true;
     } catch {
-        Modal.alert(t('common.error'), t('sessionInfo.failedToCopyMetadata'));
+        showToast(t('sessionInfo.failedToCopyMetadata'), 'error');
         return false;
     }
 }
 
 export async function copySessionMetadataAndLogsToClipboard(session: Session): Promise<boolean> {
     if (!session.metadata) {
-        Modal.alert(t('common.error'), t('sessionInfo.failedToCopyMetadata'));
+        showToast(t('sessionInfo.failedToCopyMetadata'), 'error');
         return false;
     }
 
@@ -44,10 +44,10 @@ export async function copySessionMetadataAndLogsToClipboard(session: Session): P
         }
 
         await Clipboard.setStringAsync(sections.join('\n'));
-        Modal.alert(t('common.success'), t('sessionInfo.metadataCopied'));
+        showToast(t('sessionInfo.metadataCopied'), 'success');
         return true;
     } catch {
-        Modal.alert(t('common.error'), t('sessionInfo.failedToCopyMetadata'));
+        showToast(t('sessionInfo.failedToCopyMetadata'), 'error');
         return false;
     }
 }

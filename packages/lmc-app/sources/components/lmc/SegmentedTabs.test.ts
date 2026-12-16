@@ -25,7 +25,7 @@ vi.mock('react-native-unistyles', () => ({
 
 vi.mock('react-native-reanimated', () => ({
     default: { View: 'AnimatedView' },
-    Easing: { out: (x: any) => x, cubic: (x: any) => x },
+    Easing: { out: (x: any) => x, cubic: (x: any) => x, bezier: () => (x: any) => x },
     ReduceMotion: { System: 'system' },
     useAnimatedStyle: (fn: () => any) => fn(),
     useDerivedValue: (fn: () => any) => ({ value: fn() }),

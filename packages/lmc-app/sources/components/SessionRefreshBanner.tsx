@@ -13,6 +13,7 @@ import { ENGINE_NAMES } from '@/sync/engineModelCatalog';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import { ProgressStepRow, formatElapsed } from '@/components/lmc/ProgressSteps';
+import { useReportTopNotice } from '@/components/lmc/topNoticeReport';
 import { t } from '@/text';
 
 /**
@@ -83,6 +84,8 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
         setDismissedRefreshErrors(next);
     }, [dismissedRefreshErrors, failureSignature, sessionId, setDismissedRefreshErrors]);
 
+    const hidden = !meta || switchOwnsRefresh || steps.phase === 'idle' || isDismissed;
+    useReportTopNotice(!hidden);
     if (!meta || switchOwnsRefresh || steps.phase === 'idle' || isDismissed) return null;
     const frame = { width: '100%' as const, maxWidth: maxWidth as any, minHeight, justifyContent: minHeight ? 'center' as const : undefined, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 1) };
     if (steps.phase === 'complete') {

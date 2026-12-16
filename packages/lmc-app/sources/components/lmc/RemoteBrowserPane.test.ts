@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     width: 390,
     session: { shared: false } as any,
     sendInput: vi.fn(async () => ({ ok: true })),
+    frame: { ok: false, error: 'no-frame' } as any,
 }));
 
 vi.mock('react-native', () => ({
@@ -37,10 +38,10 @@ vi.mock('@/sync/storage', () => ({ useSession: () => mocks.session }));
 vi.mock('@/sync/workspaceFeatures', () => ({
     closeBrowserHandoff: vi.fn(async () => ({ ok: true })),
     completeBrowserHandoff: vi.fn(async () => ({ ok: true })),
-    fetchBrowserHandoffFrame: vi.fn(async () => ({ ok: false, error: 'no-frame' })),
+    fetchBrowserHandoffFrame: vi.fn(async () => mocks.frame),
     inspectBrowserHandoffElement: vi.fn(async () => ({ ok: false })),
     sendBrowserHandoffInput: mocks.sendInput,
-    startBrowserHandoff: vi.fn(async () => ({ ok: false, error: 'no-start' })),
+    startBrowserHandoff: vi.fn(async () => (mocks.frame.ok ? mocks.frame : { ok: false, error: 'no-start' })),
 }));
 vi.mock('@/sync/sync', () => ({ sync: {} }));
 vi.mock('./workspaceBusStore', () => ({ useWorkspaceBus: Object.assign(() => undefined, { getState: () => ({}) }) }));
@@ -104,6 +105,35 @@ describe('RemoteBrowserPane compact page scroll buttons', () => {
         const tree = await mount();
         const up = findByTestId(tree.root, 'remote-browser-scroll-up')[0];
         expect(up.props.disabled).toBe(true);
+        await act(async () => tree.unmount());
+    });
+});
+
+describe('RemoteBrowserPane tab strip', () => {
+    beforeEach(() => {
+        mocks.width = 900;
+        mocks.session = { shared: false };
+        mocks.frame = { ok: true, tabs: [{ id: 'a', title: 'Docs', active: true }, { id: 'b', title: 'Login', active: false }] };
+    });
+    afterEach(() => { mocks.frame = { ok: false, error: 'no-frame' }; vi.clearAllMocks(); });
+
+    it('names and enlarges the small close and new-tab buttons', async () => {
+        const tree = await mount();
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        const buttons = [
+            ...findByTestId(tree.root, 'remote-browser-close-tab-a'),
+            ...findByTestId(tree.root, 'remote-browser-close-tab-b'),
+            ...findByTestId(tree.root, 'remote-browser-new-tab'),
+        ];
+        expect(buttons).toHaveLength(3);
+        for (const button of buttons) {
+            expect(button.props.accessibilityLabel).toBeTruthy();
+            const { height } = button.props.style;
+            expect(height + button.props.hitSlop.top + button.props.hitSlop.bottom).toBeGreaterThanOrEqual(44);
+            expect(button.props.dataSet).toEqual({ yulorHit: 'row' });
+        }
+        await act(async () => { buttons[1].props.onPress(); await Promise.resolve(); });
+        expect(mocks.sendInput).toHaveBeenCalledWith('s1', { type: 'closeTab', targetId: 'b' });
         await act(async () => tree.unmount());
     });
 });

@@ -13,7 +13,6 @@ import {
 import { MessageView } from './MessageView';
 import { Metadata } from '@/sync/storageTypes';
 import { layout } from './layout';
-import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { getCurrentLanguage, t } from '@/text';
 import { Message, ToolCallMessage } from '@/sync/typesMessage';
 import { getToolActivityLabel, getToolSummaryCategory, isInteractiveQuestionToolName, ToolSummaryCategory } from '@/utils/toolDisplay';
@@ -145,10 +144,7 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     const { group, metadata, sessionId, onToggle, onAnchorLayoutChange } = props;
     const expanded = isTimelineExpanded(props.expanded);
     const isCompleted = group.completedAt !== null;
-    // Only tick expanded active details; the turn total lives below the composer.
-    useElapsedTime(expanded && !isCompleted ? group.startedAt : null);
     const handleAnchoredToggle = useAnchoredToggle(expanded, onToggle, onAnchorLayoutChange);
-    const now = isCompleted ? group.completedAt! : Date.now();
     const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m));
     const statuses = tools.map(m => getTimelineStatus(m.tool, !isCompleted));
     const status = statuses.includes('waiting') ? 'waiting' : statuses.includes('error') ? 'error'
@@ -173,7 +169,7 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     return (
         <View style={styles.outerContainer}>
             <View style={[styles.innerContainer, { maxWidth: chatMaxWidth }]}>
-                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} now={now} expanded={expanded} header={<CollapseHeader key="header"
+                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} expanded={expanded} header={<CollapseHeader key="header"
                     expanded={expanded}
                     hasRunning={!isCompleted && group.hasRunning}
                     label={timelineLabel}

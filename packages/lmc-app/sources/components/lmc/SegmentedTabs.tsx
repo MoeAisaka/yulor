@@ -6,6 +6,11 @@ import { InteractionPressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
+import { Typography } from '@/constants/Typography';
+import { uiEmphasizedBezier, uiSegmented, uiSegmentedColors, uiSpace } from '@/components/ui/tokens';
+
+const TRACK_INSET = uiSegmented.trackPadding;
+const SEGMENT_GAP = uiSpace.xs;
 
 type Tab<T extends string> = { value: T; label: string; accessibilityLabel?: string; leading?: React.ReactNode };
 type Panel<T extends string> = { value: T; children: React.ReactNode };
@@ -21,18 +26,19 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
     compact?: boolean;
 }) {
     const { theme } = useUnistyles();
+    const palette = uiSegmentedColors(theme);
     const motion = usePersonalizationMotion();
     const [width, setWidth] = React.useState(0);
     const [webTransitionReady, setWebTransitionReady] = React.useState(false);
     const refs = React.useRef<Array<View | null>>([]);
     const count = Math.max(1, items.length);
     const index = Math.max(0, items.findIndex(item => item.value === selected));
-    const segmentWidth = Math.max(0, (width - 6 - 4 * (count - 1)) / count);
-    const duration = motionDuration(motion, 200);
+    const segmentWidth = Math.max(0, (width - TRACK_INSET * 2 - SEGMENT_GAP * (count - 1)) / count);
+    const duration = motionDuration(motion, uiSegmented.motion.duration);
     const progress = useDerivedValue(() => withTiming(index, {
-        duration, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System,
+        duration, easing: Easing.bezier(...uiEmphasizedBezier), reduceMotion: ReduceMotion.System,
     }), [index, duration]);
-    const indicatorStyle = useAnimatedStyle(() => ({ transform: [{ translateX: progress.value * (segmentWidth + 4) }] }));
+    const indicatorStyle = useAnimatedStyle(() => ({ transform: [{ translateX: progress.value * (segmentWidth + SEGMENT_GAP) }] }));
 
     // Arm the Web CSS slide transition only after initial mount so the active
     // pill renders at its exact Frame-0 width & position without waiting for onLayout.
@@ -59,33 +65,34 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
     };
 
     return <View accessibilityRole="tablist" testID={testID} onLayout={Platform.OS === 'web' ? undefined : event => setWidth(event.nativeEvent.layout.width)}
-        style={{ flexDirection: 'row', gap: 4, padding: 3, borderRadius: 12, backgroundColor: theme.colors.surfaceHigh }}>
+        style={{ flexDirection: 'row', alignItems: 'center', gap: SEGMENT_GAP, height: uiSegmented.trackHeight, padding: TRACK_INSET, borderRadius: uiSegmented.trackRadius, backgroundColor: palette.track }}>
         {Platform.OS === 'web' ? (
             <div
                 aria-hidden="true"
                 data-testid={testID ? `${testID}-indicator` : undefined}
                 style={{
                     position: 'absolute',
-                    left: 3,
-                    top: 3,
-                    bottom: 3,
+                    left: TRACK_INSET,
+                    top: TRACK_INSET,
+                    bottom: TRACK_INSET,
                     pointerEvents: 'none',
-                    width: `calc((100% - ${6 + 4 * (count - 1)}px) / ${count})`,
-                    borderRadius: 9,
-                    backgroundColor: theme.colors.surface,
-                    transform: `translateX(calc(${index * 100}% + ${index * 4}px))`,
+                    width: `calc((100% - ${TRACK_INSET * 2 + SEGMENT_GAP * (count - 1)}px) / ${count})`,
+                    borderRadius: uiSegmented.thumbRadius,
+                    backgroundColor: palette.thumb,
+                    boxShadow: palette.thumbShadow,
+                    transform: `translateX(calc(${index * 100}% + ${index * SEGMENT_GAP}px))`,
                     transition: webTransitionReady && duration > 0
-                        ? `transform ${duration}ms cubic-bezier(.215, .61, .355, 1)`
+                        ? `transform ${duration}ms ${uiSegmented.motion.easing}`
                         : 'none',
                     willChange: 'transform',
                 }}
             />
         ) : (
             <Animated.View pointerEvents="none" testID={testID ? `${testID}-indicator` : undefined}
-                style={[{ position: 'absolute', left: 3, top: 3, bottom: 3, width: segmentWidth, borderRadius: 9, backgroundColor: theme.colors.surface }, indicatorStyle]} />
+                style={[{ position: 'absolute', left: TRACK_INSET, top: TRACK_INSET, bottom: TRACK_INSET, width: segmentWidth, borderRadius: uiSegmented.thumbRadius, backgroundColor: palette.thumb }, indicatorStyle]} />
         )}
         {items.map((item, i) => <InteractionPressable key={item.value} ref={node => { refs.current[i] = node; }}
-            interaction="none" dataSet={{ 'yulor-tab': 'true' }}
+            interaction="none" hitSlop={{ top: 9, bottom: 9 }} dataSet={{ 'yulor-tab': 'true', yulorHit: 'row' }}
             nativeID={idPrefix ? `${idPrefix}-tab-${item.value}` : undefined}
             accessibilityRole="tab" accessibilityLabel={item.accessibilityLabel ?? item.label} accessibilityState={{ selected: selected === item.value }}
             {...(Platform.OS === 'web' ? {
@@ -95,9 +102,15 @@ export function SegmentedTabs<T extends string>({ items, selected, onSelect, idP
                 onKeyDown: (event: React.KeyboardEvent) => keyDown(event, i),
             } : {})}
             onPress={() => onSelect(item.value)}
-            style={{ flex: 1, minWidth: 0, flexDirection: 'row', gap: 4, minHeight: 38, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 6 : 12, paddingVertical: 8, borderRadius: 9 }}>
+            style={{ flex: 1, minWidth: 0, flexDirection: 'row', gap: uiSpace.xs, height: uiSegmented.thumbHeight, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 6 : uiSpace.md, borderRadius: uiSegmented.thumbRadius }}>
             {item.leading}
-            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, textAlign: 'center', color: theme.colors.text, fontWeight: selected === item.value ? '600' : '400' }}>{item.label}</Text>
+            <Text numberOfLines={1} style={{
+                ...uiSegmented.text,
+                textAlign: 'center',
+                // Web dims unselected labels in interaction.css; weight stays fixed so labels never reflow.
+                color: Platform.OS === 'web' || selected === item.value ? theme.colors.text : theme.colors.textSecondary,
+                ...Typography.default('semiBold'),
+            }}>{item.label}</Text>
         </InteractionPressable>)}
     </View>;
 }

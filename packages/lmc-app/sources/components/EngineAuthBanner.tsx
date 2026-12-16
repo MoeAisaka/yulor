@@ -8,6 +8,7 @@ import { useSession, useMachine } from '@/sync/storage';
 import { checkSessionAuthentication } from '@/sync/engineAuthentication';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
+import { useReportTopNotice } from '@/components/lmc/topNoticeReport';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { EngineLoginDialog } from './engineLogin/EngineLoginDialog';
@@ -62,8 +63,10 @@ export function EngineAuthBanner({ sessionId, maxWidth, minHeight }: { sessionId
     React.useEffect(() => {
         if (supported && authStatus === 'required' && !!session?.active && machine?.active && metadata?.engineAuth && shouldAutoRecover(sessionId, metadata.engineAuth.checkedAt)) void login.request('auto');
     }, [sessionId, supported, authStatus, session?.active, machine?.active, metadata?.engineAuth?.checkedAt, login.request]);
-    if (!metadata?.engineAuth || (!needsAuth && !inProgress)) return null;
-    if (authStatus === 'required' && !session?.active && !inProgress) return null;
+    const hidden = !metadata?.engineAuth || (!needsAuth && !inProgress)
+        || (authStatus === 'required' && !session?.active && !inProgress);
+    useReportTopNotice(!hidden);
+    if (!metadata?.engineAuth || hidden) return null;
     if (authStatus === 'unknown' && !inProgress) return <View accessibilityLiveRegion="polite" style={{ width: '100%', maxWidth: maxWidth as any, padding: 16, gap: 10, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme) }}>
         <Text style={{ color: theme.colors.text, fontWeight: '600', fontSize: 16 }}>{engineLabel} · {t('localFeatures.engineAuthUnknown')}</Text>
         <Text style={{ color: theme.colors.textSecondary, ...wrapText }}>{metadata.host} · {t('localFeatures.loginErrorUnknown')}</Text>

@@ -1709,9 +1709,10 @@ export function ItemDetailOverlay({
                                     onPress={() => void onPolicyChange(item, p)}
                                     style={{
                                         flex: 1,
+                                        minHeight: 32,
                                         alignItems: 'center',
+                                        justifyContent: 'center',
                                         paddingHorizontal: 4,
-                                        paddingVertical: 7,
                                         borderRadius: 8,
                                         backgroundColor: active ? theme.colors.surface : 'transparent',
                                     }}

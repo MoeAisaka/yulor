@@ -26,9 +26,14 @@ import {
 } from './browserDesignMode';
 import { lmcColors } from './lmcColors';
 import { resolveRemoteViewportPoint } from './remoteBrowserPoint';
+import { PANE_CONTROL_GAP, PANE_CONTROL_SIZE, PANE_TOOLBAR_HEIGHT, PaneIconButton, PaneToolbarRow, paneControlFrame, paneControlText, paneControlTouch } from './PaneToolbar';
+import { touchTarget } from '@/components/ui/tokens';
 import { showToast } from './Toast';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
+
+/** An 18px glyph inside a tab: full height, and only its own share of the width. */
+const CLOSE_TAB_TOUCH = touchTarget(18, 8);
 
 /**
  * Interactive Remote Browser Handoff pane bound strictly to the session's
@@ -444,42 +449,19 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     const showToolbarClose = Boolean(onClose && !hideToolbarClose);
 
     const navButtons = (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Back"
-                disabled={isReadOnlyShared}
-                onPress={() => { void sendInput({ type: 'back' }); }}
-                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-            >
-                <Ionicons name="arrow-back" size={15} color={theme.colors.textSecondary} />
-            </Pressable>
-            <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Forward"
-                disabled={isReadOnlyShared}
-                onPress={() => { void sendInput({ type: 'forward' }); }}
-                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-            >
-                <Ionicons name="arrow-forward" size={15} color={theme.colors.textSecondary} />
-            </Pressable>
-            <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Reload"
-                disabled={isReadOnlyShared}
-                onPress={() => { void sendInput({ type: 'reload' }); }}
-                style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-            >
-                <Ionicons name="refresh" size={15} color={theme.colors.textSecondary} />
-            </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: PANE_CONTROL_GAP }}>
+            <PaneIconButton icon="arrow-back" label={t('lmc.workspace.browserBack')} disabled={isReadOnlyShared} onPress={() => { void sendInput({ type: 'back' }); }} />
+            <PaneIconButton icon="arrow-forward" label={t('lmc.workspace.browserForward')} disabled={isReadOnlyShared} onPress={() => { void sendInput({ type: 'forward' }); }} />
+            <PaneIconButton icon="refresh" label={t('lmc.workspace.browserReload')} disabled={isReadOnlyShared} onPress={() => { void sendInput({ type: 'reload' }); }} />
         </View>
     );
 
     const scrollButton = (direction: 'up' | 'down') => (
-        <Pressable
+        <PaneIconButton
             testID={`remote-browser-scroll-${direction}`}
-            accessibilityRole="button"
-            accessibilityLabel={direction === 'up' ? 'Scroll up' : 'Scroll down'}
+            icon={direction === 'up' ? 'caret-up' : 'caret-down'}
+            size={14}
+            label={t(direction === 'up' ? 'lmc.workspace.browserScrollUp' : 'lmc.workspace.browserScrollDown')}
             disabled={isReadOnlyShared}
             onPress={() => {
                 void sendInput({
@@ -490,14 +472,11 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                     deltaY: direction === 'up' ? -360 : 360,
                 });
             }}
-            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', opacity: isReadOnlyShared ? 0.4 : 1 }}
-        >
-            <Ionicons name={direction === 'up' ? 'caret-up' : 'caret-down'} size={14} color={theme.colors.textSecondary} />
-        </Pressable>
+        />
     );
     // Touch devices have no mouse wheel: give the compact toolbar explicit page scroll.
     const scrollButtons = isCompactToolbar ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: PANE_CONTROL_GAP }}>
             {scrollButton('up')}
             {scrollButton('down')}
         </View>
@@ -528,7 +507,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
             style={{
                 flex: 1,
                 minWidth: 0,
-                height: 30,
+                height: PANE_CONTROL_SIZE,
                 borderRadius: 8,
                 borderWidth: 1,
                 borderColor: theme.colors.divider,
@@ -545,14 +524,11 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         <Pressable
             accessibilityRole="button"
             disabled={isReadOnlyShared}
+            {...paneControlTouch}
             onPress={handleNavigate}
             style={({ pressed }) => ({
-                height: 30,
-                paddingHorizontal: 10,
-                borderRadius: 8,
+                ...paneControlFrame,
                 backgroundColor: colors.brand,
-                alignItems: 'center',
-                justifyContent: 'center',
                 opacity: isReadOnlyShared ? 0.45 : pressed ? 0.8 : 1,
             })}
         >
@@ -567,6 +543,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
             testID="remote-browser-design-mode-toggle"
             accessibilityRole="button"
             accessibilityState={{ selected: designMode }}
+            {...paneControlTouch}
             onPress={() => {
                 setDesignMode((prev) => {
                     const next = !prev;
@@ -575,15 +552,10 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                 });
             }}
             style={({ pressed }) => ({
-                height: 30,
-                paddingHorizontal: 9,
-                borderRadius: 8,
+                ...paneControlFrame,
                 borderWidth: 1,
                 borderColor: designMode ? colors.brand : theme.colors.divider,
                 backgroundColor: designMode ? `${colors.brand}1C` : theme.colors.surface,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
                 opacity: pressed ? 0.78 : 1,
             })}
         >
@@ -596,7 +568,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                 numberOfLines={1}
                 style={{
                     ...Typography.default('semiBold'),
-                    fontSize: 11.5,
+                    ...paneControlText,
                     color: designMode ? colors.brand : theme.colors.textSecondary,
                 }}
             >
@@ -606,13 +578,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     );
 
     const closeButtonEl = showToolbarClose ? (
-        <Pressable
-            accessibilityRole="button"
-            onPress={handleClosePane}
-            style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }}
-        >
-            <Ionicons name="close-outline" size={18} color={theme.colors.textSecondary} />
-        </Pressable>
+        <PaneIconButton icon="close-outline" size={18} label={t('lmc.common.close')} onPress={handleClosePane} />
     ) : null;
 
     return (
@@ -628,51 +594,49 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
             <View
                 style={{
                     paddingHorizontal: 10,
-                    paddingVertical: 8,
                     borderBottomWidth: 1,
                     borderBottomColor: theme.colors.divider,
                     backgroundColor: theme.colors.surfaceHigh,
-                    gap: 8,
                 }}
             >
                 {isCompactToolbar ? (
-                    <View style={{ gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <>
+                        <PaneToolbarRow>
                             {urlInputEl}
                             {goButtonEl}
                             {closeButtonEl}
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        </PaneToolbarRow>
+                        <PaneToolbarRow style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                                 {navButtons}
                                 {scrollButtons}
                             </View>
                             {designModeButtonEl}
-                        </View>
-                    </View>
+                        </PaneToolbarRow>
+                    </>
                 ) : (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <PaneToolbarRow>
                         {navButtons}
                         {urlInputEl}
                         {goButtonEl}
                         {designModeButtonEl}
                         {closeButtonEl}
-                    </View>
+                    </PaneToolbarRow>
                 )}
 
                 {/* Tab strip */}
                 {tabs.length > 0 && (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, minHeight: isCompactToolbar ? PANE_TOOLBAR_HEIGHT : 36, alignItems: 'center' }}>
                         {tabs.map((tab) => (
                             <View
                                 key={tab.id}
                                 style={{
                                     flexDirection: 'row',
                                     alignItems: 'center',
-                                    gap: 5,
-                                    paddingLeft: 9,
-                                    paddingRight: tabs.length > 1 && !isReadOnlyShared ? 4 : 9,
-                                    paddingVertical: 4,
+                                    gap: 4,
+                                    height: PANE_CONTROL_SIZE,
+                                    paddingLeft: 8,
+                                    paddingRight: tabs.length > 1 && !isReadOnlyShared ? 4 : 8,
                                     borderRadius: 8,
                                     borderWidth: 1,
                                     borderColor: tab.active ? colors.brand : theme.colors.divider,
@@ -682,16 +646,22 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             >
                                 <Pressable
                                     accessibilityRole="tab"
+                                    accessibilityState={{ selected: tab.active }}
+                                    accessibilityLabel={tab.title || tab.url || t('lmc.workspace.browserNewTab')}
+                                    {...paneControlTouch}
                                     onPress={() => { void sendInput({ type: 'switchTab', targetId: tab.id }); }}
                                     style={{ flexShrink: 1 }}
                                 >
-                                    <Text numberOfLines={1} style={{ fontSize: 11.5, color: tab.active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
-                                        {tab.title || tab.url || 'Tab'}
+                                    <Text numberOfLines={1} style={{ ...paneControlText, color: tab.active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {tab.title || tab.url || t('lmc.workspace.browserNewTab')}
                                     </Text>
                                 </Pressable>
                                 {tabs.length > 1 && !isReadOnlyShared && (
                                     <Pressable
+                                        testID={`remote-browser-close-tab-${tab.id}`}
                                         accessibilityRole="button"
+                                        accessibilityLabel={t('lmc.workspace.browserCloseTab', { title: tab.title || tab.url || t('lmc.workspace.browserNewTab') })}
+                                        {...CLOSE_TAB_TOUCH}
                                         onPress={() => { void sendInput({ type: 'closeTab', targetId: tab.id }); }}
                                         style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}
                                     >
@@ -701,22 +671,13 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             </View>
                         ))}
                         {!isReadOnlyShared && (
-                            <Pressable
-                                accessibilityRole="button"
+                            <PaneIconButton
+                                testID="remote-browser-new-tab"
+                                icon="add"
+                                size={16}
+                                label={t('lmc.workspace.browserNewTab')}
                                 onPress={() => { void sendInput({ type: 'newTab' }); }}
-                                style={{
-                                    width: 24,
-                                    height: 24,
-                                    borderRadius: 7,
-                                    borderWidth: 1,
-                                    borderColor: theme.colors.divider,
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    backgroundColor: theme.colors.surface,
-                                }}
-                            >
-                                <Ionicons name="add" size={14} color={theme.colors.textSecondary} />
-                            </Pressable>
+                            />
                         )}
                     </ScrollView>
                 )}

@@ -19,6 +19,7 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { storage } from '@/sync/storage';
 import { useWorkspaceBus } from '../workspaceBusStore';
 import { contrastTextColor, lmcColors } from '../lmcColors';
+import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace } from '@/components/ui/tokens';
 import {
     deleteAdminMarketplaceItem,
     deletePersonalMarketplaceItem,
@@ -718,7 +719,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         accessibilityRole="button"
                         accessibilityLabel={zh ? `检测连接：${zh ? item.name : item.nameEn}` : `Test connection: ${item.nameEn}`}
                         disabled={state.loading}
-                        hitSlop={4}
+                        {...touchTarget(22, 6)}
                         onPress={(e: any) => {
                             e?.stopPropagation?.();
                             void runProbe(item.id);
@@ -900,12 +901,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         style={{
                             flexDirection: 'row',
                             alignItems: 'center',
-                            gap: 4,
-                            height: 28,
-                            paddingLeft: isCompact ? 54 : 56,
+                            gap: isCompact ? 8 : 4,
+                            // Phones get a two-by-two grid of full-height buttons; desktop keeps one slim row.
+                            ...(isCompact ? { flexWrap: 'wrap' as const } : { flexWrap: 'nowrap' as const, height: 28 }),
+                            paddingLeft: isCompact ? 59 : 56,
                             paddingRight: 4,
-                            paddingBottom: 4,
-                            flexWrap: isCompact ? 'wrap' : 'nowrap',
+                            paddingBottom: isCompact ? 12 : 4,
                         }}
                     >
                         {canInlinePolicy ? (
@@ -916,15 +917,17 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         key={p}
                                         testID={`marketplace-policy-${item.id}-${p}`}
                                         interaction="none"
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ checked: active, disabled: busy }}
                                         disabled={busy}
                                         onPress={() => void handlePolicyChange(item, p)}
                                         style={{
-                                            height: 22,
-                                            paddingHorizontal: 6,
-                                            borderRadius: 6,
+                                            height: isCompact ? uiHeight.md : uiHeight.xs,
+                                            paddingHorizontal: isCompact ? uiSpace.sm : 6,
+                                            borderRadius: isCompact ? uiRadius.control : uiRadius.tag,
                                             alignItems: 'center',
                                             justifyContent: 'center',
-                                            flexShrink: 0,
+                                            ...(isCompact ? { flexGrow: 1, flexBasis: '40%' as const, minWidth: 0 } : { flexShrink: 0 }),
                                             backgroundColor: active
                                                 ? (theme.dark ? 'rgba(255,255,255,0.14)' : '#111827')
                                                 : subtlePillBg,
@@ -933,9 +936,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         <Text
                                             numberOfLines={1}
                                             style={{
-                                                fontSize: 10.5,
-                                                lineHeight: 14,
-                                                color: active ? primaryInkFg : theme.colors.textSecondary,
+                                                ...(isCompact ? uiFont.caption : uiFont.micro),
+                                                color: active ? (theme.dark ? theme.colors.text : primaryInkFg) : theme.colors.textSecondary,
                                                 ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null),
                                                 ...Typography.default('semiBold'),
                                             }}
@@ -954,9 +956,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         ) : (
                             <View
                                 style={{
-                                    height: 22,
-                                    paddingHorizontal: 7,
-                                    borderRadius: 6,
+                                    height: uiHeight.xs,
+                                    paddingHorizontal: uiSpace.sm,
+                                    borderRadius: uiRadius.tag,
                                     alignItems: 'center',
                                     justifyContent: 'center',
                                     backgroundColor: subtlePillBg,
@@ -965,9 +967,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 <Text
                                     numberOfLines={1}
                                     style={{
-                                        fontSize: 10.5,
-                                        lineHeight: 14,
-                                        color: colors.tertiary,
+                                        ...(isCompact ? uiFont.caption : uiFont.micro),
+                                        color: theme.colors.textSecondary,
                                         ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null),
                                         ...Typography.default(),
                                     }}
@@ -1040,10 +1041,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 </Pressable>
 
                 {isCompact ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
                         {managedSecrets.length > 0 ? (
                             <Pressable
                                 testID="marketplace-managed-secrets-pill"
+                                {...touchTarget(uiHeight.md, uiSpace.sm)}
                                 accessibilityRole="button"
                                 accessibilityLabel={zh ? '管理员托管凭据' : 'Managed Credentials'}
                                 onPress={() => setShowSecretsModal(true)}
@@ -1051,7 +1053,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     gap: 4,
-                                    height: 28,
+                                    height: uiHeight.md,
                                     paddingHorizontal: 8,
                                     borderRadius: 999,
                                     borderWidth: 1,
@@ -1059,8 +1061,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.7 : 1,
                                 })}
                             >
-                                <YulorIcon name="key" size={12.5} color="#059669" />
-                                <Text style={{ fontSize: 11.5, color: '#059669', ...Typography.default('semiBold') }}>
+                                <YulorIcon name="key" size={13} color="#059669" />
+                                <Text style={{ ...uiFont.caption, color: theme.dark ? '#34D399' : '#047857', ...Typography.default('semiBold') }}>
                                     {managedSecrets.length}
                                 </Text>
                             </Pressable>
@@ -1068,13 +1070,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         {isAdmin ? (
                             <Pressable
                                 testID="marketplace-admin-mode-toggle"
+                                {...touchTarget(uiHeight.md, uiSpace.sm)}
                                 accessibilityRole="button"
                                 accessibilityLabel={zh ? '策略管理' : 'Admin Policy'}
                                 onPress={() => setAdminMode((prev) => !prev)}
                                 style={({ pressed }) => ({
-                                    width: 28,
-                                    height: 28,
-                                    borderRadius: 14,
+                                    width: uiHeight.md,
+                                    height: uiHeight.md,
+                                    borderRadius: uiRadius.pill,
                                     alignItems: 'center',
                                     justifyContent: 'center',
                                     borderWidth: 1,
@@ -1083,11 +1086,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: pressed ? 0.7 : 1,
                                 })}
                             >
-                                <YulorIcon name="shield-check" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
+                                <YulorIcon name="shield-check" size={14} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
                             </Pressable>
                         ) : null}
                         <Pressable
                             testID="marketplace-add-custom-button"
+                                {...touchTarget(uiHeight.md, uiSpace.sm)}
                             accessibilityRole="button"
                             accessibilityLabel={zh ? '自定义添加' : 'Add Custom'}
                             onPress={() => setShowCustomCreator(true)}
@@ -1095,7 +1099,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 3,
-                                height: 28,
+                                height: uiHeight.md,
                                 paddingHorizontal: 10,
                                 borderRadius: 999,
                                 backgroundColor: primaryInkBg,
@@ -1536,7 +1540,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 style={{ flex: 1 }}
                 contentContainerStyle={{
                     paddingHorizontal: isCompact ? 16 : 22,
-                    paddingTop: isCompact ? 12 : 16,
+                    // On phones the dialog's large title sits right above and brings its own spacing.
+                    paddingTop: isCompact ? 8 : 16,
                     paddingBottom: isCompact ? 82 : 20,
                     gap: isCompact ? 14 : 16,
                 }}

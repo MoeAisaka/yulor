@@ -30,6 +30,8 @@ import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
 import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts, isNavigableChatPromptMessage } from './ChatPromptNavigation';
 import { useChatPromptJump } from './useChatPromptJump';
 import { ChatSearchBar } from './lmc/ChatSearchBar';
+import { touchTarget } from './ui/tokens';
+import { t } from '@/text';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { findMatchingDisplayItemIndices } from '@/utils/lmc/chatSearch';
@@ -723,6 +725,8 @@ const ChatListInternal = React.memo((props: {
                     <Pressable
                         testID="chat-scroll-to-bottom-button"
                         accessibilityRole="button"
+                        accessibilityLabel={t('lmc.workspace.scrollToLatest')}
+                        {...touchTarget(32)}
                         style={({ pressed }) => [
                             styles.scrollButton,
                             pressed ? styles.scrollButtonPressed : styles.scrollButtonDefault
