@@ -1,3 +1,4 @@
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
 import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
@@ -65,25 +66,25 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
     const handleStopDaemon = async () => {
         // Show confirmation modal using alert with buttons
         Modal.alert(
-            'Stop Daemon?',
-            'You will not be able to spawn new sessions on this machine until you restart the daemon on your computer again. Your current sessions will stay alive.',
+            getV21036Copy().errors.stopAgentTitle,
+            getV21036Copy().errors.stopAgentBody,
             [
                 {
-                    text: 'Cancel',
+                    text: t('common.cancel'),
                     style: 'cancel'
                 },
                 {
-                    text: 'Stop Daemon',
+                    text: getV21036Copy().errors.stopAgentAction,
                     style: 'destructive',
                     onPress: async () => {
                         setIsStoppingDaemon(true);
                         try {
                             const result = await machineStopDaemon(machineId!);
-                            Modal.alert('Daemon Stopped', result.message);
+                            Modal.alert(getV21036Copy().errors.stopAgentDone);
                             // Refresh to get updated metadata
                             await sync.refreshMachines();
                         } catch (error) {
-                            Modal.alert(t('common.error'), 'Failed to stop daemon. It may not be running.');
+                            Modal.alert(t('common.error'), getV21036Copy().errors.stopAgentFailed);
                         } finally {
                             setIsStoppingDaemon(false);
                         }
@@ -130,11 +131,11 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
         if (!machine || !machineId) return;
 
         const newDisplayName = await Modal.prompt(
-            'Rename Machine',
-            'Give this machine a custom name. Leave empty to use the default hostname.',
+            getV21036Copy().errors.renameTitle,
+            getV21036Copy().errors.renameHint,
             {
                 defaultValue: machine.metadata?.displayName || '',
-                placeholder: machine.metadata?.host || 'Enter machine name',
+                placeholder: machine.metadata?.host || '',
                 cancelText: t('common.cancel'),
                 confirmText: t('common.rename')
             }
@@ -154,11 +155,11 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
                     machine.metadataVersion
                 );
                 
-                Modal.alert(t('common.success'), 'Machine renamed successfully');
+                Modal.alert(t('common.success'), getV21036Copy().errors.renameDone);
             } catch (error) {
                 Modal.alert(
-                    'Error',
-                    error instanceof Error ? error.message : 'Failed to rename machine'
+                    t('common.error'),
+                    error instanceof Error ? error.message : getV21036Copy().errors.renameFailed
                 );
                 // Refresh to get latest state
                 await sync.refreshMachines();

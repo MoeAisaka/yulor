@@ -23,6 +23,11 @@ vi.mock('./navigation/Header', async () => {
     return { Header: (props: any) => ReactModule.createElement('Header', props) };
 });
 
+vi.mock('./StyledText', async () => {
+    const ReactModule = await import('react');
+    return { Text: (props: any) => ReactModule.createElement('Text', props, props.children) };
+});
+
 vi.mock('@/sync/storage', () => ({
     useSocketStatus: () => socketStatus,
 }));
@@ -141,22 +146,13 @@ describe('HomeHeader', () => {
 });
 
 describe('home header connection status', () => {
-    it('omits the connected status line without leaving subtitle spacing', () => {
-        socketStatus.status = 'connected';
+    it.each(['connected', 'connecting', 'disconnected', 'error'] as const)('leaves the %s state to the app-wide pill', (status) => {
+        socketStatus.status = status;
 
         const title = renderHomeHeaderTitle(React.createElement(HomeHeader));
 
         expect(title.root.findAllByType('View' as any)).toHaveLength(1);
         expect(title.root.findAllByType('Text' as any)).toHaveLength(1);
-    });
-
-    it.each(['connecting', 'disconnected', 'error'] as const)('shows the %s status line', (status) => {
-        socketStatus.status = status;
-
-        const title = renderHomeHeaderTitle(React.createElement(HomeHeader));
-
-        expect(title.root.findAllByType('View' as any)).toHaveLength(2);
-        expect(title.root.findAllByType('Text' as any)).toHaveLength(2);
     });
 
     it('preserves a custom subtitle when the socket is connected', () => {

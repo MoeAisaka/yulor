@@ -1,8 +1,9 @@
 import { isTimelineExpanded } from '@/utils/turnTimeline';
 import * as React from 'react';
-import { storage, useAllSessions, useSession, useSessionMessages, useSetting } from "@/sync/storage";
+import { storage, useSession, useSessionMessages, useSetting } from "@/sync/storage";
 import { isSessionTurnRunning } from '@/sync/sessionState';
-import { findWorkingHubWorkers } from '@/utils/lmc/hubWorkerActivity';
+import { useHasWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
+import { TurnLivenessRow } from './lmc/TurnLivenessRow';
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -103,41 +104,12 @@ const ListHeader = React.memo((props: { isLoadingOlder: boolean; topContentInset
     );
 });
 
-const ListFooter = React.memo((props: { sessionId: string; waitingForFirstToken?: boolean; stoppedByUser?: boolean }) => {
+const ListFooter = React.memo((props: { sessionId: string; stoppedByUser?: boolean }) => {
     const session = useSession(props.sessionId)!;
-    const { theme } = useUnistyles();
     const chatWidth = useChatMaxWidth();
     return (
         <View>
-            {props.waitingForFirstToken && (
-                <View
-                    testID="chat-thinking-wave"
-                    style={{
-                        alignSelf: 'center',
-                        width: '100%',
-                        maxWidth: chatWidth,
-                        paddingHorizontal: 20,
-                        paddingTop: 6,
-                        paddingBottom: 10,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 5,
-                    }}
-                >
-                    {(['1', '2', '3'] as const).map((slot) => (
-                        <View
-                            key={slot}
-                            {...(Platform.OS === 'web' ? ({ dataSet: { lmcWaveDot: slot } } as any) : {})}
-                            style={{
-                                width: 5,
-                                height: 5,
-                                borderRadius: 2.5,
-                                backgroundColor: theme.colors.textSecondary,
-                            }}
-                        />
-                    ))}
-                </View>
-            )}
+            <TurnLivenessRow sessionId={props.sessionId} maxWidth={chatWidth} />
             <ChatFooter
                 controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)}
                 stoppedByUser={props.stoppedByUser}
@@ -222,14 +194,10 @@ const ChatListInternal = React.memo((props: {
     // Collapse agent work between a user prompt and the final answer.
     // The same timeline stays mounted while a turn runs and after it ends.
     const groupToolCalls = useSetting('groupToolCalls');
-    const allSessions = useAllSessions();
     const hasPendingPermission = Boolean(
         session?.agentState?.requests && Object.keys(session.agentState.requests).length > 0,
     );
-    const hasWorkingHubWorkers = React.useMemo(
-        () => Boolean(session && findWorkingHubWorkers(session, allSessions).length > 0),
-        [session, allSessions],
-    );
+    const hasWorkingHubWorkers = useHasWorkingHubWorkers(props.sessionId);
     const isCurrentTurnRunning = Boolean(
         session && (
             isSessionTurnRunning(session)
@@ -699,11 +667,6 @@ const ChatListInternal = React.memo((props: {
                 ListHeaderComponent={(
                     <ListFooter
                         sessionId={props.sessionId}
-                        waitingForFirstToken={Boolean(
-                            session?.thinking
-                            && !hasPendingPermission
-                            && (displayItems.length === 0 || (displayItems[0]?.type === 'message' && displayItems[0].message.kind === 'user-text')),
-                        )}
                         stoppedByUser={shouldShowStoppedByUserFooter({
                             isCurrentTurnRunning,
                             turnLifecycle: session?.turnLifecycle,

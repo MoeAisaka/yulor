@@ -7,10 +7,12 @@ vi.mock('react-native', () => ({ Platform: { OS: 'web' }, AppState: { currentSta
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: 'test' } } }));
 vi.mock('@/auth/tokenStorage', () => ({ TokenStorage: {} }));
 vi.mock('./storage', () => ({ storage: { getState: () => ({ localSettings: {} }) } }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
+vi.mock('./serverConfig', () => ({ getServerUrl: () => 'https://center.test' }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: (value: string) => value }));
 
 import { apiSocket } from './apiSocket';
+import { __resetPlatformStatusForTest, applyPlatformNotice } from './platformNotice';
 import type { Encryption } from './encryption/encryption';
 
 class TestSocket extends EventEmitter {
@@ -147,5 +149,30 @@ describe('socket recovery after a rejected handshake', () => {
             replacement.accept();
             expect(reconnected).toHaveBeenCalledTimes(2);
         } finally { unsubscribe(); }
+    });
+});
+
+describe('an RPC that got no answer', () => {
+    const sendRpc = (connected: boolean) => {
+        const encryption = { getMachineEncryption: () => ({ encryptRaw: async (value: unknown) => value }) } as unknown as Encryption;
+        apiSocket.disconnect();
+        apiSocket.initialize({ endpoint: 'https://sync.example.test', token: 'synthetic-token' }, encryption);
+        socket.connected = connected;
+        (socket as any).timeout = () => ({ emitWithAck: async () => { throw new Error('operation has timed out'); } });
+        return apiSocket.machineRPC('m1', 'ping', {});
+    };
+    afterEach(() => __resetPlatformStatusForTest());
+
+    it('blames the device only while the service itself is there', async () => {
+        await expect(sendRpc(true)).rejects.toMatchObject({ reason: 'device-silent' });
+        await expect(sendRpc(false)).rejects.toMatchObject({ reason: 'not-connected' });
+    });
+
+    it('says the service is updating while a restart is under way', async () => {
+        applyPlatformNotice({
+            notice: { id: 'n', revision: 1, kind: 'update', scope: 'server', phase: 'restarting', startsAt: Date.now(), expectedMs: 45_000, updatedAt: Date.now() },
+            serverNow: Date.now(),
+        });
+        await expect(sendRpc(false)).rejects.toMatchObject({ reason: 'server-updating', message: expect.stringContaining('updating') });
     });
 });

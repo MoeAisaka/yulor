@@ -1304,6 +1304,13 @@ export class AgyBackend implements AgentBackend {
     return Boolean(this.acpSession?.isAlive);
   }
 
+  get activePid(): number | undefined {
+    const acpPid = this.acpSession?.pid;
+    if (typeof acpPid === 'number' && acpPid > 0) return acpPid;
+    const childPid = this.child?.pid;
+    return typeof childPid === 'number' && childPid > 0 ? childPid : undefined;
+  }
+
   /**
    * Gracefully hibernate an idle warm `agy acp --stdio` child process (releasing
    * agy + MCP helper memory on shared hosts) while preserving conversationId so

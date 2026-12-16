@@ -1,0 +1,882 @@
+/**
+ * v2.10.36 copy (access changes mid-session, platform notice pill, turn
+ * liveness row) in all 11 app languages. `Record<SupportedLanguage, …>` makes a
+ * missing locale a type error. Latin and Cyrillic locales carry no CJK.
+ */
+import { getCurrentLanguage } from '@/text';
+import type { SupportedLanguage } from '@/text/_all';
+
+export interface V21036Copy {
+    access: {
+        relocate: (device: string) => string;
+        otherDevice: string;
+        relocateAction: string;
+        switchEngine: (engine: string) => string;
+        switchAction: string;
+        blockedDevice: string;
+        blockedEngine: string;
+        moving: string;
+        moveTimeout: string;
+        adjusted: (name: string) => string;
+        standardSpeed: string;
+    };
+    notice: {
+        updateAt: (time: string) => string;
+        maintenanceAt: (time: string) => string;
+        updateInMinutes: (n: number) => string;
+        maintenanceInMinutes: (n: number) => string;
+        updateInSeconds: (n: number) => string;
+        maintenanceInSeconds: (n: number) => string;
+        restarting: string;
+        maintaining: string;
+        restartingEta: (left: string) => string;
+        maintainingEta: (left: string) => string;
+        overdue: (elapsed: string) => string;
+        reconnecting: string;
+        restored: string;
+        retry: string;
+        dismiss: string;
+        serverUpdating: string;
+        notConnected: string;
+        deviceSilent: string;
+    };
+    admin: {
+        title: string;
+        hint: string;
+        kindUpdate: string;
+        kindMaintenance: string;
+        lead: (n: number) => string;
+        noteZh: string;
+        noteEn: string;
+        schedule: string;
+        restart: string;
+        cancel: string;
+        published: string;
+        withdrawn: string;
+        failed: string;
+    };
+    liveness: {
+        thinking: string;
+        runningTool: (tool: string) => string;
+        runningTools: (n: number) => string;
+        waitingResult: (tool: string) => string;
+        waitingWorkers: (n: number) => string;
+        helpers: (n: number) => string;
+        retrying: string;
+        quiet: string;
+        waitingYou: string;
+        disconnected: string;
+        stop: string;
+        confirmStop: string;
+    };
+    errors: {
+        sessionNotSynced: string;
+        selectDevice: string;
+        deviceOffline: string;
+        agentNotRunning: string;
+        cliNotConnected: string;
+        cannotStartAgent: string;
+        notInstalled: string;
+        configUnavailable: string;
+        workspaceUnavailable: string;
+        cannotCreateWorkspace: string;
+        cannotCreateWorktree: string;
+        worktreeFailed: string;
+        createdSyncing: string;
+        startFailed: string;
+        firstMessageFailed: string;
+        createDirectoryTitle: string;
+        createDirectoryBody: (path: string) => string;
+        stopAgentTitle: string;
+        stopAgentBody: string;
+        stopAgentAction: string;
+        stopAgentDone: string;
+        stopAgentFailed: string;
+        renameTitle: string;
+        renameHint: string;
+        renameDone: string;
+        renameFailed: string;
+        connectComputer: string;
+        permissionModeUnsupported: (mode: string) => string;
+    };
+}
+
+const en: V21036Copy = {
+    access: {
+        relocate: (device) => `This device is no longer available. Continue on ${device}`,
+        otherDevice: 'another device',
+        relocateAction: 'Continue',
+        switchEngine: (engine) => `This engine is no longer available to you. Continue with ${engine}`,
+        switchAction: 'Switch',
+        blockedDevice: 'No device is available to you right now. Your draft is kept',
+        blockedEngine: 'No engine is available to you right now. Your draft is kept',
+        moving: 'Switching…',
+        moveTimeout: 'The switch has not finished yet. Try again shortly',
+        adjusted: (name) => `Your access changed. Continuing with ${name}`,
+        standardSpeed: 'standard speed',
+    },
+    notice: {
+        updateAt: (time) => `Update at ${time}`,
+        maintenanceAt: (time) => `Maintenance at ${time}`,
+        updateInMinutes: (n) => `Updating in ${n} min`,
+        maintenanceInMinutes: (n) => `Maintenance in ${n} min`,
+        updateInSeconds: (n) => `Updating in ${n}s`,
+        maintenanceInSeconds: (n) => `Maintenance in ${n}s`,
+        restarting: 'Updating. Reconnects when done',
+        maintaining: 'Under maintenance. Reconnects when done',
+        restartingEta: (left) => `Updating · about ${left} left`,
+        maintainingEta: (left) => `Maintenance · about ${left} left`,
+        overdue: (elapsed) => `Taking a little longer · ${elapsed}`,
+        reconnecting: 'Reconnecting',
+        restored: 'Back online',
+        retry: 'Retry',
+        dismiss: 'Dismiss',
+        serverUpdating: 'The service is updating. Try again once it is back',
+        notConnected: 'Not connected to the service. Reconnecting',
+        deviceSilent: 'The device did not respond',
+    },
+    admin: {
+        title: 'Update notice',
+        hint: 'Everyone sees it at the top of the app.',
+        kindUpdate: 'Update',
+        kindMaintenance: 'Maintenance',
+        lead: (n) => `In ${n} min`,
+        noteZh: 'Note in Chinese (optional)',
+        noteEn: 'Note in English (optional)',
+        schedule: 'Announce',
+        restart: 'Mark as updating',
+        cancel: 'Withdraw',
+        published: 'Notice published',
+        withdrawn: 'Notice withdrawn',
+        failed: 'Could not save the notice',
+    },
+    liveness: {
+        thinking: 'Thinking',
+        runningTool: (tool) => `Running ${tool}`,
+        runningTools: (n) => `Running ${n} tools`,
+        waitingResult: (tool) => `Waiting for ${tool}`,
+        waitingWorkers: (n) => `Waiting for workers: ${n}`,
+        helpers: (n) => `Still running · helper processes: ${n}`,
+        retrying: 'Service busy, retrying',
+        quiet: 'No new progress yet',
+        waitingYou: 'Waiting for you',
+        disconnected: 'Connection lost, reconnecting',
+        stop: 'Stop',
+        confirmStop: 'Confirm stop',
+    },
+    errors: {
+        sessionNotSynced: 'Not sent: this session is still syncing. Try again shortly',
+        selectDevice: 'Choose a device first',
+        deviceOffline: 'This device is offline. Choose another one',
+        agentNotRunning: 'This agent is not running on this device',
+        cliNotConnected: 'The Yulor Agent is not connected on this device',
+        cannotStartAgent: 'This device cannot start this agent',
+        notInstalled: 'Not installed on this device',
+        configUnavailable: 'This agent configuration is not available',
+        workspaceUnavailable: 'This workspace is not available',
+        cannotCreateWorkspace: 'This device cannot create a workspace',
+        cannotCreateWorktree: 'This device cannot create a worktree',
+        worktreeFailed: 'Could not create the worktree',
+        createdSyncing: 'The session was created and is still syncing. It will appear shortly',
+        startFailed: 'Could not start the session',
+        firstMessageFailed: 'Could not send the first message',
+        createDirectoryTitle: 'Create this folder?',
+        createDirectoryBody: (path) => `${path} does not exist yet.`,
+        stopAgentTitle: 'Stop the Agent on this device?',
+        stopAgentBody: 'You cannot start new sessions here until it is restarted on the device. Current sessions keep running.',
+        stopAgentAction: 'Stop Agent',
+        stopAgentDone: 'Agent stopped',
+        stopAgentFailed: 'Could not stop the Agent. It may not be running',
+        renameTitle: 'Rename device',
+        renameHint: 'Leave empty to use the host name.',
+        renameDone: 'Device renamed',
+        renameFailed: 'Could not rename the device',
+        connectComputer: 'Install the Yulor Agent on your computer to connect it.',
+        permissionModeUnsupported: (mode) => `The Agent running this session does not support “${mode}”. Pick another permission mode, or update the Agent in Settings`,
+    },
+};
+
+const zhHans: V21036Copy = {
+    access: {
+        relocate: (device) => `此设备已不可用，可在 ${device} 上继续`,
+        otherDevice: '其他设备',
+        relocateAction: '继续',
+        switchEngine: (engine) => `当前引擎已不可用，可改用 ${engine} 继续`,
+        switchAction: '切换',
+        blockedDevice: '暂无可用设备，草稿已保留',
+        blockedEngine: '暂无可用引擎，草稿已保留',
+        moving: '正在切换…',
+        moveTimeout: '切换尚未完成，请稍后重试',
+        adjusted: (name) => `权限已调整，已改用 ${name}`,
+        standardSpeed: '标准速度',
+    },
+    notice: {
+        updateAt: (time) => `${time} 更新`,
+        maintenanceAt: (time) => `${time} 维护`,
+        updateInMinutes: (n) => `${n} 分钟后更新`,
+        maintenanceInMinutes: (n) => `${n} 分钟后维护`,
+        updateInSeconds: (n) => `${n} 秒后更新`,
+        maintenanceInSeconds: (n) => `${n} 秒后维护`,
+        restarting: '正在更新，完成后自动恢复',
+        maintaining: '正在维护，完成后自动恢复',
+        restartingEta: (left) => `正在更新 · 约剩 ${left}`,
+        maintainingEta: (left) => `正在维护 · 约剩 ${left}`,
+        overdue: (elapsed) => `比预计稍久 · 已 ${elapsed}`,
+        reconnecting: '正在重新连接',
+        restored: '已恢复',
+        retry: '重试',
+        dismiss: '知道了',
+        serverUpdating: '服务正在更新，恢复后再试',
+        notConnected: '尚未连接到服务，正在重连',
+        deviceSilent: '设备没有响应',
+    },
+    admin: {
+        title: '更新提示',
+        hint: '所有人都会在应用顶部看到。',
+        kindUpdate: '更新',
+        kindMaintenance: '维护',
+        lead: (n) => `${n} 分钟后`,
+        noteZh: '中文说明（选填）',
+        noteEn: '英文说明（选填）',
+        schedule: '发布预告',
+        restart: '标记为更新中',
+        cancel: '撤回',
+        published: '提示已发布',
+        withdrawn: '提示已撤回',
+        failed: '提示未能保存',
+    },
+    liveness: {
+        thinking: '正在思考',
+        runningTool: (tool) => `正在运行 ${tool}`,
+        runningTools: (n) => `正在运行 ${n} 个工具`,
+        waitingResult: (tool) => `正在等待 ${tool}`,
+        waitingWorkers: (n) => `等待 ${n} 个执行节点`,
+        helpers: (n) => `仍在运行 · ${n} 个子进程`,
+        retrying: '服务繁忙，正在重试',
+        quiet: '暂无新进展',
+        waitingYou: '等待你确认',
+        disconnected: '连接中断，正在重连',
+        stop: '停止',
+        confirmStop: '确认停止',
+    },
+    errors: {
+        sessionNotSynced: '未发送：会话仍在同步，请稍后重试',
+        selectDevice: '请先选择设备',
+        deviceOffline: '这台设备离线，请换一台',
+        agentNotRunning: '此设备上没有运行该 Agent',
+        cliNotConnected: '此设备尚未连接 Yulor Agent',
+        cannotStartAgent: '此设备无法启动该 Agent',
+        notInstalled: '此设备未安装',
+        configUnavailable: '所选 Agent 配置不可用',
+        workspaceUnavailable: '所选工作区不可用',
+        cannotCreateWorkspace: '此设备无法新建工作区',
+        cannotCreateWorktree: '此设备无法新建 worktree',
+        worktreeFailed: 'worktree 创建失败',
+        createdSyncing: '会话已创建，正在同步，稍后会出现',
+        startFailed: '会话启动失败',
+        firstMessageFailed: '首条消息发送失败',
+        createDirectoryTitle: '创建此目录？',
+        createDirectoryBody: (path) => `${path} 尚不存在。`,
+        stopAgentTitle: '停止此设备上的 Agent？',
+        stopAgentBody: '在设备上重新启动前，无法在这里新建会话。现有会话不受影响。',
+        stopAgentAction: '停止 Agent',
+        stopAgentDone: 'Agent 已停止',
+        stopAgentFailed: '无法停止 Agent，它可能未在运行',
+        renameTitle: '重命名设备',
+        renameHint: '留空则使用主机名。',
+        renameDone: '设备已重命名',
+        renameFailed: '设备重命名失败',
+        connectComputer: '在电脑上安装 Yulor Agent 即可连接。',
+        permissionModeUnsupported: (mode) => `此会话的 Agent 不支持“${mode}”权限模式，请换一种，或到设置中升级 Agent`,
+    },
+};
+
+const zhTW: V21036Copy = {
+    access: {
+        relocate: (device) => `此裝置已無法使用，可在 ${device} 上繼續`,
+        otherDevice: '其他裝置',
+        relocateAction: '繼續',
+        switchEngine: (engine) => `目前引擎已無法使用，可改用 ${engine} 繼續`,
+        switchAction: '切換',
+        blockedDevice: '暫無可用裝置，草稿已保留',
+        blockedEngine: '暫無可用引擎，草稿已保留',
+        moving: '正在切換…',
+        moveTimeout: '切換尚未完成，請稍後重試',
+        adjusted: (name) => `權限已調整，已改用 ${name}`,
+        standardSpeed: '標準速度',
+    },
+    notice: {
+        updateAt: (time) => `${time} 更新`,
+        maintenanceAt: (time) => `${time} 維護`,
+        updateInMinutes: (n) => `${n} 分鐘後更新`,
+        maintenanceInMinutes: (n) => `${n} 分鐘後維護`,
+        updateInSeconds: (n) => `${n} 秒後更新`,
+        maintenanceInSeconds: (n) => `${n} 秒後維護`,
+        restarting: '正在更新，完成後自動恢復',
+        maintaining: '正在維護，完成後自動恢復',
+        restartingEta: (left) => `正在更新 · 約剩 ${left}`,
+        maintainingEta: (left) => `正在維護 · 約剩 ${left}`,
+        overdue: (elapsed) => `比預計稍久 · 已 ${elapsed}`,
+        reconnecting: '正在重新連線',
+        restored: '已恢復',
+        retry: '重試',
+        dismiss: '知道了',
+        serverUpdating: '服務正在更新，恢復後再試',
+        notConnected: '尚未連線到服務，正在重連',
+        deviceSilent: '裝置沒有回應',
+    },
+    admin: {
+        title: '更新提示',
+        hint: '所有人都會在應用頂部看到。',
+        kindUpdate: '更新',
+        kindMaintenance: '維護',
+        lead: (n) => `${n} 分鐘後`,
+        noteZh: '中文說明（選填）',
+        noteEn: '英文說明（選填）',
+        schedule: '發布預告',
+        restart: '標記為更新中',
+        cancel: '撤回',
+        published: '提示已發布',
+        withdrawn: '提示已撤回',
+        failed: '提示未能儲存',
+    },
+    liveness: {
+        thinking: '正在思考',
+        runningTool: (tool) => `正在執行 ${tool}`,
+        runningTools: (n) => `正在執行 ${n} 個工具`,
+        waitingResult: (tool) => `正在等待 ${tool}`,
+        waitingWorkers: (n) => `等待 ${n} 個執行節點`,
+        helpers: (n) => `仍在執行 · ${n} 個子程序`,
+        retrying: '服務繁忙，正在重試',
+        quiet: '暫無新進展',
+        waitingYou: '等待你確認',
+        disconnected: '連線中斷，正在重連',
+        stop: '停止',
+        confirmStop: '確認停止',
+    },
+    errors: {
+        sessionNotSynced: '未傳送：工作階段仍在同步，請稍後重試',
+        selectDevice: '請先選擇裝置',
+        deviceOffline: '這台裝置離線，請換一台',
+        agentNotRunning: '此裝置上沒有執行該 Agent',
+        cliNotConnected: '此裝置尚未連線 Yulor Agent',
+        cannotStartAgent: '此裝置無法啟動該 Agent',
+        notInstalled: '此裝置未安裝',
+        configUnavailable: '所選 Agent 設定無法使用',
+        workspaceUnavailable: '所選工作區無法使用',
+        cannotCreateWorkspace: '此裝置無法新增工作區',
+        cannotCreateWorktree: '此裝置無法新增 worktree',
+        worktreeFailed: 'worktree 建立失敗',
+        createdSyncing: '工作階段已建立，正在同步，稍後會出現',
+        startFailed: '工作階段啟動失敗',
+        firstMessageFailed: '首則訊息傳送失敗',
+        createDirectoryTitle: '建立此目錄？',
+        createDirectoryBody: (path) => `${path} 尚不存在。`,
+        stopAgentTitle: '停止此裝置上的 Agent？',
+        stopAgentBody: '在裝置上重新啟動前，無法在這裡新增工作階段。現有工作階段不受影響。',
+        stopAgentAction: '停止 Agent',
+        stopAgentDone: 'Agent 已停止',
+        stopAgentFailed: '無法停止 Agent，它可能未在執行',
+        renameTitle: '重新命名裝置',
+        renameHint: '留空則使用主機名稱。',
+        renameDone: '裝置已重新命名',
+        renameFailed: '裝置重新命名失敗',
+        connectComputer: '在電腦上安裝 Yulor Agent 即可連線。',
+        permissionModeUnsupported: (mode) => `此工作階段的 Agent 不支援「${mode}」權限模式，請換一種，或到設定中升級 Agent`,
+    },
+};
+
+const ja: V21036Copy = {
+    access: {
+        relocate: (device) => `このデバイスは利用できません。${device} で続行できます`,
+        otherDevice: '別のデバイス',
+        relocateAction: '続行',
+        switchEngine: (engine) => `このエンジンは利用できません。${engine} で続行できます`,
+        switchAction: '切り替え',
+        blockedDevice: '利用できるデバイスがありません。下書きは保存されています',
+        blockedEngine: '利用できるエンジンがありません。下書きは保存されています',
+        moving: '切り替え中…',
+        moveTimeout: '切り替えが完了していません。しばらくしてから再試行してください',
+        adjusted: (name) => `権限が変更されたため ${name} で続行します`,
+        standardSpeed: '標準速度',
+    },
+    notice: {
+        updateAt: (time) => `${time} に更新`,
+        maintenanceAt: (time) => `${time} にメンテナンス`,
+        updateInMinutes: (n) => `${n} 分後に更新`,
+        maintenanceInMinutes: (n) => `${n} 分後にメンテナンス`,
+        updateInSeconds: (n) => `${n} 秒後に更新`,
+        maintenanceInSeconds: (n) => `${n} 秒後にメンテナンス`,
+        restarting: '更新中。完了後に自動で再接続します',
+        maintaining: 'メンテナンス中。完了後に自動で再接続します',
+        restartingEta: (left) => `更新中 · 残り約 ${left}`,
+        maintainingEta: (left) => `メンテナンス中 · 残り約 ${left}`,
+        overdue: (elapsed) => `予定より少し長引いています · ${elapsed}`,
+        reconnecting: '再接続中',
+        restored: '復旧しました',
+        retry: '再試行',
+        dismiss: '閉じる',
+        serverUpdating: 'サービスを更新中です。復旧後にもう一度お試しください',
+        notConnected: 'サービスに接続していません。再接続中です',
+        deviceSilent: 'デバイスが応答しませんでした',
+    },
+    admin: {
+        title: '更新のお知らせ',
+        hint: '全員のアプリ上部に表示されます。',
+        kindUpdate: '更新',
+        kindMaintenance: 'メンテナンス',
+        lead: (n) => `${n} 分後`,
+        noteZh: '中国語の補足（任意）',
+        noteEn: '英語の補足（任意）',
+        schedule: '予告する',
+        restart: '更新中にする',
+        cancel: '取り下げる',
+        published: 'お知らせを公開しました',
+        withdrawn: 'お知らせを取り下げました',
+        failed: 'お知らせを保存できませんでした',
+    },
+    liveness: {
+        thinking: '思考中',
+        runningTool: (tool) => `${tool} を実行中`,
+        runningTools: (n) => `${n} 個のツールを実行中`,
+        waitingResult: (tool) => `${tool} を待機中`,
+        waitingWorkers: (n) => `ワーカー ${n} 件を待機中`,
+        helpers: (n) => `実行中 · 補助プロセス ${n} 件`,
+        retrying: 'サービスが混雑しています。再試行中',
+        quiet: '新しい進捗はまだありません',
+        waitingYou: 'あなたの確認待ち',
+        disconnected: '接続が切れました。再接続中',
+        stop: '停止',
+        confirmStop: '停止を確定',
+    },
+    errors: {
+        sessionNotSynced: '未送信：セッションを同期中です。少し待って再試行してください',
+        selectDevice: '先にデバイスを選択してください',
+        deviceOffline: 'このデバイスはオフラインです。別のデバイスを選択してください',
+        agentNotRunning: 'このデバイスではこの Agent が動作していません',
+        cliNotConnected: 'このデバイスの Yulor Agent は接続されていません',
+        cannotStartAgent: 'このデバイスではこの Agent を起動できません',
+        notInstalled: 'このデバイスには未インストール',
+        configUnavailable: '選択した Agent の設定は利用できません',
+        workspaceUnavailable: '選択したワークスペースは利用できません',
+        cannotCreateWorkspace: 'このデバイスではワークスペースを作成できません',
+        cannotCreateWorktree: 'このデバイスでは worktree を作成できません',
+        worktreeFailed: 'worktree を作成できませんでした',
+        createdSyncing: 'セッションを作成しました。同期後に表示されます',
+        startFailed: 'セッションを開始できませんでした',
+        firstMessageFailed: '最初のメッセージを送信できませんでした',
+        createDirectoryTitle: 'このフォルダを作成しますか？',
+        createDirectoryBody: (path) => `${path} はまだ存在しません。`,
+        stopAgentTitle: 'このデバイスの Agent を停止しますか？',
+        stopAgentBody: 'デバイスで再起動するまで新しいセッションを開始できません。現在のセッションは継続します。',
+        stopAgentAction: 'Agent を停止',
+        stopAgentDone: 'Agent を停止しました',
+        stopAgentFailed: 'Agent を停止できません。動作していない可能性があります',
+        renameTitle: 'デバイス名を変更',
+        renameHint: '空欄の場合はホスト名を使用します。',
+        renameDone: 'デバイス名を変更しました',
+        renameFailed: 'デバイス名を変更できませんでした',
+        connectComputer: 'コンピューターに Yulor Agent をインストールすると接続できます。',
+        permissionModeUnsupported: (mode) => `このセッションの Agent は「${mode}」に対応していません。別の権限モードを選ぶか、設定で Agent を更新してください`,
+    },
+};
+
+const de: V21036Copy = {
+    access: {
+        relocate: (device) => `Dieses Gerät ist nicht mehr verfügbar. Auf ${device} fortfahren`,
+        otherDevice: 'einem anderen Gerät',
+        relocateAction: 'Fortfahren',
+        switchEngine: (engine) => `Diese Engine ist für dich nicht mehr verfügbar. Mit ${engine} fortfahren`,
+        switchAction: 'Wechseln',
+        blockedDevice: 'Derzeit ist kein Gerät verfügbar. Dein Entwurf bleibt erhalten',
+        blockedEngine: 'Derzeit ist keine Engine verfügbar. Dein Entwurf bleibt erhalten',
+        moving: 'Wechsel läuft…',
+        moveTimeout: 'Der Wechsel ist noch nicht abgeschlossen. Bitte gleich erneut versuchen',
+        adjusted: (name) => `Dein Zugriff wurde geändert. Weiter mit ${name}`,
+        standardSpeed: 'Standardgeschwindigkeit',
+    },
+    notice: {
+        updateAt: (time) => `Update um ${time}`,
+        maintenanceAt: (time) => `Wartung um ${time}`,
+        updateInMinutes: (n) => `Update in ${n} Min.`,
+        maintenanceInMinutes: (n) => `Wartung in ${n} Min.`,
+        updateInSeconds: (n) => `Update in ${n} s`,
+        maintenanceInSeconds: (n) => `Wartung in ${n} s`,
+        restarting: 'Update läuft. Verbindung folgt automatisch',
+        maintaining: 'Wartung läuft. Verbindung folgt automatisch',
+        restartingEta: (left) => `Update läuft · noch etwa ${left}`,
+        maintainingEta: (left) => `Wartung · noch etwa ${left}`,
+        overdue: (elapsed) => `Dauert etwas länger · ${elapsed}`,
+        reconnecting: 'Verbindung wird wiederhergestellt',
+        restored: 'Wieder verbunden',
+        retry: 'Erneut versuchen',
+        dismiss: 'Schließen',
+        serverUpdating: 'Der Dienst wird aktualisiert. Danach bitte erneut versuchen',
+        notConnected: 'Keine Verbindung zum Dienst. Wird wiederhergestellt',
+        deviceSilent: 'Das Gerät hat nicht geantwortet',
+    },
+    admin: {
+        title: 'Update-Hinweis',
+        hint: 'Alle sehen ihn oben in der App.',
+        kindUpdate: 'Update',
+        kindMaintenance: 'Wartung',
+        lead: (n) => `In ${n} Min.`,
+        noteZh: 'Hinweis auf Chinesisch (optional)',
+        noteEn: 'Hinweis auf Englisch (optional)',
+        schedule: 'Ankündigen',
+        restart: 'Als laufend markieren',
+        cancel: 'Zurückziehen',
+        published: 'Hinweis veröffentlicht',
+        withdrawn: 'Hinweis zurückgezogen',
+        failed: 'Hinweis konnte nicht gespeichert werden',
+    },
+    liveness: {
+        thinking: 'Denkt nach',
+        runningTool: (tool) => `${tool} läuft`,
+        runningTools: (n) => `${n} Werkzeuge laufen`,
+        waitingResult: (tool) => `Wartet auf ${tool}`,
+        waitingWorkers: (n) => `Wartet auf Worker: ${n}`,
+        helpers: (n) => `Läuft noch · Hilfsprozesse: ${n}`,
+        retrying: 'Dienst ausgelastet, neuer Versuch',
+        quiet: 'Noch kein neuer Fortschritt',
+        waitingYou: 'Wartet auf dich',
+        disconnected: 'Verbindung unterbrochen, wird wiederhergestellt',
+        stop: 'Stoppen',
+        confirmStop: 'Stopp bestätigen',
+    },
+    errors: {
+        sessionNotSynced: 'Nicht gesendet: Die Sitzung wird noch synchronisiert. Bitte gleich erneut versuchen',
+        selectDevice: 'Wähle zuerst ein Gerät aus',
+        deviceOffline: 'Dieses Gerät ist offline. Wähle ein anderes',
+        agentNotRunning: 'Dieser Agent läuft auf diesem Gerät nicht',
+        cliNotConnected: 'Der Yulor Agent ist auf diesem Gerät nicht verbunden',
+        cannotStartAgent: 'Dieses Gerät kann diesen Agent nicht starten',
+        notInstalled: 'Auf diesem Gerät nicht installiert',
+        configUnavailable: 'Diese Agent-Konfiguration ist nicht verfügbar',
+        workspaceUnavailable: 'Dieser Arbeitsbereich ist nicht verfügbar',
+        cannotCreateWorkspace: 'Dieses Gerät kann keinen Arbeitsbereich erstellen',
+        cannotCreateWorktree: 'Dieses Gerät kann keinen Worktree erstellen',
+        worktreeFailed: 'Worktree konnte nicht erstellt werden',
+        createdSyncing: 'Die Sitzung wurde erstellt und wird synchronisiert. Sie erscheint gleich',
+        startFailed: 'Sitzung konnte nicht gestartet werden',
+        firstMessageFailed: 'Die erste Nachricht konnte nicht gesendet werden',
+        createDirectoryTitle: 'Diesen Ordner erstellen?',
+        createDirectoryBody: (path) => `${path} existiert noch nicht.`,
+        stopAgentTitle: 'Agent auf diesem Gerät stoppen?',
+        stopAgentBody: 'Bis zum Neustart auf dem Gerät sind hier keine neuen Sitzungen möglich. Laufende Sitzungen bleiben aktiv.',
+        stopAgentAction: 'Agent stoppen',
+        stopAgentDone: 'Agent gestoppt',
+        stopAgentFailed: 'Agent konnte nicht gestoppt werden. Möglicherweise läuft er nicht',
+        renameTitle: 'Gerät umbenennen',
+        renameHint: 'Leer lassen, um den Hostnamen zu verwenden.',
+        renameDone: 'Gerät umbenannt',
+        renameFailed: 'Gerät konnte nicht umbenannt werden',
+        connectComputer: 'Installiere den Yulor Agent auf deinem Computer, um ihn zu verbinden.',
+        permissionModeUnsupported: (mode) => `Der Agent dieser Sitzung unterstützt „${mode}“ nicht. Wähle einen anderen Modus oder aktualisiere den Agent in den Einstellungen`,
+    },
+};
+
+const es: V21036Copy = {
+    access: {
+        relocate: (device) => `Este dispositivo ya no está disponible. Continúa en ${device}`,
+        otherDevice: 'otro dispositivo',
+        relocateAction: 'Continuar',
+        switchEngine: (engine) => `Este motor ya no está disponible para ti. Continúa con ${engine}`,
+        switchAction: 'Cambiar',
+        blockedDevice: 'No hay dispositivos disponibles. Tu borrador se conserva',
+        blockedEngine: 'No hay motores disponibles. Tu borrador se conserva',
+        moving: 'Cambiando…',
+        moveTimeout: 'El cambio aún no ha terminado. Inténtalo en un momento',
+        adjusted: (name) => `Tu acceso cambió. Se continúa con ${name}`,
+        standardSpeed: 'velocidad estándar',
+    },
+    notice: {
+        updateAt: (time) => `Actualización a las ${time}`,
+        maintenanceAt: (time) => `Mantenimiento a las ${time}`,
+        updateInMinutes: (n) => `Actualización en ${n} min`,
+        maintenanceInMinutes: (n) => `Mantenimiento en ${n} min`,
+        updateInSeconds: (n) => `Actualización en ${n} s`,
+        maintenanceInSeconds: (n) => `Mantenimiento en ${n} s`,
+        restarting: 'Actualizando. Se reconectará al terminar',
+        maintaining: 'En mantenimiento. Se reconectará al terminar',
+        restartingEta: (left) => `Actualizando · quedan unos ${left}`,
+        maintainingEta: (left) => `Mantenimiento · quedan unos ${left}`,
+        overdue: (elapsed) => `Tarda un poco más · ${elapsed}`,
+        reconnecting: 'Reconectando',
+        restored: 'Conexión restablecida',
+        retry: 'Reintentar',
+        dismiss: 'Entendido',
+        serverUpdating: 'El servicio se está actualizando. Inténtalo cuando vuelva',
+        notConnected: 'Sin conexión con el servicio. Reconectando',
+        deviceSilent: 'El dispositivo no respondió',
+    },
+    admin: {
+        title: 'Aviso de actualización',
+        hint: 'Todos lo ven en la parte superior de la app.',
+        kindUpdate: 'Actualización',
+        kindMaintenance: 'Mantenimiento',
+        lead: (n) => `En ${n} min`,
+        noteZh: 'Nota en chino (opcional)',
+        noteEn: 'Nota en inglés (opcional)',
+        schedule: 'Anunciar',
+        restart: 'Marcar en curso',
+        cancel: 'Retirar',
+        published: 'Aviso publicado',
+        withdrawn: 'Aviso retirado',
+        failed: 'No se pudo guardar el aviso',
+    },
+    liveness: {
+        thinking: 'Pensando',
+        runningTool: (tool) => `Ejecutando ${tool}`,
+        runningTools: (n) => `Ejecutando ${n} herramientas`,
+        waitingResult: (tool) => `Esperando a ${tool}`,
+        waitingWorkers: (n) => `Esperando ejecutores: ${n}`,
+        helpers: (n) => `Sigue en marcha · procesos auxiliares: ${n}`,
+        retrying: 'Servicio ocupado, reintentando',
+        quiet: 'Sin novedades por ahora',
+        waitingYou: 'Esperando tu respuesta',
+        disconnected: 'Conexión perdida, reconectando',
+        stop: 'Detener',
+        confirmStop: 'Confirmar',
+    },
+    errors: {
+        sessionNotSynced: 'No enviado: la sesión aún se está sincronizando. Inténtalo en un momento',
+        selectDevice: 'Elige primero un dispositivo',
+        deviceOffline: 'Este dispositivo está sin conexión. Elige otro',
+        agentNotRunning: 'Este agente no está en ejecución en este dispositivo',
+        cliNotConnected: 'El agente de Yulor no está conectado en este dispositivo',
+        cannotStartAgent: 'Este dispositivo no puede iniciar este agente',
+        notInstalled: 'No instalado en este dispositivo',
+        configUnavailable: 'Esta configuración del agente no está disponible',
+        workspaceUnavailable: 'Este espacio de trabajo no está disponible',
+        cannotCreateWorkspace: 'Este dispositivo no puede crear un espacio de trabajo',
+        cannotCreateWorktree: 'Este dispositivo no puede crear un worktree',
+        worktreeFailed: 'No se pudo crear el worktree',
+        createdSyncing: 'La sesión se creó y se está sincronizando. Aparecerá en breve',
+        startFailed: 'No se pudo iniciar la sesión',
+        firstMessageFailed: 'No se pudo enviar el primer mensaje',
+        createDirectoryTitle: '¿Crear esta carpeta?',
+        createDirectoryBody: (path) => `${path} aún no existe.`,
+        stopAgentTitle: '¿Detener el agente en este dispositivo?',
+        stopAgentBody: 'No podrás iniciar sesiones nuevas aquí hasta reiniciarlo en el dispositivo. Las actuales siguen activas.',
+        stopAgentAction: 'Detener agente',
+        stopAgentDone: 'Agente detenido',
+        stopAgentFailed: 'No se pudo detener el agente. Puede que no esté en ejecución',
+        renameTitle: 'Cambiar nombre del dispositivo',
+        renameHint: 'Déjalo vacío para usar el nombre del host.',
+        renameDone: 'Nombre del dispositivo actualizado',
+        renameFailed: 'No se pudo cambiar el nombre del dispositivo',
+        connectComputer: 'Instala el agente de Yulor en tu equipo para conectarlo.',
+        permissionModeUnsupported: (mode) => `El agente de esta sesión no admite «${mode}». Elige otro modo de permisos o actualiza el agente en Ajustes`,
+    },
+};
+
+const fr: V21036Copy = {
+    access: {
+        relocate: (device) => `Cet appareil n’est plus disponible. Continuez sur ${device}`,
+        otherDevice: 'un autre appareil',
+        relocateAction: 'Continuer',
+        switchEngine: (engine) => `Ce moteur ne vous est plus accessible. Continuez avec ${engine}`,
+        switchAction: 'Changer',
+        blockedDevice: 'Aucun appareil disponible. Votre brouillon est conservé',
+        blockedEngine: 'Aucun moteur disponible. Votre brouillon est conservé',
+        moving: 'Changement en cours…',
+        moveTimeout: 'Le changement n’est pas terminé. Réessayez dans un instant',
+        adjusted: (name) => `Vos accès ont changé. Suite avec ${name}`,
+        standardSpeed: 'vitesse standard',
+    },
+    notice: {
+        updateAt: (time) => `Mise à jour à ${time}`,
+        maintenanceAt: (time) => `Maintenance à ${time}`,
+        updateInMinutes: (n) => `Mise à jour dans ${n} min`,
+        maintenanceInMinutes: (n) => `Maintenance dans ${n} min`,
+        updateInSeconds: (n) => `Mise à jour dans ${n} s`,
+        maintenanceInSeconds: (n) => `Maintenance dans ${n} s`,
+        restarting: 'Mise à jour en cours. Reconnexion automatique',
+        maintaining: 'Maintenance en cours. Reconnexion automatique',
+        restartingEta: (left) => `Mise à jour · encore ${left} environ`,
+        maintainingEta: (left) => `Maintenance · encore ${left} environ`,
+        overdue: (elapsed) => `Un peu plus long que prévu · ${elapsed}`,
+        reconnecting: 'Reconnexion',
+        restored: 'Connexion rétablie',
+        retry: 'Réessayer',
+        dismiss: 'Fermer',
+        serverUpdating: 'Le service est en cours de mise à jour. Réessayez ensuite',
+        notConnected: 'Non connecté au service. Reconnexion en cours',
+        deviceSilent: 'L’appareil n’a pas répondu',
+    },
+    admin: {
+        title: 'Avis de mise à jour',
+        hint: 'Visible par tous en haut de l’application.',
+        kindUpdate: 'Mise à jour',
+        kindMaintenance: 'Maintenance',
+        lead: (n) => `Dans ${n} min`,
+        noteZh: 'Note en chinois (facultatif)',
+        noteEn: 'Note en anglais (facultatif)',
+        schedule: 'Annoncer',
+        restart: 'Marquer en cours',
+        cancel: 'Retirer',
+        published: 'Avis publié',
+        withdrawn: 'Avis retiré',
+        failed: 'Impossible d’enregistrer l’avis',
+    },
+    liveness: {
+        thinking: 'Réflexion en cours',
+        runningTool: (tool) => `Exécution de ${tool}`,
+        runningTools: (n) => `Exécution de ${n} outils`,
+        waitingResult: (tool) => `En attente de ${tool}`,
+        waitingWorkers: (n) => `En attente d’exécutants : ${n}`,
+        helpers: (n) => `Toujours actif · processus auxiliaires : ${n}`,
+        retrying: 'Service occupé, nouvel essai',
+        quiet: 'Pas de nouveauté pour l’instant',
+        waitingYou: 'En attente de votre réponse',
+        disconnected: 'Connexion perdue, reconnexion',
+        stop: 'Arrêter',
+        confirmStop: 'Confirmer l’arrêt',
+    },
+    errors: {
+        sessionNotSynced: 'Non envoyé : la session se synchronise encore. Réessayez dans un instant',
+        selectDevice: 'Choisissez d’abord un appareil',
+        deviceOffline: 'Cet appareil est hors ligne. Choisissez-en un autre',
+        agentNotRunning: 'Cet agent ne fonctionne pas sur cet appareil',
+        cliNotConnected: 'L’agent Yulor n’est pas connecté sur cet appareil',
+        cannotStartAgent: 'Cet appareil ne peut pas démarrer cet agent',
+        notInstalled: 'Non installé sur cet appareil',
+        configUnavailable: 'Cette configuration d’agent n’est pas disponible',
+        workspaceUnavailable: 'Cet espace de travail n’est pas disponible',
+        cannotCreateWorkspace: 'Cet appareil ne peut pas créer d’espace de travail',
+        cannotCreateWorktree: 'Cet appareil ne peut pas créer de worktree',
+        worktreeFailed: 'Impossible de créer le worktree',
+        createdSyncing: 'La session est créée et se synchronise. Elle apparaîtra bientôt',
+        startFailed: 'Impossible de démarrer la session',
+        firstMessageFailed: 'Impossible d’envoyer le premier message',
+        createDirectoryTitle: 'Créer ce dossier ?',
+        createDirectoryBody: (path) => `${path} n’existe pas encore.`,
+        stopAgentTitle: 'Arrêter l’agent sur cet appareil ?',
+        stopAgentBody: 'Aucune nouvelle session possible avant son redémarrage sur l’appareil. Les sessions en cours continuent.',
+        stopAgentAction: 'Arrêter l’agent',
+        stopAgentDone: 'Agent arrêté',
+        stopAgentFailed: 'Impossible d’arrêter l’agent. Il n’est peut-être pas lancé',
+        renameTitle: 'Renommer l’appareil',
+        renameHint: 'Laissez vide pour utiliser le nom d’hôte.',
+        renameDone: 'Appareil renommé',
+        renameFailed: 'Impossible de renommer l’appareil',
+        connectComputer: 'Installez l’agent Yulor sur votre ordinateur pour le connecter.',
+        permissionModeUnsupported: (mode) => `L’agent de cette session ne prend pas en charge « ${mode} ». Choisissez un autre mode ou mettez l’agent à jour dans les réglages`,
+    },
+};
+
+const ru: V21036Copy = {
+    access: {
+        relocate: (device) => `Это устройство больше недоступно. Продолжите на ${device}`,
+        otherDevice: 'другом устройстве',
+        relocateAction: 'Продолжить',
+        switchEngine: (engine) => `Этот движок вам больше недоступен. Продолжите с ${engine}`,
+        switchAction: 'Переключить',
+        blockedDevice: 'Нет доступных устройств. Черновик сохранён',
+        blockedEngine: 'Нет доступных движков. Черновик сохранён',
+        moving: 'Переключение…',
+        moveTimeout: 'Переключение ещё не завершено. Повторите чуть позже',
+        adjusted: (name) => `Права доступа изменены. Продолжаем с ${name}`,
+        standardSpeed: 'обычной скоростью',
+    },
+    notice: {
+        updateAt: (time) => `Обновление в ${time}`,
+        maintenanceAt: (time) => `Обслуживание в ${time}`,
+        updateInMinutes: (n) => `Обновление через ${n} мин`,
+        maintenanceInMinutes: (n) => `Обслуживание через ${n} мин`,
+        updateInSeconds: (n) => `Обновление через ${n} с`,
+        maintenanceInSeconds: (n) => `Обслуживание через ${n} с`,
+        restarting: 'Идёт обновление. Связь восстановится сама',
+        maintaining: 'Идёт обслуживание. Связь восстановится сама',
+        restartingEta: (left) => `Обновление · осталось около ${left}`,
+        maintainingEta: (left) => `Обслуживание · осталось около ${left}`,
+        overdue: (elapsed) => `Чуть дольше обычного · ${elapsed}`,
+        reconnecting: 'Переподключение',
+        restored: 'Связь восстановлена',
+        retry: 'Повторить',
+        dismiss: 'Закрыть',
+        serverUpdating: 'Сервис обновляется. Повторите после восстановления',
+        notConnected: 'Нет связи с сервисом. Переподключение',
+        deviceSilent: 'Устройство не ответило',
+    },
+    admin: {
+        title: 'Уведомление об обновлении',
+        hint: 'Видно всем в верхней части приложения.',
+        kindUpdate: 'Обновление',
+        kindMaintenance: 'Обслуживание',
+        lead: (n) => `Через ${n} мин`,
+        noteZh: 'Примечание на китайском (необязательно)',
+        noteEn: 'Примечание на английском (необязательно)',
+        schedule: 'Объявить',
+        restart: 'Отметить начало',
+        cancel: 'Отозвать',
+        published: 'Уведомление опубликовано',
+        withdrawn: 'Уведомление отозвано',
+        failed: 'Не удалось сохранить уведомление',
+    },
+    liveness: {
+        thinking: 'Думает',
+        runningTool: (tool) => `Выполняется ${tool}`,
+        runningTools: (n) => `Инструментов в работе: ${n}`,
+        waitingResult: (tool) => `Ожидание ${tool}`,
+        waitingWorkers: (n) => `Ожидание исполнителей: ${n}`,
+        helpers: (n) => `Всё ещё работает · процессов: ${n}`,
+        retrying: 'Сервис занят, повтор',
+        quiet: 'Пока без изменений',
+        waitingYou: 'Ожидает вашего ответа',
+        disconnected: 'Связь потеряна, переподключение',
+        stop: 'Остановить',
+        confirmStop: 'Подтвердить',
+    },
+    errors: {
+        sessionNotSynced: 'Не отправлено: сессия ещё синхронизируется. Повторите чуть позже',
+        selectDevice: 'Сначала выберите устройство',
+        deviceOffline: 'Это устройство не в сети. Выберите другое',
+        agentNotRunning: 'Этот агент не запущен на устройстве',
+        cliNotConnected: 'Агент Yulor на этом устройстве не подключён',
+        cannotStartAgent: 'Устройство не может запустить этого агента',
+        notInstalled: 'Не установлено на устройстве',
+        configUnavailable: 'Эта конфигурация агента недоступна',
+        workspaceUnavailable: 'Это рабочее пространство недоступно',
+        cannotCreateWorkspace: 'Устройство не может создать рабочее пространство',
+        cannotCreateWorktree: 'Устройство не может создать worktree',
+        worktreeFailed: 'Не удалось создать worktree',
+        createdSyncing: 'Сессия создана и синхронизируется. Скоро появится',
+        startFailed: 'Не удалось запустить сессию',
+        firstMessageFailed: 'Не удалось отправить первое сообщение',
+        createDirectoryTitle: 'Создать эту папку?',
+        createDirectoryBody: (path) => `${path} ещё не существует.`,
+        stopAgentTitle: 'Остановить агента на устройстве?',
+        stopAgentBody: 'Новые сессии недоступны, пока агент не запущен снова на устройстве. Текущие продолжат работу.',
+        stopAgentAction: 'Остановить агента',
+        stopAgentDone: 'Агент остановлен',
+        stopAgentFailed: 'Не удалось остановить агента. Возможно, он не запущен',
+        renameTitle: 'Переименовать устройство',
+        renameHint: 'Оставьте пустым, чтобы использовать имя хоста.',
+        renameDone: 'Устройство переименовано',
+        renameFailed: 'Не удалось переименовать устройство',
+        connectComputer: 'Установите агент Yulor на компьютер, чтобы подключить его.',
+        permissionModeUnsupported: (mode) => `Агент этой сессии не поддерживает «${mode}». Выберите другой режим или обновите агента в настройках`,
+    },
+};
+
+export const V21036_COPY: Record<SupportedLanguage, V21036Copy> = {
+    en,
+    'zh-Hans': zhHans,
+    'zh-SG': zhHans,
+    'zh-TW': zhTW,
+    'zh-HK': zhTW,
+    'zh-MO': zhTW,
+    ja,
+    de,
+    es,
+    fr,
+    ru,
+};
+
+export function getV21036Copy(language: string | null | undefined = getCurrentLanguage()): V21036Copy {
+    // `zh-Hant` is the script tag some platforms report for Traditional Chinese.
+    if (language === 'zh-Hant') return zhTW;
+    return (language && V21036_COPY[language as SupportedLanguage]) || en;
+}

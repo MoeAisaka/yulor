@@ -195,7 +195,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
                                 opacity: busy ? 0.6 : 1,
                             }}
                         >
-                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 11.5, color: '#FFFFFF' }}>
+                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 11.5, color: colors.onBrand }}>
                                 {t('lmc.workspace.terminalStart')}
                             </Text>
                         </Pressable>
@@ -402,7 +402,7 @@ export const SharedTerminalPane = React.memo(function SharedTerminalPane({
                         onPress={() => void handleSend()}
                         style={{ paddingHorizontal: 11, height: 32, borderRadius: 7, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' }}
                     >
-                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
                             {t('lmc.workspace.terminalSend')}
                         </Text>
                     </Pressable>

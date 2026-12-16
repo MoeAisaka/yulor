@@ -12,8 +12,8 @@ describe('device-local personalization compatibility', () => {
         const old = localSettingsParse({ themePreference: 'dark', chatWideMode: true, zenMode: true });
         expect(old.personalization).toEqual(personalizationDefaults);
         expect(personalizationDefaults).toMatchObject({
-            uiFont: 'misans',
-            codeFont: 'misans',
+            uiFont: 'system',
+            codeFont: 'system',
             textSize: 'normal',
             lineHeight: 'normal',
         });
@@ -77,6 +77,29 @@ it('persists code fonts independently and resolves live inheritance for every we
         expect(resolveCodeFont('songti', 'plex', weight)).toBe(resolveCodeFont('songti', 'magazine', weight));
         expect(resolveCodeFont('plex', 'songti', weight)).toContain('IBMPlexMono');
     }
+});
+
+describe('font stacks', () => {
+    it('defaults to the system fonts and lists them first', () => {
+        expect(UI_FONT_CHOICES[0]).toBe('system');
+        expect(CODE_FONT_CHOICES[0]).toBe('system');
+        expect(new Set(CODE_FONT_CHOICES).size).toBe(CODE_FONT_CHOICES.length);
+    });
+    it('keeps a saved MiSans choice instead of moving it to the new default', () => {
+        expect(localSettingsParse({ personalization: { uiFont: 'misans', codeFont: 'misans' } }).personalization)
+            .toMatchObject({ uiFont: 'misans', codeFont: 'misans' });
+        expect(resolveUIFont('misans', 'regular')).toBe(`"LMC MiSans", ${resolveUIFont('system', 'regular')}`);
+    });
+    it('never leaves Windows without a Segoe UI, YaHei UI or monospace fallback', () => {
+        expect(resolveUIFont('system', 'regular')).toBe('-apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif');
+        expect(resolveUIFont('plex', 'semiBold')).toMatch(/^"IBMPlexSans-SemiBold", .*"Segoe UI".*"Microsoft YaHei UI", sans-serif$/);
+        expect(resolveCodeFont('system', 'system', 'regular')).toBe('"Cascadia Mono", "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace');
+        for (const font of ['plex', 'sarasa', 'jetbrains'] as const) {
+            const stack = resolveCodeFont(font, 'system', 'regular');
+            expect(stack).toMatch(/"Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace$/);
+            expect(stack).not.toContain('SimSun');
+        }
+    });
 });
 
 describe('personalization theme derivation & mount order', () => {

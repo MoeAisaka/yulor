@@ -1,3 +1,4 @@
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { machineModelMetadata } from '@/sync/modelCatalogMetadata';
 import { getAvailableModels, getCatalogDefaultEffort, supportsModelFastMode } from '@/components/modelModeOptions';
 import { assertModelEffort, UnsupportedCodexEffortError } from '@/components/modelModeOptions';
@@ -152,7 +153,7 @@ export function useStartSessionFromDraft() {
         // whichever machine id the draft happened to store.
         const choice = findMachineChoice(collectMachineChoices(machines), draft.selectedMachineId);
         if (!choice) {
-            Modal.alert(t('common.error'), 'Please select a machine');
+            Modal.alert(t('common.error'), getV21036Copy().errors.selectDevice);
             return false;
         }
 
@@ -166,20 +167,20 @@ export function useStartSessionFromDraft() {
             Modal.alert(
                 t('common.error'),
                 agentType === 'rig'
-                    ? 'Happy Agent is not running on this computer'
-                    : 'This computer has no Happy CLI daemon to start that agent',
+                    ? getV21036Copy().errors.agentNotRunning
+                    : getV21036Copy().errors.cliNotConnected,
             );
             return false;
         }
         if (!isMachineOnline(machine)) {
-            Modal.alert(t('common.error'), 'Machine is offline');
+            Modal.alert(t('common.error'), getV21036Copy().errors.deviceOffline);
             return false;
         }
         const rigCreation = agentType === 'rig'
             ? getRigMachineSessionCreation(machine.metadata)
             : null;
         if (agentType === 'rig' && !rigCreation) {
-            Modal.alert(t('common.error'), 'This machine cannot start Happy agent sessions');
+            Modal.alert(t('common.error'), getV21036Copy().errors.cannotStartAgent);
             return false;
         }
         if (!rigCreation) {
@@ -257,7 +258,7 @@ export function useStartSessionFromDraft() {
                     : [draft.effortLevel, effortDefault],
             );
         if (!permission || !model) {
-            Modal.alert(t('common.error'), 'The selected agent configuration is unavailable');
+            Modal.alert(t('common.error'), getV21036Copy().errors.configUnavailable);
             return false;
         }
 
@@ -292,7 +293,7 @@ export function useStartSessionFromDraft() {
         } catch (error) {
             Modal.alert(
                 t('common.error'),
-                error instanceof Error ? error.message : 'The selected workspace is unavailable',
+                error instanceof Error ? error.message : getV21036Copy().errors.workspaceUnavailable,
             );
             return false;
         }
@@ -364,7 +365,7 @@ export function useStartSessionFromDraft() {
                 // directory, not a running agent, and the next start offers it.
                 if (worktreeResult === CANCELED) return false;
                 if (!worktreeResult.success) {
-                    Modal.alert(t('common.error'), worktreeResult.error || 'Failed to create worktree');
+                    Modal.alert(t('common.error'), worktreeResult.error || getV21036Copy().errors.worktreeFailed);
                     return false;
                 }
                 spawnDirectory = worktreeResult.worktreePath;
@@ -443,14 +444,14 @@ export function useStartSessionFromDraft() {
                 if (result.type === 'pending') {
                     Modal.alert(
                         t('common.error'),
-                        'The session was created, but it is still syncing. It should appear shortly.',
+                        getV21036Copy().errors.createdSyncing,
                     );
                     return null;
                 }
 
                 const approved = await Modal.confirm(
-                    'Create Directory?',
-                    `The directory '${result.directory}' does not exist. Would you like to create it?`,
+                    getV21036Copy().errors.createDirectoryTitle,
+                    getV21036Copy().errors.createDirectoryBody(result.directory),
                     { cancelText: t('common.cancel'), confirmText: t('common.create') },
                 );
                 return approved ? spawn(true) : null;
@@ -508,7 +509,7 @@ export function useStartSessionFromDraft() {
                 void sync.sendMessage(sessionId, prompt, { source: 'new_session', attachments }).catch((error) => {
                     Modal.alert(
                         t('common.error'),
-                        error instanceof Error ? error.message : 'Failed to send the first message',
+                        error instanceof Error ? error.message : getV21036Copy().errors.firstMessageFailed,
                     );
                 });
             }
@@ -518,7 +519,7 @@ export function useStartSessionFromDraft() {
             if (!run.canceled) {
                 Modal.alert(
                     t('common.error'),
-                    error instanceof Error ? error.message : 'Failed to start session',
+                    error instanceof Error ? error.message : getV21036Copy().errors.startFailed,
                 );
             }
             return false;

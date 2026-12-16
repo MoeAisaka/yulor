@@ -56,6 +56,7 @@ import type { Machine } from '@/sync/storageTypes';
 import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { useSettingsNavigation } from './settingsNavigation';
+import { PlatformNoticeAdminSection } from './PlatformNoticeAdminSection';
 import {
     SettingsBadge,
     SettingsButton,
@@ -533,6 +534,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                 </ItemGroup>
             </View>
 
+            {currentAccount.role === 'admin' && <PlatformNoticeAdminSection />}
             {currentAccount.isAdmin && (
                 <StaleRefreshMaintenanceSection zh={zh} />
             )}

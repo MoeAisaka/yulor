@@ -864,7 +864,7 @@ export const fr: TranslationStructure = {
         cliVersion: "Version du CLI",
         cliVersionOutdated: "Mise à jour du CLI requise",
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) => `Version ${currentVersion} installée. Mettez à jour vers ${requiredVersion} ou ultérieure`,
-        updateCliInstructions: "Veuillez exécuter npm install -g happy@latest",
+        updateCliInstructions: "Mettez-le à jour dans Réglages → Appareils et mises à jour d’Agent",
         deleteSession: "Supprimer la session",
         deleteSessionSubtitle: "Supprimer définitivement cette session",
         deleteSessionConfirm: "Supprimer définitivement la session ?",
@@ -1337,7 +1337,7 @@ export const fr: TranslationStructure = {
     machine: {
         launchNewSessionInDirectory: "Lancer une nouvelle session dans le répertoire",
         offlineUnableToSpawn: "Lanceur désactivé lorsque la machine est hors ligne",
-        offlineHelp: "• Vérifiez que votre ordinateur est en ligne\n• Exécutez `happy daemon status` pour diagnostiquer\n• Utilisez-vous la dernière version du CLI ? Mettez à jour avec `npm install -g happy@latest`",
+        offlineHelp: "• Vérifiez que votre ordinateur est en ligne\n• Exécutez `yulor daemon status` pour diagnostiquer\n• Mettez-le à jour dans Réglages → Appareils et mises à jour d’Agent",
         daemon: "Daemon",
         status: "Statut",
         stopDaemon: "Arrêter le daemon",

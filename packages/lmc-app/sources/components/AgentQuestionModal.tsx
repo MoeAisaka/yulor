@@ -1,3 +1,4 @@
+import { contrastTextColor } from '@/components/lmc/lmcColors';
 import { textActionFrame } from '@/components/interactionGeometry';
 import * as React from 'react';
 import { ActivityIndicator, Modal, Platform, ScrollView, TextInput, View } from 'react-native';
@@ -194,7 +195,7 @@ export function AgentQuestionModal({ pending, sessionId, visible, onClose }: Age
                         disabled={!ready || submitting}
                     >
                         {submitting ? (
-                            <ActivityIndicator color="#fff" />
+                            <ActivityIndicator color={contrastTextColor(theme.colors.textLink)} />
                         ) : (
                             <Text numberOfLines={1} style={styles.submitText}>{t('agentQuestion.submit')}</Text>
                         )}
@@ -375,7 +376,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     submitText: {
         fontSize: 15,
-        color: '#fff',
+        color: contrastTextColor(theme.colors.textLink),
         ...Typography.default('semiBold'),
         ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
     },

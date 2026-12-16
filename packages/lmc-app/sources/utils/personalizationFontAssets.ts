@@ -28,10 +28,28 @@ function loadStylesheet(name: string, version = 'v1') {
     return promise;
 }
 
-/** Selected fonts load from this site only; default users download no new fonts. */
+/** How long a missing font file is taken at its word before another request. */
+const RETRY_MISSING_MS = 5 * 60_000;
+const missingAt = new Map<AssetFont, number>();
+
+/**
+ * Selected fonts load from this site only; default users download no new fonts.
+ * The optional files are not part of every build: without them the stack behind
+ * the chosen family is already readable, so this answers `fallback`, never rejects.
+ */
 export async function loadUIFont(font: AssetFont): Promise<UIFontLoadStatus> {
     const cached = resolvedStatus.get(font);
     if (cached) return cached;
+    if (Date.now() - (missingAt.get(font) ?? -Infinity) < RETRY_MISSING_MS) return 'fallback';
+    try {
+        return await loadFontFiles(font);
+    } catch {
+        missingAt.set(font, Date.now());
+        return 'fallback';
+    }
+}
+
+async function loadFontFiles(font: AssetFont): Promise<UIFontLoadStatus> {
 
     const added = {
         misans: { family: 'LMC MiSans', sample: '中文阅读 Aa', weights: ['400', '600'], italic: false },

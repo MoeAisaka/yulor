@@ -3,13 +3,17 @@
 html, body {
     overscroll-behavior: none;
     background-color: var(--colors-surface, #ffffff);
-    /* macOS Safari's default subpixel AA aliases badly under the body zoom
-       below ("chopped" bold, faint regular text); Chrome re-rasterizes and is
-       unaffected. Force grayscale AA, and stop Safari faux-bolding the
-       already-bold IBMPlexSans-SemiBold family. All three inherit. */
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+    /* Stop Safari faux-bolding the already-bold IBMPlexSans-SemiBold family. */
     font-synthesis: none;
+}
+
+/* Grayscale smoothing suits Retina-class screens. A Windows screen at 100-150%
+   keeps ClearType, which is what makes small text sharp there. */
+@media (min-resolution: 2dppx) {
+    html, body {
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+    }
 }
 
 /* Let the browser grow the input. The mirror is the no-measurement fallback
@@ -83,16 +87,16 @@ html[data-lmc-static-modal-open] body :is([data-lmc-chat-backdrop], [data-lmc-se
     backdrop-filter: none !important;
 }
 
-html.lmc-app-zoomed {
+html.lmc-app-shell {
     overflow: hidden;
 }
 
-html.lmc-app-zoomed body {
+html.lmc-app-shell body {
     /* Browser chrome/rotation size the page. Keyboard occlusion belongs only
        to the composer, never to a second body-height/top correction. */
-    width: calc(var(--lmc-layout-width, 100vw) / var(--lmc-app-zoom));
-    height: calc(100vh / var(--lmc-app-zoom));
-    height: calc(100dvh / var(--lmc-app-zoom));
+    width: calc(var(--lmc-layout-width, 100vw) / var(--lmc-app-zoom, 1));
+    height: calc(100vh / var(--lmc-app-zoom, 1));
+    height: calc(100dvh / var(--lmc-app-zoom, 1));
     transform-origin: top left;
 }
 
@@ -108,44 +112,34 @@ html.lmc-app-zoomed body {
     }
 }
 
-/* Theme-aware scrollbar styles using Unistyles CSS variables.
-   Use text-secondary for the thumb so it stays visible on all
-   surface colors (divider == surfaceHighest in dark theme). */
-
-/* Webkit Scrollbars (Chrome, Safari, Edge) */
+/* Scrollbars: a slim rounded thumb in the theme's own tint. */
 ::-webkit-scrollbar {
-    width: 12px;
-    height: 12px;
+    width: 7px;
+    height: 7px;
 }
 
-::-webkit-scrollbar-track {
-    background: transparent;
-    border-radius: 6px;
-}
-
-::-webkit-scrollbar-thumb {
-    background: rgba(150, 150, 150, 0.4);
-    border-radius: 6px;
-    border: 2px solid transparent;
-    background-clip: padding-box;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: rgba(150, 150, 150, 0.64);
-    background-clip: padding-box;
-}
-
+::-webkit-scrollbar-track,
 ::-webkit-scrollbar-corner {
     background: transparent;
 }
 
-/* All browsers — scrollbar-color overrides webkit pseudo-elements
-   in modern Chrome/Edge, so this must also use text-secondary. */
-* {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(150, 150, 150, 0.4) transparent;
+::-webkit-scrollbar-thumb {
+    background: var(--lmc-scrollbar-thumb, rgba(150, 150, 150, 0.4));
+    border-radius: 999px;
 }
 
+::-webkit-scrollbar-thumb:hover {
+    background: var(--lmc-scrollbar-thumb-hover, rgba(150, 150, 150, 0.64));
+}
+
+/* Firefox only. Chromium 121+ drops the rules above as soon as either standard
+   property applies, which gave Windows its square, space-taking system bars. */
+@supports not selector(::-webkit-scrollbar) {
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--lmc-scrollbar-thumb, rgba(150, 150, 150, 0.4)) transparent;
+    }
+}
 
 /* The working-session title uses CSS on web because MaskedView intentionally
    renders as a no-op there. The last 28% of the cycle is a quiet pause. */

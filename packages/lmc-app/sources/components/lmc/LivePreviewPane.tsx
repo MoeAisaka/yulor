@@ -191,7 +191,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                             opacity: loading ? 0.6 : pressed ? 0.8 : 1,
                         })}
                     >
-                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
                             {t('lmc.workspace.previewAttach')}
                         </Text>
                     </Pressable>
@@ -484,7 +484,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                             opacity: !feedbackNote.trim() || sendingFeedback ? 0.55 : 1,
                                         }}
                                     >
-                                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
                                             {t('lmc.workspace.previewSendFeedback')}
                                         </Text>
                                     </Pressable>

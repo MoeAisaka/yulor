@@ -28,12 +28,19 @@ import { buildUpdateSessionUpdate, eventRouter } from '@/app/events/eventRouter'
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import {
     assertModelSelectionAllowed,
+    isStoredSessionWorker,
     memberPolicyStore,
     resolveEffectiveMemberPolicy,
     type PolicySessionRole,
 } from './memberPolicies';
+import {
+    resolveSharedRuntimeLaunchModes,
+    SHARED_PERMISSION_MODE_SET,
+    SHARED_PERMISSION_MODES,
+} from './launchModes';
+export { resolveSharedRuntimeLaunchModes };
 import { clusterStore } from './clusterStore';
-import { readVaultMeta } from './clusterSessionSync';
+import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { parseClusterEgress, parseClusterPools, rebalanceClusterRun } from './clusterRuntime';
 import { clusterBreakers, engineBreakerKey, machineBreakerKey } from './clusterScheduler';
 import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
@@ -55,6 +62,8 @@ import {
 } from './sshBootstrap';
 import {
     getRevokedResumeDrainHandler,
+    getSwitchEngineTargetResolver,
+    getSwitchHandoffBriefingCompiler,
     hasPendingDrainMatch,
     isActiveGraceDrain,
 } from './sessionDrainGrace';
@@ -145,9 +154,7 @@ export function filterSharedMachineResources(
 }
 
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
-const SHARED_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'yolo', 'read-only', 'safe-yolo', 'auto'] as const;
 const sharedPermissionModeSchema = z.enum(SHARED_PERMISSION_MODES);
-const SHARED_PERMISSION_MODE_SET = new Set<string>(SHARED_PERMISSION_MODES);
 export type SharedMachineEngineQuotaHeadroom = {
     fiveHourRemainingPct?: number;
     sevenDayRemainingPct?: number;
@@ -436,8 +443,135 @@ export type SharedSwitchMetadataInput = {
     modelMode?: string | null;
     permissionMode?: string | null;
     fallbackBriefing?: string | null;
+    relocation?: {
+        targetMachineId: string;
+        targetHostName: string;
+        targetClusterManaged: boolean;
+        leaseEpoch?: number;
+    } | null;
     now: number;
 };
+
+/**
+ * Strips revoked or worker-only model/effort/fastMode overrides from stored session metadata
+ * (including `sharedLaunch`) before resuming or draining an interactive session, so a live admin
+ * policy tightening never causes a stale session to boot into a 403 loop.
+ */
+export function sanitizeSessionPolicyFieldsForRole(input: {
+    currentMeta: Record<string, unknown>;
+    accountId: string;
+    actorRole: AccountRole;
+    engine: string;
+    sessionRole: PolicySessionRole;
+}): { changed: boolean; nextMeta: Record<string, unknown>; patch: Record<string, unknown> } {
+    const { currentMeta, accountId, actorRole, engine, sessionRole } = input;
+    if (actorRole === 'admin') {
+        return { changed: false, nextMeta: currentMeta, patch: {} };
+    }
+    const policy = resolveEffectiveMemberPolicy(accountId, actorRole);
+    const nextMeta: Record<string, unknown> = { ...currentMeta };
+    const patch: Record<string, unknown> = {};
+    let changed = false;
+
+    const isFieldAllowed = (opts: { modelMode?: string | null; effortLevel?: string | null; fastMode?: boolean | null }): boolean => {
+        try {
+            assertModelSelectionAllowed({
+                role: actorRole,
+                policy,
+                engine,
+                modelMode: opts.modelMode ?? null,
+                effortLevel: opts.effortLevel ?? null,
+                fastMode: opts.fastMode ?? null,
+                sessionRole,
+                requireConcreteModelOnWorkerOnly: sessionRole === 'interactive' && Boolean(opts.modelMode),
+            });
+            return true;
+        } catch (err) {
+            if (err instanceof AccessError) return false;
+            throw err;
+        }
+    };
+
+    const rawModel = typeof currentMeta.modelMode === 'string' && currentMeta.modelMode.trim()
+        ? currentMeta.modelMode.trim()
+        : null;
+    if (rawModel && !isFieldAllowed({ modelMode: rawModel })) {
+        delete nextMeta.modelMode;
+        patch.modelMode = undefined;
+        changed = true;
+    }
+
+    const effectiveModelForEffort = typeof nextMeta.modelMode === 'string' && nextMeta.modelMode.trim()
+        ? nextMeta.modelMode.trim()
+        : null;
+    const rawEffort = typeof currentMeta.effortLevel === 'string' && currentMeta.effortLevel.trim()
+        ? currentMeta.effortLevel.trim()
+        : null;
+    if (rawEffort && !isFieldAllowed({ modelMode: effectiveModelForEffort, effortLevel: rawEffort })) {
+        delete nextMeta.effortLevel;
+        patch.effortLevel = undefined;
+        changed = true;
+    }
+
+    if (currentMeta.fastMode === true && !isFieldAllowed({ fastMode: true })) {
+        nextMeta.fastMode = false;
+        patch.fastMode = false;
+        changed = true;
+    }
+
+    const rawLaunch = currentMeta.sharedLaunch && typeof currentMeta.sharedLaunch === 'object' && !Array.isArray(currentMeta.sharedLaunch)
+        ? { ...(currentMeta.sharedLaunch as Record<string, unknown>) }
+        : null;
+    if (rawLaunch) {
+        let launchChanged = false;
+        const launchModel = typeof rawLaunch.modelMode === 'string' && rawLaunch.modelMode.trim()
+            ? rawLaunch.modelMode.trim()
+            : null;
+        if (launchModel && !isFieldAllowed({ modelMode: launchModel })) {
+            delete rawLaunch.modelMode;
+            launchChanged = true;
+        }
+        const effectiveLaunchModel = typeof rawLaunch.modelMode === 'string' && rawLaunch.modelMode.trim()
+            ? rawLaunch.modelMode.trim()
+            : null;
+        const launchEffort = typeof rawLaunch.effortLevel === 'string' && rawLaunch.effortLevel.trim()
+            ? rawLaunch.effortLevel.trim()
+            : null;
+        if (launchEffort && !isFieldAllowed({ modelMode: effectiveLaunchModel, effortLevel: launchEffort })) {
+            delete rawLaunch.effortLevel;
+            launchChanged = true;
+        }
+        if (rawLaunch.fastMode === true && !isFieldAllowed({ fastMode: true })) {
+            rawLaunch.fastMode = false;
+            launchChanged = true;
+        }
+        if (launchChanged) {
+            nextMeta.sharedLaunch = rawLaunch;
+            patch.sharedLaunch = rawLaunch;
+            changed = true;
+        }
+    }
+
+    return { changed, nextMeta, patch };
+}
+
+export function sanitizeInteractiveSessionPolicyFields(
+    currentMeta: Record<string, unknown>,
+    accountId: string,
+    actorRole: AccountRole,
+    engine: string,
+): { changed: boolean; nextMeta: Record<string, unknown>; patch: Record<string, unknown> } {
+    if (isStoredSessionWorker(currentMeta)) {
+        return { changed: false, nextMeta: currentMeta, patch: {} };
+    }
+    return sanitizeSessionPolicyFieldsForRole({
+        currentMeta,
+        accountId,
+        actorRole,
+        engine,
+        sessionRole: 'interactive',
+    });
+}
 
 /**
  * Pure metadata transition for server-mediated shared-device engine switching.
@@ -520,7 +654,32 @@ export function buildSharedSwitchMetadataPatch(
     nextMeta.effortLevel = null;
     if (safePermissionMode) nextMeta.permissionMode = safePermissionMode;
     nextMeta.sharedLaunch = nextLaunch;
-    if (currentMeta.clusterManaged === true) {
+    if (input.relocation) {
+        rollbackPatch.machineId = Object.prototype.hasOwnProperty.call(currentMeta, 'machineId') ? currentMeta.machineId : undefined;
+        rollbackPatch.host = Object.prototype.hasOwnProperty.call(currentMeta, 'host') ? currentMeta.host : undefined;
+        rollbackPatch.clusterManaged = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterManaged') ? currentMeta.clusterManaged : undefined;
+        rollbackPatch.clusterLeaseEpoch = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterLeaseEpoch') ? currentMeta.clusterLeaseEpoch : undefined;
+        rollbackPatch.clusterRebalancedFrom = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterRebalancedFrom') ? currentMeta.clusterRebalancedFrom : undefined;
+        rollbackPatch.clusterRebalancedAt = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterRebalancedAt') ? currentMeta.clusterRebalancedAt : undefined;
+        rollbackPatch.clusterRebalanceReason = Object.prototype.hasOwnProperty.call(currentMeta, 'clusterRebalanceReason') ? currentMeta.clusterRebalanceReason : undefined;
+
+        const prevMachineId = typeof currentMeta.machineId === 'string' && currentMeta.machineId.trim()
+            ? currentMeta.machineId.trim()
+            : undefined;
+        nextMeta.machineId = input.relocation.targetMachineId;
+        if (input.relocation.targetHostName.trim()) {
+            nextMeta.host = input.relocation.targetHostName.trim();
+        }
+        nextMeta.clusterManaged = input.relocation.targetClusterManaged;
+        if (typeof input.relocation.leaseEpoch === 'number' && Number.isInteger(input.relocation.leaseEpoch) && input.relocation.leaseEpoch >= 1) {
+            nextMeta.clusterLeaseEpoch = input.relocation.leaseEpoch;
+        }
+        if (prevMachineId && prevMachineId !== input.relocation.targetMachineId) {
+            nextMeta.clusterRebalancedFrom = prevMachineId;
+            nextMeta.clusterRebalancedAt = input.now;
+            nextMeta.clusterRebalanceReason = 'engine_switch_relocate';
+        }
+    } else if (currentMeta.clusterManaged === true) {
         const prevEpoch = typeof currentMeta.clusterLeaseEpoch === 'number'
             && Number.isInteger(currentMeta.clusterLeaseEpoch)
             && currentMeta.clusterLeaseEpoch >= 1
@@ -544,7 +703,7 @@ export function buildSharedSwitchMetadataPatch(
 async function transformSharedSessionMetadata<T>(
     sessionId: string,
     accountId: string,
-    transform: (currentMeta: Record<string, unknown>) => { nextMeta: Record<string, unknown>; result: T },
+    transform: (currentMeta: Record<string, unknown>) => { nextMeta: Record<string, unknown>; result: T; skipWrite?: boolean },
 ): Promise<T | null> {
     for (let attempt = 0; attempt < 3; attempt++) {
         const updated = await db.$transaction(async tx => {
@@ -563,7 +722,10 @@ async function transformSharedSessionMetadata<T>(
                     const currentMeta: Record<string, unknown> = decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)
                         ? { ...(decrypted as Record<string, unknown>) }
                         : {};
-                    const { nextMeta, result } = transform(currentMeta);
+                    const { nextMeta, result, skipWrite } = transform(currentMeta);
+                    if (skipWrite) {
+                        return { skipped: true as const, result };
+                    }
                     const encryptedMeta = encryptResourceJson(key, nextMeta);
                     const nextVersion = current.metadataVersion + 1;
                     const cas = await tx.session.updateMany({
@@ -571,12 +733,13 @@ async function transformSharedSessionMetadata<T>(
                         data: { metadata: encryptedMeta, metadataVersion: nextVersion },
                     });
                     if (cas.count === 0) return 'conflict' as const;
-                    return { encryptedMeta, nextVersion, result };
+                    return { skipped: false as const, encryptedMeta, nextVersion, result };
                 },
             );
         });
         if (updated === 'conflict') continue;
         if (!updated) return null;
+        if (updated.skipped) return updated.result;
         const updSeq = await allocateUserSeq(accountId);
         eventRouter.emitUpdate({
             userId: accountId,
@@ -592,47 +755,6 @@ async function transformSharedSessionMetadata<T>(
         return updated.result;
     }
     return null;
-}
-
-export function resolveSharedRuntimeLaunchModes(
-    decryptedMeta: Record<string, unknown> | null | undefined,
-    launch: Record<string, unknown>,
-): {
-    modelMode?: string;
-    effortLevel?: string;
-    permissionMode?: string;
-    fastMode: boolean;
-} {
-    const meta = decryptedMeta ?? {};
-    const nonEmpty = (value: unknown): string | undefined => (
-        typeof value === 'string' && value.trim() ? value.trim() : undefined
-    );
-    // Live session metadata (updated whenever the user picks a model, thinking
-    // effort, permission mode, or fast mode in the composer) MUST take
-    // precedence over the initial `sharedLaunch` snapshot written at creation
-    // time; otherwise every refresh, resume, or rebalance resets manual picks
-    // back to the initial defaults. An explicit `null` in metadata also clears
-    // instead of resurrecting stale `sharedLaunch` values.
-    const modelMode = Object.prototype.hasOwnProperty.call(meta, 'modelMode')
-        ? nonEmpty(meta.modelMode)
-        : nonEmpty(launch.modelMode);
-    const effortLevel = Object.prototype.hasOwnProperty.call(meta, 'effortLevel')
-        ? nonEmpty(meta.effortLevel)
-        : nonEmpty(launch.effortLevel);
-    const metaPerm = nonEmpty(meta.permissionMode);
-    const launchPerm = nonEmpty(launch.permissionMode);
-    const rawPermissionMode = metaPerm && SHARED_PERMISSION_MODE_SET.has(metaPerm)
-        ? metaPerm
-        : (launchPerm && SHARED_PERMISSION_MODE_SET.has(launchPerm) ? launchPerm : undefined);
-    const fastMode = typeof meta.fastMode === 'boolean'
-        ? meta.fastMode
-        : (meta.fastMode === null ? false : launch.fastMode === true);
-    return {
-        ...(modelMode ? { modelMode } : {}),
-        ...(effortLevel ? { effortLevel } : {}),
-        ...(rawPermissionMode ? { permissionMode: rawPermissionMode } : {}),
-        fastMode,
-    };
 }
 
 export async function dispatchSharedDeviceRun(sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean }): Promise<void> {
@@ -1038,6 +1160,7 @@ export async function resumeSharedWorkerRun(input: {
         }
         const actorAccount = await tx.account.findUnique({ where: { id: input.actorId }, select: { role: true } });
         const actorRole = actorAccount?.role ?? 'member';
+        const effectiveSessionRole: PolicySessionRole = input.sessionRole ?? 'worker';
         if (input.modelMode || input.effortLevel) {
             assertModelSelectionAllowed({
                 role: actorRole,
@@ -1046,11 +1169,20 @@ export async function resumeSharedWorkerRun(input: {
                 modelMode: input.modelMode ?? null,
                 effortLevel: input.effortLevel ?? null,
                 fastMode: null,
-                sessionRole: input.sessionRole ?? 'interactive',
+                sessionRole: effectiveSessionRole,
             });
         }
-        // Persist updated model/effort/permissionMode into sharedLaunch so the resumed runner picks them up.
-        if (input.modelMode || input.effortLevel || input.permissionMode) {
+        // Sanitize stale revoked worker launch overrides when Hub did not supply an explicit model/effort,
+        // and persist any newly requested model/effort/permissionMode so the resumed runner starts cleanly.
+        const sanitizedWorker = sanitizeSessionPolicyFieldsForRole({
+            currentMeta: currentMeta ?? {},
+            accountId: input.actorId,
+            actorRole,
+            engine: run.engine,
+            sessionRole: effectiveSessionRole,
+        });
+        const shouldPersistMeta = Boolean(input.modelMode || input.effortLevel || input.permissionMode || sanitizedWorker.changed);
+        if (shouldPersistMeta) {
             const safePermission = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
                 ? input.permissionMode
                 : undefined;
@@ -1058,11 +1190,14 @@ export async function resumeSharedWorkerRun(input: {
                 tx,
                 { accountId: input.actorId, ownerKey: sessionRow.dataEncryptionKey, keyMode: 'sealed' },
                 (key) => {
-                    const prevLaunch = (currentMeta?.sharedLaunch && typeof currentMeta.sharedLaunch === 'object' && !Array.isArray(currentMeta.sharedLaunch))
-                        ? currentMeta.sharedLaunch as Record<string, unknown>
+                    const baseMeta = sanitizedWorker.nextMeta;
+                    const prevLaunch = (baseMeta.sharedLaunch && typeof baseMeta.sharedLaunch === 'object' && !Array.isArray(baseMeta.sharedLaunch))
+                        ? baseMeta.sharedLaunch as Record<string, unknown>
                         : {};
                     const nextMeta = {
-                        ...(currentMeta ?? {}),
+                        ...baseMeta,
+                        ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
+                        ...(input.effortLevel?.trim() ? { effortLevel: input.effortLevel.trim() } : {}),
                         sharedLaunch: {
                             ...prevLaunch,
                             ...(input.modelMode?.trim() ? { modelMode: input.modelMode.trim() } : {}),
@@ -2753,7 +2888,30 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 return { type: 'success', sessionId };
             }
             // v2.9.0: cluster sessions fail over / rebalance to the optimal healthy node on resume.
-            await accessTransaction(tx => requireSessionAction(tx, actor.userId, sessionId, 'send'));
+            // Sanitize stale revoked interactive model/effort/fastMode overrides up front so BOTH
+            // cluster rebalance and same-host resume launch cleanly under current member policy.
+            const resumeContext = await accessTransaction(async tx => {
+                await requireSessionAction(tx, actor.userId, sessionId, 'send');
+                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } });
+                if (!run) return null;
+                const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
+                return {
+                    runAccountId: run.accountId,
+                    engine: run.engine,
+                    actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
+                };
+            });
+            if (resumeContext && resumeContext.actorRole !== 'admin') {
+                await transformSharedSessionMetadata(sessionId, resumeContext.runAccountId, (currentMeta) => {
+                    const sanitized = sanitizeInteractiveSessionPolicyFields(
+                        currentMeta,
+                        resumeContext.runAccountId,
+                        resumeContext.actorRole,
+                        resumeContext.engine,
+                    );
+                    return { nextMeta: sanitized.nextMeta, result: sanitized.changed, skipWrite: !sanitized.changed };
+                }).catch(() => {});
+            }
             const rebalanced = await rebalanceClusterRun({
                 actorId: actor.userId,
                 sessionId,
@@ -2761,14 +2919,22 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 patchMetadata: patchSharedSessionRefreshMetadata,
                 syncPortableSsh: ensurePortableSshProfileOnHost,
             }).catch((error) => {
-                // Rebalance is best-effort: fall back to the same-host resume path.
-                if (error instanceof AccessError && error.status === 403) throw error;
+                // Rebalance is best-effort: fall through on machine/engine revocation so the
+                // revocation drain handler below can seamlessly relocate onto a remaining authorized host.
+                if (
+                    error instanceof AccessError
+                    && error.status === 403
+                    && error.code !== 'device_forbidden'
+                    && error.code !== 'engine_forbidden'
+                ) {
+                    throw error;
+                }
                 return null;
             });
             if (rebalanced) {
                 return { type: 'success', sessionId, machineId: rebalanced.machineId, previousMachineId: rebalanced.previousMachineId, leaseEpoch: rebalanced.leaseEpoch, reason: rebalanced.reason };
             }
-            let resumePlan: { replaceZombie: boolean };
+            let resumePlan: { replaceZombie: boolean; runAccountId: string; engine: string; actorRole: AccountRole };
             try {
                 resumePlan = await accessTransaction(async tx => {
                     await requireSessionAction(tx, actor.userId, sessionId, 'send');
@@ -2778,9 +2944,15 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
                     if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
                     if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
+                    const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
                     await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
                     await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
-                    return { replaceZombie: sessionRow ? !sessionRow.active : false };
+                    return {
+                        replaceZombie: sessionRow ? !sessionRow.active : false,
+                        runAccountId: run.accountId,
+                        engine: run.engine,
+                        actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
+                    };
                 });
             } catch (error) {
                 if (
@@ -2964,10 +3136,64 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 if (!run || run.accountId !== actor.userId) {
                     throw new AccessError(404, 'not_found', '共享设备会话不存在');
                 }
-                return { hostOwnerId: run.hostOwnerId, machineId: run.machineId };
+                let sameHostAuthorized = false;
+                try {
+                    const access = await requireMachineExecution(tx, run.accountId, run.machineId, body.engine);
+                    sameHostAuthorized = access.machine.accountId === run.hostOwnerId;
+                } catch (err) {
+                    if (!(err instanceof AccessError && (err.code === 'device_forbidden' || err.code === 'engine_forbidden'))) {
+                        throw err;
+                    }
+                }
+                return {
+                    runAccountId: run.accountId,
+                    hostOwnerId: run.hostOwnerId,
+                    machineId: run.machineId,
+                    sameHostAuthorized,
+                };
             });
-            // Confirm the host daemon is reachable outside the DB transaction before locking run state.
-            await sharedMachineTarget(precheck.hostOwnerId, precheck.machineId);
+
+            // Prefer staying on the existing host when it is online and authorized for the target
+            // engine; otherwise seamlessly relocate onto the best healthy authorized host so members
+            // whose previous host or CLI was revoked can still switch engines without losing context.
+            let targetCandidate: {
+                machineId: string;
+                hostOwnerId: string;
+                hostName: string;
+                clusterManaged: boolean;
+                relocated: boolean;
+            } | null = null;
+
+            if (precheck.sameHostAuthorized) {
+                try {
+                    await sharedMachineTarget(precheck.hostOwnerId, precheck.machineId);
+                    targetCandidate = {
+                        machineId: precheck.machineId,
+                        hostOwnerId: precheck.hostOwnerId,
+                        hostName: '',
+                        clusterManaged: false,
+                        relocated: false,
+                    };
+                } catch {
+                    targetCandidate = null;
+                }
+            }
+
+            if (!targetCandidate) {
+                const resolver = getSwitchEngineTargetResolver();
+                const fallback = resolver
+                    ? await resolver({ accountId: precheck.runAccountId, engine: body.engine })
+                    : null;
+                if (fallback) {
+                    await sharedMachineTarget(fallback.hostOwnerId, fallback.machineId);
+                    targetCandidate = {
+                        ...fallback,
+                        relocated: fallback.machineId !== precheck.machineId,
+                    };
+                } else if (precheck.sameHostAuthorized) {
+                    await sharedMachineTarget(precheck.hostOwnerId, precheck.machineId);
+                }
+            }
 
             const prepared = await accessTransaction(async tx => {
                 const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'configure');
@@ -2984,8 +3210,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 if (run.engine === body.engine) {
                     throw new AccessError(400, 'same_engine', '当前会话已在该引擎运行');
                 }
-                const access = await requireMachineExecution(tx, run.accountId, run.machineId, body.engine);
-                if (access.machine.accountId !== run.hostOwnerId) {
+                const chosenMachineId = targetCandidate?.machineId ?? run.machineId;
+                const access = await requireMachineExecution(tx, run.accountId, chosenMachineId, body.engine);
+                const relocated = chosenMachineId !== run.machineId;
+                if (!relocated && access.machine.accountId !== run.hostOwnerId) {
                     throw new AccessError(409, 'device_changed', '设备归属已变化');
                 }
                 const actorAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
@@ -3012,13 +3240,22 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         kind: 'session',
                         targetId: sessionId,
                         action: 'device.session.switch_engine',
-                        before: { engine: run.engine },
-                        after: { engine: body.engine },
+                        before: { engine: run.engine, machineId: run.machineId },
+                        after: { engine: body.engine, machineId: chosenMachineId, relocated },
                     },
                 });
                 return {
                     runAccountId: run.accountId,
                     fromEngine: run.engine as 'claude' | 'codex' | 'agy',
+                    fromMachineId: run.machineId,
+                    fromHostOwnerId: run.hostOwnerId,
+                    fromPolicyVersion: run.policyVersion,
+                    targetMachineId: chosenMachineId,
+                    targetHostOwnerId: access.machine.accountId,
+                    targetPolicyVersion: access.version,
+                    targetHostName: targetCandidate?.hostName ?? '',
+                    targetClusterManaged: targetCandidate?.clusterManaged ?? false,
+                    relocated,
                     dataEncryptionKey: session.dataEncryptionKey,
                 };
             });
@@ -3036,6 +3273,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
 
             const runSwitchLifecycle = async () => {
                 let rollbackPatch: Record<string, unknown> | null = null;
+                let advancedVaultEpoch: number | null = null;
                 try {
                     await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
                         lifecycleState: 'running',
@@ -3059,7 +3297,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                             stoppedOldRunner = true;
                         }
                     } catch {
-                        // Outgoing runner was already offline.
+                        // Outgoing runner was already offline or on a revoked host.
                     }
 
                     if (stoppedOldRunner) {
@@ -3075,12 +3313,47 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         await new Promise((r) => setTimeout(r, 600));
                     }
 
+                    let compiledBriefing = body.fallbackBriefing ?? null;
+                    if (!compiledBriefing && prepared.relocated && prepared.dataEncryptionKey) {
+                        const compiler = getSwitchHandoffBriefingCompiler();
+                        if (compiler) {
+                            compiledBriefing = await compiler({
+                                sessionId,
+                                accountId: prepared.runAccountId,
+                                dataEncryptionKey: prepared.dataEncryptionKey,
+                                fromEngine: prepared.fromEngine,
+                                sourceHostLabel: null,
+                            }).catch(() => null);
+                        }
+                    }
+
                     const switched = await db.lmcDeviceRun.updateMany({
                         where: { sessionId, launchId, state: 'pending' },
-                        data: { engine: body.engine },
+                        data: {
+                            engine: body.engine,
+                            ...(prepared.relocated
+                                ? {
+                                    machineId: prepared.targetMachineId,
+                                    hostOwnerId: prepared.targetHostOwnerId,
+                                    policyVersion: prepared.targetPolicyVersion,
+                                }
+                                : {}),
+                        },
                     });
                     if (switched.count === 0) {
                         return;
+                    }
+
+                    let relocationLeaseEpoch: number | undefined;
+                    if (prepared.relocated) {
+                        const vault = (() => {
+                            try { return readVaultMeta(sessionId); } catch { return null; }
+                        })();
+                        if (vault) {
+                            const nextEpoch = (vault.leaseEpoch ?? 0) + 1;
+                            relocationLeaseEpoch = advanceClusterLease(sessionId, prepared.targetMachineId, nextEpoch);
+                            advancedVaultEpoch = relocationLeaseEpoch;
+                        }
                     }
 
                     rollbackPatch = await transformSharedSessionMetadata(sessionId, prepared.runAccountId, (currentMeta) => {
@@ -3089,13 +3362,25 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                             toEngine: body.engine,
                             modelMode: body.model ?? null,
                             permissionMode: body.permissionMode ?? null,
-                            fallbackBriefing: body.fallbackBriefing ?? null,
+                            fallbackBriefing: compiledBriefing,
+                            relocation: prepared.relocated
+                                ? {
+                                    targetMachineId: prepared.targetMachineId,
+                                    targetHostName: prepared.targetHostName,
+                                    targetClusterManaged: prepared.targetClusterManaged,
+                                    leaseEpoch: relocationLeaseEpoch,
+                                }
+                                : null,
                             now: Date.now(),
                         });
                         return { nextMeta: built.nextMeta, result: built.rollbackPatch };
                     });
                     if (!rollbackPatch) {
                         throw new AccessError(409, 'metadata_conflict', '更新会话切换状态失败，请重试');
+                    }
+
+                    if (prepared.relocated) {
+                        await ensurePortableSshProfileOnHost(prepared.runAccountId, prepared.targetMachineId).catch(() => {});
                     }
 
                     await dispatchSharedDeviceRun(sessionId, { refresh: true, replaceZombie: true });
@@ -3114,25 +3399,51 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     const errMsg = error instanceof AccessError
                         ? error.message
                         : (error instanceof Error && error.message ? error.message.slice(0, 300) : '切换引擎失败，请稍后重试');
-                    await db.lmcDeviceRun.updateMany({
+                    const rolledBackRun = await db.lmcDeviceRun.updateMany({
                         where: { sessionId, launchId },
-                        data: { engine: prepared.fromEngine, state: 'inactive' },
-                    }).catch(() => {});
-                    await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
-                        ...(rollbackPatch ?? {}),
-                        lifecycleState: 'running',
-                        archivedBy: undefined,
-                        sessionConfigState: 'error',
-                        sessionConfigStage: undefined,
-                        sessionConfigError: errMsg,
-                        sessionConfigErrorKind: 'relaunch',
-                        sessionConfigUpdatedAt: Date.now(),
-                    }).catch(() => {});
+                        data: {
+                            engine: prepared.fromEngine,
+                            machineId: prepared.fromMachineId,
+                            hostOwnerId: prepared.fromHostOwnerId,
+                            policyVersion: prepared.fromPolicyVersion,
+                            state: 'inactive',
+                        },
+                    }).catch(() => ({ count: 0 }));
+                    if (rolledBackRun.count > 0) {
+                        const restoredPatch: Record<string, unknown> = { ...(rollbackPatch ?? {}) };
+                        if (prepared.relocated && advancedVaultEpoch !== null) {
+                            try {
+                                restoredPatch.clusterLeaseEpoch = advanceClusterLease(sessionId, prepared.fromMachineId, advancedVaultEpoch + 1);
+                            } catch {
+                                // Best-effort lease rollback; never trigger unhandledRejection.
+                            }
+                        }
+                        await patchSharedSessionRefreshMetadata(sessionId, prepared.runAccountId, {
+                            ...restoredPatch,
+                            lifecycleState: 'running',
+                            archivedBy: undefined,
+                            sessionConfigState: 'error',
+                            sessionConfigStage: undefined,
+                            sessionConfigError: errMsg,
+                            sessionConfigErrorKind: 'relaunch',
+                            sessionConfigUpdatedAt: Date.now(),
+                        }).catch(() => {});
+                    }
                 }
             };
 
             void runSwitchLifecycle();
-            return { status: 'refreshing', type: 'success', sessionId, fromEngine: prepared.fromEngine, toEngine: body.engine };
+            return {
+                status: 'refreshing',
+                type: 'success',
+                sessionId,
+                fromEngine: prepared.fromEngine,
+                toEngine: body.engine,
+                engine: body.engine,
+                machineId: prepared.targetMachineId,
+                previousMachineId: prepared.fromMachineId,
+                relocated: prepared.relocated,
+            };
         });
         // Server-mediated rewind-point listing for members' own sessions on shared
         // or cluster devices: verifies ownership and machine/engine authorization,

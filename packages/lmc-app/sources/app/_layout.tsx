@@ -29,6 +29,7 @@ import { initConsoleLogging, setConsoleOutputEnabled } from '@/utils/consoleLogg
 import { storage, useLocalSetting, useSetting } from '@/sync/storage';
 import { codeAssetFont } from '@/sync/personalizationFonts';
 import { loadUIFont } from '@/utils/personalizationFontAssets';
+import { PlatformNoticePill } from '@/components/lmc/PlatformNoticePill';
 import { ensureKatexStylesheet } from '@/components/markdown/MathRenderer';
 import { useUnistyles } from 'react-native-unistyles';
 import { AsyncLock } from '@/utils/lock';
@@ -368,6 +369,7 @@ export default function RootLayout() {
                                         <HorizontalSafeAreaWrapper>
                                             <SidebarNavigator key={`${preferredLanguage ?? 'default'}:${localeRevision}`} />
                                         </HorizontalSafeAreaWrapper>
+                                        <PlatformNoticePill key={`notice:${preferredLanguage ?? 'default'}:${localeRevision}`} />
                                 </CommandPaletteProvider>
                             </ModalProvider>
                         </ThemeProvider>

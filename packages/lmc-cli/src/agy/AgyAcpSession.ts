@@ -921,6 +921,11 @@ export class AgyAcpSession {
     return this.proc !== null && !this.proc.dead && !this.proc.exited && !this.proc.osExited;
   }
 
+  get pid(): number | undefined {
+    const pid = this.proc?.child?.pid;
+    return typeof pid === 'number' && pid > 0 ? pid : undefined;
+  }
+
   get hasUnconfirmedChildExit(): boolean {
     return (
       this.proc !== null ||

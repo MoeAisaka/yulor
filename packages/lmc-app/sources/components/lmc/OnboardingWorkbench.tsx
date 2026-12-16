@@ -471,8 +471,8 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                         opacity: pressed ? 0.8 : 1,
                                     })}
                                 >
-                                    <YulorIcon name={copiedKey === 'install' ? 'check' : 'copy'} size={12.5} color="#FFFFFF" />
-                                    <Text numberOfLines={1} style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                    <YulorIcon name={copiedKey === 'install' ? 'check' : 'copy'} size={12.5} color={copiedKey === 'install' ? '#FFFFFF' : colors.onBrand} />
+                                    <Text numberOfLines={1} style={{ fontSize: 12, color: copiedKey === 'install' ? '#FFFFFF' : colors.onBrand, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                         {copiedKey === 'install' ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}
                                     </Text>
                                 </Pressable>

@@ -4,6 +4,7 @@ import {
     ApiUpdateMachineStateSchema,
     ApiUpdateNewMessageSchema,
     ApiUpdateSessionStateSchema as SharedApiUpdateSessionStateSchema,
+    PlatformNoticeEphemeralSchema,
     type ApiMessage,
 } from 'lmc-wire';
 import { GitHubProfileSchema, ImageRefSchema } from './profile';
@@ -246,7 +247,11 @@ export const ApiEphemeralSessionEventUpdateSchema = z.object({
     timestamp: z.number(),
 });
 
+/** An announced update or restart of the service itself; see sync/platformNotice.ts. */
+export const ApiEphemeralPlatformNoticeSchema = PlatformNoticeEphemeralSchema;
+
 export const ApiEphemeralUpdateSchema = z.union([
+    ApiEphemeralPlatformNoticeSchema,
     ApiEphemeralActivityUpdateSchema,
     ApiEphemeralUsageUpdateSchema,
     ApiEphemeralMachineActivityUpdateSchema,

@@ -100,7 +100,8 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         // the header's zIndex 1000 frosted webScrim so they are never blurred by it.
         const sessionView = src('-session/SessionView.tsx');
         const headerIdx = sessionView.indexOf("lmcSessionHeader: 'true'");
-        const noticeIdx = sessionView.indexOf('<NewVersionNotice />');
+        const noticeIdx = sessionView.indexOf('<EngineDiagnosticBanner ');
+        expect(sessionView).not.toContain('NewVersionNotice');
         expect(headerIdx).toBeGreaterThan(-1);
         expect(noticeIdx).toBeGreaterThan(headerIdx);
         expect(sessionView).toContain('zIndex: 1050');
@@ -183,5 +184,30 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(syncSource).toContain('new ActivityUpdateAccumulator(this.flushActivityUpdates.bind(this), 2000)');
         expect(syncSource).toContain('this.encryptionCache.clearSessionCache(evicted)');
         expect(syncSource).not.toContain(legacyWebHiddenHelper);
+    });
+
+    it('keeps two-second heartbeats and one-second clocks away from the transcript and the session store', () => {
+        const syncSource = stripComments(src('sync/sync.ts'));
+        const flush = syncSource.slice(syncSource.indexOf('private flushActivityUpdates'), syncSource.indexOf('private handleEphemeralUpdate'));
+        expect(flush).toContain('isTimestampOnlyHeartbeat(session, update)');
+        expect(flush).toContain('applyPresence(heartbeats)');
+
+        // The two heaviest trees ask only for what they show.
+        for (const file of ['components/ChatList.tsx', '-session/SessionView.tsx']) {
+            expect(stripComments(src(file))).not.toContain('useAllSessions');
+        }
+        expect(src('components/ChatList.tsx')).toContain('useHasWorkingHubWorkers(props.sessionId)');
+        expect(src('-session/SessionView.tsx')).toContain('useResumeConcurrency(sessionId, isDisconnected && canResume');
+
+        // The live row sits beside the list's rows, and owns its clock in a leaf.
+        const chatList = stripComments(src('components/ChatList.tsx'));
+        expect(chatList).not.toMatch(/setInterval|useElapsedTime/);
+        const row = stripComments(src('components/lmc/TurnLivenessRow.tsx'));
+        expect(row.match(/useElapsedTime\(/g)).toHaveLength(1);
+        expect(row).toMatch(/const Elapsed = React\.memo\([^]*?useElapsedTime\(since\)/);
+        expect(row).not.toMatch(/useSessionPresence|state\.sessionPresence/);
+
+        // Service status lives in its own store, so a countdown wakes no session list.
+        expect(stripComments(src('sync/platformNotice.ts'))).not.toContain("from './storage'");
     });
 });

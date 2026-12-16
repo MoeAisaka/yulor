@@ -14,6 +14,15 @@ const STEER_ACCEPTED_RECEIPT = 'Codex 已接收补充回复，将在当前工作
 const HUB_PROMOTED_NOTICE = '[hub] 本会话已成为总控：可直接处理任务，也可委派执行并验收；工具权限仍遵循当前权限设置。';
 const HUB_DEMOTED_NOTICE = '[hub] 本会话已不再是总控：工具权限仍遵循当前权限设置。';
 
+// Agents before 1.2.284 wrote Antigravity's silence into the transcript, where
+// it stayed, claiming a stall long after the reply had arrived. The live row at
+// the bottom of the turn says this now. Drop the match two minor versions on.
+const LEGACY_STALL_NOTICE = /^当前回合已连续.*分钟无新输出/;
+
+export function isLegacyStallNotice(message: Message): boolean {
+    return message.kind === 'agent-event' && message.event.type === 'message' && LEGACY_STALL_NOTICE.test(message.event.message);
+}
+
 function isTranscriptInvisible(message: Message): boolean {
     if (message.kind === 'agent-text') {
         return Boolean(message.isThinking) || message.text.trim().length === 0;
@@ -100,6 +109,7 @@ export function visibleTranscriptMessages(messages: Message[], queue?: readonly 
         )) continue;
         if (message.kind === 'agent-event' && message.event.type === 'message'
             && message.event.message === STEER_ACCEPTED_RECEIPT) continue;
+        if (isLegacyStallNotice(message)) continue;
         const key = message.meta?.queueKey ?? (message.kind === 'user-text' ? message.localId ?? message.id : undefined);
         if (key && (withdrawn.has(key) || (message.meta?.queueKey ? !released.has(key) : pending.has(key)))) continue;
         const editedText = key ? updated.get(key)?.text : undefined;

@@ -18,7 +18,7 @@ import { Modal } from '@/modal';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { storage } from '@/sync/storage';
 import { useWorkspaceBus } from '../workspaceBusStore';
-import { lmcColors } from '../lmcColors';
+import { contrastTextColor, lmcColors } from '../lmcColors';
 import {
     deleteAdminMarketplaceItem,
     deletePersonalMarketplaceItem,
@@ -1610,8 +1610,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     opacity: refreshingSession ? 0.6 : pressed ? 0.8 : 1,
                                 })}
                             >
-                                <YulorIcon name="refresh" size={13} color="#FFFFFF" />
-                                <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                <YulorIcon name="refresh" size={13} color={contrastTextColor(colors.brandInk)} />
+                                <Text style={{ fontSize: 12, color: contrastTextColor(colors.brandInk), ...Typography.default('semiBold') }}>
                                     {refreshingSession
                                         ? (zh ? '刷新中…' : 'Refreshing…')
                                         : (zh ? '刷新会话配置' : 'Refresh Session Config')}

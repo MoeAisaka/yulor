@@ -13,6 +13,7 @@ import {
     ensurePortableSshProfileOnHost,
     patchSharedSessionRefreshMetadata,
     requireMachineExecution,
+    sanitizeInteractiveSessionPolicyFields,
 } from './deviceRuns';
 import { requireSessionAction, sharedActionTarget } from './execution';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
@@ -48,6 +49,8 @@ import {
     setMessageRouteDrainHandler,
     setPendingDrainExecutor,
     setRevokedResumeDrainHandler,
+    setSwitchEngineTargetResolver,
+    setSwitchHandoffBriefingCompiler,
     type PendingDrainTrigger,
     type PendingSessionDrain,
     type RevokedResumeDrainResult,
@@ -897,7 +900,27 @@ async function rebindSessionToDrainTarget(input: {
         rebalanceReason: input.metadataRebalanceReason,
         now,
     });
-    await patchSharedSessionRefreshMetadata(input.sessionId, input.accountId, metadataPatch).catch(() => {});
+    const ownerAccount = await (async () => {
+        try {
+            return await db.account?.findUnique?.({
+                where: { id: input.accountId },
+                select: { role: true },
+            });
+        } catch {
+            return null;
+        }
+    })();
+    const ownerRole = (ownerAccount?.role as AccountRole) ?? 'member';
+    const sanitized = sanitizeInteractiveSessionPolicyFields(
+        metaObj,
+        input.accountId,
+        ownerRole,
+        input.engine,
+    );
+    await patchSharedSessionRefreshMetadata(input.sessionId, input.accountId, {
+        ...metadataPatch,
+        ...(sanitized.changed ? sanitized.patch : {}),
+    }).catch(() => {});
 
     if (input.nextRunState === 'inactive') {
         activityCache.clearSessionUpdates(input.sessionId);
@@ -939,6 +962,8 @@ async function runWithConcurrency<T>(items: readonly T[], limit: number, worker:
  * - Immediately stops idle runners and rebinds idle sessions to the best remaining authorized host.
  * - Fails closed (`stranded`) and stops active runners when zero remaining authorized hosts exist.
  */
+export const STRANDED_REVOCATION_THINKING_GRACE_MS = 90_000;
+
 export async function drainRevokedMachineSessions(
     actorId: string,
     revokedScopes: readonly MachineRevocationScope[],
@@ -997,6 +1022,23 @@ export async function drainRevokedMachineSessions(
             allowOfflineFallback: true,
         });
         if (stillHasTarget.length === 0) {
+            // If the session is mid-turn, let the already-authorized response finish within a
+            // bounded 90s cap (`stopOnTurnEnd`) instead of cutting it off mid-sentence; idle
+            // sessions still terminate immediately fail-closed.
+            if (isSessionCurrentlyThinking(pending.sessionId)) {
+                registerPendingDrain({
+                    sessionId: pending.sessionId,
+                    accountId: pending.accountId,
+                    sourceMachineId: pending.sourceMachineId,
+                    engine: pending.engine,
+                    actorId,
+                    excludedMachineIds: extraExcluded,
+                    ttlMs: STRANDED_REVOCATION_THINKING_GRACE_MS,
+                    stopOnTurnEnd: true,
+                });
+                summary.deferredBusy += 1;
+                continue;
+            }
             clearPendingDrain(pending.sessionId);
             summary.stranded += 1;
             const session = await db.session.findUnique({
@@ -1100,7 +1142,6 @@ export async function drainRevokedMachineSessions(
         const targets = await getTargetsFor(run.accountId, run.engine, excluded);
 
         if (targets.length === 0) {
-            clearPendingDrain(run.sessionId);
             const session = await db.session.findUnique({
                 where: { id: run.sessionId },
                 select: { dataEncryptionKey: true, active: true, metadata: true },
@@ -1114,8 +1155,27 @@ export async function drainRevokedMachineSessions(
                 )).catch(() => null)
                 : null;
             if (!session.active && isSessionMetadataArchived(rec(metaRaw))) {
+                clearPendingDrain(run.sessionId);
                 return;
             }
+            // Protect an active mid-turn response even when zero same-engine peers remain:
+            // let the in-flight turn finish naturally within a bounded 90s grace window, then
+            // stop the runner cleanly at turn-end (new turns remain fail-closed blocked).
+            if (isSessionCurrentlyThinking(run.sessionId)) {
+                registerPendingDrain({
+                    sessionId: run.sessionId,
+                    accountId: run.accountId,
+                    sourceMachineId: run.machineId,
+                    engine: run.engine,
+                    actorId,
+                    excludedMachineIds: excluded,
+                    ttlMs: STRANDED_REVOCATION_THINKING_GRACE_MS,
+                    stopOnTurnEnd: true,
+                });
+                summary.deferredBusy += 1;
+                return;
+            }
+            clearPendingDrain(run.sessionId);
             summary.stranded += 1;
             if (session.dataEncryptionKey) {
                 const stopped = await stopRevokedSessionRunner(run.accountId, run.sessionId, session.dataEncryptionKey);
@@ -1952,3 +2012,31 @@ async function handleMessageRouteDrain(input: {
 setPendingDrainExecutor(executeDeferredSessionDrain);
 setRevokedResumeDrainHandler(drainSessionOnResumeIfRevoked);
 setMessageRouteDrainHandler(handleMessageRouteDrain);
+setSwitchEngineTargetResolver(async ({ accountId, engine }) => {
+    if (!isSharedMachineEngine(engine)) return null;
+    const targets = await selectAuthorizedDrainTargets({
+        accountId,
+        engine,
+        excludedMachineIds: [],
+        allowOfflineFallback: false,
+    });
+    const best = targets[0];
+    if (!best) return null;
+    return {
+        machineId: best.machineId,
+        hostOwnerId: best.hostOwnerId,
+        hostName: best.hostName,
+        clusterManaged: best.clusterManaged,
+    };
+});
+setSwitchHandoffBriefingCompiler(async ({ sessionId, accountId, dataEncryptionKey, fromEngine, sourceHostLabel }) => {
+    if (!isSharedMachineEngine(fromEngine)) return null;
+    const turns = await loadRecentDrainTurns(accountId, sessionId, dataEncryptionKey);
+    if (turns.length === 0) return null;
+    return compileDrainHandoffBriefing({
+        engine: fromEngine,
+        turns,
+        sourceHostLabel,
+        reasonKind: 'revoked',
+    });
+});

@@ -9,6 +9,7 @@ import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { refreshProgress } from './sessionRefreshProgress';
 import { machineResumeSession, sessionSetAgentModes } from './ops';
 import { resolveMessageModeMeta } from './messageMeta';
+import { getSessionPolicyContext } from './accountPolicyContext';
 import { isSwitchableEngine, mapPermissionMode, type SwitchableEngine } from './engineSwitch';
 import { compileHandoff, formatHandoffBriefing } from './engineHandoff';
 import { sync } from './sync';
@@ -323,7 +324,7 @@ export async function retrySessionRefresh(sessionId: string, backgroundWork?: Ba
 
     const machineId = session.metadata?.machineId;
     if (!machineId) throw new Error(t('sessionInfo.resumeSessionMissingMachine'));
-    const mode = resolveMessageModeMeta(session, state.settings, state.machines[session.metadata?.machineId ?? '']?.metadata);
+    const mode = resolveMessageModeMeta(session, state.settings, state.machines[session.metadata?.machineId ?? '']?.metadata, getSessionPolicyContext(session.metadata));
     const result = await machineResumeSession({
         machineId,
         sessionId,

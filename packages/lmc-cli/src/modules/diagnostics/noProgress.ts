@@ -44,6 +44,7 @@ export class NoProgressMonitor {
         thresholdMs: number;
         systemPrompt: () => Promise<SystemPromptDiagnostic>;
         toolProcesses: () => Promise<ToolProcessObservation>;
+        upstreamRetrySummary?: () => string | null | undefined;
         publish: (value: NoProgress | undefined, notify: boolean) => void;
     }) { this.since = this.now(); }
     private now() { return (this.ports.now ?? Date.now)(); }
@@ -66,9 +67,11 @@ export class NoProgressMonitor {
             const values = await Promise.allSettled([this.ports.systemPrompt(), this.ports.toolProcesses()]);
             if (this.stopped || !this.busy || generation !== this.generation) return;
             this.observedAt = this.now();
+            const retrySummary = this.ports.upstreamRetrySummary?.()?.trim().slice(0, 240);
             const value: NoProgress = { since: this.since, observedAt: this.observedAt, thresholdMs: this.ports.thresholdMs,
                 systemPrompt: values[0].status === 'fulfilled' ? values[0].value : { status: 'unknown', checkedAt: this.observedAt, reason: 'failed' },
-                toolProcesses: values[1].status === 'fulfilled' ? values[1].value : { status: 'unknown', checkedAt: this.observedAt } };
+                toolProcesses: values[1].status === 'fulfilled' ? values[1].value : { status: 'unknown', checkedAt: this.observedAt },
+                ...(retrySummary ? { upstreamRetrySummary: retrySummary } : {}) };
             const notify = !this.noticed;
             this.noticed = true;
             this.ports.publish(value, notify);
@@ -77,11 +80,19 @@ export class NoProgressMonitor {
     stop() { this.progress(); this.stopped = true; }
 }
 
-export function startSessionProgressMonitor(client: DiagnosticClient, pid: () => number | undefined) {
+export function startSessionProgressMonitor(
+    client: DiagnosticClient,
+    pid: () => number | undefined,
+    options?: {
+        thresholdMs?: number;
+        upstreamRetrySummary?: () => string | null | undefined;
+    },
+) {
     publishEngineDiagnostic(client, 'noProgress', undefined);
-    const thresholdMs = noProgressThreshold();
+    const thresholdMs = options?.thresholdMs ?? noProgressThreshold();
     const monitor = new NoProgressMonitor({ thresholdMs,
         systemPrompt: () => detectSystemPrompt(), toolProcesses: () => observeToolProcesses(pid()),
+        upstreamRetrySummary: options?.upstreamRetrySummary,
         publish: (value, notify) => {
             publishEngineDiagnostic(client, 'noProgress', value);
             // A quiet long-running tool is ordinary; the banner carries that state.

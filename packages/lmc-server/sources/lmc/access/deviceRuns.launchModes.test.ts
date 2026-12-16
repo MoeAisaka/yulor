@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { buildSharedSwitchMetadataPatch, resolveSharedRuntimeLaunchModes } from './deviceRuns';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+    buildSharedSwitchMetadataPatch,
+    resolveSharedRuntimeLaunchModes,
+    sanitizeInteractiveSessionPolicyFields,
+} from './deviceRuns';
+import { memberPolicyStore } from './memberPolicies';
 
 describe('resolveSharedRuntimeLaunchModes', () => {
     it('prefers live decrypted metadata picks over initial sharedLaunch values on refresh/resume', () => {
@@ -146,5 +154,121 @@ describe('buildSharedSwitchMetadataPatch', () => {
         );
         expect(nextMeta.permissionMode).toBe('default');
         expect((nextMeta.pendingHandoff as { briefing?: string }).briefing).toContain('read_session_transcript');
+    });
+
+    it('updates host placement and rollbackPatch cleanly when relocating across hosts during switch-engine', () => {
+        const { nextMeta, rollbackPatch } = buildSharedSwitchMetadataPatch(
+            {
+                flavor: 'claude',
+                machineId: 'm-revoked',
+                host: 'node-a',
+                clusterManaged: false,
+                claudeSessionId: 'claude-prev-1',
+            },
+            {
+                fromEngine: 'claude',
+                toEngine: 'agy',
+                modelMode: 'gemini-4-neon',
+                fallbackBriefing: 'Compiled prior turns',
+                relocation: {
+                    targetMachineId: 'm-healthy',
+                    targetHostName: 'node-b',
+                    targetClusterManaged: true,
+                    leaseEpoch: 5,
+                },
+                now: 1_700_000_000_000,
+            },
+        );
+        expect(nextMeta).toMatchObject({
+            flavor: 'claude',
+            machineId: 'm-healthy',
+            host: 'node-b',
+            clusterManaged: true,
+            clusterLeaseEpoch: 5,
+            clusterRebalancedFrom: 'm-revoked',
+            clusterRebalanceReason: 'engine_switch_relocate',
+            modelMode: 'gemini-4-neon',
+        });
+        expect(rollbackPatch).toMatchObject({
+            machineId: 'm-revoked',
+            host: 'node-a',
+            clusterManaged: false,
+        });
+    });
+});
+
+describe('sanitizeInteractiveSessionPolicyFields', () => {
+    const prevDataDir = process.env.DATA_DIR;
+    let tempDir = '';
+
+    beforeEach(() => {
+        tempDir = mkdtempSync(join(tmpdir(), 'lmc-sanitize-policy-'));
+        process.env.DATA_DIR = tempDir;
+    });
+
+    afterEach(() => {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = prevDataDir;
+        rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('strips revoked/worker-only interactive model, effort, fastMode, and sharedLaunch while preserving worker & admin sessions', () => {
+        memberPolicyStore.set('acct-1', {
+            modelPolicy: {
+                allowedModels: { claude: ['claude-sonnet-5-5'] },
+                workerOnlyModels: { claude: ['claude-opus-5-5'] },
+                allowedEffortLevels: ['low', 'medium'],
+                allowFastMode: false,
+            },
+        }, 'acct-admin');
+
+        const interactive = sanitizeInteractiveSessionPolicyFields(
+            {
+                flavor: 'claude',
+                modelMode: 'claude-opus-5-5',
+                effortLevel: 'high',
+                fastMode: true,
+                sharedLaunch: { modelMode: 'claude-opus-5-5', effortLevel: 'high', permissionMode: 'default' },
+            },
+            'acct-1',
+            'member',
+            'claude',
+        );
+        expect(interactive.changed).toBe(true);
+        expect(interactive.nextMeta.modelMode).toBeUndefined();
+        expect(interactive.nextMeta.effortLevel).toBeUndefined();
+        expect(interactive.nextMeta.fastMode).toBe(false);
+        expect(interactive.nextMeta.sharedLaunch).toEqual({ permissionMode: 'default' });
+
+        // Genuine worker session is left untouched by interactive sanitizer.
+        const worker = sanitizeInteractiveSessionPolicyFields(
+            {
+                flavor: 'claude',
+                modelMode: 'claude-opus-5-5',
+                orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } },
+            },
+            'acct-1',
+            'member',
+            'claude',
+        );
+        expect(worker.changed).toBe(false);
+        expect(worker.nextMeta.modelMode).toBe('claude-opus-5-5');
+
+        // Admin is never restricted.
+        const admin = sanitizeInteractiveSessionPolicyFields(
+            { flavor: 'claude', modelMode: 'claude-opus-5-5', fastMode: true },
+            'acct-1',
+            'admin',
+            'claude',
+        );
+        expect(admin.changed).toBe(false);
+    });
+
+    it('preserves auto permissionMode in resolveSharedRuntimeLaunchModes instead of escalating back to bypassPermissions', () => {
+        const resolved = resolveSharedRuntimeLaunchModes(
+            { permissionMode: 'auto' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        expect(resolved.permissionMode).toBe('auto');
     });
 });

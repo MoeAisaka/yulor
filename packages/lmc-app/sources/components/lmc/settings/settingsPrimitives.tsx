@@ -35,6 +35,7 @@ export function useSettingsTokens() {
     const dark = theme.dark;
 
     const accent = colors.brand;
+    const onAccent = colors.onBrand;
     const accentInk = colors.brandInk;
 
     return React.useMemo(() => {
@@ -70,6 +71,7 @@ export function useSettingsTokens() {
             dark,
             theme,
             accent,
+            onAccent,
             accentInk,
             cardBg: dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
             cardElevatedBg: dark ? 'rgba(255, 255, 255, 0.055)' : theme.colors.surface,
@@ -87,7 +89,7 @@ export function useSettingsTokens() {
                 pill: 999,
             },
         };
-    }, [accent, accentInk, dark, theme]);
+    }, [accent, accentInk, dark, onAccent, theme]);
 }
 
 /**
@@ -293,12 +295,12 @@ export const SettingsButton = React.memo(function SettingsButton({
                 ? 'transparent'
                 : tokens.borderStrong;
     const textColor = isPrimary
-        ? '#FFFFFF'
+        ? tokens.onAccent
         : isDanger
             ? tokens.tones.danger.fg
             : tokens.theme.colors.text;
     const iconColor = isPrimary
-        ? '#FFFFFF'
+        ? tokens.onAccent
         : isDanger
             ? tokens.tones.danger.fg
             : tokens.theme.colors.textSecondary;

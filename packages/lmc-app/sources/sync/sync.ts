@@ -26,6 +26,7 @@ import type { ApiEphemeralActivityUpdate } from './apiTypes';
 import { Session, Machine } from './storageTypes';
 import { InvalidateSync } from '@/utils/sync';
 import { delay } from '@/utils/time';
+import { isTimestampOnlyHeartbeat } from './sessionThinking';
 import { ActivityUpdateAccumulator } from './reducer/activityUpdateAccumulator';
 import { randomUUID } from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
@@ -85,6 +86,10 @@ import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveControlHandoffDirection } from './controlHandoff';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from './messageMeta';
+import { getSessionPolicyContext } from './accountPolicyContext';
+import { applyPlatformNotice, configurePlatformStatus, reportPlatformConnection, reportSessionsSynced } from './platformNotice';
+import { checkWebReleaseNow } from '@/utils/lmc/webRelease';
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { MAX_ATTACHMENT_FILE_SIZE, type AttachmentPreview, type UploadedAttachment } from './attachmentTypes';
 import { requestAttachmentUpload, uploadEncryptedBlob } from './apiAttachments';
 import { ATTACHMENT_PART_SIZE, uploadInParts } from './largeAttachmentUpload';
@@ -127,9 +132,17 @@ type OutboxMessage = {
     localId: string;
     content: string;
     draftText?: string;
+    /** See `SendMessageOptions.onRejected`. */
+    onRejected?: () => boolean;
 };
 
 type SendMessageOptions = {
+    /**
+     * The server refused this message for good after it left the composer (an
+     * access change can land in between). Return true when the composer took
+     * its full content back, so the text-only draft fallback stays out of it.
+     */
+    onRejected?: () => boolean;
     nativeQuestionAnswer?: import('./typesMessageMeta').MessageMeta['nativeQuestionAnswer'];
     sharedRequestId?: string;
     displayText?: string;
@@ -963,7 +976,7 @@ class Sync {
                     const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
                         ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
                         : undefined);
-                    const resolved = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
+                    const resolved = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta, getSessionPolicyContext(session.metadata));
                     const intent = resolveSessionSendIntent(session, options?.nativeQuestionAnswer ? 'native-answer' : (options?.source ?? 'chat'), options?.intent);
                     sharedMeta = {
                         ...(resolved.permissionMode !== undefined ? { permissionMode: resolved.permissionMode } : {}),
@@ -995,10 +1008,8 @@ class Sync {
                 hasEncryption: !!encryption,
                 hasSession: !!session,
             });
-            Modal.alert(
-                t('common.error'),
-                'The message was not sent: this session has not finished syncing. Please try again.',
-            );
+            options?.onRejected?.();
+            Modal.alert(t('common.error'), getV21036Copy().errors.sessionNotSynced);
             return;
         }
 
@@ -1012,12 +1023,13 @@ class Sync {
             const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
                 ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
                 : undefined);
-            modeMeta = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
+            modeMeta = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta, getSessionPolicyContext(session.metadata));
         } catch (error) {
             if (error instanceof UnsupportedPermissionModeError || error instanceof UnsupportedCodexEffortError) {
                 // Refuse loudly instead of substituting a mode: swapping in a
                 // default would silently change what the agent may do.
-                Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : error.message);
+                Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : getV21036Copy().errors.permissionModeUnsupported(error.mode));
+                options?.onRejected?.();
                 return;
             }
             throw error;
@@ -1195,6 +1207,7 @@ class Sync {
             localId,
             content: encryptedRawRecord,
             ...(text.trim() ? { draftText: text } : {}),
+            ...(options?.onRejected ? { onRejected: options.onRejected } : {}),
         });
         trackMessageSent(source, session.metadata);
 
@@ -1499,6 +1512,7 @@ class Sync {
 
     private fetchSessions = async () => {
         if (!this.credentials) return;
+        const syncStartedAt = Date.now();
         const accessEpoch = this.sharedAccessEpoch;
         const needsFullSharedSync = this.needsFullSharedSessionSync;
         const existingSessions = storage.getState().sessions;
@@ -1553,6 +1567,7 @@ class Sync {
         if (!plan.isDelta || incomingSessions.length > 0) {
             this.projectsSync.invalidate();
         }
+        reportSessionsSynced(syncStartedAt);
     }
 
     private applySessionSnapshot = async (sessions: ApiSessionSnapshot[], accessEpoch: number) => {
@@ -2554,7 +2569,8 @@ class Sync {
         const dropPermanentOutboxBatch = async (errMessage?: string, errCode?: string, refreshSessions?: boolean) => {
             pending.splice(0, batch.length);
             storage.getState().removeLocalMessages(sessionId, batch.map((m) => m.localId));
-            const recoveredDraft = collectRecoverableOutboxDraft(batch);
+            const restored = batch.filter((message) => message.onRejected?.() === true);
+            const recoveredDraft = collectRecoverableOutboxDraft(batch.filter((message) => !restored.includes(message)));
             if (recoveredDraft && !storage.getState().sessions[sessionId]?.draft?.trim()) {
                 storage.getState().updateSessionDraft(sessionId, recoveredDraft);
             }
@@ -3785,24 +3801,31 @@ class Sync {
 
 
         const sessions: Session[] = [];
+        const heartbeats: { id: string; activeAt: number }[] = [];
 
         for (const [sessionId, update] of updates) {
             const session = storage.getState().sessions[sessionId];
-            if (session) {
-                sessions.push({
-                    ...session,
-                    active: update.active,
-                    activeAt: update.activeAt,
-                    thinking: update.thinking ?? false,
-                    thinkingAt: update.activeAt // Always use activeAt for consistency
-                });
+            if (!session) continue;
+            if (isTimestampOnlyHeartbeat(session, update)) {
+                heartbeats.push({ id: sessionId, activeAt: update.activeAt });
+                continue;
             }
+            sessions.push({
+                ...session,
+                active: update.active,
+                activeAt: update.activeAt,
+                thinking: update.thinking ?? false,
+                thinkingAt: update.activeAt // Always use activeAt for consistency
+            });
         }
 
+        // A running session beats every two seconds. Rebuilding and re-sorting
+        // every session for a newer timestamp re-rendered the whole app for nothing.
+        if (heartbeats.length > 0) {
+            storage.getState().applyPresence(heartbeats);
+        }
         if (sessions.length > 0) {
-            // console.log('flushing activity updates ' + sessions.length);
             this.applySessions(sessions);
-            // log.log(`🔄 Activity updates flushed - updated ${sessions.length} sessions`);
         }
     }
 
@@ -3816,6 +3839,11 @@ class Sync {
             // console.log('Ephemeral update received:', update);
         }
         const updateData = validatedUpdate.data;
+
+        if (updateData.type === 'platform-notice') {
+            applyPlatformNotice(updateData);
+            return;
+        }
 
         // Process activity updates through smart debounce accumulator
         if (updateData.type === 'activity') {
@@ -3980,7 +4008,9 @@ async function syncInit(credentials: AuthCredentials, restore: boolean) {
     // Wire socket status to storage
     apiSocket.onStatusChange((status) => {
         storage.getState().setSocketStatus(status);
+        reportPlatformConnection(status);
     });
+    configurePlatformStatus({ reconnect: () => apiSocket.ensureConnected(), onRestored: checkWebReleaseNow });
 
     // Initialize sessions engine
     if (restore) {

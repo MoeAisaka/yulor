@@ -147,6 +147,8 @@ interface WorkspaceBusState {
     updateComposerQuoteComment: (sessionId: string, quoteId: string, comment: string) => void;
     removeComposerQuote: (sessionId: string, quoteId: string) => void;
     clearComposerQuotes: (sessionId: string) => void;
+    /** Returns quotes taken by a send that did not go through. */
+    restoreComposerQuotes: (sessionId: string, quotes: ComposerQuoteAnnotation[]) => void;
     askInSideChat: (sessionId: string, text: string) => void;
     consumeSideAsk: (sessionId: string, seq: number) => void;
     pinArtifact: (artifact: PinnedArtifact) => void;
@@ -258,6 +260,9 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
             },
         };
     }),
+    restoreComposerQuotes: (sessionId, quotes) => set((state) => ({
+        quotesBySessionId: { ...state.quotesBySessionId, [sessionId]: quotes },
+    })),
     clearComposerQuotes: (sessionId) => set((state) => {
         if (!state.quotesBySessionId[sessionId]?.length) return state;
         const { [sessionId]: _removed, ...rest } = state.quotesBySessionId;

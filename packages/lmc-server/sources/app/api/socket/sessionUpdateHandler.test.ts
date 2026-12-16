@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from '@/lmc/access/memberPolicies';
-import { validateUserScopedSessionMetadataUpdate } from './sessionUpdateHandler';
+import {
+    assertOrchestrationRoleNotForged,
+    validateUserScopedSessionMetadataUpdate,
+} from './sessionUpdateHandler';
 
 describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', () => {
     const prevDataDir = process.env.DATA_DIR;
@@ -166,5 +169,151 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                 orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } },
             },
         })).not.toThrow();
+    });
+
+    it('allows unrelated metadata edits and self-healing clamps after live revocation while keeping smuggling blocked', () => {
+        memberPolicyStore.set('acct-revoked', {
+            modelPolicy: {
+                allowedModels: { claude: ['claude-sonnet-5-5'] },
+                workerOnlyModels: { claude: ['claude-opus-5-5'] },
+                workerOnlyEngines: ['codex'],
+                allowedEffortLevels: ['low', 'medium'],
+                allowFastMode: false,
+            },
+        }, 'acct-admin');
+        const policy = resolveEffectiveMemberPolicy('acct-revoked', 'member');
+        const staleInteractive = {
+            flavor: 'claude',
+            modelMode: 'claude-opus-5-5',
+            effortLevel: 'high',
+            fastMode: true,
+            sharedLaunch: { modelMode: 'claude-opus-5-5', effortLevel: 'high' },
+        };
+
+        // 1. Unrelated rename/archive on a session whose stored model/effort became revoked succeeds.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: staleInteractive,
+            nextMeta: { ...staleInteractive, name: 'Renamed After Revocation' },
+        })).not.toThrow();
+
+        // 2. Unrelated rename on an old session whose engine became worker-only also succeeds.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'codex',
+            storedMeta: { flavor: 'codex', modelMode: 'gpt-6-luna' },
+            nextMeta: { flavor: 'codex', modelMode: 'gpt-6-luna', name: 'Old Codex Thread' },
+        })).not.toThrow();
+
+        // 3. Downward self-healing clamp to policy-compliant model/effort/fastMode + launch clear succeeds.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: staleInteractive,
+            nextMeta: {
+                ...staleInteractive,
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                fastMode: false,
+                sharedLaunch: {},
+            },
+        })).not.toThrow();
+
+        // 4. Attempting to select another forbidden model or enable fastMode still fails closed.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: { ...staleInteractive, modelMode: 'claude-sonnet-5-5', effortLevel: 'medium', fastMode: false },
+            nextMeta: { ...staleInteractive, modelMode: 'claude-opus-5-5', effortLevel: 'medium', fastMode: false },
+        })).toThrow(/仅限执行节点/);
+
+        // 5. P1-1 regression: deleting top-level modelMode so effective launch falls back to stale worker-only sharedLaunch.modelMode MUST fail closed.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: {
+                flavor: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-opus-5-5' },
+            },
+            nextMeta: {
+                flavor: 'claude',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-opus-5-5' },
+            },
+        })).toThrow(/仅限执行节点/);
+
+        // 6. P1-1 Bypass B regression: setting explicit modelMode: null while sharedLaunch.modelMode stays sonnet
+        // resolves to engine default (empty) at claim time and MUST fail closed on engines with workerOnlyModels.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: {
+                flavor: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-sonnet-5-5' },
+            },
+            nextMeta: {
+                flavor: 'claude',
+                modelMode: null,
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-sonnet-5-5' },
+            },
+        })).toThrow(/仅执行节点/);
+
+        // 6b. P1-1 Bypass A regression: replacing modelMode with currentModelCode while stale worker-only
+        // sharedLaunch.modelMode remains MUST NOT disguise the fallback to opus.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: {
+                flavor: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-opus-5-5' },
+            },
+            nextMeta: {
+                flavor: 'claude',
+                currentModelCode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-opus-5-5' },
+            },
+        })).toThrow(/仅限执行节点/);
+
+        // 7. P1-2 regression: smuggling sharedLaunch.fastMode = true when allowFastMode = false MUST fail closed.
+        expect(() => validateUserScopedSessionMetadataUpdate({
+            actorRole: 'member',
+            policy,
+            trustedFlavor: 'claude',
+            storedMeta: {
+                flavor: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-sonnet-5-5', effortLevel: 'medium' },
+            },
+            nextMeta: {
+                flavor: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                effortLevel: 'medium',
+                sharedLaunch: { modelMode: 'claude-sonnet-5-5', effortLevel: 'medium', fastMode: true },
+            },
+        })).toThrow();
+
+        // 8. P1-3 regression: non-admin session-scoped runtime tokens cannot forge orchestration.role = 'worker'.
+        expect(() => assertOrchestrationRoleNotForged({
+            actorRole: 'member',
+            storedMeta: { flavor: 'claude', orchestration: { role: 'hub', workers: [] } },
+            nextMeta: { flavor: 'claude', orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } } },
+        })).toThrow(/执行节点/);
     });
 });

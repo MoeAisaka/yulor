@@ -457,4 +457,37 @@ describe('resolveMessageModeMeta fastMode gating', () => {
         } as any);
         expect(agyMeta.fastMode).toBeUndefined();
     });
+
+    describe('with the sender\'s policy', () => {
+        const policy = (patch: object) => ({
+            accountRole: 'member' as const,
+            memberPolicy: {
+                promptReviewLevel: 'strict', updatedAt: null, updatedBy: null,
+                modelPolicy: { allowedModels: {}, allowedEffortLevels: [], allowFastMode: true, workerOnlyEngines: [], workerOnlyModels: {}, ...patch },
+            } as any,
+        });
+        const agySession = (modelMode: string | null, effortLevel: string | null) => ({
+            permissionMode: null, modelMode, effortLevel,
+            metadata: { flavor: 'agy', version: '1.2.280', modelCatalogs: { agy: { models: [
+                { id: 'gemini-4-neon', name: 'Neon', efforts: ['low', 'medium', 'high'], effortModels: { low: 'neon-low', medium: 'neon-medium', high: 'neon-high' } },
+                { id: 'gemini-4-hydrogen', name: 'Hydrogen', efforts: ['low', 'high'], effortModels: { low: 'hydrogen-low', high: 'hydrogen-high' } },
+            ] } } },
+        } as any);
+
+        it('never sends a revoked or Worker-only model, effort or Fast Mode', () => {
+            const session = { permissionMode: null, modelMode: 'gpt-6-astra', effortLevel: 'xhigh', fastMode: true, metadata: { flavor: 'codex' } } as any;
+            const context = policy({ workerOnlyModels: { codex: ['gpt-6-astra'] }, allowedEffortLevels: ['low', 'medium'], allowFastMode: false });
+            expect(resolveMessageModeMeta(session, undefined, null, context)).toMatchObject({ model: 'gpt-6.1-sol', effort: 'medium', fastMode: false });
+            expect(resolveMessageModeMeta(session, undefined, null, { ...context, isWorkerSession: true }).model).toBe('gpt-6-astra');
+            expect(resolveMessageModeMeta(session, undefined, null, { ...context, accountRole: 'admin' })).toMatchObject({ model: 'gpt-6-astra', effort: 'xhigh' });
+        });
+
+        it('resolves the native Antigravity variant from the clamped model and effort', () => {
+            expect(resolveMessageModeMeta(agySession('gemini-4-neon', 'high'), undefined, null, policy({ allowedEffortLevels: ['low', 'medium'] })))
+                .toMatchObject({ model: 'neon-medium', effort: null });
+            expect(resolveMessageModeMeta(agySession('gemini-4-neon', 'medium'), undefined, null, policy({ allowedModels: { agy: ['gemini-4-hydrogen'] } })).model)
+                .toBe('hydrogen-high');
+            expect(resolveMessageModeMeta(agySession('gemini-4-neon', 'medium')).model).toBe('neon-medium');
+        });
+    });
 });

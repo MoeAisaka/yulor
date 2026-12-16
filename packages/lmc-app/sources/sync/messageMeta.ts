@@ -8,6 +8,7 @@ import type { Session } from './storageTypes';
 import type { Settings } from './settings';
 import { getAgentDefaultOverride, resolveAgentDefaultConfig, retirePermissionMode } from './agentDefaults';
 import { permissionModeSupportedByCli, assertCodexModelEffort, assertModelEffort, isForeignModelKey } from '@/components/modelModeOptions';
+import { clampSessionModeToPolicy, type SessionPolicyContext } from '@/utils/lmc/policySessionGuard';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import {
     getRigCurrentModel,
@@ -38,10 +39,8 @@ export class UnsupportedPermissionModeError extends Error {
     readonly cliVersion: string;
 
     constructor(mode: string, cliVersion: string) {
-        super(
-            `This session's Happy CLI (v${cliVersion}) does not support the '${mode}' permission mode. `
-            + 'Pick a different mode for this session, or update the Happy CLI on that machine.',
-        );
+        // For logs; callers show `errors.permissionModeUnsupported` in the reader's language.
+        super(`Yulor Agent v${cliVersion} does not support the '${mode}' permission mode.`);
         this.name = 'UnsupportedPermissionModeError';
         this.mode = mode;
         this.cliVersion = cliVersion;
@@ -53,6 +52,8 @@ export function resolveMessageModeMeta(
     session: Pick<Session, 'permissionMode' | 'modelMode' | 'metadata' | 'effortLevel'> & { fastMode?: boolean | null },
     settings?: Pick<Settings, 'agentDefaultOverrides'>,
     machine?: MachineMetadata | null,
+    /** The sender's current policy. Picks it no longer allows are replaced here, so they never reach the wire. */
+    policyContext?: SessionPolicyContext | null,
 ): MessageModeMeta {
     session = { ...session, metadata: withModelCatalogs(session.metadata, machine) ?? session.metadata };
     assertAntigravityProtocol(session.metadata?.flavor, session.metadata?.version);
@@ -102,6 +103,24 @@ export function resolveMessageModeMeta(
         return mode;
     };
 
+    const applyPolicy = (
+        target: MessageModeMeta,
+        defaults: { modelMode: string; effortLevel: string | null },
+        fastPick: boolean | null | undefined,
+    ): boolean | null | undefined => {
+        const clamped = clampSessionModeToPolicy({
+            flavor,
+            metadata: session.metadata,
+            selection: { modelKey: target.model, effort: target.effort, fastMode: fastPick },
+            defaultModelKey: defaults.modelMode,
+            preferredEffort: defaults.effortLevel,
+            context: policyContext,
+        });
+        if (clamped.modelChanged) target.model = clamped.modelKey;
+        if (clamped.effortChanged) target.effort = clamped.effort;
+        return clamped.fastMode;
+    };
+
     // Codex app-server turns always run with a concrete permission, model, and
     // effort. Send the same effective defaults the composer displays instead
     // of omitting them: the CLI resets permission to its launch mode during an
@@ -125,8 +144,8 @@ export function resolveMessageModeMeta(
 
         const defaultEffort = getCatalogDefaultEffort(flavor, meta.model, session.metadata, defaults.effortLevel);
         meta.effort = foreign ? defaultEffort : (session.effortLevel ?? defaultEffort);
+        const codexFastPick = applyPolicy(meta, defaults, session.fastMode !== undefined ? session.fastMode : session.metadata?.fastMode);
         assertCodexModelEffort(meta.model, meta.effort, session.metadata?.modelCatalogs);
-        const codexFastPick = session.fastMode !== undefined ? session.fastMode : session.metadata?.fastMode;
         if (codexFastPick === true && supportsModelFastMode(flavor, meta.model ?? modelMode, session.metadata)) {
             meta.fastMode = true;
         } else if (codexFastPick === false) {
@@ -160,6 +179,11 @@ export function resolveMessageModeMeta(
         meta.effort = effort;
     }
 
+    const fastPick = applyPolicy(
+        meta,
+        resolveAgentDefaultConfig(settings?.agentDefaultOverrides, flavor, cliVersion, session.metadata?.modelCatalogs),
+        session.fastMode !== undefined ? session.fastMode : session.metadata?.fastMode,
+    );
     assertModelEffort(flavor, meta.model, meta.effort, session.metadata?.modelCatalogs);
     if (flavor === 'agy') {
         const model = findCatalogModel(session.metadata?.modelCatalogs?.agy, meta.model);
@@ -173,7 +197,6 @@ export function resolveMessageModeMeta(
         // --model, so this also works in sessions created before discovery shipped.
         meta.effort = null;
     }
-    const fastPick = session.fastMode !== undefined ? session.fastMode : session.metadata?.fastMode;
     if (flavor === 'claude') {
         const canFast = supportsModelFastMode(flavor, meta.model ?? modelMode, session.metadata);
         if (fastPick === true && canFast) {

@@ -1,3 +1,4 @@
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { CreationPicker } from '@/components/lmc/CreationPicker';
 import { SlidingDeviceSegmentedControl } from '@/components/lmc/SlidingDeviceSegmentedControl';
 import { ComposerModelPanel } from '@/components/lmc/ComposerModelPanel';
@@ -1453,7 +1454,7 @@ function NewSessionScreen() {
     ) => {
         const choice = findMachineChoice(collectMachineChoices(allMachines), selectedMachineId);
         if (!choice) {
-            Modal.alert(t('common.error'), 'Please select a machine');
+            Modal.alert(t('common.error'), getV21036Copy().errors.selectDevice);
             return;
         }
         // Resolve again at the moment of use: the draft can outlive a daemon restart, a machine
@@ -1477,21 +1478,21 @@ function NewSessionScreen() {
             Modal.alert(
                 t('common.error'),
                 agentType === 'rig'
-                    ? 'Happy Agent is not running on this computer'
-                    : 'This computer has no Happy CLI daemon to start that agent',
+                    ? getV21036Copy().errors.agentNotRunning
+                    : getV21036Copy().errors.cliNotConnected,
             );
             return;
         }
         const isClusterTarget = machine.id === CLUSTER_AUTO_MACHINE_ID;
         if (!isMachineOnline(machine)) {
-            Modal.alert(t('common.error'), isClusterTarget ? clusterCopy.offlineTitle : 'Machine is offline');
+            Modal.alert(t('common.error'), isClusterTarget ? clusterCopy.offlineTitle : getV21036Copy().errors.deviceOffline);
             return;
         }
         const spawnRigCreation = agentType === 'rig'
             ? getRigMachineSessionCreation(machine.metadata)
             : null;
         if (agentType === 'rig' && !spawnRigCreation) {
-            Modal.alert(t('common.error'), 'This machine cannot start Happy agent sessions');
+            Modal.alert(t('common.error'), getV21036Copy().errors.cannotStartAgent);
             return;
         }
         const agentSupportsWorktree = spawnRigCreation?.supportsWorktrees
@@ -1509,7 +1510,7 @@ function NewSessionScreen() {
         } catch (error) {
             Modal.alert(
                 t('common.error'),
-                error instanceof Error ? error.message : 'The selected workspace is unavailable',
+                error instanceof Error ? error.message : getV21036Copy().errors.workspaceUnavailable,
             );
             return;
         }
@@ -1580,13 +1581,13 @@ function NewSessionScreen() {
             if (worktreeSelection === '__new__' && !happyAgentTarget) {
                 if (!creationMachine) {
                     Modal.alert(t('common.error'), picksWorkspaces
-                        ? 'This computer cannot create a new workspace'
-                        : 'This computer cannot create a new worktree');
+                        ? getV21036Copy().errors.cannotCreateWorkspace
+                        : getV21036Copy().errors.cannotCreateWorktree);
                     return;
                 }
                 const worktreeResult = await createWorktree(creationMachine.id, absolutePath);
                 if (!worktreeResult.success) {
-                    Modal.alert(t('common.error'), worktreeResult.error || 'Failed to create worktree');
+                    Modal.alert(t('common.error'), worktreeResult.error || getV21036Copy().errors.worktreeFailed);
                     return;
                 }
                 spawnDirectory = worktreeResult.worktreePath;
@@ -1718,8 +1719,8 @@ function NewSessionScreen() {
                     break;
                 case 'requestToApproveDirectoryCreation': {
                     const approved = await Modal.confirm(
-                        'Create Directory?',
-                        `The directory '${result.directory}' does not exist. Would you like to create it?`,
+                        getV21036Copy().errors.createDirectoryTitle,
+                        getV21036Copy().errors.createDirectoryBody(result.directory),
                         { cancelText: t('common.cancel'), confirmText: t('common.create') },
                     );
                     if (approved) {
@@ -1748,14 +1749,14 @@ function NewSessionScreen() {
                 case 'pending':
                     Modal.alert(
                         t('common.error'),
-                        'Rig created the session, but it is still syncing with Happy. It should appear shortly.',
+                        getV21036Copy().errors.createdSyncing,
                     );
                     break;
             }
         } catch (error) {
             const errorMessage = error instanceof Error
                 ? error.message
-                : 'Failed to start session';
+                : getV21036Copy().errors.startFailed;
             const errorCode = (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string')
                 ? (error as { code: string }).code
                 : undefined;

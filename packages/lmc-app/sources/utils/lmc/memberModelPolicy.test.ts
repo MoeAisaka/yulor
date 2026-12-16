@@ -242,14 +242,24 @@ describe('memberModelPolicy', () => {
 
         it('keeps a viewed Worker session labelled without offering other reserved models', () => {
             const policy = policyWith({ workerOnlyModels: { claude: ['model-a', 'model-b'] } });
-            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-b' })))
+            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-b', isWorkerSession: true })))
                 .toEqual(['model-b', 'model-c-high']);
-            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-c-high' })))
+            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-c-high', isWorkerSession: true })))
                 .toEqual(['model-c-high']);
             const engineOnly = policyWith({ workerOnlyEngines: ['claude'] });
-            expect(keys(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member', currentModelKey: 'model-a' })))
+            expect(keys(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member', currentModelKey: 'model-a', isWorkerSession: true })))
                 .toEqual(['model-a']);
             expect(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member' })).toEqual([]);
+        });
+
+        it('drops a model later reserved for Workers from an ordinary chat', () => {
+            const policy = policyWith({ workerOnlyModels: { claude: ['model-b'] } });
+            for (const options of [{ currentModelKey: 'model-b' }, { currentModelKey: 'model-b', isWorkerSession: false }]) {
+                expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', ...options })))
+                    .toEqual(['model-a', 'model-c-high']);
+            }
+            const engineOnly = policyWith({ workerOnlyEngines: ['claude'] });
+            expect(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member', currentModelKey: 'model-a' })).toEqual([]);
         });
 
         it('fills the worker-only fields an older server omits and drops junk', () => {

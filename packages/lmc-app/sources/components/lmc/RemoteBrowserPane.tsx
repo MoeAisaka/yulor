@@ -556,7 +556,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                 opacity: isReadOnlyShared ? 0.45 : pressed ? 0.8 : 1,
             })}
         >
-            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
                 {t('lmc.workspace.browserGo')}
             </Text>
         </Pressable>
@@ -830,7 +830,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                         maxWidth: 220,
                                     }}
                                 >
-                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10, color: '#FFFFFF' }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10, color: colors.onBrand }}>
                                         {`${inspectedElement.tagName}${inspectedElement.id ? `#${inspectedElement.id}` : ''} · ${inspectedElement.rect.width}×${inspectedElement.rect.height}`}
                                     </Text>
                                 </View>
@@ -970,11 +970,11 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                     })}
                                 >
                                     {sendingDesignPrompt ? (
-                                        <ActivityIndicator size="small" color="#FFFFFF" />
+                                        <ActivityIndicator size="small" color={colors.onBrand} />
                                     ) : (
                                         <>
-                                            <Ionicons name="send-outline" size={12} color="#FFFFFF" />
-                                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                                            <Ionicons name="send-outline" size={12} color={colors.onBrand} />
+                                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
                                                 {t('lmc.workspace.browserDesignModeSend')}
                                             </Text>
                                         </>
@@ -1045,7 +1045,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 opacity: !typeInput ? 0.45 : 1,
                             }}
                         >
-                            <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                 {t('lmc.workspace.browserSendInput')}
                             </Text>
                         </Pressable>
@@ -1119,9 +1119,9 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         })}
                     >
                         {completing ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
+                            <ActivityIndicator size="small" color={handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand} />
                         ) : (
-                            <Text numberOfLines={1} style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ fontSize: 12, color: handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand, ...Typography.default('semiBold') }}>
                                 {t('lmc.workspace.browserHandbackButton')}
                             </Text>
                         )}

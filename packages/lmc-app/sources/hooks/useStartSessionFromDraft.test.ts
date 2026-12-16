@@ -154,6 +154,7 @@ vi.mock('@/modal', () => ({
 
 vi.mock('@/text', () => ({
     t: (key: string) => key,
+    getCurrentLanguage: () => 'en',
 }));
 
 vi.mock('@/components/lmc/ConcurrencyLimitDialog', () => ({
@@ -573,7 +574,7 @@ describe('useStartSessionFromDraft', () => {
         expect(mocks.delay).toHaveBeenCalledTimes(3);
         expect(mocks.alert).toHaveBeenCalledWith(
             'common.error',
-            'The session was created, but it is still syncing. It should appear shortly.',
+            'The session was created and is still syncing. It will appear shortly',
         );
         expect(mocks.navigateToSession).not.toHaveBeenCalled();
     });
@@ -587,7 +588,7 @@ describe('useStartSessionFromDraft', () => {
         await expect(startSession()).resolves.toBe(false);
         expect(mocks.alert).toHaveBeenCalledWith(
             'common.error',
-            'The selected agent configuration is unavailable',
+            'This agent configuration is not available',
         );
         expect(mocks.machineSpawnNewSession).not.toHaveBeenCalled();
     });

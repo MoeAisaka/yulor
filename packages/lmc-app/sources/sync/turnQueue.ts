@@ -1,4 +1,4 @@
-import { apiSocket } from './apiSocket';
+import { apiSocket, RpcUnavailableError } from './apiSocket';
 import type { Metadata } from './storageTypes';
 import { isVersionSupported } from '@/utils/versionUtils';
 
@@ -124,7 +124,7 @@ async function withQueueEditTimeout<T>(promise: Promise<T>): Promise<T> {
         return await Promise.race([
             promise,
             new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error('The computer did not respond')), QUEUE_EDIT_RPC_TIMEOUT_MS);
+                timer = setTimeout(() => reject(new RpcUnavailableError('device-silent')), QUEUE_EDIT_RPC_TIMEOUT_MS);
             }),
         ]);
     } finally {

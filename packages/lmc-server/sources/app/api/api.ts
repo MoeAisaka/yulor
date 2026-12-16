@@ -28,6 +28,11 @@ import {
     startStaleSessionAutoRefreshScheduler,
 } from "@/lmc/access/staleSessionAutoRefresh";
 import {
+    completeRestartingPlatformNoticeOnStartup,
+    registerPlatformNoticeRoutes,
+    registerPlatformNoticeShutdownHook,
+} from "@/lmc/platformNotice";
+import {
     startClusterEgressAutoDrainScheduler,
 } from "@/lmc/access/clusterEgressAutoDrain";
 import { v3SessionRoutes } from "./routes/v3SessionRoutes";
@@ -171,6 +176,7 @@ export async function startApi(opts: StartApiOptions = {}) {
     kvRoutes(typed);
     registerAdminOpsRoutes(typed);
     registerStaleRefreshMaintenanceRoutes(typed);
+    registerPlatformNoticeRoutes(typed);
     v3SessionRoutes(typed);
     attachmentRoutes(typed);
     fileAssetRoutes(typed);
@@ -261,6 +267,14 @@ export async function startApi(opts: StartApiOptions = {}) {
         ? startClusterEgressAutoDrainScheduler()
         : null;
     await app.listen({ port, host });
+    if (!process.env.VITEST) {
+        try {
+            completeRestartingPlatformNoticeOnStartup();
+        } catch (err) {
+            log({ module: 'platform-notice', level: 'error' }, `Failed to complete restarting platform notice on startup: ${err}`);
+        }
+        registerPlatformNoticeShutdownHook();
+    }
     onShutdown('api', async () => {
         stopStaleRefreshScheduler?.();
         stopEgressAutoDrainScheduler?.();

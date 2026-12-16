@@ -50,3 +50,14 @@ export function resolveThinking(
     }
     return { thinking: incoming.thinking, thinkingAt: incoming.thinkingAt, stale: false };
 }
+
+/**
+ * A heartbeat from a session that is still running, still doing what it was
+ * doing. An inactive session is excluded: its timestamp is its "last seen".
+ */
+export function isTimestampOnlyHeartbeat(
+    session: Pick<SessionThinkingFacet, 'active' | 'thinking'>,
+    update: { active: boolean; thinking?: boolean },
+): boolean {
+    return session.active && update.active && session.thinking === (update.thinking ?? false);
+}

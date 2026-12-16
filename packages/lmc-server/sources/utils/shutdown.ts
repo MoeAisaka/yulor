@@ -1,9 +1,22 @@
 import { log } from "./log";
 
 const shutdownHandlers = new Map<string, Array<() => Promise<void>>>();
+const beforeShutdownHandlers = new Map<string, Array<() => Promise<void>>>();
 const shutdownController = new AbortController();
 
 export const shutdownSignal = shutdownController.signal;
+
+export function onBeforeShutdown(name: string, callback: () => Promise<void>): () => void {
+    if (shutdownSignal.aborted) { void callback(); return () => {}; }
+    const handlers = beforeShutdownHandlers.get(name) ?? [];
+    handlers.push(callback);
+    beforeShutdownHandlers.set(name, handlers);
+    return () => {
+        const index = handlers.indexOf(callback);
+        if (index >= 0) handlers.splice(index, 1);
+        if (!handlers.length) beforeShutdownHandlers.delete(name);
+    };
+}
 
 export function onShutdown(name: string, callback: () => Promise<void>): () => void {
     if (shutdownSignal.aborted) {
@@ -46,6 +59,12 @@ export async function awaitShutdown() {
         });
     });
     shutdownController.abort();
+
+    const before = [...beforeShutdownHandlers.entries()].flatMap(([name, handlers]) => handlers.map((handler, index) =>
+        Promise.resolve().then(handler).catch(error => log(`Error in before-shutdown handler ${name}[${index}]:`, error))));
+    if (before.length) {
+        await Promise.race([Promise.all(before), new Promise<void>(resolve => setTimeout(resolve, 1500))]);
+    }
     
     // Copy handlers to avoid race conditions
     const handlersSnapshot = new Map<string, Array<() => Promise<void>>>();

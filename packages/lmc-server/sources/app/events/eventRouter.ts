@@ -3,7 +3,7 @@ import { log } from "@/utils/log";
 import { GitHubProfile } from "@/app/api/types";
 import { AccountProfile } from "@/types";
 import { getPublicUrl } from "@/storage/files";
-import type { SessionMessageContent } from "lmc-wire";
+import type { PlatformNotice, SessionMessageContent } from "lmc-wire";
 import { notifySharedSession } from '@/lmc/access/sessionNotifications';
 
 /**
@@ -210,6 +210,10 @@ export type EphemeralEvent = {
     title: string;
     body: string;
     timestamp: number;
+} | {
+    type: 'platform-notice';
+    notice: PlatformNotice | null;
+    serverNow: number;
 };
 
 // === EVENT PAYLOAD TYPES ===
@@ -252,6 +256,7 @@ class EventRouter {
         switch (connection.connectionType) {
             case 'user-scoped':
                 socket.join(`user:${userId}:user-scoped`);
+                socket.join('global:user-scoped');
                 break;
             case 'session-scoped':
                 socket.join(`user:${userId}:session:${connection.sessionId}`);
@@ -317,6 +322,16 @@ class EventRouter {
             recipientFilter: params.recipientFilter || { type: 'all-user-authenticated-connections' },
             skipSenderConnection: params.skipSenderConnection
         });
+    }
+
+    /**
+     * Broadcasts an ephemeral payload to all connected UI clients (`user-scoped` sockets)
+     * across every signed-in account, intentionally excluding `session-scoped` and
+     * `machine-scoped` agent/daemon sockets.
+     */
+    broadcastUserScopedEphemeral(payload: EphemeralPayload): void {
+        if (!this.io) return;
+        this.io.to('global:user-scoped').emit('ephemeral', payload);
     }
 
     // === PRESENCE QUERIES ===

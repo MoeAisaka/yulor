@@ -864,7 +864,7 @@ export const ja: TranslationStructure = {
         cliVersion: "CLIバージョン",
         cliVersionOutdated: "CLIの更新が必要",
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) => `\u30D0\u30FC\u30B8\u30E7\u30F3 ${currentVersion} \u304C\u30A4\u30F3\u30B9\u30C8\u30FC\u30EB\u3055\u308C\u3066\u3044\u307E\u3059\u3002${requiredVersion} \u4EE5\u964D\u306B\u66F4\u65B0\u3057\u3066\u304F\u3060\u3055\u3044`,
-        updateCliInstructions: "npm install -g happy@latest を実行してください",
+        updateCliInstructions: "設定の「デバイスと Agent 更新」から更新してください",
         deleteSession: "セッションを削除",
         deleteSessionSubtitle: "このセッションを完全に削除",
         deleteSessionConfirm: "セッションを完全に削除しますか？",
@@ -1337,7 +1337,7 @@ export const ja: TranslationStructure = {
     machine: {
         launchNewSessionInDirectory: "ディレクトリで新しいセッションを起動",
         offlineUnableToSpawn: "マシンがオフラインのためランチャーは無効です",
-        offlineHelp: "• コンピューターがオンラインであることを確認してください\n• `happy daemon status`を実行して診断してください\n• 最新のCLIバージョンを使用していますか？`npm install -g happy@latest`でアップグレードしてください",
+        offlineHelp: "• コンピューターがオンラインであることを確認してください\n• `yulor daemon status`を実行して診断してください\n• 設定の「デバイスと Agent 更新」から更新してください",
         daemon: "デーモン",
         status: "ステータス",
         stopDaemon: "デーモンを停止",

@@ -7,7 +7,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcSurfaceBorder } from '@/components/lmc/elevation';
-import { lmcColors } from '@/components/lmc/lmcColors';
+import { contrastTextColor, lmcColors } from '@/components/lmc/lmcColors';
 import { Modal } from '@/modal';
 import { useMachine } from '@/sync/storage';
 import { machineSetDefaultWorkspaceDir } from '@/sync/ops';
@@ -237,8 +237,8 @@ export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; 
                                 opacity: (!online || submitting || !targetPath.trim() || unchanged) ? 0.45 : pressed ? 0.84 : 1,
                             })}
                         >
-                            {submitting && <ActivityIndicator size="small" color="#FFFFFF" />}
-                            <Text style={{ color: '#FFFFFF', fontSize: 13.5, ...Typography.default('semiBold') }}>
+                            {submitting && <ActivityIndicator size="small" color={contrastTextColor(brand)} />}
+                            <Text style={{ color: contrastTextColor(brand), fontSize: 13.5, ...Typography.default('semiBold') }}>
                                 {t('common.save')}
                             </Text>
                         </Pressable>

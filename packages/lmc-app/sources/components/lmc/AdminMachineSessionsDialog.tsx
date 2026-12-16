@@ -206,8 +206,8 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
                             opacity: batchWorking || !snapshot || snapshot.staleCount === 0 ? 0.45 : pressed ? 0.8 : 1,
                         })}
                     >
-                        <Ionicons name="sync-outline" size={15} color="#FFFFFF" />
-                        <Text style={{ fontSize: 12.5, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        <Ionicons name="sync-outline" size={15} color={colors.onBrand} />
+                        <Text style={{ fontSize: 12.5, color: colors.onBrand, ...Typography.default('semiBold') }}>
                             {batchWorking ? '正在刷新…' : `一键刷新旧会话 (${snapshot?.staleCount ?? 0})`}
                         </Text>
                     </Pressable>

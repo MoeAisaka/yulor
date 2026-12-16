@@ -55,7 +55,11 @@ describe('quiet stretch', () => {
     it('names the tool the engine is inside and ignores calls left running in old history', () => {
         const messages = [tool('Bash', 'running', 1000), { kind: 'agent-text', createdAt: 50_000 }, tool('mcp__happy__await_report', 'running', 60_000)];
         expect(latestRunningTool(messages)).toMatchObject({ label: 'await_report', kind: 'waiting', since: 60_000 });
-        expect(latestRunningTool([tool('Bash', 'running', 1000), { kind: 'agent-text', createdAt: 50_000 }])).toBeNull();
+        // It started a command and went on talking: the command is still running.
+        expect(latestRunningTool([tool('Bash', 'running', 1000), { kind: 'agent-text', createdAt: 50_000 }])).toMatchObject({ label: 'Bash', since: 1000 });
+        // Left over from before the latest prompt, or before the turn the engine says it is in.
+        expect(latestRunningTool([tool('Bash', 'running', 1000), { kind: 'user-text', createdAt: 50_000 }])).toBeNull();
+        expect(latestRunningTool([tool('Bash', 'running', 1000)], { startedAt: 50_000 })).toBeNull();
         expect(latestRunningTool([tool('Bash', 'completed', 1000)])).toBeNull();
         expect(latestRunningTool([tool('Bash', 'running', 1000)])).toMatchObject({ label: 'Bash', kind: 'tool' });
     });

@@ -594,11 +594,11 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                             }}
                         >
                             {sendingComments ? (
-                                <ActivityIndicator size="small" color="#FFFFFF" />
+                                <ActivityIndicator size="small" color={colors.onBrand} />
                             ) : (
                                 <>
-                                    <Ionicons name="send-outline" size={14} color="#FFFFFF" />
-                                    <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: '#FFFFFF' }}>
+                                    <Ionicons name="send-outline" size={14} color={colors.onBrand} />
+                                    <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: colors.onBrand }}>
                                         {t('lmc.workspace.diffSendDirect', { count: comments.length })}
                                     </Text>
                                 </>

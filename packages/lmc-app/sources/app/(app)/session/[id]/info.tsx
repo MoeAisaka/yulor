@@ -1,3 +1,4 @@
+import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openSessionChanges } from '@/components/lmc/SessionChangesDialog';
 import { lmcColors } from '@/components/lmc/lmcColors';
@@ -257,14 +258,8 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
         return new Date(timestamp).toLocaleString();
     }, []);
 
-    const handleCopyUpdateCommand = useCallback(async () => {
-        const updateCommand = 'npm install -g happy@latest';
-        try {
-            await Clipboard.setStringAsync(updateCommand);
-            Modal.alert(t('common.success'), updateCommand);
-        } catch (error) {
-            Modal.alert(t('common.error'), t('common.error'));
-        }
+    const handleOpenAgentUpgrade = useCallback(() => {
+        openLmcSettings('devices');
     }, []);
 
     return (
@@ -354,7 +349,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             subtitle={t('sessionInfo.updateCliInstructions')}
                             icon={<Ionicons name="warning-outline" size={29} color="#FF9500" />}
                             showChevron={false}
-                            onPress={handleCopyUpdateCommand}
+                            onPress={handleOpenAgentUpgrade}
                         />
                     </ItemGroup>
                 )}

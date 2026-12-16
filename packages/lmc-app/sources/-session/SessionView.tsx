@@ -9,10 +9,10 @@ import { useQueueReceiptRecovery } from '@/hooks/useQueueReceiptRecovery';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { resolveTurnElapsed } from '@/utils/turnElapsed';
-import { findWorkingHubWorkers, resolveHubTurnElapsed } from '@/utils/lmc/hubWorkerActivity';
+import { resolveHubTurnElapsed } from '@/utils/lmc/hubWorkerActivity';
 import { pendingQueuePrompts, visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
-import { useAllSessions, useMachine, useSharedMachines } from '@/sync/storage';
-import { evaluateMachineConcurrency } from '@/utils/lmc/sessionConcurrency';
+import { useMachine, useSharedMachines } from '@/sync/storage';
+import { useResumeConcurrency, useWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
 import { openConcurrencyLimitDialog } from '@/components/lmc/ConcurrencyLimitDialog';
 import { withModelCatalogs } from '@/sync/modelCatalogMetadata';
 import { EngineAuthBanner } from '@/components/EngineAuthBanner';
@@ -22,7 +22,7 @@ import { Ionicons as SidebarIcon } from '@expo/vector-icons';
 import { SessionHeaderActions } from '@/components/SessionHeaderActions';
 import { SessionRefreshBanner } from '@/components/SessionRefreshBanner';
 import { EngineDiagnosticBanner } from '@/components/EngineDiagnosticBanner';
-import { NewVersionNotice } from '@/components/lmc/NewVersionNotice';
+import { usePlatformPillClearance } from '@/components/lmc/PlatformNoticePill';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { openPlanReviewDialog } from '@/components/lmc/PlanReviewPane';
 import { openInteractivePanelDialog } from '@/components/lmc/InteractivePanelDialog';
@@ -103,6 +103,10 @@ import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, ge
 import { useSessionQuickActions } from '@/hooks/useSessionQuickActions';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { isWorkerSessionMetadata, resolvePolicySafeSessionSelection } from '@/utils/lmc/policySessionGuard';
+import { continueSessionWhereAllowed } from '@/sync/sessionRelocation';
+import { SessionAccessNotice } from '@/components/lmc/SessionAccessNotice';
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { filterEffortsByPolicy, filterEnginesForInteractive, filterModelsForSessionView, isEffortAllowedByPolicy, isFastModeAllowedByPolicy, resolveAllowedEffortsForModel } from '@/utils/lmc/memberModelPolicy';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
@@ -838,6 +842,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     const desktopSidebarWidth = Platform.OS === 'web' && isTablet && !zenMode
         ? resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth)
         : 0;
+    const platformPillClearance = usePlatformPillClearance();
     const inChatSearchOpen = useWorkspaceBus((state) => state.inChatSearchSessionId === sessionId);
     const handleToggleInChatSearch = React.useCallback(() => {
         if (inChatSearchOpen) useWorkspaceBus.getState().closeInChatSearch();
@@ -1211,7 +1216,8 @@ export const SessionView = React.memo((props: { id: string }) => {
                                 width: statusCardWidth,
                             }
                             : {
-                                top: effectiveTopInset + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0),
+                                // The app-wide status pill takes the first line under the header.
+                                top: effectiveTopInset + mobileHeaderHeight + 8 + (inChatSearchOpen ? 56 : 0) + platformPillClearance,
                                 left: 0,
                                 right: 0,
                                 alignItems: 'center',
@@ -1219,8 +1225,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                             }),
                     }}
                 >
-                    {/* Without a gutter the banners already sit centred under the header; the notice joins them. */}
-                    {!paneHasGutter && <NewVersionNotice />}
                     {!session.shared && !session.metadata?.sharedDevice && (
                         <EngineAuthBanner
                             sessionId={sessionId}
@@ -1405,13 +1409,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                 </View>
             )}
 
-            {/* A wide pane keeps its banners in the left gutter; the new-version pill still floats at the top of the transcript (D28). */}
-            {session && paneHasGutter && (
-                <View pointerEvents="box-none" style={{ position: 'absolute', zIndex: 1050, left: 0, right: 0, alignItems: 'center', paddingHorizontal: 12,
-                    top: effectiveTopInset + (isTablet ? DESKTOP_HEADER_HEIGHT : mobileHeaderHeight) + 8 }}>
-                    <NewVersionNotice />
-                </View>
-            )}
         </ChatWidthContext.Provider>
     );
 
@@ -1508,6 +1505,8 @@ const AGENT_INPUT_AUTOCOMPLETE_PREFIXES = ['@', '/'];
 type ChatComposerHandle = {
     getMessage: () => string;
     clearMessage: () => void;
+    /** Puts a whole message back, as it was typed. Does not steal focus. */
+    restoreMessage: (text: string) => void;
     insertText: (text: string) => void;
     focus: () => void;
 };
@@ -1556,6 +1555,7 @@ const ChatComposer = React.memo(function ChatComposer(props: ChatComposerProps) 
             setMessage('');
             clearDraft();
         },
+        restoreMessage: applyDraft,
         insertText: (text: string) => {
             const current = inputHandleRef.current?.getText() ?? '';
             const next = mergeInsertedComposerText(current, text);
@@ -1566,7 +1566,7 @@ const ChatComposer = React.memo(function ChatComposer(props: ChatComposerProps) 
         focus: () => {
             inputHandleRef.current?.focus();
         },
-    }), [clearDraft]);
+    }), [clearDraft, applyDraft]);
 
     return (
         <AgentInput
@@ -1720,6 +1720,7 @@ export function SessionViewLoaded({
         () => withModelCatalogs(session.metadata, catalogMachine?.metadata ?? sharedMachineFallbackMeta),
         [session.metadata, catalogMachine?.metadata, sharedMachineFallbackMeta],
     );
+    const platformPillClearance = usePlatformPillClearance();
     const isCliOutdated = cliVersion && !isVersionSupported(cliVersion, MINIMUM_CLI_VERSION);
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
@@ -1740,21 +1741,40 @@ export function SessionViewLoaded({
     const accountRole = currentAccount.role;
     // Engines an interactive session may switch between: what the device grants,
     // minus the ones this member's policy reserves for Workers (never for admins).
-    const interactiveEngines = React.useMemo<SwitchableEngine[]>(() => (
-        filterEnginesForInteractive<SwitchableEngine>(sharedAllowedEngines ?? ALL_SWITCHABLE_ENGINES, memberPolicy, accountRole)
-    ), [sharedAllowedEngines, memberPolicy, accountRole]);
+    const isWorkerSession = isWorkerSessionMetadata(session.metadata);
+    const sharedMachinesLoaded = storage((state) => state.sharedMachinesLoaded);
+    // This device left the member's authorized list. Never concluded before the list has loaded.
+    const isCurrentDeviceRevoked = isSharedDeviceSession && !catalogMachine && sharedMachinesLoaded
+        && (!sharedMachineRecord || !sharedMachineRecord.canExecute);
+    const interactiveEngines = React.useMemo<SwitchableEngine[]>(() => {
+        // A shared-device session waits for the device's own list before offering anything.
+        const grantedHere = sharedAllowedEngines ?? (isSharedDeviceSession ? [] : ALL_SWITCHABLE_ENGINES);
+        const here = filterEnginesForInteractive<SwitchableEngine>(grantedHere, memberPolicy, accountRole);
+        if (!isSharedDeviceSession || catalogMachine) return here;
+        const staysHere = sharedMachineRecord?.canExecute && sharedMachineRecord.active
+            && isSwitchableEngine(flavor) && here.includes(flavor);
+        if (staysHere) return here;
+        // Off a revoked or offline device, or a withdrawn engine, the server moves
+        // the session to whichever authorized device runs the engine picked here.
+        return filterEnginesForInteractive<SwitchableEngine>(
+            ALL_SWITCHABLE_ENGINES.filter((engine) => sharedMachines.some((machine) => machine.canExecute && machine.allowedEngines?.includes(engine))),
+            memberPolicy,
+            accountRole,
+        );
+    }, [isSharedDeviceSession, catalogMachine, sharedMachineRecord, flavor, sharedMachines, sharedAllowedEngines, memberPolicy, accountRole]);
     const policyNarrowsEngines = interactiveEngines.length < (sharedAllowedEngines ?? ALL_SWITCHABLE_ENGINES).length;
-    const composerAllowedEngines = policyNarrowsEngines ? interactiveEngines : sharedAllowedEngines;
+    const composerAllowedEngines = policyNarrowsEngines || isSharedDeviceSession ? interactiveEngines : sharedAllowedEngines;
+    // A revoked engine or device is exactly when leaving it must stay possible.
     const canSwitchEngine = !isRig
         && !session.shared
-        && (isSharedDeviceSession
-            ? Array.isArray(sharedAllowedEngines) && sharedAllowedEngines.length > 1
-            : (!sharedAllowedEngines || sharedAllowedEngines.length > 1))
-        && interactiveEngines.length > 1
-        && isFlavorAuthorizedOnSharedMachine
-        && isSwitchableEngine(session.metadata?.flavor)
-        // A session running on a worker-only engine is a Worker's: it is viewed, not re-routed.
-        && interactiveEngines.includes(session.metadata.flavor)
+        && isSwitchableEngine(flavor)
+        // A hub decides where its Workers run.
+        && !(isWorkerSession && !interactiveEngines.includes(flavor))
+        && interactiveEngines.length >= 1
+        && (interactiveEngines.length > 1
+            || !isFlavorAuthorizedOnSharedMachine
+            || !interactiveEngines.includes(flavor)
+            || isCurrentDeviceRevoked)
         && (isSharedDeviceSession || sessionCapabilities(session.metadata).refresh);
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const effectiveAgentDefaults = React.useMemo(() => (
@@ -1770,9 +1790,25 @@ export function SessionViewLoaded({
                 session.modelMode ?? (isRig ? null : effectiveAgentDefaults.modelMode),
             ),
             memberPolicy,
-            { accountRole, currentModelKey: session.modelMode },
+            { accountRole, currentModelKey: session.modelMode, isWorkerSession },
         )
-    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig, memberPolicy, accountRole]);
+    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig, memberPolicy, accountRole, isWorkerSession]);
+    const policySelection = React.useMemo(() => resolvePolicySafeSessionSelection({
+        flavor: isRig ? null : flavor,
+        metadata: catalogMetadata,
+        selection: { modelKey: session.modelMode, effort: session.effortLevel, fastMode: session.fastMode },
+        defaultModelKey: effectiveAgentDefaults.modelMode,
+        preferredEffort: effectiveAgentDefaults.effortLevel,
+        context: { memberPolicy, accountRole, isWorkerSession },
+        machineId,
+        isSharedDeviceSession: isSharedDeviceSession && !session.shared && !catalogMachine,
+        sharedMachines,
+        sharedMachinesLoaded,
+    }), [
+        isRig, flavor, catalogMetadata, session.modelMode, session.effortLevel, session.fastMode, session.shared,
+        effectiveAgentDefaults, memberPolicy, accountRole, isWorkerSession, machineId,
+        isSharedDeviceSession, catalogMachine, sharedMachines, sharedMachinesLoaded,
+    ]);
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(flavor, session.metadata, t, session.permissionMode)
     ), [flavor, session.metadata, session.permissionMode]);
@@ -1793,11 +1829,11 @@ export function SessionViewLoaded({
 
     const modelMode = React.useMemo<ModelMode | null>(() => (
         resolveCurrentOption(availableModels, [
-            session.modelMode,
+            policySelection.mode.modelKey,
             isRig ? getRigCurrentModelOptionKey(session.metadata) : effectiveAgentDefaults.modelMode,
             isRig ? undefined : session.metadata?.currentModelCode,
         ])
-    ), [availableModels, session.modelMode, effectiveAgentDefaults.modelMode, session.metadata, isRig]);
+    ), [availableModels, policySelection.mode.modelKey, effectiveAgentDefaults.modelMode, session.metadata, isRig]);
 
     // Effort level state
     const modelKey = modelMode?.key ?? 'default';
@@ -1811,7 +1847,7 @@ export function SessionViewLoaded({
     ), [flavor, modelMode, modelKey, catalogMetadata, memberPolicy]);
     const catalogEffortDefault = getCatalogDefaultEffort(flavor, flavor === 'agy' ? session.modelMode ?? modelKey : modelKey, catalogMetadata, effectiveAgentDefaults.effortLevel);
     const effortLevel = React.useMemo<EffortLevel | null>(() => {
-        const desired = session.effortLevel ?? (isRig ? null : catalogEffortDefault);
+        const desired = policySelection.mode.effort ?? (isRig ? null : catalogEffortDefault);
         const policySafeDesired = isEffortAllowedByPolicy(desired, memberPolicy, flavor, modelMode ?? modelKey)
             ? desired
             : null;
@@ -1824,7 +1860,7 @@ export function SessionViewLoaded({
             policySafeDesired,
             resolved,
         );
-    }, [flavor, availableEffortLevels, session.effortLevel, catalogEffortDefault, session.metadata, modelMode, modelKey, isRig, memberPolicy]);
+    }, [flavor, availableEffortLevels, policySelection.mode.effort, catalogEffortDefault, session.metadata, modelMode, modelKey, isRig, memberPolicy]);
 
     const sessionStatus = useSessionStatus(session);
     const sessionUsage = useSessionUsage(sessionId);
@@ -1833,28 +1869,7 @@ export function SessionViewLoaded({
     const experiments = useSetting('experiments');
     const { canResume, resumeSession, resumingSession } = useSessionQuickActions(session);
     const isDisconnected = !sessionStatus.isConnected;
-    const allSessionsForConcurrency = useAllSessions();
-    const resumeConcurrency = React.useMemo(() => {
-        if (!isDisconnected || !canResume || session.shared || isRig || !machineId) return null;
-        const isSharedDevice = Boolean(session.metadata?.sharedDevice);
-        return evaluateMachineConcurrency({
-            machineId,
-            sessions: allSessionsForConcurrency,
-            isSharedMachine: isSharedDevice,
-            machineMetadata: isSharedDevice ? null : (catalogMachine?.metadata ?? null),
-            sharedMachine: isSharedDevice ? sharedMachineRecord : null,
-        });
-    }, [
-        isDisconnected,
-        canResume,
-        session.shared,
-        isRig,
-        machineId,
-        session.metadata?.sharedDevice,
-        allSessionsForConcurrency,
-        catalogMachine?.metadata,
-        sharedMachineRecord,
-    ]);
+    const resumeConcurrency = useResumeConcurrency(sessionId, isDisconnected && canResume && !session.shared && !isRig);
     const resumeCommandBlock = (session.shared || session.metadata?.sharedDevice)
         ? null
         : getResumeCommandBlock(session);
@@ -2040,6 +2055,11 @@ export function SessionViewLoaded({
     const activeSessionIdRef = React.useRef(sessionId);
     const sendTimersRef = React.useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
     activeSessionIdRef.current = sessionId;
+    const composerMountedRef = React.useRef(true);
+    React.useEffect(() => {
+        composerMountedRef.current = true;
+        return () => { composerMountedRef.current = false; };
+    }, []);
 
     const scheduleSendTimer = React.useCallback((fn: () => void, ms: number) => {
         const timer = setTimeout(() => {
@@ -2067,20 +2087,42 @@ export function SessionViewLoaded({
         return clearAllSendTimers;
     }, [sessionId, clearAllSendTimers]);
 
+    const [movingSession, setMovingSession] = React.useState(false);
+    const movingSessionRef = React.useRef(false);
+    const continueWhereAllowed = React.useCallback(async () => {
+        if (movingSessionRef.current) throw new Error(getV21036Copy().access.moving);
+        movingSessionRef.current = true;
+        setMovingSession(true);
+        try {
+            await continueSessionWhereAllowed(sessionId, policySelection.access);
+        } finally {
+            movingSessionRef.current = false;
+            setMovingSession(false);
+        }
+    }, [sessionId, policySelection.access]);
+    const handleContinueWhereAllowed = React.useCallback(() => {
+        void continueWhereAllowed().catch((error) => {
+            void import('@/components/lmc/Toast').then((m) => m.showToast(error instanceof Error ? error.message : String(error), 'error')).catch(() => {});
+        });
+    }, [continueWhereAllowed]);
+
     // sendComposer reads the live message via the composer ref, so it doesn't
     // need to re-create on every keystroke. `intent` says what a busy engine
     // should do with the message; see sync/turnQueue.ts.
     const sendComposer = React.useCallback((intent?: MessageIntent) => {
         if (!sharedCanSend) return;
+        const access = policySelection.access;
+        // Nowhere to run it: the notice above the composer says so and the draft stays put.
+        if (access.kind === 'blocked_no_device' || access.kind === 'blocked_no_engine' || movingSessionRef.current) return;
         const liveMessage = composerHandleRef.current?.getMessage() ?? '';
         const pendingQuotes = useWorkspaceBus.getState().quotesBySessionId[sessionId] ?? [];
         const finalMessage = composeMessageWithQuotes(liveMessage, pendingQuotes);
         if (finalMessage.trim() || selectedImages.length > 0) {
             try {
-                resolveMessageModeMeta(session, storage.getState().settings, catalogMachine?.metadata ?? sharedMachineFallbackMeta);
+                resolveMessageModeMeta(session, storage.getState().settings, catalogMachine?.metadata ?? sharedMachineFallbackMeta, { memberPolicy, accountRole, isWorkerSession });
             } catch (error) {
                 if (error instanceof UnsupportedCodexEffortError || error instanceof UnsupportedPermissionModeError) {
-                    Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : error.message);
+                    Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : getV21036Copy().errors.permissionModeUnsupported(error.mode));
                     return; // Keep draft, attachments and unanswered forms intact.
                 }
                 throw error;
@@ -2096,6 +2138,18 @@ export function SessionViewLoaded({
 
             composerHandleRef.current?.clearMessage();
             clearImages();
+            // Gives the whole message back if it never reached the server. Skipped
+            // once the reader has moved on or typed something new.
+            const restoreDraft = (): boolean => {
+                if (!composerMountedRef.current || activeSessionIdRef.current !== sendSessionId) return false;
+                const composerHandle = composerHandleRef.current;
+                const bus = useWorkspaceBus.getState();
+                if (!composerHandle || composerHandle.getMessage().trim() || bus.quotesBySessionId[sendSessionId]?.length) return false;
+                if (liveMessage) composerHandle.restoreMessage(liveMessage);
+                if (attachments) addImages(attachments);
+                if (pendingQuotes.length > 0) bus.restoreComposerQuotes(sendSessionId, pendingQuotes);
+                return true;
+            };
             if (pendingQuotes.length > 0) {
                 useWorkspaceBus.getState().clearComposerQuotes(sessionId);
             }
@@ -2111,7 +2165,7 @@ export function SessionViewLoaded({
                 }
             };
             // Safety valve: never leave the composer send button locked indefinitely if an upload or RPC stalls.
-            const sendLockValveTimer = scheduleSendTimer(releaseSendLock, hasAttachments ? 20_000 : 12_000);
+            const sendLockValveTimer = scheduleSendTimer(releaseSendLock, access.kind !== 'ok' ? 90_000 : hasAttachments ? 20_000 : 12_000);
 
             if (willQueue) {
                 const feedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
@@ -2128,6 +2182,24 @@ export function SessionViewLoaded({
             void (async () => {
                 let succeeded = false;
                 try {
+                    if (access.kind !== 'ok') await continueWhereAllowed();
+                    // The composer already shows the allowed pick; save it so every
+                    // device agrees, and say once why it changed.
+                    if (access.kind !== 'switch_engine' && policySelection.modeAdjusted) {
+                        const adjusted = policySelection.mode;
+                        sessionSetAgentModes(sendSessionId, {
+                            ...(adjusted.modelChanged ? { modelMode: adjusted.modelKey ?? null } : {}),
+                            ...(adjusted.effortChanged ? { effortLevel: adjusted.effort ?? null } : {}),
+                            ...(adjusted.fastModeChanged ? { fastMode: false } : {}),
+                        });
+                        const copy = getV21036Copy().access;
+                        const name = [
+                            adjusted.modelChanged ? modelMode?.name ?? adjusted.modelKey : null,
+                            adjusted.effortChanged ? effortLevel?.name ?? adjusted.effort : null,
+                            adjusted.fastModeChanged && !adjusted.modelChanged && !adjusted.effortChanged ? copy.standardSpeed : null,
+                        ].filter(Boolean).join(' · ');
+                        if (name) void import('@/components/lmc/Toast').then((m) => m.showToast(copy.adjusted(name), 'info')).catch(() => {});
+                    }
                     // Deliver the user's message while the question tool is still
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
@@ -2137,6 +2209,7 @@ export function SessionViewLoaded({
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,
                         intent,
+                        onRejected: restoreDraft,
                     });
                     succeeded = true;
                     const dismissals = await Promise.allSettled(communicationsToDismiss.map(communication => (
@@ -2149,6 +2222,10 @@ export function SessionViewLoaded({
                     }
                 } catch (error) {
                     console.error('Failed to send message while dismissing agent questions:', error);
+                    if (!restoreDraft() && liveMessage.trim() && !storage.getState().sessions[sendSessionId]?.draft?.trim()
+                        && activeSessionIdRef.current !== sendSessionId) {
+                        storage.getState().updateSessionDraft(sendSessionId, liveMessage);
+                    }
                     if (activeSessionIdRef.current === sendSessionId) {
                         const message = error instanceof Error && error.message.trim()
                             ? error.message.trim()
@@ -2187,7 +2264,7 @@ export function SessionViewLoaded({
                 }
             })();
         }
-    }, [session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer]);
+    }, [session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer, addImages, policySelection, continueWhereAllowed, memberPolicy, accountRole, isWorkerSession, modelMode?.name, effortLevel?.name]);
 
     // Plain Send while the engine works is an explicit 'queue' so a CLI that
     // knows intents never steers it on its own; idle sends carry none.
@@ -2312,10 +2389,7 @@ export function SessionViewLoaded({
             : undefined
     ), [queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, optimisticQueueEntries, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
 
-    const workingHubWorkers = React.useMemo(
-        () => findWorkingHubWorkers(session, allSessionsForConcurrency),
-        [session, allSessionsForConcurrency],
-    );
+    const workingHubWorkers = useWorkingHubWorkers(sessionId);
     const hasWorkingHubWorkers = workingHubWorkers.length > 0;
 
     const handleAbort = React.useCallback(() => {
@@ -2328,7 +2402,8 @@ export function SessionViewLoaded({
             sessionAbort(sessionId);
         }
         for (const worker of workingHubWorkers) {
-            if (worker.session) {
+            // A shared hub can show workers this viewer has no session for.
+            if (storage.getState().sessions[worker.sessionId]) {
                 void sessionAbort(worker.sessionId);
             }
         }
@@ -2596,7 +2671,11 @@ export function SessionViewLoaded({
 
     const input = (
         <>
-            {inactiveHint}
+            {policySelection.access.kind !== 'ok' && sharedCanSend && !relaunching ? (
+                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                    <SessionAccessNotice access={policySelection.access} moving={movingSession} onContinue={handleContinueWhereAllowed} />
+                </CenteredInputWidth>
+            ) : inactiveHint}
             {visibleAgentGoal && sharedCanConfigure && (
                 <AnimatedFade visible={showBottomDockDetails}>
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
@@ -2630,7 +2709,7 @@ export function SessionViewLoaded({
                     onPress={handleDismissCliWarning}
                     style={{
                         position: 'absolute',
-                        top: (chatListTopContentInset ?? 12) + 8,
+                        top: (chatListTopContentInset ?? 12) + 8 + platformPillClearance,
                         alignSelf: 'center',
                         maxWidth: '92%',
                         backgroundColor: '#FFF3CD',

@@ -72,6 +72,11 @@ export async function checkWebRelease(fetcher: Fetcher, now: () => number = Date
 
 let watching = false;
 
+/** Looks now instead of at the next interval; nothing happens before the watch has started. */
+export function checkWebReleaseNow(): void {
+    if (watching) void checkWebRelease((url, init) => fetch(url, init));
+}
+
 function readLoadedDocumentMarker(): string | null {
     if (typeof document === 'undefined') return null;
     const fromMeta = document.querySelector('meta[name="lmc-release"]')?.getAttribute('content')

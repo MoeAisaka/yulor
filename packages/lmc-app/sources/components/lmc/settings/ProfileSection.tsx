@@ -143,7 +143,7 @@ export function ProfileSection({
                         <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}>
                             {avatarUrl
                                 ? <Image source={{ uri: avatarUrl }} style={{ width: 52, height: 52 }} />
-                                : <Text style={{ fontSize: 21, color: '#fff', ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
+                                : <Text style={{ fontSize: 21, color: colors.onBrand, ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
                         </View>
                         <View
                             style={{

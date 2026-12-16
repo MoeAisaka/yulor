@@ -1,3 +1,4 @@
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { Text } from '@/components/StyledText';
 import React from 'react';
 import { View } from 'react-native';
@@ -125,7 +126,7 @@ export function EmptySessionsTablet() {
                 </>
             ) : (
                 <Text style={styles.descriptionText}>
-                    Install and run Happy on your computer to connect it.
+                    {getV21036Copy().errors.connectComputer}
                 </Text>
             )}
         </View>

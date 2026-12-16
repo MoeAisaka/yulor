@@ -254,6 +254,14 @@ export type { ProjectGroupData, ProjectWorkspaceGroup } from './projectGroups';
 // Legacy type for backward compatibility - to be removed
 export type SessionListItem = string | Session;
 
+export interface SessionPresence {
+    /** The emitting client's clocks, as `Session.activeAt` / `Session.thinkingAt`. */
+    activeAt: number;
+    thinkingAt: number;
+    /** This device's clock; the only one safe to compare with `Date.now()`. */
+    receivedAt: number;
+}
+
 interface StorageState {
     settings: Settings;
     settingsVersion: number | null;
@@ -261,6 +269,11 @@ interface StorageState {
     purchases: Purchases;
     profile: Profile;
     sessions: Record<string, Session>;
+    /**
+     * When each running session was last heard from. Kept out of `sessions`: it
+     * moves every couple of seconds, and nothing on a list depends on it.
+     */
+    sessionPresence: Record<string, SessionPresence>;
     sessionsData: SessionListItem[] | null;  // Legacy - to be removed
     sessionListViewData: SessionListViewItem[] | null;
     sessionMessages: Record<string, SessionMessages>;
@@ -299,6 +312,8 @@ interface StorageState {
         clusterMode?: 'pinned' | 'cluster';
         accessSource?: 'grant' | 'cluster' | 'both';
     }>;
+    /** False until the shared-machine feed has answered once; absence proves nothing before that. */
+    sharedMachinesLoaded: boolean;
     /** Dynamic compute-cluster summary from the shared-machines feed; null when not offered. */
     sharedCluster: SharedMachinesClusterSummary | null;
     projects: Record<string, Project>;
@@ -326,6 +341,8 @@ interface StorageState {
     applyProjects: (projects: Project[], replace?: boolean) => void;
     applyProjectAvatar: (projectId: string, avatar: Project['avatar']) => void;
     deleteMachine: (machineId: string) => void;
+    /** Heartbeats that changed nothing but their timestamps. */
+    applyPresence: (updates: readonly { id: string; activeAt: number }[], receivedAt?: number) => void;
     applyLoaded: () => void;
     applyReady: () => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[], options?: { edge?: MessageWindowEdge }) => { changed: string[], hasReadyEvent: boolean, enteredPlanMode: boolean, windowRebuilt: boolean, windowStartSeq?: number };
@@ -504,8 +521,10 @@ export const storage = create<StorageState>()((set, get) => {
         purchases,
         profile,
         sessions: {},
+        sessionPresence: {},
         machines: {},
         sharedMachines: [],
+        sharedMachinesLoaded: false,
         sharedCluster: null,
         projects: {},
         artifacts: {},  // Initialize artifacts
@@ -645,7 +664,12 @@ export const storage = create<StorageState>()((set, get) => {
                 const resolvedLastMessageSentAt = state.sessions[session.id]?.lastMessageSentAt ?? savedLastMessageSentAt[session.id];
 
                 // `thinking` only ever moves forward in time — see sessionThinking.ts.
-                const resolvedThinking = resolveThinking(state.sessions[session.id], session);
+                const presenceThinkingAt = state.sessionPresence[session.id]?.thinkingAt ?? 0;
+                // A turn event or a refetch carries the stored time forward unchanged;
+                // only another heartbeat is measured against the latest heartbeat.
+                const isHeartbeat = prior !== undefined && session.thinkingAt !== prior.thinkingAt;
+                const resolvedThinking = resolveThinking(isHeartbeat && presenceThinkingAt > prior.thinkingAt
+                    ? { ...prior, thinkingAt: presenceThinkingAt } : prior, session);
                 if (resolvedThinking.stale) {
                     log.log(`⏮️ Storage: dropped stale thinking for ${session.id} (${session.thinkingAt} < ${resolvedThinking.thinkingAt})`);
                 }
@@ -816,6 +840,20 @@ export const storage = create<StorageState>()((set, get) => {
                 sessionMessages: updatedSessionMessages,
                 unreadSessionIds,
             };
+        }),
+        applyPresence: (updates, receivedAt = Date.now()) => set((state) => {
+            let changed = false;
+            const sessionPresence = { ...state.sessionPresence };
+            for (const { id, activeAt } of updates) {
+                const previous = sessionPresence[id];
+                const baseline = Math.max(previous?.activeAt ?? 0, state.sessions[id]?.activeAt ?? 0);
+                // Reject delayed/out-of-order heartbeats so an older activeAt cannot refresh
+                // `receivedAt` and falsely mark a stale or silent session fresh.
+                if (activeAt < baseline) continue;
+                sessionPresence[id] = { activeAt, thinkingAt: activeAt, receivedAt };
+                changed = true;
+            }
+            return changed ? { sessionPresence } : state;
         }),
         applyLoaded: () => set((state) => {
             const result = {
@@ -1462,6 +1500,7 @@ export const storage = create<StorageState>()((set, get) => {
         applySharedMachines: (sharedMachines) => set((state) => ({
             ...state,
             sharedMachines,
+            sharedMachinesLoaded: true,
         })),
         applySharedCluster: (sharedCluster) => set((state) => ({
             ...state,
@@ -1564,6 +1603,7 @@ export const storage = create<StorageState>()((set, get) => {
             const { [sessionId]: deletedMessages, ...remainingSessionMessages } = state.sessionMessages;
             
             const { [sessionId]: _fileCache, ...remainingFileCache } = state.sessionFileCache;
+            const { [sessionId]: _presence, ...remainingPresence } = state.sessionPresence;
 
             // Clear local session data from persistent storage (permission / model / effort
             // picks live in synced session metadata, #1492)
@@ -1582,6 +1622,7 @@ export const storage = create<StorageState>()((set, get) => {
             return {
                 ...state,
                 sessions: remainingSessions,
+                sessionPresence: remainingPresence,
                 sessionMessages: remainingSessionMessages,
                 sessionFileCache: remainingFileCache,
                 sessionListViewData

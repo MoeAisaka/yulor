@@ -12,6 +12,7 @@ export interface PendingSessionDrain {
     excludedMachineIds: string[];
     enqueuedAt: number;
     expiresAt: number;
+    stopOnTurnEnd?: boolean;
 }
 
 export type PendingDrainTrigger = 'idle' | 'cleared' | 'expired';
@@ -37,6 +38,26 @@ export type MessageRouteDrainHandler = (input: {
     sessionId: string;
 }) => Promise<'drained' | 'draining' | 'none'>;
 
+export type SwitchEngineTargetCandidate = {
+    machineId: string;
+    hostOwnerId: string;
+    hostName: string;
+    clusterManaged: boolean;
+};
+
+export type SwitchEngineTargetResolver = (input: {
+    accountId: string;
+    engine: string;
+}) => Promise<SwitchEngineTargetCandidate | null>;
+
+export type SwitchHandoffBriefingCompiler = (input: {
+    sessionId: string;
+    accountId: string;
+    dataEncryptionKey: Uint8Array;
+    fromEngine: string;
+    sourceHostLabel?: string | null;
+}) => Promise<string | null>;
+
 const pendingDrains = new Map<string, PendingSessionDrain>();
 const drainingInFlight = new Map<string, PendingSessionDrain>();
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -44,6 +65,8 @@ const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let pendingDrainExecutor: PendingDrainExecutor | null = null;
 let revokedResumeDrainHandler: RevokedResumeDrainHandler | null = null;
 let messageRouteDrainHandler: MessageRouteDrainHandler | null = null;
+let switchEngineTargetResolver: SwitchEngineTargetResolver | null = null;
+let switchHandoffBriefingCompiler: SwitchHandoffBriefingCompiler | null = null;
 
 function clearTimer(sessionId: string): void {
     const timer = pendingTimers.get(sessionId);
@@ -85,6 +108,22 @@ export function getMessageRouteDrainHandler(): MessageRouteDrainHandler | null {
     return messageRouteDrainHandler;
 }
 
+export function setSwitchEngineTargetResolver(fn: SwitchEngineTargetResolver | null): void {
+    switchEngineTargetResolver = fn;
+}
+
+export function getSwitchEngineTargetResolver(): SwitchEngineTargetResolver | null {
+    return switchEngineTargetResolver;
+}
+
+export function setSwitchHandoffBriefingCompiler(fn: SwitchHandoffBriefingCompiler | null): void {
+    switchHandoffBriefingCompiler = fn;
+}
+
+export function getSwitchHandoffBriefingCompiler(): SwitchHandoffBriefingCompiler | null {
+    return switchHandoffBriefingCompiler;
+}
+
 export function registerPendingDrain(input: {
     sessionId: string;
     accountId: string;
@@ -94,6 +133,7 @@ export function registerPendingDrain(input: {
     excludedMachineIds: readonly string[];
     ttlMs?: number;
     now?: number;
+    stopOnTurnEnd?: boolean;
 }): PendingSessionDrain {
     const now = input.now ?? Date.now();
     sweepExpired(now);
@@ -116,6 +156,7 @@ export function registerPendingDrain(input: {
         excludedMachineIds: mergedExcluded,
         enqueuedAt: existing?.enqueuedAt ?? now,
         expiresAt,
+        ...(input.stopOnTurnEnd || existing?.stopOnTurnEnd ? { stopOnTurnEnd: true } : {}),
     };
 
     if (!pendingDrains.has(input.sessionId) && pendingDrains.size >= MAX_PENDING_DRAINS) {
@@ -130,17 +171,28 @@ export function registerPendingDrain(input: {
     pendingDrains.set(input.sessionId, entry);
     clearTimer(input.sessionId);
 
-    const timer = setTimeout(() => {
-        const current = pendingDrains.get(input.sessionId);
-        if (!current || current.expiresAt > Date.now()) return;
-        pendingDrains.delete(input.sessionId);
-        pendingTimers.delete(input.sessionId);
-        if (pendingDrainExecutor) {
-            void pendingDrainExecutor(current, 'expired').catch(() => {});
-        }
-    }, remainingMs);
-    timer.unref?.();
-    pendingTimers.set(input.sessionId, timer);
+    const armExpiryTimer = (delayMs: number) => {
+        const timer = setTimeout(() => {
+            const current = pendingDrains.get(input.sessionId);
+            if (!current) {
+                pendingTimers.delete(input.sessionId);
+                return;
+            }
+            const nowMs = Date.now();
+            if (current.expiresAt > nowMs) {
+                armExpiryTimer(Math.max(1, current.expiresAt - nowMs));
+                return;
+            }
+            pendingDrains.delete(input.sessionId);
+            pendingTimers.delete(input.sessionId);
+            if (pendingDrainExecutor) {
+                void pendingDrainExecutor(current, 'expired').catch(() => {});
+            }
+        }, Math.max(1, delayMs));
+        timer.unref?.();
+        pendingTimers.set(input.sessionId, timer);
+    };
+    armExpiryTimer(remainingMs);
 
     return entry;
 }
@@ -151,6 +203,9 @@ export function getPendingDrain(sessionId: string, now = Date.now()): PendingSes
     if (now >= entry.expiresAt) {
         pendingDrains.delete(sessionId);
         clearTimer(sessionId);
+        if (pendingDrainExecutor) {
+            void pendingDrainExecutor(entry, 'expired').catch(() => {});
+        }
         return null;
     }
     return entry;

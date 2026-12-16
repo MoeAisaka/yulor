@@ -337,9 +337,16 @@ export function registerOrchestrationSpawnRoutes(
                         };
                     } catch (err) {
                         if (err instanceof AccessError) {
-                            // Only fall through to fresh spawn when the old shared run is definitively gone (`not_found`) and !resumeOnly.
-                            // Never fall through on timeout/start_in_progress/concurrency_limit/permission errors (prevents duplicate workers).
-                            if (input.resumeOnly || err.code !== 'not_found') {
+                            // Fall through to fresh spawn when the old shared run is gone (`not_found`)
+                            // or its old host/engine was revoked (`device_forbidden` / `engine_forbidden`)
+                            // and !resumeOnly, so live policy changes self-heal onto the newly authorized target.
+                            // Never fall through on timeout/start_in_progress/concurrency_limit/hub_mismatch/model_forbidden.
+                            const canFallbackFresh = !input.resumeOnly && (
+                                err.code === 'not_found'
+                                || err.code === 'device_forbidden'
+                                || err.code === 'engine_forbidden'
+                            );
+                            if (!canFallbackFresh) {
                                 return sendAccessError(reply, err);
                             }
                         } else {

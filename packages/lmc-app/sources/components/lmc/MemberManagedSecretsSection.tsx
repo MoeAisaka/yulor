@@ -628,8 +628,8 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         opacity: savingItem ? 0.6 : 1,
                                     }}
                                 >
-                                    {savingItem ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-                                    <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                    {savingItem ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
+                                    <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                         {zh ? '保存托管配置' : 'Save Provisioning'}
                                     </Text>
                                 </Pressable>
@@ -1181,8 +1181,8 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     opacity: savingSecret ? 0.6 : 1,
                                 }}
                             >
-                                {savingSecret ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-                                <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                {savingSecret ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
+                                <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                     {isRotatingKey ? (zh ? '保存轮换' : 'Save Rotation') : (zh ? '加密保存凭据' : 'Save Secret')}
                                 </Text>
                             </Pressable>

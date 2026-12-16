@@ -24,6 +24,7 @@ export const NoProgressSchema = z.object({
     thresholdMs: z.number().positive(),
     toolProcesses: ToolProcessObservationSchema,
     systemPrompt: SystemPromptDiagnosticSchema,
+    upstreamRetrySummary: z.string().max(240).optional(),
 });
 export type NoProgress = z.infer<typeof NoProgressSchema>;
 

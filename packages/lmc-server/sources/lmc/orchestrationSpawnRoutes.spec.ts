@@ -450,6 +450,33 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         });
         expect(sharedTimeout.statusCode).toBe(504);
         expect(createSharedWorker).not.toHaveBeenCalled();
+
+        // Shared resume hitting device_forbidden or engine_forbidden falls through cleanly to fresh spawn when !resumeOnly
+        for (const revokedCode of ['device_forbidden', 'engine_forbidden'] as const) {
+            createSharedWorker.mockClear();
+            resumeSharedWorker.mockRejectedValueOnce(new AccessError(403, revokedCode, '设备或引擎权限已调整'));
+            const recovered = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/orchestration/spawn-worker',
+                headers: { authorization: 'Bearer member-session-token' },
+                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2' },
+            });
+            expect(recovered.statusCode).toBe(200);
+            expect(recovered.json()).toMatchObject({ type: 'success', resumed: false });
+            expect(createSharedWorker).toHaveBeenCalledTimes(1);
+
+            // resumeOnly: true stays fail-closed even on device_forbidden / engine_forbidden
+            createSharedWorker.mockClear();
+            resumeSharedWorker.mockRejectedValueOnce(new AccessError(403, revokedCode, '设备或引擎权限已调整'));
+            const strictFail = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/orchestration/spawn-worker',
+                headers: { authorization: 'Bearer member-session-token' },
+                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2', resumeOnly: true },
+            });
+            expect(strictFail.statusCode).toBe(403);
+            expect(createSharedWorker).not.toHaveBeenCalled();
+        }
     });
 
     it('rejects ambiguous duplicate machine names even when all candidates are offline', async () => {

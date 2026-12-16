@@ -26,6 +26,8 @@ import { storage, useLocalSetting, useMachine, useSetting, useSharedMachines } f
 import { Machine, Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from '@/sync/messageMeta';
+import { getSessionPolicyContext } from '@/sync/accountPolicyContext';
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { t } from '@/text';
 import { LmcError } from '@/utils/errors';
 import { copySessionMetadataToClipboard, copySessionMetadataAndLogsToClipboard } from '@/utils/copySessionMetadataToClipboard';
@@ -302,12 +304,12 @@ export function useSessionQuickActions(
                 : undefined);
             modeMeta = session.shared
                 ? {}
-                : resolveMessageModeMeta(session, state.settings, effectiveMachineMeta);
+                : resolveMessageModeMeta(session, state.settings, effectiveMachineMeta, getSessionPolicyContext(session.metadata));
         } catch (error) {
             if (error instanceof UnsupportedPermissionModeError || error instanceof UnsupportedCodexEffortError) {
                 // Refuse loudly instead of substituting a mode: swapping in a
                 // default would silently change what the agent may do.
-                throw new LmcError(error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : error.message, false);
+                throw new LmcError(error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : getV21036Copy().errors.permissionModeUnsupported(error.mode), false);
             }
             throw error;
         }

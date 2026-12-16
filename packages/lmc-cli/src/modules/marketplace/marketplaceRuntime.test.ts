@@ -564,7 +564,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install or uninstall system software');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v1 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v2 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('quotaHeadroom');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('3-Engine Specialization & Cross-Model Review Principles');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Worker-Only CLIs & Models');

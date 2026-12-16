@@ -194,6 +194,11 @@ vi.mock('./deviceRuns', async (importOriginal) => {
         ensurePortableSshProfileOnHost: vi.fn(async (accountId: string, machineId: string) => {
             mocks.syncedSsh.push({ accountId, machineId });
         }),
+        sanitizeInteractiveSessionPolicyFields: vi.fn((meta: Record<string, unknown>) => ({
+            changed: false,
+            nextMeta: meta,
+            patch: {},
+        })),
         patchSharedSessionRefreshMetadata: vi.fn(async (sessionId: string, _accountId: string, patch: Record<string, unknown>) => {
             mocks.patchedMetadata.push({ sessionId, patch });
             const s = mocks.sessions.get(sessionId);

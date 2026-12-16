@@ -13,27 +13,55 @@ export function engineDiagnosticNotice(diagnostics: EngineDiagnostics | null | u
 }
 
 export type RunningTool = { name: string; label: string; since: number; kind: 'approval' | 'waiting' | 'tool' };
-type ToolBlock = { kind: string; createdAt: number; tool?: { name: string; state: string; startedAt: number | null; createdAt: number } };
+type ToolBlock = {
+    kind: string; createdAt: number; serverSeq?: number; event?: { type: string };
+    tool?: { name: string; state: string; startedAt: number | null; createdAt: number };
+};
+/** Where the current turn began, when the engine said so. */
+export type TurnStart = { startedAt?: number | null; startSeq?: number | null };
 
-/** The tool call the engine is inside right now, named the way a person would
- * say it. A call left "running" in older history is not it: only calls from
- * the newest batch of engine output count. */
-export function latestRunningTool(messages: readonly ToolBlock[] | null | undefined): RunningTool | null {
-    let newest = -Infinity;
-    for (const message of messages ?? []) {
-        if ((message.kind === 'tool-call' || message.kind === 'agent-text') && message.createdAt > newest) newest = message.createdAt;
-    }
-    let found: { name: string; since: number } | null = null;
-    for (const message of messages ?? []) {
-        if (message.kind !== 'tool-call' || message.tool?.state !== 'running' || message.createdAt < newest - 2000) continue;
-        const since = message.tool.startedAt ?? message.tool.createdAt ?? message.createdAt;
-        if (!found || since > found.since) found = { name: message.tool.name, since };
-    }
-    if (!found) return null;
-    const label = found.name.startsWith('mcp__') ? found.name.split('__').slice(2).join('__') || found.name : found.name;
-    const kind = /computer/i.test(found.name) && /^request_(access|full_control)$/.test(label) ? 'approval'
+/** The engine stamps a turn and its first call separately. */
+const TURN_START_SLACK_MS = 2000;
+
+function describeTool(name: string, since: number): RunningTool {
+    const label = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') || name : name;
+    const kind = /computer/i.test(name) && /^request_(access|full_control)$/.test(label) ? 'approval'
         : /^(await_|wait_for_)|_wait$/.test(label) ? 'waiting' : 'tool';
-    return { ...found, label, kind };
+    return { name, since, label, kind };
+}
+
+/**
+ * Every tool call the engine is inside right now, newest first.
+ *
+ * What bounds "now" is the turn, not how recently the call was made: an engine
+ * starts a long command and goes on talking, and the command is still running.
+ * A call left "running" by an earlier turn is not. Without the engine's own
+ * turn start, the last prompt or finished turn in the transcript is the line.
+ */
+export function currentRunningTools(messages: readonly ToolBlock[] | null | undefined, turn?: TurnStart | null): RunningTool[] {
+    const list = messages ?? [];
+    const { startSeq, startedAt } = turn ?? {};
+    let boundary = -Infinity;
+    if (startSeq == null && startedAt == null) {
+        for (const message of list) {
+            const endsTurn = message.kind === 'user-text' || (message.kind === 'agent-event' && message.event?.type === 'ready');
+            if (endsTurn && message.createdAt > boundary) boundary = message.createdAt;
+        }
+    }
+    const inTurn = (message: ToolBlock) => {
+        if (startSeq != null && message.serverSeq != null) return message.serverSeq >= startSeq;
+        if (startedAt != null) return message.createdAt >= startedAt - TURN_START_SLACK_MS;
+        return message.createdAt >= boundary;
+    };
+    return list
+        .filter((message) => message.kind === 'tool-call' && message.tool?.state === 'running' && inTurn(message))
+        .map((message) => describeTool(message.tool!.name, message.tool!.startedAt ?? message.tool!.createdAt ?? message.createdAt))
+        .sort((a, b) => b.since - a.since);
+}
+
+/** The most recent of the calls running now, named the way a person would say it. */
+export function latestRunningTool(messages: readonly ToolBlock[] | null | undefined, turn?: TurnStart | null): RunningTool | null {
+    return currentRunningTools(messages, turn)[0] ?? null;
 }
 
 export type QuietKind = 'approval' | 'waiting' | 'tool' | 'helpers' | 'silent';

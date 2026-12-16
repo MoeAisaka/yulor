@@ -7,6 +7,7 @@ import {
     isSessionMetadataArchived,
     mergeDrainSummaries,
     rankAuthorizedPinnedCandidates,
+    STRANDED_REVOCATION_THINKING_GRACE_MS,
 } from './sessionDrain';
 import {
     clearDrainInFlight,
@@ -392,5 +393,24 @@ describe('sessionDrain pure helpers', () => {
         });
         expect(hasNonEmptyDrainSummary(merged)).toBe(true);
         expect(hasNonEmptyDrainSummary({ drained: 0, deferredBusy: 0, stranded: 0, stoppedRunners: 0, targetMachineIds: [] })).toBe(false);
+    });
+
+    it('bounds stranded thinking revocations with stopOnTurnEnd and 90s cap', () => {
+        const now = Date.now();
+        recordSessionActivitySample({ sessionId: 'sess-grace-1', accountId: 'acct-1', thinking: true, now });
+        const entry = registerPendingDrain({
+            sessionId: 'sess-grace-1',
+            accountId: 'acct-1',
+            sourceMachineId: 'm-revoked',
+            engine: 'claude',
+            actorId: 'admin-1',
+            excludedMachineIds: ['m-revoked'],
+            ttlMs: STRANDED_REVOCATION_THINKING_GRACE_MS,
+            stopOnTurnEnd: true,
+            now,
+        });
+        expect(entry.stopOnTurnEnd).toBe(true);
+        expect(entry.expiresAt).toBe(now + 90_000);
+        expect(isActiveGraceDrain('sess-grace-1', { accountId: 'acct-1', machineId: 'm-revoked', engine: 'claude' }, now)).toBe(true);
     });
 });

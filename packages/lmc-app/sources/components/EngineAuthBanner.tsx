@@ -1,3 +1,4 @@
+import { contrastTextColor } from '@/components/lmc/lmcColors';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
@@ -81,7 +82,7 @@ export function EngineAuthBanner({ sessionId, maxWidth, minHeight }: { sessionId
         {(login.error || login.flow?.error) && <Text style={{ color: theme.colors.textSecondary }}>{engineLoginError(login.error ?? login.flow!.error!)}</Text>}
         <View style={{ gap: 8, flexDirection: 'row', flexWrap: 'wrap' }}>
             <Pressable accessibilityRole="button" disabled={!machine?.active} onPress={() => Modal.show({ component: EngineLoginDialog, props: { sessionId } })} style={{ minHeight: 44, maxWidth: '100%', minWidth: 0, flexShrink: 1, paddingHorizontal: 16, paddingVertical: 10, justifyContent: 'center', borderRadius: 22, backgroundColor: theme.colors.textLink, opacity: machine?.active ? 1 : 0.45 }}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '600', textAlign: 'center', ...wrapText }}>{t(recovering ? 'localFeatures.loginViewRecovery' : inProgress ? 'localFeatures.loginContinue' : 'localFeatures.loginTitle')}</Text>
+                <Text style={{ color: contrastTextColor(theme.colors.textLink), fontWeight: '600', textAlign: 'center', ...wrapText }}>{t(recovering ? 'localFeatures.loginViewRecovery' : inProgress ? 'localFeatures.loginContinue' : 'localFeatures.loginTitle')}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" disabled={!machine?.active || login.busy} onPress={() => Modal.show({ component: EngineLoginDialog, props: { sessionId, initialAction: 'check' } })} style={{ borderRadius: 8, minHeight: 44, maxWidth: '100%', minWidth: 0, flexShrink: 1, justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 10 }}><Text style={{ color: theme.colors.text, textAlign: 'center', ...wrapText }}>{t('localFeatures.loginRecheck')}</Text></Pressable>
         </View>

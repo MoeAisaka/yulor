@@ -50,4 +50,26 @@ describe('busy no-progress observations', () => {
         for (const value of ['', '0', '-1', 'NaN', 'Infinity']) expect(noProgressThreshold(value)).toBe(DEFAULT_NO_PROGRESS_MS);
         expect(noProgressThreshold('120000')).toBe(120000);
     });
+    it('attaches upstreamRetrySummary when provided and clears diagnostic on progress', async () => {
+        const publish = vi.fn();
+        let now = 0;
+        let retryHint: string | null = 'HTTP 429 retry #2';
+        const monitor = new NoProgressMonitor({
+            thresholdMs: 5_000,
+            now: () => now,
+            publish,
+            systemPrompt: async () => ({ status: 'none', checkedAt: now }),
+            toolProcesses: async () => ({ status: 'none', checkedAt: now }),
+            upstreamRetrySummary: () => retryHint,
+        });
+        monitor.setBusy(true);
+        now = 5_000;
+        await monitor.check();
+        expect(publish).toHaveBeenCalledWith(expect.objectContaining({
+            upstreamRetrySummary: 'HTTP 429 retry #2',
+        }), true);
+        retryHint = null;
+        monitor.progress();
+        expect(publish).toHaveBeenLastCalledWith(undefined, false);
+    });
 });

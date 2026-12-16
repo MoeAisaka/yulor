@@ -35,6 +35,7 @@ import type { Metadata, Session as ApiSession } from '@/api/types';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { buildAutoTitleInstruction, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
+import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { agySessionRefresh } from './sessionRefresh';
 import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
@@ -428,25 +429,18 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let abortController = new AbortController();
   let thinking = false;
   let turnActive = false;
-  let lastTurnActivityAt = 0;
-  let stallNoticeEmittedForTurn = false;
   let lastUpstreamRetrySummary: string | null = null;
-  let turnStallTimer: NodeJS.Timeout | null = null;
   let idleAcpHibernateTimer: NodeJS.Timeout | null = null;
-  const rawTurnStallNoticeMs = Number(process.env.LMC_TURN_STALL_NOTICE_MS ?? 5 * 60 * 1000);
-  const turnStallNoticeMs = Number.isFinite(rawTurnStallNoticeMs) && rawTurnStallNoticeMs > 0
-    ? Math.max(60_000, Math.floor(rawTurnStallNoticeMs))
-    : 5 * 60 * 1000;
+  const rawTurnStallNoticeMs = process.env.LMC_NO_PROGRESS_TIMEOUT_MS
+    ? Number(process.env.LMC_NO_PROGRESS_TIMEOUT_MS)
+    : (process.env.LMC_TURN_STALL_NOTICE_MS ? Number(process.env.LMC_TURN_STALL_NOTICE_MS) : Number.NaN);
+  const progressThresholdMs = Number.isFinite(rawTurnStallNoticeMs) && rawTurnStallNoticeMs >= 1000
+    ? Math.floor(rawTurnStallNoticeMs)
+    : undefined;
   const rawAcpIdleMs = Number(process.env.LMC_ACP_IDLE_MS ?? process.env.LMC_SHARED_ACP_IDLE_MS ?? 15 * 60 * 1000);
   const acpIdleMs = Number.isFinite(rawAcpIdleMs) && rawAcpIdleMs > 0
     ? Math.max(60_000, Math.floor(rawAcpIdleMs))
     : 0;
-  const clearTurnStallTimer = () => {
-    if (turnStallTimer) {
-      clearInterval(turnStallTimer);
-      turnStallTimer = null;
-    }
-  };
   const clearIdleAcpHibernateTimer = () => {
     if (idleAcpHibernateTimer) {
       clearTimeout(idleAcpHibernateTimer);
@@ -715,6 +709,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
 
     if (msg.type === 'token-count' && msg.scope === 'step' && typeof msg.usageKey === 'string') {
+      if (turnActive || autonomousTurnActive) progressMonitor.progress();
       const hasExplicitModel = 'usageModel' in msg && (typeof msg.usageModel === 'string' || msg.usageModel === null);
       const stepModel = hasExplicitModel
         ? (typeof msg.usageModel === 'string' && msg.usageModel ? msg.usageModel : null)
@@ -758,7 +753,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       return;
     }
     if (msg.type === 'token-count' && msg.scope === 'context') {
-      if (turnActive) lastTurnActivityAt = Date.now();
+      if (turnActive || autonomousTurnActive) progressMonitor.progress();
       const stepConversationId =
         typeof msg.conversationId === 'string' && msg.conversationId
           ? msg.conversationId
@@ -830,17 +825,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (rawError) {
         const notice = formatAgyUpstreamRetryNotice(rawError);
         lastUpstreamRetrySummary = rawError.replace(/\s+/g, ' ').slice(0, 160);
-        if (turnActive) {
-          lastTurnActivityAt = Date.now();
-          stallNoticeEmittedForTurn = false;
+        if (turnActive || autonomousTurnActive) {
+          progressMonitor.progress();
         }
         log(`Upstream retry error: ${lastUpstreamRetrySummary}`);
         session.sendSessionEvent({ type: 'message', message: notice });
       }
       return;
     }
-    if (turnActive && msg.type !== 'status') {
-      lastTurnActivityAt = Date.now();
+    if ((turnActive || autonomousTurnActive) && msg.type !== 'status') {
+      progressMonitor.progress();
     }
     if (msg.type === 'model-output' && msg.textDelta) {
       lastUpstreamRetrySummary = null;
@@ -858,6 +852,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         lastTurnAssistantText = '';
         autonomousTurnActive = true;
         autonomousCancelRequested = false;
+        lastUpstreamRetrySummary = null;
+        progressMonitor.setBusy(true);
         usageTurn = { id: randomUUID(), model: displayedModel, startedAt: Date.now() };
         contextUsage.startTurn();
         sendEnvelopes(sessionManager.startTurn());
@@ -881,6 +877,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
               : 'completed';
         autonomousTurnActive = false;
         autonomousCancelRequested = false;
+        lastUpstreamRetrySummary = null;
+        progressMonitor.setBusy(false);
         sendEnvelopes(sessionManager.endTurn(endStatus));
         if (endStatus === 'completed') {
           void unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
@@ -895,6 +893,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     sendEnvelopes(sessionManager.mapMessage(msg));
   };
 
+  const progressMonitor = startSessionProgressMonitor(
+    session,
+    () => backend.activePid,
+    {
+      thresholdMs: progressThresholdMs,
+      upstreamRetrySummary: () => lastUpstreamRetrySummary,
+    },
+  );
   backend.onMessage(onBackendMessage);
 
   if (hasTTY) {
@@ -1064,16 +1070,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (turnActive || autonomousTurnActive) await handleAbort();
     } else {
       messageQueue.push(prompt, mode, undefined, { key: message.localKey });
-      if (turnActive && lastTurnActivityAt > 0 && Date.now() - lastTurnActivityAt >= turnStallNoticeMs) {
-        const silentMin = Math.max(1, Math.round((Date.now() - lastTurnActivityAt) / 60_000));
-        const reasonHint = lastUpstreamRetrySummary
-          ? `上游接口近期异常重试中：${lastUpstreamRetrySummary}`
-          : '可能有后台命令、网络波动或远程 SSH 挂起';
-        session.sendSessionEvent({
-          type: 'message',
-          message: `当前回合已连续约 ${silentMin} 分钟无新输出（${reasonHint}），新消息已排队；如需立即打断，请点击消息旁的「插入」或底部红色停止按钮。`,
-        });
-      } else if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
+      if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
         session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
       }
     }
@@ -1154,31 +1151,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (autonomousTurnActive) {
         autonomousTurnActive = false;
         autonomousCancelRequested = false;
+        lastUpstreamRetrySummary = null;
+        progressMonitor.setBusy(false);
         notifyAutonomousTurnSettled();
       }
       clearIdleAcpHibernateTimer();
       lastTurnAssistantText = '';
       turnActive = true;
-      lastTurnActivityAt = Date.now();
-      stallNoticeEmittedForTurn = false;
       lastUpstreamRetrySummary = null;
-      clearTurnStallTimer();
-      turnStallTimer = setInterval(() => {
-        if (!turnActive || stallNoticeEmittedForTurn || lastTurnActivityAt <= 0) return;
-        const silentMs = Date.now() - lastTurnActivityAt;
-        if (silentMs >= turnStallNoticeMs) {
-          stallNoticeEmittedForTurn = true;
-          const silentMin = Math.round(silentMs / 60_000);
-          const reasonHint = lastUpstreamRetrySummary
-            ? `上游接口近期异常重试中：${lastUpstreamRetrySummary}`
-            : '可能有后台命令、网络波动或远程 SSH 挂起';
-          session.sendSessionEvent({
-            type: 'message',
-            message: `当前回合已连续 ${silentMin} 分钟无新输出（${reasonHint}）；如确认卡住，可点击红色停止按钮或发送消息后点「插入」立即中断。`,
-          });
-        }
-      }, 60_000);
-      turnStallTimer.unref?.();
+      progressMonitor.setBusy(true);
       backend.setModel(batch.mode.model);
       backend.setPermissionMode(batch.mode.permissionMode);
       if (hasTTY) messageBuffer.addMessage(`[MODEL:${batch.mode.model}]`, 'system');
@@ -1286,7 +1267,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           sendEnvelopes(sessionManager.endTurn('failed'));
         }
       }
-      clearTurnStallTimer();
+      progressMonitor.setBusy(false);
+      lastUpstreamRetrySummary = null;
       thinking = false;
       session.keepAlive(false, 'remote');
       session.sendSessionEvent({ type: 'ready' });
@@ -1303,7 +1285,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     throw error;
   } finally {
     refresh.dispose();
-    clearTurnStallTimer();
+    progressMonitor.stop();
     clearIdleAcpHibernateTimer();
     agentMail.stop();
     stopWatchingConfiguration();

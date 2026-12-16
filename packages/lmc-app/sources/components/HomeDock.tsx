@@ -1,3 +1,4 @@
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { Text } from '@/components/StyledText';
 import { machineModelMetadata } from '@/sync/modelCatalogMetadata';
 import { getAvailableModels, getCatalogDefaultEffort } from '@/components/modelModeOptions';
@@ -898,8 +899,8 @@ export const HomeDock = React.memo(({
                     ...agent,
                     disabled: true,
                     description: key === 'rig'
-                        ? 'Happy Agent is not running on this computer'
-                        : 'Not installed on this machine',
+                        ? getV21036Copy().errors.agentNotRunning
+                        : getV21036Copy().errors.notInstalled,
                 };
         })
     ), [harnessKeys, selectedChoice]);

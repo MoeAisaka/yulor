@@ -200,7 +200,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
                                                     borderColor: theme.colors.divider,
                                                 }}
                                             >
-                                                <Text style={{ fontSize: 12, color: alreadyAdded ? theme.colors.textSecondary : '#FFF', ...Typography.default('semiBold') }}>
+                                                <Text style={{ fontSize: 12, color: alreadyAdded ? theme.colors.textSecondary : colors.onBrand, ...Typography.default('semiBold') }}>
                                                     {alreadyAdded ? (zh ? '已添加' : 'Added') : (zh ? '一键启用' : 'Add')}
                                                 </Text>
                                             </Pressable>
@@ -262,7 +262,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
                                     opacity: (!idDraft.trim() || !nameDraft.trim() || !cmdDraft.trim() || saving) ? 0.5 : 1,
                                 }}
                             >
-                                <Text style={{ color: '#FFF', fontSize: 13, ...Typography.default('semiBold') }}>
+                                <Text style={{ color: colors.onBrand, fontSize: 13, ...Typography.default('semiBold') }}>
                                     {zh ? '保存自定义引擎' : 'Save Custom Engine'}
                                 </Text>
                             </Pressable>

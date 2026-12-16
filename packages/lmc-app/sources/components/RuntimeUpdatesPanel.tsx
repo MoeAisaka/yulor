@@ -46,7 +46,7 @@ function UpgradeButton({ label, name, disabled, onPress }: { label: string; name
                 opacity: disabled ? 0.35 : pressed ? 0.8 : 1,
             })}
         >
-            <Text style={{ fontSize: 12.5, color: '#FFFFFF', ...Typography.default('semiBold') }}>{label}</Text>
+            <Text style={{ fontSize: 12.5, color: colors.onBrand, ...Typography.default('semiBold') }}>{label}</Text>
         </Pressable>
     );
 }

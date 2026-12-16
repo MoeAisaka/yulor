@@ -95,8 +95,6 @@ export const readingStyles = `
   padding: 6px 2px;
   box-sizing: border-box;
   color: var(--lmc-prose-text, inherit);
-  scrollbar-width: thin;
-  scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
 }
 .lmc-math-block::-webkit-scrollbar,
 .lmc-math-inline-display::-webkit-scrollbar,
@@ -120,9 +118,12 @@ export const readingStyles = `
 [data-lmc-block="table"] *::-webkit-scrollbar-thumb:hover {
   background: var(--lmc-scrollbar-thumb-hover, rgba(127, 127, 127, 0.45));
 }
-[data-lmc-block="table"] * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  .lmc-math-block,
+  [data-lmc-block="table"] * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
+  }
 }
 .lmc-math-block .katex-display {
   margin: 0 auto;

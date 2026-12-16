@@ -864,7 +864,7 @@ export const ru: TranslationStructure = {
         cliVersion: "Версия CLI",
         cliVersionOutdated: "Требуется обновление CLI",
         cliVersionOutdatedMessage: ({ currentVersion, requiredVersion }: { currentVersion: string; requiredVersion: string }) => `\u0423\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430 \u0432\u0435\u0440\u0441\u0438\u044F ${currentVersion}. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0434\u043E ${requiredVersion} \u0438\u043B\u0438 \u043D\u043E\u0432\u0435\u0435`,
-        updateCliInstructions: "Пожалуйста, выполните npm install -g happy@latest",
+        updateCliInstructions: "Обновите в разделе «Настройки → Устройства и обновления Agent»",
         deleteSession: "Удалить сессию",
         deleteSessionSubtitle: "Удалить эту сессию навсегда",
         deleteSessionConfirm: "Удалить сессию навсегда?",
@@ -1337,7 +1337,7 @@ export const ru: TranslationStructure = {
     machine: {
         launchNewSessionInDirectory: "Запустить новую сессию в папке",
         offlineUnableToSpawn: "Запуск отключен: машина offline",
-        offlineHelp: "• Убедитесь, что компьютер online\n• Выполните `happy daemon status` для диагностики\n• Используете последнюю версию CLI? Обновите командой `npm install -g happy@latest`",
+        offlineHelp: "• Убедитесь, что компьютер online\n• Выполните `yulor daemon status` для диагностики\n• Обновите в разделе «Настройки → Устройства и обновления Agent»",
         daemon: "Демон",
         status: "Статус",
         stopDaemon: "Остановить daemon",

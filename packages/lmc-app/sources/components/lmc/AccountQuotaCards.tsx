@@ -623,7 +623,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                                 onPress={() => { void saveEditSlot(p); }}
                                 style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, backgroundColor: colors.brand }}
                             >
-                                <Text style={[styles.note, { color: '#FFFFFF', fontWeight: '600' }]}>
+                                <Text style={[styles.note, { color: colors.onBrand, fontWeight: '600' }]}>
                                     {savingSlot ? (currentLang.startsWith('zh') ? '保存中…' : 'Saving…') : (currentLang.startsWith('zh') ? '保存' : 'Save')}
                                 </Text>
                             </Pressable>

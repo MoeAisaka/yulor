@@ -334,7 +334,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                                         onPress={() => addAnnotation(section.id, section.title)}
                                         style={[styles.smallAction, { borderColor: colors.brand, backgroundColor: colors.brand }]}
                                     >
-                                        <Text style={[styles.annotateBtnText, { color: '#FFFFFF' }]}>{t('common.save')}</Text>
+                                        <Text style={[styles.annotateBtnText, { color: colors.onBrand }]}>{t('common.save')}</Text>
                                     </Pressable>
                                 </View>
                             )}
@@ -386,9 +386,9 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                         testID="plan-approve-button"
                     >
                         {submitting === 'approved'
-                            ? <ActivityIndicator size="small" color="#FFFFFF" />
-                            : <Ionicons name="checkmark-done-outline" size={15} color="#FFFFFF" />}
-                        <Text style={[styles.footerBtnText, { color: '#FFFFFF' }]}>{t('lmc.workspace.planApprove')}</Text>
+                            ? <ActivityIndicator size="small" color={colors.onBrand} />
+                            : <Ionicons name="checkmark-done-outline" size={15} color={colors.onBrand} />}
+                        <Text style={[styles.footerBtnText, { color: colors.onBrand }]}>{t('lmc.workspace.planApprove')}</Text>
                     </Pressable>
                 </View>
             </View>

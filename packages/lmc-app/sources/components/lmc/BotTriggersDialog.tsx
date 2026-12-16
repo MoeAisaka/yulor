@@ -181,7 +181,7 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
                                 {createdReveal.webhookUrl}
                             </Text>
                             <Pressable onPress={() => { void copyText(createdReveal.webhookUrl, 'Webhook URL'); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7, backgroundColor: colors.brand }}>
-                                <Text style={{ fontSize: 11.5, color: '#FFF', ...Typography.default('semiBold') }}>{zh ? '复制地址' : 'Copy URL'}</Text>
+                                <Text style={{ fontSize: 11.5, color: colors.onBrand, ...Typography.default('semiBold') }}>{zh ? '复制地址' : 'Copy URL'}</Text>
                             </Pressable>
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -295,8 +295,8 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
                             opacity: (!name.trim() || !machineId.trim() || !directory.trim() || saving) ? 0.5 : 1,
                         }}
                     >
-                        {saving ? <ActivityIndicator size="small" color="#FFF" /> : (
-                            <Text style={{ color: '#FFF', fontSize: 13, ...Typography.default('semiBold') }}>
+                        {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : (
+                            <Text style={{ color: colors.onBrand, fontSize: 13, ...Typography.default('semiBold') }}>
                                 {zh ? '生成 Webhook 触发器' : 'Create Webhook Trigger'}
                             </Text>
                         )}

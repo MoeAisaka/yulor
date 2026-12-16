@@ -4,8 +4,8 @@ import * as z from 'zod';
 export const PersonalizationSchema = z.object({
     chrome: z.enum(['standard', 'terminal']).catch('standard'),
     motion: z.enum(['off', 'gentle', 'full']).catch('full'),
-    uiFont: z.enum(['plex', 'system', 'serif', 'songti', 'magazine', 'claude', 'misans', 'wenkai', 'newsreader', 'sourceSerif', 'sarasa']).catch('misans'),
-    codeFont: z.enum(['plex', 'system', 'inherit', 'serif', 'songti', 'magazine', 'claude', 'misans', 'wenkai', 'newsreader', 'sourceSerif', 'sarasa', 'jetbrains']).catch('misans'),
+    uiFont: z.enum(['plex', 'system', 'serif', 'songti', 'magazine', 'claude', 'misans', 'wenkai', 'newsreader', 'sourceSerif', 'sarasa']).catch('system'),
+    codeFont: z.enum(['plex', 'system', 'inherit', 'serif', 'songti', 'magazine', 'claude', 'misans', 'wenkai', 'newsreader', 'sourceSerif', 'sarasa', 'jetbrains']).catch('system'),
     readingStyle: z.enum(['standard', 'editorial', 'academic']).catch('standard'),
     textSize: z.enum(['small', 'normal', 'large']).catch('normal'),
     lineHeight: z.enum(['compact', 'normal', 'relaxed']).catch('normal'),
@@ -18,9 +18,9 @@ export type Personalization = z.infer<typeof PersonalizationSchema>;
 export const personalizationDefaults = Object.freeze(PersonalizationSchema.parse({}));
 export const PERSONALIZATION_PRESETS = {
     classic: { ...personalizationDefaults },
-    focus: { ...personalizationDefaults, motion: 'off', uiFont: 'system', density: 'compact', sidebarWidth: 'narrow' },
+    focus: { ...personalizationDefaults, motion: 'off', density: 'compact', sidebarWidth: 'narrow' },
     soft: { ...personalizationDefaults, motion: 'gentle', accent: 'purple', lineHeight: 'relaxed' },
-    clear: { ...personalizationDefaults, motion: 'gentle', uiFont: 'system', textSize: 'large', lineHeight: 'relaxed', sidebarWidth: 'wide', contentWidth: 'reading' },
+    clear: { ...personalizationDefaults, motion: 'gentle', textSize: 'large', lineHeight: 'relaxed', sidebarWidth: 'wide', contentWidth: 'reading' },
     journal: { ...personalizationDefaults, motion: 'gentle', uiFont: 'newsreader', codeFont: 'jetbrains', readingStyle: 'editorial', contentWidth: 'reading' },
     scholar: { ...personalizationDefaults, motion: 'gentle', uiFont: 'sourceSerif', codeFont: 'sarasa', readingStyle: 'academic', contentWidth: 'reading' },
     terminal: { ...personalizationDefaults, chrome: 'terminal', motion: 'off', uiFont: 'sarasa', codeFont: 'sarasa', accent: 'green', density: 'compact' },

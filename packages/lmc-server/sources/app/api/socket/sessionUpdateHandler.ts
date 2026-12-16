@@ -20,18 +20,59 @@ import {
     resolveEffectiveMemberPolicy,
     type EffectiveMemberPolicy,
 } from "@/lmc/access/memberPolicies";
+import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
+
+function extractSharedLaunchRecord(meta: Record<string, unknown> | null): Record<string, unknown> {
+    const raw = meta?.sharedLaunch;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return raw as Record<string, unknown>;
+}
 
 function extractSharedLaunchString(meta: Record<string, unknown> | null, key: 'modelMode' | 'effortLevel'): string | null {
-    const raw = meta?.sharedLaunch;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const val = (raw as Record<string, unknown>)[key];
+    const raw = extractSharedLaunchRecord(meta);
+    const val = raw[key];
     return typeof val === 'string' && val.trim() ? val.trim() : null;
 }
 
+function extractSharedLaunchBoolean(meta: Record<string, unknown> | null, key: 'fastMode'): boolean | null {
+    const raw = extractSharedLaunchRecord(meta);
+    const val = raw[key];
+    return typeof val === 'boolean' ? val : null;
+}
+
+function extractCurrentModelCode(meta: Record<string, unknown> | null): string | null {
+    if (!meta) return null;
+    return typeof meta.currentModelCode === 'string' && meta.currentModelCode.trim()
+        ? meta.currentModelCode.trim()
+        : null;
+}
+
 /**
- * Authoritative policy validation for direct `user-scoped` socket `update-metadata` writes.
- * Blocks non-admin clients from forging `orchestration.role = 'worker'` or mutating `modelMode`
- * / `currentModelCode` / `sharedLaunch` onto `workerOnly` engines or models.
+ * Authoritative anti-forgery check enforced for ALL non-admin metadata writes
+ * (including `session-scoped` runtime tokens): never allow promoting a non-worker
+ * session into `orchestration.role = 'worker'` via client metadata writes.
+ */
+export function assertOrchestrationRoleNotForged(input: {
+    actorRole: AccountRole;
+    storedMeta: Record<string, unknown> | null;
+    nextMeta: Record<string, unknown>;
+}): void {
+    if (input.actorRole === 'admin') return;
+    if (!isStoredSessionWorker(input.storedMeta) && isStoredSessionWorker(input.nextMeta)) {
+        throw new AccessError(
+            403,
+            'orchestration_role_forbidden',
+            '仅中枢执行单元调度可将普通会话标记为执行节点',
+        );
+    }
+}
+
+/**
+ * Authoritative policy validation for direct `user-scoped` and `web`-token `update-metadata` writes.
+ * Uses the exact same `resolveSharedRuntimeLaunchModes` semantics as runtime claim/dispatch so
+ * client writes cannot hide behind `currentModelCode` or explicit `modelMode: null` fallbacks,
+ * while still allowing unrelated edits (rename/archive) and downward self-healing clamps after
+ * live admin policy tightening.
  */
 export function validateUserScopedSessionMetadataUpdate(input: {
     actorRole: AccountRole;
@@ -43,49 +84,79 @@ export function validateUserScopedSessionMetadataUpdate(input: {
     const { actorRole, policy, trustedFlavor, storedMeta, nextMeta } = input;
     if (actorRole === 'admin') return;
 
+    assertOrchestrationRoleNotForged({ actorRole, storedMeta, nextMeta });
     const storedIsWorker = isStoredSessionWorker(storedMeta);
-    const nextIsWorker = isStoredSessionWorker(nextMeta);
-    if (!storedIsWorker && nextIsWorker) {
-        throw new AccessError(
-            403,
-            'orchestration_role_forbidden',
-            '仅中枢执行单元调度可将普通会话标记为执行节点',
-        );
-    }
 
-    const storedModelMode = typeof storedMeta?.modelMode === 'string'
-        ? storedMeta.modelMode
-        : (typeof storedMeta?.currentModelCode === 'string' ? storedMeta.currentModelCode : null);
-    const requestedModel = typeof nextMeta.modelMode === 'string'
-        ? nextMeta.modelMode
-        : (typeof nextMeta.currentModelCode === 'string'
-            ? nextMeta.currentModelCode
-            : storedModelMode);
-    const requestedEffort = typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null;
-    const modelChanged = (typeof nextMeta.modelMode === 'string' && nextMeta.modelMode !== storedModelMode)
-        || (typeof nextMeta.currentModelCode === 'string' && nextMeta.currentModelCode !== storedModelMode);
-    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
-    if ((requestedModel || requestedEffort || (!storedIsWorker && policy.modelPolicy.workerOnlyEngines.length > 0)) && hasEngineRules && !trustedFlavor) {
-        throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
-    }
-    assertModelSelectionAllowed({
-        role: actorRole,
-        policy,
-        engine: trustedFlavor,
-        modelMode: requestedModel,
-        effortLevel: requestedEffort,
-        fastMode: typeof nextMeta.fastMode === 'boolean' ? nextMeta.fastMode : null,
-        sessionRole: (storedIsWorker && !modelChanged) ? 'worker' : 'interactive',
-        requireConcreteModelOnWorkerOnly: !storedIsWorker || modelChanged || typeof nextMeta.modelMode === 'string',
-    });
+    const storedResolved = resolveSharedRuntimeLaunchModes(storedMeta, extractSharedLaunchRecord(storedMeta));
+    const nextResolved = resolveSharedRuntimeLaunchModes(nextMeta, extractSharedLaunchRecord(nextMeta));
+    const storedEffectiveModel = storedResolved.modelMode ?? null;
+    const nextEffectiveModel = nextResolved.modelMode ?? null;
+    const storedEffectiveEffort = storedResolved.effortLevel ?? null;
+    const nextEffectiveEffort = nextResolved.effortLevel ?? null;
+    const storedEffectiveFast = storedResolved.fastMode;
+    const nextEffectiveFast = nextResolved.fastMode;
 
     const storedLaunchModel = extractSharedLaunchString(storedMeta, 'modelMode');
     const nextLaunchModel = extractSharedLaunchString(nextMeta, 'modelMode');
     const storedLaunchEffort = extractSharedLaunchString(storedMeta, 'effortLevel');
     const nextLaunchEffort = extractSharedLaunchString(nextMeta, 'effortLevel');
+    const storedLaunchFast = extractSharedLaunchBoolean(storedMeta, 'fastMode');
+    const nextLaunchFast = extractSharedLaunchBoolean(nextMeta, 'fastMode');
+
+    const storedCurrentCode = extractCurrentModelCode(storedMeta);
+    const nextCurrentCode = extractCurrentModelCode(nextMeta);
+
+    const effectiveModelChanged = nextEffectiveModel !== storedEffectiveModel;
+    const effectiveEffortChanged = nextEffectiveEffort !== storedEffectiveEffort;
+    const effectiveFastChanged = nextEffectiveFast !== storedEffectiveFast;
     const launchModelChanged = nextLaunchModel !== storedLaunchModel;
     const launchEffortChanged = nextLaunchEffort !== storedLaunchEffort;
-    if (launchModelChanged || launchEffortChanged) {
+    const launchFastChanged = nextLaunchFast !== storedLaunchFast;
+    const currentCodeChanged = nextCurrentCode !== storedCurrentCode;
+    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
+
+    const anyPolicyFieldChanged = effectiveModelChanged
+        || effectiveEffortChanged
+        || effectiveFastChanged
+        || launchModelChanged
+        || launchEffortChanged
+        || launchFastChanged
+        || currentCodeChanged;
+
+    if (!anyPolicyFieldChanged) {
+        return;
+    }
+
+    // Validate the resolved runtime-effective model/effort/fastMode whenever any effective
+    // policy field changes (except a pure downward fastMode=false toggle when model & effort are untouched).
+    const isPureFastDisable = effectiveFastChanged
+        && !nextEffectiveFast
+        && !effectiveModelChanged
+        && !effectiveEffortChanged
+        && !launchModelChanged
+        && !launchEffortChanged
+        && nextLaunchFast !== true
+        && !currentCodeChanged;
+
+    if (!isPureFastDisable && (effectiveModelChanged || effectiveEffortChanged || effectiveFastChanged)) {
+        if ((nextEffectiveModel || nextEffectiveEffort || (!storedIsWorker && policy.modelPolicy.workerOnlyEngines.length > 0)) && hasEngineRules && !trustedFlavor) {
+            throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
+        }
+        assertModelSelectionAllowed({
+            role: actorRole,
+            policy,
+            engine: trustedFlavor,
+            modelMode: nextEffectiveModel,
+            effortLevel: nextEffectiveEffort,
+            fastMode: nextEffectiveFast ? true : null,
+            sessionRole: (storedIsWorker && !effectiveModelChanged) ? 'worker' : 'interactive',
+            requireConcreteModelOnWorkerOnly: !storedIsWorker || effectiveModelChanged,
+        });
+    }
+
+    // `currentModelCode` is validated strictly as an additional check when changed, never as a
+    // substitute for the launch-effective `modelMode`.
+    if (currentCodeChanged && nextCurrentCode !== null) {
         if (hasEngineRules && !trustedFlavor) {
             throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
         }
@@ -93,12 +164,31 @@ export function validateUserScopedSessionMetadataUpdate(input: {
             role: actorRole,
             policy,
             engine: trustedFlavor,
-            modelMode: nextLaunchModel,
-            effortLevel: nextLaunchEffort,
-            fastMode: null,
-            sessionRole: (storedIsWorker && !launchModelChanged) ? 'worker' : 'interactive',
-            requireConcreteModelOnWorkerOnly: !storedIsWorker || launchModelChanged,
+            modelMode: nextCurrentCode,
+            effortLevel: nextEffectiveEffort,
+            fastMode: nextEffectiveFast ? true : null,
+            sessionRole: 'interactive',
+            requireConcreteModelOnWorkerOnly: true,
         });
+    }
+
+    if (launchModelChanged || launchEffortChanged || launchFastChanged) {
+        const isPureLaunchClear = nextLaunchModel === null && nextLaunchEffort === null && nextLaunchFast !== true;
+        if (!isPureLaunchClear) {
+            if (hasEngineRules && !trustedFlavor) {
+                throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
+            }
+            assertModelSelectionAllowed({
+                role: actorRole,
+                policy,
+                engine: trustedFlavor,
+                modelMode: nextLaunchModel,
+                effortLevel: nextLaunchEffort,
+                fastMode: nextLaunchFast === true ? true : null,
+                sessionRole: (storedIsWorker && !launchModelChanged) ? 'worker' : 'interactive',
+                requireConcreteModelOnWorkerOnly: !storedIsWorker || launchModelChanged,
+            });
+        }
     }
 }
 import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
@@ -134,22 +224,28 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 return null;
             }
 
-            // Enforce per-user model/effort/fastMode policy on direct user-scoped metadata writes (fail-closed)
-            if (connection.connectionType === 'user-scoped' && multiAccountEnabled()) {
+            // Enforce per-user model/effort/fastMode policy on direct user-scoped AND web-token metadata
+            // writes (fail-closed), and enforce orchestration.role anti-forgery across ALL non-admin
+            // connection types (including session-scoped runtime tokens).
+            if (multiAccountEnabled()) {
+                const isWebOrUserScoped = connection.connectionType === 'user-scoped'
+                    || socket.data?.authKind === 'web';
                 const actorRecord = await db.account.findUnique({ where: { id: userId }, select: { role: true } });
                 const actorRole = actorRecord?.role ?? 'member';
                 if (actorRole !== 'admin') {
                     const policy = resolveEffectiveMemberPolicy(userId, actorRole);
                     const hasRestrictions = hasModelPolicyRestrictions(policy);
-                    if (hasRestrictions && !session.dataEncryptionKey) {
+                    if (isWebOrUserScoped && hasRestrictions && !session.dataEncryptionKey) {
                         callback?.({ result: 'error', code: 'policy_unverifiable', error: '此旧会话使用账号级密钥，无法校验账号模型权限' });
                         return;
                     }
                     if (session.dataEncryptionKey) {
-                        const deviceRun = await db.lmcDeviceRun.findUnique({
-                            where: { sessionId: sid },
-                            select: { engine: true },
-                        });
+                        const deviceRun = isWebOrUserScoped
+                            ? await db.lmcDeviceRun.findUnique({
+                                where: { sessionId: sid },
+                                select: { engine: true },
+                            })
+                            : null;
                         try {
                             await db.$transaction(tx => lmcAuth.withResourceKey(
                                 tx,
@@ -175,18 +271,26 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                                     } catch {
                                         storedMeta = null;
                                     }
-                                    // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
-                                    let trustedFlavor: string | null = deviceRun?.engine ?? null;
-                                    if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
-                                        trustedFlavor = storedMeta.flavor;
+                                    if (isWebOrUserScoped) {
+                                        // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
+                                        let trustedFlavor: string | null = deviceRun?.engine ?? null;
+                                        if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
+                                            trustedFlavor = storedMeta.flavor;
+                                        }
+                                        validateUserScopedSessionMetadataUpdate({
+                                            actorRole,
+                                            policy,
+                                            trustedFlavor,
+                                            storedMeta,
+                                            nextMeta,
+                                        });
+                                    } else {
+                                        assertOrchestrationRoleNotForged({
+                                            actorRole,
+                                            storedMeta,
+                                            nextMeta,
+                                        });
                                     }
-                                    validateUserScopedSessionMetadataUpdate({
-                                        actorRole,
-                                        policy,
-                                        trustedFlavor,
-                                        storedMeta,
-                                        nextMeta,
-                                    });
                                 },
                             ));
                         } catch (err) {

@@ -142,8 +142,8 @@ export const ReflectDialog = React.memo(function ReflectDialog({
                                 backgroundColor: colors.brand,
                             }}
                         >
-                            <Ionicons name="sparkles-outline" size={14} color="#FFFFFF" />
-                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: '#FFFFFF', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                            <Ionicons name="sparkles-outline" size={14} color={colors.onBrand} />
+                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: colors.onBrand, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                 {t('lmc.workspace.reflectRefineWithAi')}
                             </Text>
                         </Pressable>

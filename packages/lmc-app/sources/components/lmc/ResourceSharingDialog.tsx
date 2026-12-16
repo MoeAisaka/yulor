@@ -1,3 +1,4 @@
+import { contrastTextColor } from '@/components/lmc/lmcColors';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import React from 'react';
 import { Platform, View, ScrollView, ActivityIndicator, TextInput } from 'react-native';
@@ -933,11 +934,11 @@ export function ResourceSharingDialog({
                                     borderColor: 'transparent',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    backgroundColor: pressed ? '#0052CC' : theme.colors.textLink,
-                                    opacity: disabled ? 0.5 : 1,
+                                    backgroundColor: theme.colors.textLink,
+                                    opacity: disabled ? 0.5 : pressed ? 0.84 : 1,
                                 })}
                             >
-                                <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13.5, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
+                                <Text numberOfLines={1} style={{ color: contrastTextColor(theme.colors.textLink), fontWeight: '600', fontSize: 13.5, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
                             </Pressable>
                             <Pressable
                                 accessibilityRole="button"

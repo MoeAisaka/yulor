@@ -1,3 +1,5 @@
+import { isPlatformRestarting, resetPlatformConnection } from './platformNotice';
+import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { isSessionStartRpc, SESSION_START_ACK_TIMEOUT_MS } from 'lmc-wire';
 import { io, Socket } from 'socket.io-client';
 import { AppState, Platform } from 'react-native';
@@ -59,6 +61,15 @@ const RPC_ACK_TIMEOUT_MS = 50_000;
 //
 // Main Class
 //
+
+/** Why an RPC got no answer. `reason` is for code, `message` for the reader. */
+export class RpcUnavailableError extends Error {
+    constructor(readonly reason: 'server-updating' | 'not-connected' | 'device-silent') {
+        const copy = getV21036Copy().notice;
+        super(reason === 'server-updating' ? copy.serverUpdating : reason === 'not-connected' ? copy.notConnected : copy.deviceSilent);
+        this.name = 'RpcUnavailableError';
+    }
+}
 
 class ApiSocket {
 
@@ -130,6 +141,8 @@ class ApiSocket {
         this.hadConnectionFailure = false;
         socket?.disconnect();
         this.updateStatus('disconnected');
+        // Closed on purpose, so nothing is waiting to come back.
+        resetPlatformConnection();
     }
 
     /**
@@ -195,13 +208,15 @@ class ApiSocket {
         // property access on null surface as a TypeError.
         const socket = this.socket;
         if (!socket) {
-            throw new Error('Not connected to the server');
+            throw new RpcUnavailableError(isPlatformRestarting() ? 'server-updating' : 'not-connected');
         }
         return await socket
             .timeout(isSessionStartRpc(method) ? SESSION_START_ACK_TIMEOUT_MS : RPC_ACK_TIMEOUT_MS)
             .emitWithAck('rpc-call', { method, params })
             .catch(() => {
-                throw new Error('The computer did not respond');
+                // With the service itself away, the device never heard the question.
+                throw new RpcUnavailableError(isPlatformRestarting() ? 'server-updating'
+                    : socket.connected ? 'device-silent' : 'not-connected');
             });
     }
 

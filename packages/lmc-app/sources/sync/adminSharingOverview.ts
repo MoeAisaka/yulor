@@ -8,6 +8,7 @@ import {
     type EffectiveMemberPolicy,
 } from './apiAccounts';
 import { sync } from './sync';
+import { setAccountPolicyContext } from './accountPolicyContext';
 import { normalizeEffectiveMemberPolicy } from '@/utils/lmc/memberModelPolicy';
 import type { SessionShareGrant } from '@/utils/lmc/accountSessionGroups';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
@@ -63,6 +64,7 @@ let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
+    setAccountPolicyContext({ memberPolicy: state.effectivePolicy, accountRole: state.accountRole });
     for (const listener of listeners) listener();
 }
 
@@ -227,6 +229,7 @@ export function __resetAdminSharingOverviewForTest(): void {
     lastFetchedAt = 0;
     inFlight = null;
     state = EMPTY_STATE;
+    setAccountPolicyContext({ memberPolicy: null, accountRole: null });
 }
 
 export function useAdminSharingOverview(sessionCountKey: number): AdminSharingOverviewState {

@@ -120,7 +120,7 @@ export function collectWorkingHubIds(
 export function resolveHubTurnElapsed(
     baseElapsed: TurnElapsed | null,
     hubLifecycle: SessionLifecycle | undefined,
-    workingWorkers: readonly WorkingHubWorker[],
+    workingWorkers: readonly Pick<WorkingHubWorker, 'startedAt'>[],
 ): TurnElapsed | null {
     if (workingWorkers.length === 0) return baseElapsed;
     if (baseElapsed?.status === 'running' && baseElapsed.endedAt === null) {

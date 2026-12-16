@@ -291,8 +291,8 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
                         { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
                     ]}
                 >
-                    <Ionicons name="create-outline" size={18} color="#FFFFFF" />
-                    <Text style={[styles.composeLabel, { color: '#FFFFFF' }]}>{t('lmc.list.newSession')}</Text>
+                    <Ionicons name="create-outline" size={18} color={colors.onBrand} />
+                    <Text style={[styles.composeLabel, { color: colors.onBrand }]}>{t('lmc.list.newSession')}</Text>
                 </Pressable>
             </Animated.View>
             <Pressable

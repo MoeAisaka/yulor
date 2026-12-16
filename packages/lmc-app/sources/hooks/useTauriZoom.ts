@@ -10,12 +10,19 @@ export const BROWSER_APP_ZOOM = 1.0;
 
 const MIN_APP_ZOOM = 0.5;
 const MAX_APP_ZOOM = 2.5;
+/** Sizes the page to the layout viewport. */
+const WEB_SHELL_CLASS = 'lmc-app-shell';
+/** Adds CSS zoom. Left off at 100%: even `zoom: 1` costs Windows its ClearType text. */
 const WEB_ZOOM_CLASS = 'lmc-app-zoomed';
 
 const clampZoom = (zoom: number) => Math.max(MIN_APP_ZOOM, Math.min(MAX_APP_ZOOM, zoom));
 
 export function getBrowserAppZoomValue(): string {
     return String(BROWSER_APP_ZOOM);
+}
+
+export function browserAppNeedsZoom(zoom: number = BROWSER_APP_ZOOM): boolean {
+    return zoom !== 1;
 }
 
 // Cmd/Ctrl+=, Cmd/Ctrl+-, Cmd/Ctrl+0 zoom shortcuts for the Tauri desktop app.
@@ -30,17 +37,21 @@ export function useTauriZoom() {
         const root = document.documentElement;
 
         if (!inTauri) {
-            root.style.setProperty('--lmc-app-zoom', getBrowserAppZoomValue());
-            root.classList.add(WEB_ZOOM_CLASS);
+            const zoomed = browserAppNeedsZoom();
+            root.classList.add(WEB_SHELL_CLASS);
+            if (zoomed) {
+                root.style.setProperty('--lmc-app-zoom', getBrowserAppZoomValue());
+                root.classList.add(WEB_ZOOM_CLASS);
+            }
             const stopSizing = installBrowserLayoutSizing();
             return () => {
                 stopSizing();
-                root.classList.remove(WEB_ZOOM_CLASS);
+                root.classList.remove(WEB_SHELL_CLASS, WEB_ZOOM_CLASS);
                 root.style.removeProperty('--lmc-app-zoom');
             };
         }
 
-        root.classList.remove(WEB_ZOOM_CLASS);
+        root.classList.remove(WEB_SHELL_CLASS, WEB_ZOOM_CLASS);
         root.style.removeProperty('--lmc-app-zoom');
 
         let zoom = DEFAULT_APP_ZOOM;

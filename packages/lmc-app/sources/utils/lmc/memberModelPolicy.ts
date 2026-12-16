@@ -243,18 +243,21 @@ export function filterModelsByPolicy(
  * The model list for a session that is being viewed or continued.
  *
  * It is the interactive list — worker-only engines and models are never
- * offered for switching — plus the session's own active model when that one is
- * reserved for Workers, pinned first. A member opening a Worker session thus
- * still reads a proper model label, and has nothing else reserved to pick.
+ * offered for switching. Only a real Worker session (`isWorkerSession`) also
+ * keeps its own active model when that one is reserved for Workers, pinned
+ * first, so a member opening it still reads a proper model label.
  */
 export function filterModelsForSessionView(
     flavor: string | null | undefined,
     models: ModelMode[],
     policy: EffectiveMemberPolicy | null | undefined,
-    options?: { accountRole?: AccountRole | null; currentModelKey?: string | null },
+    options?: { accountRole?: AccountRole | null; currentModelKey?: string | null; isWorkerSession?: boolean },
 ): ModelMode[] {
     const interactive = filterModelsByPolicy(flavor, models, policy, { accountRole: options?.accountRole, sessionRole: 'interactive' });
     if (interactive === models) return models;
+    // An ordinary chat whose model was later reserved for Workers must fall back
+    // to an allowed one; keeping it pinned would only earn a refusal on send.
+    if (options?.isWorkerSession !== true) return interactive;
     const currentKey = options?.currentModelKey?.trim();
     if (!currentKey) return interactive;
     const matchesCurrent = (model: ModelMode) => model.key === currentKey || Boolean(model.aliases?.includes(currentKey));

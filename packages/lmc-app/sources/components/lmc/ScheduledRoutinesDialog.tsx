@@ -322,7 +322,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                         backgroundColor: active ? colors.brand : 'transparent',
                                     }}
                                 >
-                                    <Text style={{ fontSize: 12.5, color: active ? '#FFFFFF' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 12.5, color: active ? colors.onBrand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                         {label}
                                     </Text>
                                 </Pressable>
@@ -376,8 +376,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             opacity: pressed ? 0.8 : 1,
                         })}
                     >
-                        <Ionicons name="add" size={16} color="#FFFFFF" />
-                        <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                        <Ionicons name="add" size={16} color={colors.onBrand} />
+                        <Text style={{ fontSize: 13, color: colors.onBrand, ...Typography.default('semiBold') }}>
                             {t('lmc.workspace.routinesNew')}
                         </Text>
                     </Pressable>
@@ -692,7 +692,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     opacity: !isDraftValid ? 0.45 : pressed ? 0.84 : 1,
                                 })}
                             >
-                                <Text numberOfLines={1} style={{ fontSize: 13.5, lineHeight: 18, color: '#FFFFFF', ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
+                                <Text numberOfLines={1} style={{ fontSize: 13.5, lineHeight: 18, color: lmcColors(theme).onBrand, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
                             </Pressable>
                         </View>
                     </View>
@@ -761,7 +761,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     onPress={() => runNow(routine)}
                                     style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: colors.brand }}
                                 >
-                                    <Text style={{ fontSize: 12, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                         {t('lmc.workspace.routinesRunNow')}
                                     </Text>
                                 </Pressable>

@@ -97,7 +97,7 @@ const styles = StyleSheet.create(theme => ({
     },
     chipActive: { backgroundColor: lmcColors(theme).brand },
     chipText: { fontSize: 12, color: theme.colors.text, fontWeight: '500' },
-    chipTextActive: { color: '#FFFFFF' },
+    chipTextActive: { color: lmcColors(theme).onBrand },
     scopeSwitch: {
         flexDirection: 'row',
         alignItems: 'center',
