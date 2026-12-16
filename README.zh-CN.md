@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.23` 里程碑新特性（`Agent 1.2.277`）**：**动态算力集群与机器调度热力图**（按额度余量、周重置时效、并发上限与出口健康度自动调度，配 AES-256-GCM 增量同步仓、5 分钟在途优雅排空与「设备状态」实时会话明细及 24h/多日负载热力图）、**Yulor Companion v1.5.0 多成员隔离与内网本地加速服务**（单守护进程 SHA-256 哈希表多成员热加入、引用计数卸载；可选自托管 `$DATA_DIR/assets/` 内网直连下载 Windows OpenSSH MSI 与 Node.js 便携包，免 UAC 单文件解压、宿主机 SSH 兜底并支持无感回退在线安装，附 `deploy/lmc/fetch-lan-assets.sh`）、**个人电脑工作区 Skills 自动发现与跨系统文件流转**（扫描 `.claude`/`.agents`/`.codex`/`.cursor` 直通 `/` 补全、直存个人电脑、跨系统网页预览回退及 `vscode://`/`cursor://` 行号直达）、**成员目录与单人详情重构、团队 HTTP/SSE MCP 签章身份透传（`${yulor:identityToken}`）与可选自托管钉钉 SSO**（含档位筛选及 Windows/Linux Claude 凭据防互踢双向同步），以及**零位移静谧交互与移动端精修**（0px 发送/排队反馈、侧栏四档排序、头像流光等级环、手机右上角单一 `⋯` 菜单、触屏隔离浏览器与跨端同步关闭的交互面板弹窗）。
+> **`v2.10.29` 里程碑新特性（`Agent 1.2.279`）**：**纯开源通用 OIDC / OAuth2 单点登录与统一登出**（零依赖 `node:crypto` 非对称 JWKS 验签、PKCE S256、`end_session_endpoint` 统一登出回跳、`LMC_OIDC_*` 预设与管理端热配置，与账号密码和钉钉登录无缝共存）、**动态算力集群故障自愈与成员右键跨机迁移**（集群出口持续异常自动排空与 90 秒僵死回合保护、僵尸并发记录惰性回收、宿主机网络亲和标签，以及成员自有共享/集群会话右键「迁移到其他设备」）、**Yulor Companion v1.6.0 与内网本地加速**（15 分钟保活隧道复用池、轻量 OS 自拉起、`127.0.0.1` 本机端口白名单 HTTP 代理、默认常用工作区记忆、多成员 SHA-256 隔离与可选 `$DATA_DIR/assets/` 局域网加速）、**能力市场 MCP 在线探活、三引擎长会话热刷新与最新 CLI 适配**（固定解析 IP 防 DNS 重绑定/SSRF 探活、服务端重启 MCP 保活、5 分钟节流目录热刷新、Antigravity 1.5.31 ACP `/usage` 与上下文直通、Codex 动态 `isDefault` 默认模型、Claude 2.1.347+ 后台任务边界加固及同账号跨机历史记录直读），以及**安全交互式 HTML 预览与界面精修**（默认零同源交互沙盒并可切静态、11 语种待审批页重构、侧栏额度零滞后展开与同色系发送打勾衔接）。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -123,8 +123,8 @@
 <table>
   <tr>
     <td width="44%" valign="middle">
-      <h3>⚡ 动态算力集群与无感优雅排空</h3>
-      <p>新建会话选择<strong>自动 · 算力集群</strong>即可按额度余量、周限重置时效、并发上限与网络出口状态自动择优分发；每轮通过 <strong>AES-256-GCM 增量同步仓</strong>实时留存原生线程，节点熔断或撤权时自动完成在途保护并平滑迁移，<strong>零回合丢失</strong>。</p>
+      <h3>⚡ 动态算力集群、出口自愈排空与成员跨机迁移</h3>
+      <p>新建会话选择<strong>自动 · 算力集群</strong>即可按额度余量、周限重置时效、并发上限、出口状态与宿主机网络标签自动择优分发；每轮通过 <strong>AES-256-GCM 增量同步仓</strong>实时留存原生线程，出口故障自动排空并支持成员右键自主跨设备迁移，<strong>零回合丢失</strong>。</p>
     </td>
     <td width="56%" valign="middle">
       <img src="docs/images/features/dynamic-cluster-routing.webp" alt="Yulor 动态算力集群演示：综合额度、并发、出口与重置时效自动评分调度，节点撤权后无感排空迁移" width="100%" />
@@ -153,8 +153,8 @@
       <img src="docs/images/features/quota-dashboard-motion.webp" alt="Yulor 用量仪表盘演示：2x2 齐整额度卡、滑动周期胶囊、多中心并发互通与一键默认成员审批" width="100%" />
     </td>
     <td width="44%" valign="middle">
-      <h3>📊 2×2 额度卡、仪表盘动效与可选企业 SSO</h3>
-      <p>多账号订阅池以均衡 <strong>2×2 网格与底部齐平并发基线</strong>清晰呈现，全仪表盘控件配备平滑滑动动效；管理端内置<strong>可选钉钉 SSO</strong>（默认关闭、零硬编码、自动生成回调地址、离职自动停权与<strong>新成员一键默认审批</strong>），第三方自托管按需即开即用。</p>
+      <h3>📊 2×2 额度卡、实时调度与通用 OIDC / 钉钉 SSO</h3>
+      <p>多账号订阅池以均衡 <strong>2×2 网格与实时调度热力图</strong>清晰呈现；管理端内置纯开源<strong>通用 OIDC / OAuth2 单点登录</strong>（适配 Ory Hydra、Keycloak、Authentik、Okta 等，含 PKCE S256、JWKS 与统一登出）及可选<strong>钉钉 SSO</strong>，配备 11 语种待审批页与<strong>新成员一键审批</strong>。</p>
     </td>
   </tr>
   <tr>
@@ -241,21 +241,21 @@
 |---|---|---|---|
 | **多机与团队管理** | **三引擎 + 自定义 CLI 执行机统一纳管** | 原生接入 Claude Code、OpenAI Codex、Google Antigravity，自动发现各机可用模型与单机多订阅槽位，并支持按宿主机插拔 Qwen Code、Kimi CLI、OpenCode、Gemini CLI、Aider 等自定义终端 Agent | `macOS · Linux · Win` |
 | **多机与团队管理** | **多账号与共享宿主机硬隔离（零坐席限制）** | 邀请制多账号工作空间、共享宿主机成员目录硬隔离、管理员与成员完全对齐的「成员 + 头像」统一侧栏，默认不限并发（`0/0/0`）并支持按需开启共享限流 | `零授权墙 · MIT` |
-| **多机与团队管理** | **宿主机穿透、免密 LAN SSH 与 Companion v1.5.0** | 内置 `FRP` / `Tailscale` / `Cloudflare Tunnel` 一键出口穿透、多机免密局域网 SSH 向导（`manage_lan_ssh`）、单守护进程 SHA-256 多成员隔离的 Yulor Companion v1.5.0（热加入与引用计数卸载），以及可选自托管内网本地加速服务（`deploy/lmc/fetch-lan-assets.sh`，免 UAC 秒装 OpenSSH/Node.js 且未配置时自动回退在线） | `macOS · Linux · Win` |
+| **多机与团队管理** | **宿主机穿透、免密 LAN SSH 与 Companion v1.6.0** | 内置 `FRP` / `Tailscale` / `Cloudflare Tunnel` 一键出口穿透、多机免密局域网 SSH 向导（`manage_lan_ssh`）、单守护进程 SHA-256 多成员隔离的 Yulor Companion v1.6.0（15 分钟保活隧道复用池、轻量 OS 自拉起、`127.0.0.1` 端口白名单 HTTP 代理、默认常用工作区记忆、热加入与引用计数卸载），以及可选自托管内网本地加速服务（`deploy/lmc/fetch-lan-assets.sh`，未配置自动回退在线） | `macOS · Linux · Win` |
 | **多机与团队管理** | **实时调度热力图、配额分析与凭据防互踢** | 聚合 5 小时官方窗口、月历热图、「设备状态」各机实时会话明细与 24h/多日负载热力图、缓存防闪动成员统计，以及 Windows/Linux 同机 Claude 凭据血缘双向同步 | `多机聚合 · 本地账本` |
-| **能力市场与治理** | **4 角色能力市场、盲托管密钥与 `${yulor:identityToken}`** | 统一管理 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文；配备品牌 Squircle 图标、管理员策略、盲托管加密密钥、仅管理员可控的受众绑定 HMAC 身份签章透传（`${yulor:identityToken}`）与 Token 估算 | `全引擎注入` |
+| **能力市场与治理** | **4 角色能力市场、MCP 在线探活与长会话热刷新** | 统一管理 MCP（HTTP/SSE 与 Stdio）、Skills、斜杠工作流与固定上下文；支持防 DNS 重绑定与 SSRF 的一键在线探活（`检测连接` / `manage_extensions(probe)`）、5 分钟节流三引擎长会话目录热刷新、服务端重启保活、盲托管加密密钥、受众绑定 HMAC 身份签章透传（`${yulor:identityToken}`）与 Token 估算 | `全引擎注入` |
 | **能力市场与治理** | **宿主机与个人电脑工作区 Skills 自动发现 + `/` 补全** | 自动扫描宿主机与已绑个人电脑项目目录（`.claude`/`.agents`/`.codex`/`.cursor`）直通 `/` 模糊补全并聚合能力市场技能，内置语境自适应提示词助手 | `全端 Web` |
 | **跨 CLI 与节点协作** | **默认即中枢与一体化「工位呼吸卡」** | 任意会话默认即中枢，工位呼吸卡将任务单、过程、节点结构化回报、往来消息与中枢验收结论全部收拢卡内不拆断轮次；验收后 15s / 回报后 60s / 空闲 3m 自动归档释放内存，托管活跃定时任务自动保活并支持热唤醒复用 | `跨机 · 多任务并行` |
 | **跨 CLI 与节点协作** | **CLI / 模型 / 额度 / 并发感知按需选型** | 中枢实时掌握全机 CLI 状态、模型/思考目录、跨机合并额度与账号/宿主机并发余量——自己做更省更快时直做，仅在需要干净上下文、独立模型专长、省额度或并行/Worktree 时精准调度执行节点 | `Claude · Codex · Agy` |
 | **跨 CLI 与节点协作** | **`yulor.yaml` Worktree 零手动初始化** | 创建或清理隔离 Git Worktree 时自动按仓库根 `yulor.yaml` 安全复制本地文件（如 `.env`）、软链缓存并执行 `scripts.setup` / `scripts.teardown` | `分支隔离 · 零手动` |
 | **跨 CLI 与节点协作** | **跨会话邮件、Webhook 触发器与 24/7 例程** | 持久化跨会话/跨机内部邮件与自动唤醒、带 HMAC 验签的钉钉/云效/GitHub 外部事件触发器（`/v1/lmc/hooks/:id`）以及关掉浏览器照跑的 24/7 守护进程定时例程（CAS 防重跑） | `无人值守 · 24/7` |
 | **多端接续与终端** | **多端无缝接续、零位移交互与手机端统一菜单** | 按需分包、Brotli-11/Zstd-19 预压缩 + 1 年 `immutable` 缓存、零闪烁首屏（`CLS = 0`）、侧栏四档会话排序、0px 零位移发送/排队反馈、手机右上角单一 `⋯` 菜单与跨端同步关闭的交互面板弹窗 | `桌面 / 移动 Web` |
-| **多端接续与终端** | **原地跨机迁移** | 将活跃会话与分支在在线执行机间无缝迁移接续，内置 5 级自动工作区同步（干净推送 / 本地提交 / 补丁中继） | `跨机器 · 跨 OS` |
+| **多端接续与终端** | **原地跨机迁移与集群出口自愈排空** | 支持机主自有设备 5 级工作区同步迁移与成员右键共享/集群会话跨设备迁移（一键选最优健康节点或指定已授权同侪），并内置出口持续异常自动排空与 90 秒僵死回合保护 | `跨机器 · 跨 OS` |
 | **多端接续与终端** | **隔离浏览器 Design Mode 与 QA 诊断** | 低延迟 WebP 分屏接管隔离浏览器，支持点击页面元素拾取选择器/组件/样式直传 Agent（自动脱敏密码与验证码），内置 `browser_inspect_diagnostics` 一键采集控制台与接口报错 | `桌面 / 移动 Web` |
 | **多端接续与终端** | **原生 PTY 交互终端** | Web 端一键接管原生交互终端完成 OAuth、二次验证、SSH 或人工干预，完成后丝滑交还 Agent 继续执行 | `自有设备 · Web` |
 | **易用 WebUI 与审阅** | **Lucide 纯 SVG 图标、微光泽任务卡与 60fps 动效** | 全站统一零依赖 Lucide `1.75px` 圆润描边纯 SVG 图标（`YulorIcon`）、微光泽立体内联任务进度卡（实时 SVG 进度环 + 纵向时间轴 + 进行中呼吸聚焦）与全端 60fps 丝滑展开/收起过渡 | `全端 Web` |
 | **易用 WebUI 与审阅** | **对话内联 &amp; 全量 Git Diff 逐行批注直发** | 在对话流内联代码 Diff 与 PR 风格变更全览面板中点击任意代码行写批注，汇总后一键直发 Agent 按 `path:line` 精准返工 | `全端 Web` |
-| **易用 WebUI 与审阅** | **方案逐段批注、交互画布与审查队列** | 带版本号的结构化方案行内逐段批注、双向 HTML 交互画布（`window.lmc.submit`）以及跨会话统一的审查队列收件箱 | `全端 Web` |
+| **易用 WebUI 与审阅** | **方案逐段批注、安全交互 HTML 与审查队列** | 带版本号的结构化方案行内逐段批注、默认零同源安全交互式 HTML 文件预览（支持交互/静态一键切换）、双向 HTML 交互画布（`window.lmc.submit`）以及跨会话统一的审查队列收件箱 | `全端 Web` |
 | **易用 WebUI 与审阅** | **双会话分屏与节点分叉** | `Alt + 点击` 任意双会话并排对照或并行处理；从任意历史节点分叉（Fork）新会话，支持划选引用与侧边追问 | `桌面 Web` |
 | **易用 WebUI 与审阅** | **富文本复制、分享图与复盘** | 一键复制带排版富文本（直贴飞书 / Notion / Word）、高清长图分享卡、`Cmd/Ctrl+F` 会话检索及工作复盘（Reflect） | `全端 Web` |
 | **易用 WebUI 与审阅** | **加密文件交付与限时外链** | Agent 通过 `publish_file` / `share_file` 交付持久化加密产物，支持站内浮窗直览与按需生成带有效期的匿名下载外链 | `E2EE · 全端 Web` |
@@ -376,6 +376,7 @@ Docker 部署运行 `docker compose pull && docker compose up -d`，源码部署
 | `LMC_PUBLIC_ORIGIN` / `PUBLIC_URL` | 浏览器访问的规范 HTTPS 地址（含非标准端口）。 |
 | `LMC_FILE_SHARE_ORIGIN` | 可选的独立外部下载链接域名。 |
 | `LMC_LAN_ASSET_ORIGIN` | 可选的局域网加速包下载地址覆盖（搭配 `deploy/lmc/fetch-lan-assets.sh` 托管 OpenSSH/Node.js）。 |
+| `LMC_OIDC_*` | 可选的通用 OIDC / OAuth2 单点登录预设（如 `LMC_OIDC_ENABLED`、`LMC_OIDC_ISSUER`、`LMC_OIDC_CLIENT_ID`、`LMC_OIDC_CLIENT_SECRET`，亦可在后台管理面板实时配置）。 |
 | `LMC_TRUSTED_PROXIES` | 允许传递转发头的反向代理 IP 或网段。 |
 
 请定期备份数据库、文件存储与 `LMC_MASTER_KEY`（并与数据库备份分开保管）。
@@ -430,7 +431,7 @@ flowchart TB
 <a id="sharing-and-privacy"></a>
 ## 🛡️ 安全与隐私
 
-- **多账号隔离治理、MCP 身份签章与本地鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、管理员盲托管加密密钥、仅管理员可控的受众绑定 HMAC 身份签章透传（`${yulor:identityToken}`）、可选宿主机网络穿透、本机 MCP 会话级 32 字节随机 Bearer Token 鉴权、协管员分权配置且严隔私密会话、局域网免密 SSH 防反代/回环保护，以及零凭证多成员 SHA-256 隔离的 Yulor Companion v1.5.0。
+- **多账号隔离治理、通用 OIDC 单点登录、MCP 身份签章与本地鉴权**：支持邀请制多账号与共享宿主机目录围栏隔离、零依赖 `node:crypto` 通用 OIDC/OAuth2 单点登录（非对称 JWKS、PKCE S256 与统一登出）与可选钉钉 SSO、管理员盲托管加密密钥、防 DNS 重绑定与分级内网防护的 MCP 在线探活、仅管理员可控的受众绑定 HMAC 身份签章透传（`${yulor:identityToken}`）、可选宿主机网络穿透、本机 MCP 会话级 32 字节随机 Bearer Token 鉴权、协管员分权配置且严隔私密会话、局域网免密 SSH 防反代/回环保护，以及零凭证多成员 SHA-256 隔离的 Yulor Companion v1.6.0（支持 `127.0.0.1` 端口白名单 HTTP 代理）。
 - **客户端 E2EE**：会话内容与文件分片在客户端加密后上传，账号根密钥由 `LMC_MASTER_KEY` 保护（**中心运维者位于信任边界内**），详见[加密说明](docs/encryption.md)。
 - **100% 自托管控制面**：不依赖 Happy 中继、强制 App 或上游语音/推送/遥测；Yulor 权限不替代操作系统沙箱。
 
