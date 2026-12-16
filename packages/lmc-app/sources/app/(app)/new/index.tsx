@@ -33,7 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Constants from 'expo-constants';
 import { useHeaderHeight } from '@/utils/responsive';
-import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { useAllMachines, useAllSessions, useSessions, useSetting, useSharedCluster, useSharedMachines, storage } from '@/sync/storage';
 import { createClusterSession } from '@/sync/apiCluster';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
@@ -2451,45 +2451,36 @@ function NewSessionScreen() {
                             </BubblePressable>
                         </View>
 
-                        <View style={styles.collapsedIconsRow}>
-                            <BubblePressable
-                                onPress={() => togglePicker('machine')}
-                                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-                                style={(p) => [styles.collapsedIconButton, p.pressed && styles.configRowPressed]}
-                            >
-                                <Ionicons name="desktop-outline" size={14} color={isOffline ? theme.colors.status.disconnected : theme.colors.textSecondary} />
-                            </BubblePressable>
+                        {/* The device is the named row above; repeating its icon here opened the same menu twice. */}
+                        {!isNativeMobile && (
+                            <View style={styles.collapsedIconsRow}>
+                                <BubblePressable
+                                    onPress={() => togglePicker('agent')}
+                                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                                    style={(p) => [styles.collapsedIconButton, p.pressed && styles.configRowPressed]}
+                                >
+                                    <RNImage
+                                        source={agentIcons[agent.key]}
+                                        style={[styles.collapsedAgentIcon, { tintColor: theme.colors.textSecondary }]}
+                                        resizeMode="contain"
+                                    />
+                                </BubblePressable>
 
-                            {!isNativeMobile && (
-                                <>
+                                {showPermission && (
                                     <BubblePressable
-                                        onPress={() => togglePicker('agent')}
+                                        onPress={() => togglePicker('permission')}
                                         hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                                         style={(p) => [styles.collapsedIconButton, p.pressed && styles.configRowPressed]}
                                     >
-                                        <RNImage
-                                            source={agentIcons[agent.key]}
-                                            style={[styles.collapsedAgentIcon, { tintColor: theme.colors.textSecondary }]}
-                                            resizeMode="contain"
+                                        <Ionicons
+                                            name={permissionStyle?.icon ?? 'shield-outline'}
+                                            size={14}
+                                            color={permissionStyle?.color ?? theme.colors.textSecondary}
                                         />
                                     </BubblePressable>
-
-                                    {showPermission && (
-                                        <BubblePressable
-                                            onPress={() => togglePicker('permission')}
-                                            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-                                            style={(p) => [styles.collapsedIconButton, p.pressed && styles.configRowPressed]}
-                                        >
-                                            <Ionicons
-                                                name={permissionStyle?.icon ?? 'shield-outline'}
-                                                size={14}
-                                                color={permissionStyle?.color ?? theme.colors.textSecondary}
-                                            />
-                                        </BubblePressable>
-                                    )}
-                                </>
-                            )}
-                        </View>
+                                )}
+                            </View>
+                        )}
                         {renderActivePickerPopover('machine')}
                         {!isNativeMobile && renderActivePickerPopover('agent')}
                         {!isNativeMobile && renderActivePickerPopover('permission')}
@@ -2502,10 +2493,8 @@ function NewSessionScreen() {
     );
 
     const composerPlaceholder = allEnginesWorkerOnly
-        ? (isChineseLanguage(getCurrentLanguage())
-            ? '此设备上的引擎仅限执行节点使用，请换一台设备或联系管理员'
-            : 'Engines here are reserved for Workers. Pick another device or ask an admin.')
-        : selectedAgent === 'codex' ? 'Ask Codex' : `Ask ${agent.label}`;
+        ? t('newSession.workerOnlyPlaceholder')
+        : t('newSession.askAgent', { name: selectedAgent === 'codex' ? 'Codex' : agent.label });
     const sendButtonIconColor = isNativeMobile
         ? theme.colors.text
         : theme.colors.button.primary.tint;
@@ -2531,7 +2520,7 @@ function NewSessionScreen() {
                 disabled={!canSend}
                 onPress={() => handleSend()}
                 accessibilityRole="button"
-                accessibilityLabel="Send"
+                accessibilityLabel={t('lmc.sharing.send')}
             >
                 {isSpawning ? (
                     <ActivityIndicator size="small" color={sendButtonIconColor} />

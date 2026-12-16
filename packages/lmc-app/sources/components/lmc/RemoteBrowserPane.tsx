@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { useSession } from '@/sync/storage';
+import { useLocalSettingMutable, useSession } from '@/sync/storage';
 import {
     closeBrowserHandoff,
     completeBrowserHandoff,
@@ -27,13 +27,13 @@ import {
 import { lmcColors } from './lmcColors';
 import { resolveRemoteViewportPoint } from './remoteBrowserPoint';
 import { PANE_CONTROL_GAP, PANE_CONTROL_SIZE, PANE_TOOLBAR_HEIGHT, PaneIconButton, PaneToolbarRow, paneControlFrame, paneControlText, paneControlTouch } from './PaneToolbar';
-import { touchTarget } from '@/components/ui/tokens';
+import { touchTarget, uiFont, uiTones } from '@/components/ui/tokens';
 import { showToast } from './Toast';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 
 /** An 18px glyph inside a tab: full height, and only its own share of the width. */
-const CLOSE_TAB_TOUCH = touchTarget(18, 8);
+const CLOSE_TAB_TOUCH = touchTarget(18, 4);
 
 /**
  * Interactive Remote Browser Handoff pane bound strictly to the session's
@@ -63,6 +63,9 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
     const [urlDraft, setUrlDraft] = React.useState<string>(handoffMeta?.url ?? '');
     const [pageTitle, setPageTitle] = React.useState<string>(handoffMeta?.title ?? '');
     const [tabs, setTabs] = React.useState<BrowserHandoffTab[]>([]);
+    const [privacySeen, setPrivacySeen] = useLocalSettingMutable('browserPrivacyHintSeen');
+    const [privacyOpen, setPrivacyOpen] = React.useState<boolean>(!privacySeen);
+    React.useEffect(() => { if (!privacySeen) setPrivacySeen(true); }, [privacySeen, setPrivacySeen]);
     const [loading, setLoading] = React.useState<boolean>(true);
     const [error, setError] = React.useState<string>('');
     const [handoffNote, setHandoffNote] = React.useState<string>('');
@@ -577,6 +580,34 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         </Pressable>
     );
 
+    const awaitingHandoff = handoffMeta?.status === 'awaiting_handoff';
+    const privacyButtonEl = (
+        <PaneIconButton
+            testID="remote-browser-privacy-toggle"
+            icon="shield-checkmark-outline"
+            label={t('lmc.workspace.browserPrivacyToggle')}
+            expanded={awaitingHandoff || privacyOpen}
+            color={awaitingHandoff ? uiTones(theme).warning.fg : undefined}
+            onPress={() => {
+                if (!awaitingHandoff) {
+                    setPrivacyOpen((open) => !open);
+                }
+            }}
+        />
+    );
+    const infoTone = uiTones(theme)[designMode ? 'accent' : awaitingHandoff ? 'warning' : 'neutral'];
+    // With a single page there is nothing to switch between, so its strip gives way to one button.
+    const showTabStrip = tabs.length > 1;
+    const newTabButtonEl = isReadOnlyShared ? null : (
+        <PaneIconButton
+            testID="remote-browser-new-tab"
+            icon="add"
+            size={16}
+            label={t('lmc.workspace.browserNewTab')}
+            onPress={() => { void sendInput({ type: 'newTab' }); }}
+        />
+    );
+
     const closeButtonEl = showToolbarClose ? (
         <PaneIconButton icon="close-outline" size={18} label={t('lmc.common.close')} onPress={handleClosePane} />
     ) : null;
@@ -611,7 +642,11 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 {navButtons}
                                 {scrollButtons}
                             </View>
-                            {designModeButtonEl}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: PANE_CONTROL_GAP }}>
+                                {!showTabStrip && newTabButtonEl}
+                                {privacyButtonEl}
+                                {designModeButtonEl}
+                            </View>
                         </PaneToolbarRow>
                     </>
                 ) : (
@@ -619,13 +654,15 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         {navButtons}
                         {urlInputEl}
                         {goButtonEl}
+                        {!showTabStrip && newTabButtonEl}
+                        {privacyButtonEl}
                         {designModeButtonEl}
                         {closeButtonEl}
                     </PaneToolbarRow>
                 )}
 
                 {/* Tab strip */}
-                {tabs.length > 0 && (
+                {showTabStrip && (
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, minHeight: isCompactToolbar ? PANE_TOOLBAR_HEIGHT : 36, alignItems: 'center' }}>
                         {tabs.map((tab) => (
                             <View
@@ -636,7 +673,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                     gap: 4,
                                     height: PANE_CONTROL_SIZE,
                                     paddingLeft: 8,
-                                    paddingRight: tabs.length > 1 && !isReadOnlyShared ? 4 : 8,
+                                    paddingRight: !isReadOnlyShared ? 4 : 8,
                                     borderRadius: 8,
                                     borderWidth: 1,
                                     borderColor: tab.active ? colors.brand : theme.colors.divider,
@@ -656,7 +693,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                         {tab.title || tab.url || t('lmc.workspace.browserNewTab')}
                                     </Text>
                                 </Pressable>
-                                {tabs.length > 1 && !isReadOnlyShared && (
+                                {!isReadOnlyShared && (
                                     <Pressable
                                         testID={`remote-browser-close-tab-${tab.id}`}
                                         accessibilityRole="button"
@@ -670,53 +707,42 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 )}
                             </View>
                         ))}
-                        {!isReadOnlyShared && (
-                            <PaneIconButton
-                                testID="remote-browser-new-tab"
-                                icon="add"
-                                size={16}
-                                label={t('lmc.workspace.browserNewTab')}
-                                onPress={() => { void sendInput({ type: 'newTab' }); }}
-                            />
-                        )}
+                        {newTabButtonEl}
                     </ScrollView>
                 )}
             </View>
 
-            {/* Privacy / Handoff / Design Mode Banner */}
-            <View
-                style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    borderBottomWidth: 1,
-                    borderBottomColor: designMode
-                        ? colors.brand
-                        : handoffMeta?.status === 'awaiting_handoff'
-                            ? '#D97706'
-                            : theme.colors.divider,
-                    backgroundColor: designMode
-                        ? `${colors.brand}12`
-                        : handoffMeta?.status === 'awaiting_handoff'
-                            ? 'rgba(217, 119, 6, 0.12)'
-                            : theme.colors.surface,
-                }}
-            >
-                <Ionicons
-                    name={designMode ? 'color-wand-outline' : 'shield-checkmark-outline'}
-                    size={15}
-                    color={designMode ? colors.brand : handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brandInk}
-                />
-                <Text numberOfLines={2} style={{ flex: 1, fontSize: 12, lineHeight: 17, color: theme.colors.text }}>
-                    {designMode
-                        ? t('lmc.workspace.browserDesignModeHint')
-                        : handoffMeta?.status === 'awaiting_handoff' && handoffMeta.reason
-                            ? `${handoffMeta.reason} · ${t('lmc.workspace.browserPrivacyHint')}`
-                            : t('lmc.workspace.browserPrivacyHint')}
-                </Text>
-            </View>
+            {/* Says where typed credentials go: the first time, whenever the agent hands over, and on request. */}
+            {(awaitingHandoff || designMode || privacyOpen) && (
+                <View
+                    testID="remote-browser-info-bar"
+                    accessibilityLiveRegion="polite"
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderBottomWidth: 1,
+                        borderBottomColor: infoTone.border,
+                        backgroundColor: infoTone.bg,
+                    }}
+                >
+                    <Ionicons
+                        name={designMode ? 'color-wand-outline' : 'shield-checkmark-outline'}
+                        size={15}
+                        color={infoTone.fg}
+                        style={{ marginTop: 1 }}
+                    />
+                    <Text style={{ flex: 1, ...uiFont.caption, color: theme.colors.text }}>
+                        {designMode
+                            ? t('lmc.workspace.browserDesignModeHint')
+                            : awaitingHandoff && handoffMeta?.reason
+                                ? `${handoffMeta.reason} · ${t('lmc.workspace.browserPrivacyHint')}`
+                                : t('lmc.workspace.browserPrivacyHint')}
+                    </Text>
+                </View>
+            )}
 
             {/* Interactive viewport canvas */}
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 10, gap: 10 }}>
@@ -791,7 +817,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                         maxWidth: 220,
                                     }}
                                 >
-                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10, color: colors.onBrand }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 11, color: colors.onBrand }}>
                                         {`${inspectedElement.tagName}${inspectedElement.id ? `#${inspectedElement.id}` : ''} · ${inspectedElement.rect.width}×${inspectedElement.rect.height}`}
                                     </Text>
                                 </View>
@@ -839,7 +865,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             </Text>
                             {inspectedElement.componentName && (
                                 <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: `${colors.brand}1C` }}>
-                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 10.5, color: colors.brand }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 11, color: colors.brand }}>
                                         {inspectedElement.componentName}
                                     </Text>
                                 </View>
@@ -978,7 +1004,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 backgroundColor: theme.colors.surfaceHigh,
                                 color: theme.colors.text,
                                 paddingHorizontal: 10,
-                                fontSize: 12.5,
+                                fontSize: 13,
                                 ...(Platform.OS === 'web' && maskTypeInput
                                     ? ({ WebkitTextSecurity: 'disc' } as any)
                                     : {}),
@@ -1024,7 +1050,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                 justifyContent: 'center',
                             }}
                         >
-                            <Text style={{ fontSize: 11.5, color: theme.colors.text, ...Typography.default('semiBold') }}>↵</Text>
+                            <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>↵</Text>
                         </Pressable>
                     </View>
                 )}
@@ -1073,7 +1099,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             height: 34,
                             paddingHorizontal: 12,
                             borderRadius: 8,
-                            backgroundColor: handoffMeta?.status === 'awaiting_handoff' ? '#D97706' : colors.brand,
+                            backgroundColor: handoffMeta?.status === 'awaiting_handoff' ? '#B45309' : colors.brand,
                             alignItems: 'center',
                             justifyContent: 'center',
                             opacity: completing ? 0.5 : pressed ? 0.85 : 1,

@@ -1,5 +1,6 @@
 import { Typography } from '@/constants/Typography';
 import { conversationFontSize, conversationLineHeight } from '@/constants/PersonalizationStyles';
+import { ShimmerBand } from '@/components/ShimmerBand';
 import { Text } from '@/components/StyledText';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ProviderIcon } from '@/components/ProviderIcon';
@@ -475,16 +476,18 @@ export function InlineWorkerRunCard({
                         </View>
 
                         {/* Row 2: single-line crisp live status */}
-                        <Text
-                            numberOfLines={1}
-                            {...(Platform.OS === 'web' && isWorking ? ({ dataSet: { lmcWorkerShimmer: 'true' } } as any) : {})}
-                            style={[
-                                styles.liveVoiceText,
-                                { color: isWorking ? theme.colors.text : theme.colors.textSecondary },
-                            ]}
-                        >
-                            {liveVoice}
-                        </Text>
+                        <View>
+                            <Text
+                                numberOfLines={1}
+                                style={[
+                                    styles.liveVoiceText,
+                                    { color: isWorking ? theme.colors.text : theme.colors.textSecondary },
+                                ]}
+                            >
+                                {liveVoice}
+                            </Text>
+                            {isWorking && <ShimmerBand kind="worker" text={liveVoice} style={styles.liveVoiceText} />}
+                        </View>
 
                         {/* Row 3: calm compact metadata line (full model name · elapsed · compact tool count) */}
                         {footMetaItems.length > 0 && (

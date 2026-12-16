@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { MarketplacePane } from '@/components/lmc/settings/MarketplacePane';
+import { LazyMarketplacePane } from '@/components/lmc/settings/lazySettingsPanes';
 
 export default React.memo(function MarketplaceSettingsScreen() {
-    return <MarketplacePane />;
+    return <LazyMarketplacePane />;
 });

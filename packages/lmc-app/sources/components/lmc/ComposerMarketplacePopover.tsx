@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -261,7 +262,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                         }}
                     >
                         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: '#D97706', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 12, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
                                 {zh ? '配置已更新' : 'Config updated'}
                             </Text>
                             <Text numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, color: theme.colors.textSecondary }}>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -52,9 +53,9 @@ function useDeviceCliAuthStatus(machineId: string, online: boolean, active: bool
     return { data, loading, needsUpgrade, refresh };
 }
 
-function statusMeta(status: DeviceEngineAuthStatus | undefined, fallbackColor: string): { label: string; color: string } {
-    if (status === 'ready') return { label: t('localFeatures.loginStatusReady'), color: '#288C60' };
-    if (status === 'required') return { label: t('localFeatures.loginStatusRequired'), color: '#D97706' };
+function statusMeta(status: DeviceEngineAuthStatus | undefined, fallbackColor: string, tones: ReturnType<typeof uiTones>): { label: string; color: string } {
+    if (status === 'ready') return { label: t('localFeatures.loginStatusReady'), color: tones.success.fg };
+    if (status === 'required') return { label: t('localFeatures.loginStatusRequired'), color: tones.warning.fg };
     if (status === 'uninstalled') return { label: t('localFeatures.loginStatusUninstalled'), color: fallbackColor };
     return { label: t('localFeatures.loginStatusUnknown'), color: fallbackColor };
 }
@@ -128,7 +129,7 @@ export function DeviceCliAuthRows({
                     : status === 'ready'
                         ? t('localFeatures.loginTitle')
                         : t('localFeatures.loginSignIn');
-                const meta = statusMeta(status, theme.colors.textSecondary);
+                const meta = statusMeta(status, theme.colors.textSecondary, uiTones(theme));
                 return (
                     <Item
                         key={engine}

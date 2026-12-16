@@ -8,7 +8,7 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
 import { showToast } from '@/components/lmc/Toast';
-import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
+import { openLanSshGuide } from '@/components/lmc/lazyDialogs';
 import {
     SettingsBadge,
     SettingsBanner,

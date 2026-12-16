@@ -55,7 +55,7 @@ import {
 } from '@/utils/lmc/machineEngineGrants';
 import { getServerUrl } from '@/sync/serverConfig';
 import { t, getDateLocale, getCurrentLanguage, isChineseLanguage } from '@/text';
-import { openResourceSharingList } from './ResourceSharingDialog';
+import { openResourceSharingList } from './lazyDialogs';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from './ConcurrencySettingsDialog';
 import { TIER_UPDATE_DOT } from './yulorTierVisuals';
 import { YulorTierMicroBadge } from './YulorTierMicroBadge';

@@ -112,6 +112,7 @@ html[data-lmc-motion="off"] [data-yulor-segment-thumb="true"] { transition: none
     transform: translate(-50%, -50%);
 }
 [data-yulor-hit="row"]::before { width: 100%; }
+[data-yulor-hit="below"]::before { top: 0; transform: translateX(-50%); }
 @media (pointer: coarse) {
     [data-yulor-hit]::before { width: max(100%, 44px); height: max(100%, 44px); }
     [data-yulor-hit="row"]::before { width: calc(100% + 2px); }
@@ -693,7 +694,7 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
     }
 }
 [data-yulor-checklist-spin="true"] {
-    animation: yulor-checklist-spin 1.35s linear infinite;
+    animation: yulor-checklist-spin 1.2s linear infinite;
     transform-origin: center;
     will-change: transform;
 }

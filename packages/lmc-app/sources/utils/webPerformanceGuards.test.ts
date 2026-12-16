@@ -1,6 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+
+import { uiFont, uiHeight, uiRadius, uiSpace, uiTones } from '../components/ui/tokens';
 
 const src = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8');
 const stripComments = (code: string) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -152,7 +156,7 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
 
     it('keeps animations smooth, zero-clone session switching, live 2s activity accumulator, and retired /settings/usage', () => {
         const themeCss = stripComments(src('theme.css'));
-        expect(themeCss).toContain('lmc-ring-spin 1.05s linear infinite');
+        expect(themeCss).toContain('lmc-ring-spin 1.2s linear infinite');
         expect(themeCss).toContain('lmc-ring-pulse 1.8s ease-in-out infinite');
         expect(themeCss).toContain('lmc-dot-pulse 2s ease-in-out infinite');
         expect(themeCss).not.toContain('steps(');
@@ -235,5 +239,165 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         const sessionView = stripComments(src('-session/SessionView.tsx'));
         expect(sessionView.match(/<SessionTopBannerSlot /g)).toHaveLength(1);
         expect(sessionView).not.toMatch(/#FFF3CD|#856404/);
+    });
+});
+
+describe('text gleam and spinners stay on the compositor, in one rhythm', () => {
+    it('moves the gleam with transforms only and hides it when motion is reduced', () => {
+        const css = stripComments(src('theme.css'));
+        expect(css).not.toContain('background-position');
+        expect(css).not.toContain('background-clip');
+        for (const name of ['title', 'worker']) {
+            for (const layer of ['band', 'copy']) {
+                const start = css.indexOf(`@keyframes lmc-shimmer-${name}-${layer} {`);
+                expect(start).toBeGreaterThan(-1);
+                const frames = css.slice(start, css.indexOf('\n}', start));
+                expect(frames.match(/[a-z-]+(?=:)/g)!.every((property) => property === 'transform')).toBe(true);
+            }
+            // Different timing would let the bright copy drift off the real glyphs.
+            const timing = (layer: string) => css.match(new RegExp(`animation: lmc-shimmer-${name}-${layer} ([^;]+);`))![1];
+            expect(timing('copy')).toBe(timing('band'));
+        }
+        expect(css).toMatch(/data-lmc-motion="gentle"\] \[data-lmc-shimmer-band\],\s*html\[data-lmc-motion="off"\] \[data-lmc-shimmer-band\] \{ display: none; \}/);
+        expect(css).toMatch(/prefers-reduced-motion: reduce\) \{\s*\[data-lmc-shimmer-band\] \{ display: none; \}/);
+    });
+
+    it('turns every status spinner once per 1.2s', () => {
+        expect(src('theme.css')).toContain('lmc-ring-spin 1.2s linear infinite');
+        expect(src('interaction.css')).toContain('yulor-checklist-spin 1.2s linear infinite');
+        expect(src('components/lmc/SessionStatusRing.tsx')).toContain('const SPIN_MS = 1200;');
+        for (const file of ['components/TurnTimeline.tsx', 'components/ToolGroupView.tsx']) {
+            expect(src(file)).not.toContain('ActivityIndicator');
+        }
+    });
+
+    it('draws the running timeline on one surface', () => {
+        const timeline = src('components/TurnTimeline.tsx');
+        const parallel = timeline.slice(timeline.indexOf('    parallel: {'), timeline.indexOf('    parallelTitle:'));
+        expect(parallel).toContain('hairlineWidth');
+        expect(parallel).not.toMatch(/backgroundColor|borderRadius|borderWidth/);
+        expect(timeline).not.toContain('running || selected');
+    });
+
+    it('splits the heavy settings panes out of first load', () => {
+        const heavy = /from '[^']*\/(MarketplacePane|MembersDialog|DevicesUpgradePane|LanSshGuideDialog|ResourceSharingDialog)'/;
+        const walk = (dir: string): string[] => readdirSync(resolve(__dirname, '..', dir), { withFileTypes: true }).flatMap((entry) =>
+            entry.isDirectory() ? walk(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name) ? [join(dir, entry.name)] : []);
+        // One static import anywhere on the eager path pulls the whole pane back in.
+        const offenders = [...walk('app'), ...walk('components'), ...walk('-session')].filter((file) => heavy.test(src(file)));
+        expect(offenders).toEqual([]);
+    });
+});
+
+/**
+ * Design-token ratchet. New shared pieces are held to the scale; older files are
+ * held to a ceiling that may only be lowered. When a cleanup makes a count drop,
+ * lower the number here in the same change so it cannot creep back.
+ */
+describe('design-token guard', () => {
+    const files = (dir: string): string[] => readdirSync(resolve(__dirname, '..', dir), { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory()
+            ? files(join(dir, entry.name))
+            : /\.tsx?$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name) ? [join(dir, entry.name)] : []);
+    const count = (code: string, pattern: RegExp) => (code.match(pattern) ?? []).length;
+    const HALF_PIXEL_FONT = /fontSize:\s*\d+\.\d+/g;
+    const TINY_FONT = /fontSize:\s*(?:[0-9]|10)(?:\.\d+)?\b(?!\.)/g;
+    const AMBER = /#D97706/gi;
+    // `color:` inside a style object; icon props are written `color={...}` or `color="..."`.
+    const AMBER_TEXT = /(?<![A-Za-z])color:[^,\n]*#D97706/gi;
+
+    const HELD_TO_TOKENS = [
+        ...files('components/ui'),
+        'components/OfflineNotice.tsx',
+        'components/ShimmerBand.tsx',
+        'components/ShimmerText.web.tsx',
+        'components/TurnTimeline.tsx',
+        'components/lmc/PaneToolbar.tsx',
+        'components/lmc/SegmentedTabs.tsx',
+        'components/lmc/SessionTopBannerSlot.tsx',
+        'components/lmc/SlidingDeviceSegmentedControl.tsx',
+        'components/lmc/TurnLivenessRow.tsx',
+        'components/lmc/settings/lazySettingsPanes.tsx',
+        'components/lmc/settings/settingsPrimitives.tsx',
+    ];
+    /** Migrated screens: whole-pixel type is held; amber may remain on icons and dots. */
+    const WHOLE_PIXEL_SCREENS = [
+        'components/ChatList.tsx',
+        'components/LmcLogin.tsx',
+        'components/SidebarView.tsx',
+        'components/ToolGroupView.tsx',
+        'components/lmc/LivePreviewPane.tsx',
+        'components/lmc/LiveStepChecklistBar.tsx',
+        'components/lmc/PlatformNoticePill.tsx',
+        'components/lmc/RemoteBrowserPane.tsx',
+        'components/lmc/WorktreeStatusBanner.tsx',
+        'components/lmc/cluster/ClusterSessionPill.tsx',
+        'components/lmc/settings/DevicesUpgradePane.tsx',
+        'components/lmc/settings/LmcSettingsDialog.tsx',
+        'components/lmc/settings/MarketplacePane.tsx',
+    ];
+
+    it.each(WHOLE_PIXEL_SCREENS)('%s stays on whole-pixel type of 11px or larger', (file) => {
+        const code = stripComments(src(file));
+        expect(code.match(HALF_PIXEL_FONT) ?? []).toEqual([]);
+        expect(code.match(TINY_FONT) ?? []).toEqual([]);
+    });
+
+    it.each(HELD_TO_TOKENS)('%s uses whole-pixel type, 11px or larger, and no raw amber', (file) => {
+        const code = stripComments(src(file));
+        expect(code.match(HALF_PIXEL_FONT) ?? []).toEqual([]);
+        expect(code.match(TINY_FONT) ?? []).toEqual([]);
+        expect(code.match(AMBER) ?? []).toEqual([]);
+    });
+
+    it('keeps tone text at 4.5:1 or better, on the surface and on its own tint', () => {
+        const parse = (color: string): [number, number, number, number] => {
+            if (color.startsWith('#')) return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).concat(1) as any;
+            return color.match(/[\d.]+/g)!.map(Number) as any;
+        };
+        const over = (top: string, base: string): [number, number, number] => {
+            const [r, g, b, a] = parse(top), under = parse(base);
+            return [r, g, b].map((c, i) => c * a + under[i] * (1 - a)) as any;
+        };
+        const luminance = (rgb: number[]) => {
+            const [r, g, b] = rgb.map((c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const contrast = (a: number[], b: number[]) => {
+            const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+            return (hi + 0.05) / (lo + 0.05);
+        };
+        for (const dark of [false, true]) {
+            const surface = dark ? '#212121' : '#FFFFFF';
+            const tones = uiTones({ dark, colors: { textSecondary: dark ? '#CAC4D0' : '#49454F', textLink: '#0060F0', surface } } as any);
+            for (const tone of ['neutral', 'success', 'warning', 'danger'] as const) {
+                const ink = over(tones[tone].fg, surface);
+                expect(contrast(ink, over(surface, surface)), `${tone} on surface, dark=${dark}`).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(ink, over(tones[tone].bg, surface)), `${tone} on tint, dark=${dark}`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
+        for (const scale of [uiHeight, uiRadius, uiSpace]) expect(Object.values(scale).every(Number.isInteger)).toBe(true);
+        for (const { fontSize, lineHeight } of Object.values(uiFont)) expect(Number.isInteger(fontSize) && Number.isInteger(lineHeight)).toBe(true);
+    });
+
+    it('lets older design debt go down, never up', () => {
+        const all = files('components').filter((file) => !file.startsWith(join('components', 'dev'))).map((file) => stripComments(src(file))).join('\n');
+        const debt = {
+            halfPixelFonts: count(all, HALF_PIXEL_FONT),
+            fontsUnder11: count(all, TINY_FONT),
+            amberLiterals: count(all, AMBER),
+            halfPixelRadii: count(all, /borderRadius:\s*\d+\.\d+/g),
+            distinctHexColors: new Set((all.match(/#[0-9a-f]{6}\b/gi) ?? []).map((hex) => hex.toUpperCase())).size,
+        };
+        const CEILING = { halfPixelFonts: 569, fontsUnder11: 64, amberLiterals: 29, halfPixelRadii: 17, distinctHexColors: 301 };
+        for (const key of Object.keys(CEILING) as Array<keyof typeof CEILING>) {
+            expect(debt[key], `${key}: use components/ui/tokens instead of adding another`).toBeLessThanOrEqual(CEILING[key]);
+        }
+    });
+
+    it('never sets small text in raw amber, which is only 3.2:1 on white', () => {
+        const offenders = files('components').concat(files('app')).filter((file) => !file.includes(join('app', '(app)', 'dev')))
+            .filter((file) => count(stripComments(src(file)), AMBER_TEXT) > 0);
+        expect(offenders).toEqual([]);
     });
 });

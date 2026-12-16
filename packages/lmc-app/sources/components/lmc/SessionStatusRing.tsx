@@ -7,6 +7,9 @@ import type { LmcSessionTone } from '@/utils/lmc/sessionStatusLine';
 import { lmcColors } from './lmcColors';
 import { t } from '@/text';
 
+/** One turn of every spinner in the app; the web twin is `lmc-ring-spin` in theme.css. */
+const SPIN_MS = 1200;
+
 interface SessionStatusRingProps {
     tone: LmcSessionTone;
     size?: number;
@@ -34,7 +37,7 @@ export const SessionStatusRing = React.memo(({ tone, size = 16 }: SessionStatusR
         if (tone === 'attention') {
             pulse.value = withRepeat(withTiming(0.35, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true);
         } else if (tone === 'working') {
-            spin.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear }), -1, false);
+            spin.value = withRepeat(withTiming(1, { duration: SPIN_MS, easing: Easing.linear }), -1, false);
         }
         return () => {
             cancelAnimation(pulse);

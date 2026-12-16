@@ -1,7 +1,7 @@
 import React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
     modalShow,
@@ -397,7 +397,11 @@ vi.mock('@/text', () => ({
 }));
 
 import { LmcSettingsDialog } from './LmcSettingsDialog';
+import { preloadSettingsPanes } from './lazySettingsPanes';
 import { UtilityDialog } from '../UtilityDialog';
+
+// Hover prefetch has the same effect in the app; the un-prefetched path is covered in lazySettingsPanes.test.ts.
+beforeAll(() => preloadSettingsPanes());
 
 describe('LmcSettingsDialog single-window navigation', () => {
     beforeEach(() => {
@@ -932,6 +936,15 @@ describe('LmcSettingsDialog on phones', () => {
         expect(toggle().props.hitSlop).toBeTruthy();
         expect(toggle().props.accessibilityState).toEqual({ expanded: false });
         expect(host(tree, 'settings-mobile-search-input')).toHaveLength(0);
+        // Both header icons reach 44px and their areas meet in the gap without overlapping.
+        const close = tree.root.findAll((n: any) => n.props?.accessibilityLabel === 'lmc.settings.close' || n.props?.accessibilityLabel === '关闭设置').filter((n: any) => typeof n.type === 'string')[0];
+        expect(34 + toggle().props.hitSlop * 2).toBe(44);
+        let row = toggle().parent;
+        while (typeof row.type !== 'string') row = row.parent;
+        expect(flat(row.props.style).gap).toBeGreaterThanOrEqual(toggle().props.hitSlop + close.props.hitSlop);
+        // Every way of reaching for a tab warms its pane before the press lands.
+        const marketplace = host(tree, 'settings-tab-marketplace')[0];
+        for (const intent of ['onHoverIn', 'onFocus', 'onPressIn']) expect(typeof marketplace.props[intent]).toBe('function');
 
         await act(async () => { toggle().props.onPress(); });
         expect(host(tree, 'settings-mobile-search-input')[0].props.autoFocus).toBe(true);

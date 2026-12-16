@@ -1,4 +1,5 @@
 import { APP_NAME } from '@/brand';
+import { uiTones } from '@/components/ui/tokens';
 import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -14,7 +15,6 @@ import {
     ensureLanguageLoaded,
     getCurrentLanguage,
     getLanguageNativeName,
-    isChineseLanguage,
     SUPPORTED_LANGUAGES,
     SUPPORTED_LANGUAGE_CODES,
     t,
@@ -279,6 +279,7 @@ export function LmcLogin() {
     };
 
     const strengthColor = strength.score === 3 ? '#16A34A' : strength.score === 2 ? '#D97706' : '#DC2626';
+    const strengthTone = uiTones(theme)[strength.score === 3 ? 'success' : strength.score === 2 ? 'warning' : 'danger'];
     const strengthLabel = strength.score === 3
         ? t('lmc.login.passwordStrengthStrong')
         : strength.score === 2
@@ -298,7 +299,6 @@ export function LmcLogin() {
         </View>
     );
 
-    const zh = isChineseLanguage(selectedLang);
 
     if (invitation && auth.isAuthenticated) return <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 20, backgroundColor: theme.colors.surface }}>
         <Text style={{ color: theme.colors.text, maxWidth: 360, lineHeight: 24 }}>{t('lmc.sharing.inviteAlreadySignedIn')}</Text>
@@ -334,7 +334,7 @@ export function LmcLogin() {
                         })}
                     >
                         <YulorIcon name="globe" size={14.5} color={theme.colors.textSecondary} />
-                        <Text style={{ fontSize: 12.5, fontWeight: '600', color: theme.colors.text }}>
+                        <Text style={{ fontSize: 13, fontWeight: '600', color: theme.colors.text }}>
                             {getLanguageNativeName(selectedLang)}
                         </Text>
                         <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />
@@ -376,7 +376,7 @@ export function LmcLogin() {
                                         : (pressed ? theme.colors.surfacePressed : theme.colors.surface),
                                 })}
                             >
-                                <Text style={{ fontSize: 12, fontWeight: active ? '700' : '500', color: active ? theme.colors.textLink : theme.colors.text }}>
+                                <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: '600', color: active ? theme.colors.textLink : theme.colors.text }}>
                                     {getLanguageNativeName(code)}
                                 </Text>
                             </Pressable>
@@ -385,36 +385,17 @@ export function LmcLogin() {
                 </View>
             )}
             {isFirstRunSetup && (
-                <View
-                    testID="first-run-stepper"
-                    style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        marginBottom: 14,
-                        paddingHorizontal: 11,
-                        paddingVertical: 8,
-                        borderRadius: 11,
-                        backgroundColor: theme.dark ? 'rgba(59,130,246,0.12)' : 'rgba(0,96,240,0.06)',
-                        borderWidth: 1,
-                        borderColor: theme.dark ? 'rgba(59,130,246,0.28)' : 'rgba(0,96,240,0.16)',
-                    }}
-                >
-                    <View style={{
-                        width: 20,
-                        height: 20,
-                        borderRadius: 10,
-                        backgroundColor: theme.colors.textLink,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                    }}>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>1</Text>
-                    </View>
-                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, flex: 1 }}>
-                        {zh
-                            ? '第 1 / 4 步 · 选好语言并创建主管理员账号，完成后将自动引导接入执行机与 CLI'
-                            : 'Step 1 of 4 · Choose language & create your owner admin account — next we will pair your first machine'}
-                    </Text>
+                <View testID="first-run-stepper" style={{ gap: 6, marginBottom: 20 }}>
+                    {[t('lmc.login.firstRunStepNow'), t('lmc.login.firstRunStepNext')].map((step, index) => {
+                        const current = index === 0;
+                        const color = current ? theme.colors.text : theme.colors.textSecondary;
+                        return (
+                            <View key={index} aria-current={current ? 'step' : undefined} style={{ flexDirection: 'row', gap: 8 }}>
+                                <Text style={{ width: 14, fontSize: 13, lineHeight: 20, fontWeight: '600', color: current ? theme.colors.textLink : color }}>{index + 1}</Text>
+                                <Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 20, color }}>{step}</Text>
+                            </View>
+                        );
+                    })}
                 </View>
             )}
             <Text accessibilityRole="header" style={{ fontSize: 30, fontWeight: '700', color: theme.colors.text }}>{APP_NAME}</Text>
@@ -557,7 +538,7 @@ export function LmcLogin() {
                                 ))}
                             </View>
                             {password.length > 0 && (
-                                <Text style={{ fontSize: 11.5, fontWeight: '600', color: strengthColor }}>
+                                <Text style={{ fontSize: 12, fontWeight: '600', color: strengthTone.fg }}>
                                     {strengthLabel}
                                 </Text>
                             )}
@@ -579,7 +560,7 @@ export function LmcLogin() {
                             })}
                         >
                             <YulorIcon name="key" size={13} color={theme.colors.textLink} />
-                            <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.colors.textLink }}>
+                            <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textLink }}>
                                 {t('lmc.login.generateStrongPassword')}
                             </Text>
                         </Pressable>

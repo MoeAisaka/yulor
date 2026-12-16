@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -243,7 +244,7 @@ export const ConcurrencyLimitDialog = React.memo(function ConcurrencyLimitDialog
         : (theme.dark ? 'rgba(251, 191, 36, 0.36)' : 'rgba(217, 119, 6, 0.28)');
     const toneIconColor = slotAvailable
         ? (theme.dark ? '#4ADE80' : '#16A34A')
-        : (theme.dark ? '#FBBF24' : '#D97706');
+        : uiTones(theme).warning.fg;
 
     return (
         <UtilityDialog title={t('lmc.concurrency.dialogTitle')} onClose={onClose} maxWidth={540} fitContent>

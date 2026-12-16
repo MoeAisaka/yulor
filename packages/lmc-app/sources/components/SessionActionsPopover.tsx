@@ -1,5 +1,6 @@
 import { accountMe } from '@/sync/apiAccounts';
-import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
+import { uiTones } from '@/components/ui/tokens';
+import { openResourceSharing } from '@/components/lmc/lazyDialogs';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ScrollView, Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
@@ -385,7 +386,7 @@ export function SessionActionsPopover({
                     ? (dark ? 'rgba(217, 119, 6, 0.22)' : 'rgba(217, 119, 6, 0.12)')
                     : brandSoft;
                 const pillFg = item.status === 'handoff'
-                    ? (dark ? '#FBBF24' : HANDOFF_AMBER)
+                    ? uiTones(theme).warning.fg
                     : colors.radio.active;
                 return (
                     <Pressable

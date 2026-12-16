@@ -1,36 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useTicker } from './useTicker';
 
+/** Whole seconds since `date`, on the shared one-second clock. Null stands still at 0. */
 export function useElapsedTime(date: Date | number | null | undefined): number {
-    const [elapsedSeconds, setElapsedSeconds] = useState(0);
-
-    useEffect(() => {
-        // Handle null/undefined dates
-        if (!date) {
-            setElapsedSeconds(0);
-            return;
-        }
-
-        // Convert to timestamp if Date object
-        const timestamp = date instanceof Date ? date.getTime() : date;
-
-        // Update function to calculate elapsed seconds
-        const updateElapsed = () => {
-            const now = Date.now();
-            const elapsed = Math.max(0, Math.floor((now - timestamp) / 1000));
-            setElapsedSeconds(elapsed);
-        };
-
-        // Initial update
-        updateElapsed();
-
-        // Set up interval to update every second
-        const interval = setInterval(updateElapsed, 1000);
-
-        // Cleanup
-        return () => {
-            clearInterval(interval);
-        };
-    }, [date]);
-
-    return elapsedSeconds;
+    const since = date instanceof Date ? date.getTime() : date;
+    const now = useTicker(since ? 1000 : null);
+    return since ? Math.max(0, Math.floor((now - since) / 1000)) : 0;
 }

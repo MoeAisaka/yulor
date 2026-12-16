@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
 import { Switch } from '@/components/Switch';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -46,10 +47,10 @@ const DB_TYPE_OPTIONS: Array<{ value: DatabaseType; label: string; defaultPort: 
     { value: 'clickhouse', label: 'ClickHouse', defaultPort: '8123' },
 ];
 
-const DB_PERMISSION_OPTIONS: Array<{ value: DatabasePermission; labelZh: string; labelEn: string; color: string }> = [
-    { value: 'read_only', labelZh: '只读', labelEn: 'Read Only', color: '#16A34A' },
-    { value: 'read_write', labelZh: '读写', labelEn: 'Read/Write', color: '#D97706' },
-    { value: 'admin', labelZh: '管理', labelEn: 'Admin', color: '#DC2626' },
+const DB_PERMISSION_OPTIONS: Array<{ value: DatabasePermission; labelZh: string; labelEn: string; tone: 'success' | 'warning' | 'danger' }> = [
+    { value: 'read_only', labelZh: '只读', labelEn: 'Read Only', tone: 'success' },
+    { value: 'read_write', labelZh: '读写', labelEn: 'Read/Write', tone: 'warning' },
+    { value: 'admin', labelZh: '管理', labelEn: 'Admin', tone: 'danger' },
 ];
 
 function getTypeMeta(type: SecretSlotType | undefined) {
@@ -679,7 +680,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                                     {slot.key}
                                                 </Text>
                                                 <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: slot.injectAsEnv ? 'rgba(217,119,6,0.14)' : 'rgba(22,163,74,0.12)' }}>
-                                                    <Text style={{ fontSize: 10.5, color: slot.injectAsEnv ? '#D97706' : '#16A34A' }}>
+                                                    <Text style={{ fontSize: 11, color: uiTones(theme)[slot.injectAsEnv ? 'warning' : 'success'].fg }}>
                                                         {slot.secretType === 'ssh'
                                                             ? (zh ? '自动同步 .ssh/config' : 'Auto .ssh/config')
                                                             : slot.injectAsEnv
@@ -1006,7 +1007,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                                 backgroundColor: metaDbType === db.value ? 'rgba(217,119,6,0.14)' : 'transparent',
                                             }}
                                         >
-                                            <Text style={{ fontSize: 11.5, color: metaDbType === db.value ? '#D97706' : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                            <Text style={{ fontSize: 11.5, color: metaDbType === db.value ? uiTones(theme).warning.fg : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                                 {db.label}
                                             </Text>
                                         </Pressable>
@@ -1027,11 +1028,11 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                                 paddingVertical: 3.5,
                                                 borderRadius: 7,
                                                 borderWidth: 1,
-                                                borderColor: metaDbPermission === perm.value ? perm.color : theme.colors.divider,
-                                                backgroundColor: metaDbPermission === perm.value ? `${perm.color}18` : 'transparent',
+                                                borderColor: metaDbPermission === perm.value ? uiTones(theme)[perm.tone].border : theme.colors.divider,
+                                                backgroundColor: metaDbPermission === perm.value ? uiTones(theme)[perm.tone].bg : 'transparent',
                                             }}
                                         >
-                                            <Text style={{ fontSize: 11.5, color: metaDbPermission === perm.value ? perm.color : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                            <Text style={{ fontSize: 11.5, color: metaDbPermission === perm.value ? uiTones(theme)[perm.tone].fg : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                                 {zh ? perm.labelZh : perm.labelEn}
                                             </Text>
                                         </Pressable>

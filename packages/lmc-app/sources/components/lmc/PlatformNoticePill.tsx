@@ -8,6 +8,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { usePageVisible, useTicker } from '@/hooks/useTicker';
 import { DESKTOP_HEADER_HEIGHT, MOBILE_GLASS_HEADER_HEIGHT, resolveWebTopSafeAreaInset } from '@/components/navigation/headerMetrics';
 import { useIsTablet } from '@/utils/responsive';
 import { countAttachmentDrafts } from '@/hooks/useImagePicker';
@@ -113,22 +114,20 @@ export const PlatformNoticePill = React.memo(function PlatformNoticePill() {
     React.useEffect(() => { startPlatformNoticeWatch(); startWebReleaseWatch(); }, []);
 
     const { pill, nextInMs } = resolvePlatformPill(status, newVersion, Date.now());
-    // One timer, only while time alone can change what is shown.
+    // One timer, only while time alone can change what is shown and someone can see it.
+    const pageVisible = usePageVisible();
     React.useEffect(() => {
-        if (nextInMs === null) return;
+        if (nextInMs === null || !pageVisible) return;
         const timer = setTimeout(tick, nextInMs);
         return () => clearTimeout(timer);
     });
 
     const [unsent, setUnsent] = React.useState(0);
     const showsVersion = pill?.kind === 'new-version';
+    const draftCheck = useTicker(showsVersion ? 2000 : null);
     React.useEffect(() => {
-        if (!showsVersion) return;
-        const read = () => setUnsent(countAttachmentDrafts() + useNewSessionDraft.getState().attachments.length);
-        read();
-        const timer = setInterval(read, 2000);
-        return () => clearInterval(timer);
-    }, [showsVersion]);
+        if (showsVersion) setUnsent(countAttachmentDrafts() + useNewSessionDraft.getState().attachments.length);
+    }, [showsVersion, draftCheck]);
 
     const visible = pill !== null;
     React.useEffect(() => {

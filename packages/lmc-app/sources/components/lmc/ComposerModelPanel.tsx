@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
@@ -534,7 +535,7 @@ function FastModeSwitchRow(props: {
                 ? t('localFeatures.fastModeCodexHint')
                 : t('localFeatures.fastModeClaudeHint'));
 
-    const amberColor = theme.dark ? '#FBBF24' : '#D97706';
+    const amberColor = uiTones(theme).warning.fg;
     const rowActiveBg = theme.dark ? 'rgba(245, 158, 11, 0.10)' : 'rgba(245, 158, 11, 0.08)';
     const rowActiveBorder = theme.dark ? 'rgba(245, 158, 11, 0.28)' : 'rgba(217, 119, 6, 0.22)';
     const medallionBg = props.active

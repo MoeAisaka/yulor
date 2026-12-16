@@ -523,7 +523,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     style={{
                         flex: 1,
                         minWidth: 0,
-                        fontSize: 13.5,
+                        fontSize: 13,
                         lineHeight: 19,
                         letterSpacing: -0.1,
                         color: theme.colors.text,

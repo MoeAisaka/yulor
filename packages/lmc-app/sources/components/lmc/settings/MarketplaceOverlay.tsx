@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import {
     ActivityIndicator,
     Modal as RNModal,
@@ -1619,7 +1620,7 @@ export function ItemDetailOverlay({
     }
     if (item.locked) {
         statusRows.push({
-            color: item.lockReason === 'admin_grant_required' ? '#D97706' : '#16A34A',
+            color: uiTones(theme)[item.lockReason === 'admin_grant_required' ? 'warning' : 'success'].fg,
             text: item.lockReason === 'admin_grant_required'
                 ? (zh ? '涉及宿主机桌面 · 需管理员授权开启' : 'Requires admin grant to enable')
                 : item.lockReason === 'admin_managed'
@@ -1634,7 +1635,7 @@ export function ItemDetailOverlay({
     }
     if (item.enabled && item.missingRequiredFields.length > 0) {
         statusRows.push({
-            color: '#D97706',
+            color: uiTones(theme).warning.fg,
             text: zh ? '待填写必填凭据配置后生效' : 'Required credentials missing',
         });
     }
@@ -1867,7 +1868,7 @@ export function ItemDetailOverlay({
                             }}
                         >
                             <Ionicons name="shield-half-outline" size={13.5} color="#D97706" />
-                            <Text style={{ fontSize: 12.5, color: '#D97706', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
                                 {zh ? '需管理员授权' : 'Admin Grant'}
                             </Text>
                         </View>

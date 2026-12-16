@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -256,7 +257,7 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
                                     <Text style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{roleLabel}</Text>
                                 </View>
                                 <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: staleCnt > 0 ? 'rgba(217,119,6,0.16)' : 'rgba(22,163,74,0.14)' }}>
-                                    <Text style={{ fontSize: 11, color: staleCnt > 0 ? '#D97706' : '#16A34A', ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 11, color: uiTones(theme)[staleCnt > 0 ? 'warning' : 'success'].fg, ...Typography.default('semiBold') }}>
                                         {group.sessions.length} 活跃{staleCnt > 0 ? ` · ${staleCnt} 旧版` : ''}
                                     </Text>
                                 </View>
@@ -307,7 +308,7 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
                                                     </Text>
                                                 </View>
                                                 <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, backgroundColor: item.stale ? 'rgba(217,119,6,0.16)' : 'rgba(22,163,74,0.14)' }}>
-                                                    <Text style={{ fontSize: 10.5, color: item.stale ? '#D97706' : '#16A34A', ...Typography.default('semiBold') }}>
+                                                    <Text style={{ fontSize: 11, color: uiTones(theme)[item.stale ? 'warning' : 'success'].fg, ...Typography.default('semiBold') }}>
                                                         {item.version ? `v${item.version}` : '版本未知'}{item.stale ? ' · 旧版' : ''}
                                                     </Text>
                                                 </View>

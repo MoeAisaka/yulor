@@ -1,7 +1,7 @@
 import { Text } from '@/components/StyledText';
 import { useChatMaxWidth } from './ChatWidthContext';
 import * as React from 'react';
-import { Platform, View, ActivityIndicator } from 'react-native';
+import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
@@ -21,6 +21,7 @@ import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
 import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
+import { SessionStatusRing } from '@/components/lmc/SessionStatusRing';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/storage';
@@ -225,11 +226,7 @@ function CollapseHeader(props: {
             </Text>
             {props.detail && <Text style={styles.headerDetail}>{props.detail}</Text>}
             {props.hasRunning && (
-                <ActivityIndicator
-                    size="small"
-                    color={theme.colors.textSecondary}
-                    style={{ transform: [{ scaleX: 0.7 }, { scaleY: 0.7 }] }}
-                />
+                <SessionStatusRing tone="working" size={12} />
             )}
             {showChevron ? (
                 <SmoothChevron

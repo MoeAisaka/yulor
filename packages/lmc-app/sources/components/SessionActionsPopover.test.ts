@@ -35,7 +35,7 @@ vi.mock('react-native-unistyles', () => {
     };
 });
 vi.mock('./lmc/elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
-vi.mock('./lmc/lmcColors', () => ({ lmcColors: () => ({ brandSoft: '#eef' }) }));
+vi.mock('./lmc/lmcColors', () => ({ lmcColors: () => ({ brandSoft: '#eef' }), withAlpha: () => '#eef' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/hooks/useSessionQuickActions', () => ({

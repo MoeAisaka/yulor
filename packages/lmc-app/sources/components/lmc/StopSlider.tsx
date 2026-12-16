@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { Platform, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
@@ -210,7 +211,7 @@ export function StopSlider(props: StopSliderProps) {
             : [theme.dark ? '#3B4758' : '#94A3B8', accentMid, accentSolid])
         : [theme.dark ? '#3A4453' : '#BCC6D4', accentMid, accentSolid];
 
-    const cautionTextColor = theme.dark ? '#FBBF24' : '#D97706';
+    const cautionTextColor = uiTones(theme).warning.fg;
     const cautionBadgeBg = theme.dark ? 'rgba(245, 158, 11, 0.16)' : 'rgba(245, 158, 11, 0.12)';
     const activeBadgeBg = isCautionActive
         ? cautionBadgeBg

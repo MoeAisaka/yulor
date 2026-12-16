@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -408,7 +409,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                             </View>
                         ) : snapshot?.htmlExcerpt ? (
                             <View style={{ padding: 10, borderRadius: 9, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh, gap: 6 }}>
-                                <Text style={{ ...Typography.default('semiBold'), fontSize: 12.5, color: theme.colors.text }}>
+                                <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: theme.colors.text }}>
                                     {snapshot.pageTitle || snapshot.url}
                                 </Text>
                                 <Text style={{ ...Typography.mono(), fontSize: 11, color: theme.colors.textSecondary }} numberOfLines={16}>
@@ -430,7 +431,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                 }}
                             >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 11.5, color: colors.brand, flex: 1 }}>
+                                    <Text numberOfLines={1} style={{ ...Typography.mono('semiBold'), fontSize: 12, color: colors.brand, flex: 1 }}>
                                         {selectedPin.element
                                             ? `${selectedPin.element.selector}${selectedPin.element.text ? ` · "${selectedPin.element.text}"` : ''}`
                                             : `(${Math.round(selectedPin.x)}, ${Math.round(selectedPin.y)})`}
@@ -454,7 +455,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                         color: theme.colors.text,
                                         paddingHorizontal: 9,
                                         paddingVertical: 7,
-                                        fontSize: 12.5,
+                                        fontSize: 13,
                                         ...Typography.default(),
                                     }}
                                 />
@@ -500,7 +501,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                                 style={{
                                                     ...Typography.mono(),
                                                     fontSize: 11,
-                                                    color: c.level === 'error' ? '#DC2626' : c.level === 'warn' ? '#D97706' : theme.colors.textSecondary,
+                                                    color: c.level === 'error' ? uiTones(theme).danger.fg : c.level === 'warn' ? uiTones(theme).warning.fg : theme.colors.textSecondary,
                                                 }}
                                             >
                                                 [{c.level.toUpperCase()}] {c.text}
@@ -520,7 +521,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                 {snapshot.serverLogs.length > 0 && (
                                     <View style={{ gap: 2 }}>
                                         {snapshot.serverLogs.slice(-15).map((line, idx) => (
-                                            <Text key={idx} style={{ ...Typography.mono(), fontSize: 10.5, color: theme.colors.textSecondary }}>
+                                            <Text key={idx} style={{ ...Typography.mono(), fontSize: 11, color: theme.colors.textSecondary }}>
                                                 {line}
                                             </Text>
                                         ))}

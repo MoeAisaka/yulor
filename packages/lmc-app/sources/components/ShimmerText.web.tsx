@@ -3,6 +3,7 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
+import { ShimmerBand } from '@/components/ShimmerBand';
 import { Text } from '@/components/StyledText';
 
 export interface ShimmerTextProps {
@@ -12,7 +13,7 @@ export interface ShimmerTextProps {
     highlightColor: string;
 }
 
-/** CSS gradient text keeps the shimmer crisp in Expo web, where masking is a no-op. */
+/** On web the highlight is a composited band over plain text; native masks a gradient instead. */
 export const ShimmerText = React.memo(({
     text,
     style,
@@ -22,29 +23,9 @@ export const ShimmerText = React.memo(({
     const reduceMotion = useReducedMotion();
 
     return (
-        <View
-            style={styles.container}
-            {...(!reduceMotion ? ({ dataSet: { happySessionTitleShimmer: true } } as any) : {})}
-        >
-            <Text
-                style={[
-                    style,
-                    reduceMotion
-                        ? { color: baseColor }
-                        : styles.shimmer,
-                    !reduceMotion && ({
-                        backgroundImage: `linear-gradient(110deg, ${baseColor} 35%, ${highlightColor} 50%, ${baseColor} 65%)`,
-                        backgroundSize: '300% 100%',
-                        backgroundRepeat: 'no-repeat',
-                        backgroundClip: 'text',
-                        WebkitBackgroundClip: 'text',
-                        WebkitTextFillColor: 'transparent',
-                    } as any),
-                ]}
-                numberOfLines={1}
-            >
-                {text}
-            </Text>
+        <View style={styles.container}>
+            <Text style={[style, { color: baseColor }]} numberOfLines={1}>{text}</Text>
+            {!reduceMotion && <ShimmerBand kind="title" text={text} style={style} color={highlightColor} />}
         </View>
     );
 });
@@ -53,8 +34,5 @@ const styles = StyleSheet.create({
     container: {
         alignSelf: 'flex-start',
         maxWidth: '100%',
-    },
-    shimmer: {
-        color: 'transparent',
     },
 });

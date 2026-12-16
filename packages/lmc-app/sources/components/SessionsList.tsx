@@ -1,4 +1,5 @@
 import { iconActionFrame } from '@/components/interactionGeometry';
+import { uiTones } from '@/components/ui/tokens';
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { SessionStatusIndicator } from './SessionStatusIndicator';
 import React from 'react';
@@ -8,7 +9,7 @@ import { Text } from '@/components/StyledText';
 import { usePathname, useRouter } from 'expo-router';
 import { SessionListViewItem, SessionRowData, useAllMachines, useSetting, useSettingMutable } from '@/sync/storage';
 import { Ionicons } from '@expo/vector-icons';
-import { type SessionState, formatLastSeen, vibingMessages } from '@/utils/sessionUtils';
+import { formatLastSeen, vibingMessages } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { ActiveSessionsGroupCompact } from './ActiveSessionsGroupCompact';
 import { ProjectGroup } from './ProjectGroup';
@@ -609,14 +610,6 @@ export function SessionsList({
     );
 }
 
-const STATUS_CONFIG: Record<SessionState, { color: string; dotColor: string; isPulsing: boolean; isConnected: boolean }> = {
-    disconnected: { color: '#999', dotColor: '#999', isPulsing: false, isConnected: false },
-    thinking: { color: '#0060F0', dotColor: '#0060F0', isPulsing: true, isConnected: true },
-    waiting: { color: '#34C759', dotColor: '#34C759', isPulsing: false, isConnected: true },
-    permission_required: { color: '#FF9500', dotColor: '#FF9500', isPulsing: true, isConnected: true },
-    input_required: { color: '#FF9500', dotColor: '#FF9500', isPulsing: true, isConnected: true },
-};
-
 const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }: {
     session: SessionRowData;
     selected?: boolean;
@@ -627,12 +620,12 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
     const styles = stylesheet;
     const navigateToSession = useNavigateToSession();
     const { anchor: actionsAnchor, closeMenu: closeActionsMenu, contextHitOverlay, menuProps } = useSessionRowMenu(session.id);
-    const baseStatus = STATUS_CONFIG[session.state];
+    const { theme } = useUnistyles();
     const needsUserAction = session.state === 'permission_required' || session.state === 'input_required';
-    // User action stays orange and pulsing even when the request also marked the session unread.
-    const status = session.hasUnread && !needsUserAction
-        ? { ...baseStatus, color: '#0060F0', dotColor: '#0060F0', isPulsing: false, isConnected: baseStatus.isConnected }
-        : baseStatus;
+    // User action stays orange even when the request also marked the session unread.
+    const statusTone = needsUserAction ? 'warning'
+        : session.hasUnread || session.state === 'thinking' ? 'accent'
+            : session.state === 'waiting' ? 'success' : 'neutral';
 
     const vibingMessage = React.useMemo(() => {
         return vibingMessages[Math.floor(Math.random() * vibingMessages.length)].toLowerCase() + '…';
@@ -675,7 +668,7 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
         >
             {contextHitOverlay}
             <View style={styles.avatarContainer}>
-                <Avatar id={session.avatarId} size={48} monochrome={!status.isConnected} flavor={session.flavor} clientId={session.clientId} imageUrl={session.projectAvatarUri} thumbhash={session.projectAvatarThumbhash} badgeLocation="sessionList" />
+                <Avatar id={session.avatarId} size={48} monochrome={session.state === 'disconnected'} flavor={session.flavor} clientId={session.clientId} imageUrl={session.projectAvatarUri} thumbhash={session.projectAvatarThumbhash} badgeLocation="sessionList" />
                 {session.hasDraft && (
                     <View style={styles.draftIconContainer}>
                         <Ionicons
@@ -690,7 +683,7 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
                 <View style={styles.sessionTitleRow}>
                     <Text style={[
                         styles.sessionTitle,
-                        status.isConnected ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                        session.state !== 'disconnected' ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
                     ]} numberOfLines={1}>
                         {session.name}
                     </Text>
@@ -725,7 +718,7 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
                     </View>
                     <Text style={[
                         styles.statusText,
-                        { color: status.color }
+                        { color: uiTones(theme)[statusTone].fg }
                     ]}>
                         {session.modelName ? `${session.modelName} · ` : ''}{statusText}{session.activitySummary ? ` · ${session.activitySummary}` : ''}
                     </Text>

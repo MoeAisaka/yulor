@@ -54,11 +54,11 @@ export function ClusterSessionPill({ metadata }: { metadata: Metadata | null | u
             }}
         >
             <Ionicons name="git-merge-outline" size={12} color={theme.colors.textSecondary} />
-            <Text style={{ flexShrink: 1, fontSize: 11.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+            <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
                 {copy.node(status.node)}
             </Text>
             {hint && (
-                <Text style={{ flexShrink: 1, fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                     {hint}
                 </Text>
             )}

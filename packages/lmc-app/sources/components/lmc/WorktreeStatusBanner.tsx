@@ -33,7 +33,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surfaceHigh,
     },
     text: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') },
-    sub: { fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() },
+    sub: { fontSize: 12, color: theme.colors.textSecondary, ...Typography.mono() },
     btn: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -43,7 +43,7 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 7,
         borderWidth: 1,
     },
-    btnText: { fontSize: 11.5, ...Typography.default('semiBold') },
+    btnText: { fontSize: 12, ...Typography.default('semiBold') },
 }));
 
 export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(props: {

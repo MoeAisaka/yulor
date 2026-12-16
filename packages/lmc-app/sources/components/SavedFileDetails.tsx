@@ -17,7 +17,7 @@ import { getFileAsset, downloadFileAsset, fileAssetBlob, deliverFileAsset, getFi
 import type { FileDelivery, FileShare } from 'lmc-wire';
 import { accountMe } from '@/sync/apiAccounts';
 import { openDownloadToMachineDialog } from '@/components/lmc/DownloadToMachineDialog';
-import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
+import { openResourceSharing } from '@/components/lmc/lazyDialogs';
 import { isChineseLanguage, t, getDateLocale } from '@/text';
 
 async function readPreview(file: OpenFileAsset, signal: AbortSignal) {

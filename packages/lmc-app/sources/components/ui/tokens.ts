@@ -55,6 +55,15 @@ export function touchSlop(visualSize: number, target: number = uiHeight.touch): 
 }
 
 /**
+ * For a small control that hangs directly under another: the extra area goes
+ * sideways and down only, so it never takes presses meant for the one above.
+ */
+export function touchTargetBelow(visualSize: number) {
+    const slop = touchSlop(visualSize);
+    return { hitSlop: { top: 0, bottom: slop * 2, left: slop, right: slop }, dataSet: { yulorHit: 'below' } };
+}
+
+/**
  * Props that give a small control a full-size hit area without changing how it
  * is drawn. Native reads `hitSlop`; react-native-web ignores it, so the web
  * side is an invisible pseudo-element keyed on `data-yulor-hit` (see
@@ -103,7 +112,7 @@ export function uiTones(theme: Theme): Record<UiTone, UiTonePalette> {
             border: dark ? 'rgba(251, 191, 36, 0.34)' : 'rgba(217, 119, 6, 0.26)',
         },
         danger: {
-            fg: dark ? '#F87171' : '#DC2626',
+            fg: dark ? '#F87171' : '#B91C1C',
             bg: dark ? 'rgba(239, 68, 68, 0.14)' : 'rgba(220, 38, 38, 0.08)',
             border: dark ? 'rgba(248, 113, 113, 0.34)' : 'rgba(220, 38, 38, 0.24)',
         },

@@ -889,10 +889,10 @@ export function ResourceSharingDialog({
                                             paddingHorizontal: 14,
                                             paddingVertical: 6,
                                             borderRadius: 10,
-                                            backgroundColor: pressed ? '#B45309' : '#D97706',
+                                            backgroundColor: '#B45309',
                                             alignItems: 'center',
                                             justifyContent: 'center',
-                                            opacity: busy || !transferTargetId ? 0.45 : 1,
+                                            opacity: busy || !transferTargetId ? 0.45 : pressed ? 0.85 : 1,
                                         })}
                                     >
                                         <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13 }}>

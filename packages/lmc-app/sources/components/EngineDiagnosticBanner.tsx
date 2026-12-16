@@ -1,4 +1,5 @@
 import { Text } from '@/components/StyledText';
+import { uiTones } from '@/components/ui/tokens';
 import * as React from 'react';
 import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -68,7 +69,7 @@ export function EngineDiagnosticBanner({ sessionId, maxWidth, visible = true }: 
             {notice?.delivery && <Text style={color}>{notice.delivery.reason === 'unresponsive'
                 ? t('lmc.diagnostics.unresponsive') : t('lmc.diagnostics.unconfirmed')}</Text>}
             {notice?.nativeExit && <Text style={color}>{t('lmc.diagnostics.nativeExit')}</Text>}
-            {promptLine && <Text style={[secondary, prompt?.status === 'detected' ? { color: ATTENTION } : null]}>{promptLine}</Text>}
+            {promptLine && <Text style={[secondary, prompt?.status === 'detected' ? { color: uiTones(theme).warning.fg } : null]}>{promptLine}</Text>}
             {nativeSupported && <Pressable accessibilityRole="button" disabled={approval.unavailable} onPress={() => openClaudeNative(sessionId)}
                 accessibilityLabel={quiet ? t('lmc.diagnostics.quietApprovalOpen') : t('localFeatures.nativeApprovalOpen')}
                 style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 12, opacity: approval.unavailable ? 0.45 : 1 }}>

@@ -2,7 +2,7 @@ import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { formatConcurrencySummary, openConcurrencySettingsDialog } from '@/components/lmc/ConcurrencySettingsDialog';
 import { openAdminMachineSessionsDialog } from '@/components/lmc/AdminMachineSessionsDialog';
-import { openLanSshGuide } from '@/components/lmc/LanSshGuideDialog';
+import { openLanSshGuide } from '@/components/lmc/lazyDialogs';
 import { YulorTierCard } from '@/components/lmc/YulorTierCard';
 import { openHostNetworkEnvDialog } from '@/components/lmc/HostNetworkEnvDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
@@ -308,7 +308,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                         backgroundColor: onlineCount > 0 ? tokens.tones.success.fg : theme.colors.textSecondary,
                                     }}
                                 />
-                                <Text style={{ fontSize: 13.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {`${onlineCount} / ${machines.length} ${t('status.online')}`}
                                 </Text>
                                 {portableCount > 0 && (
@@ -424,7 +424,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                     <SettingsRowIcon name="git-network-outline" tone="accent" size={15} />
-                                    <Text style={{ fontSize: 13.5, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {trafficEgresses.length > 0
                                             ? (zh ? `已配置 ${trafficEgresses.length} 个流量出口` : `${trafficEgresses.length} configured egresses`)
                                             : (zh ? '尚未配置自定义流量出口' : 'No custom traffic egresses yet')}
@@ -477,7 +477,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                             >
                                                 <Ionicons name={modeIcon} size={13} color={tokens.tones.accent.fg} />
                                                 <View style={{ gap: 1, minWidth: 0, flexShrink: 1 }}>
-                                                    <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                                         {eg.name}
                                                         {count > 0 ? ` · ${count}${zh ? '台' : ''}` : ''}
                                                     </Text>
@@ -707,7 +707,7 @@ function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
                 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '执行窗口（北京时间 · 5 分钟窗）' : 'Daily window (Asia/Shanghai · 5m)'}
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -743,7 +743,7 @@ function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
                                 borderColor: tokens.borderStrong,
                                 backgroundColor: tokens.inputBg,
                                 color: theme.colors.text,
-                                fontSize: 12.5,
+                                fontSize: 13,
                                 textAlign: 'center',
                                 ...Typography.mono(),
                             }}
@@ -759,7 +759,7 @@ function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
                 </View>
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '刷新范围' : 'Scope'}
                     </Text>
                     <SettingsSegmentedControl

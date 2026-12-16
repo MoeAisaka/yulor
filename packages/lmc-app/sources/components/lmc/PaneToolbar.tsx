@@ -3,7 +3,7 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace } from '@/components/ui/tokens';
+import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace, uiTones } from '@/components/ui/tokens';
 
 /** Browser and preview panes share one toolbar: 40px rows holding 28px controls. */
 export const PANE_TOOLBAR_HEIGHT = uiHeight.lg;
@@ -28,19 +28,23 @@ export const paneControlTouch = touchTarget(PANE_CONTROL_SIZE, PANE_CONTROL_GAP)
 
 export function PaneToolbarRow({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
     return (
-        <View style={[{ minHeight: PANE_TOOLBAR_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }, style]}>
+        // The padding adds up to the same 40px on one line, and keeps the edges clear when controls wrap.
+        <View style={[{ minHeight: PANE_TOOLBAR_HEIGHT, paddingVertical: (PANE_TOOLBAR_HEIGHT - PANE_CONTROL_SIZE) / 2, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }, style]}>
             {children}
         </View>
     );
 }
 
-export function PaneIconButton({ icon, label, onPress, disabled = false, size = 15, testID }: {
+export function PaneIconButton({ icon, label, onPress, disabled = false, size = 15, testID, expanded, color }: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
     onPress: () => void;
     disabled?: boolean;
     size?: number;
     testID?: string;
+    /** For buttons that open something in place. */
+    expanded?: boolean;
+    color?: string;
 }) {
     const { theme } = useUnistyles();
     return (
@@ -48,7 +52,7 @@ export function PaneIconButton({ icon, label, onPress, disabled = false, size = 
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
-            accessibilityState={{ disabled }}
+            accessibilityState={{ disabled, expanded }}
             tooltip={label}
             disabled={disabled}
             {...paneControlTouch}
@@ -60,10 +64,11 @@ export function PaneIconButton({ icon, label, onPress, disabled = false, size = 
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
+                backgroundColor: expanded ? uiTones(theme).neutral.bg : 'transparent',
                 opacity: disabled ? 0.4 : 1,
             }}
         >
-            <Ionicons name={icon} size={size} color={theme.colors.textSecondary} />
+            <Ionicons name={icon} size={size} color={color ?? theme.colors.textSecondary} />
         </Pressable>
     );
 }

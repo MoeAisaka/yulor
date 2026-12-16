@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chevronRenders = vi.hoisted(() => ({ count: 0 }));
 
-vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web', select: (o: any) => o.web ?? o.default } }));
+vi.mock('react-native', () => ({ View: 'View', Platform: { OS: 'web', select: (o: any) => o.web ?? o.default } }));
 vi.mock('react-native-unistyles', () => {
     const theme = { dark: false, colors: new Proxy({}, { get: () => '#111827' }) };
     return { StyleSheet: { create: (fn: any) => fn(theme) }, useUnistyles: () => ({ theme }) };
@@ -27,6 +27,7 @@ vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('./lmc/YulorIcon', () => ({
     YulorIcon: ({ name }: { name: string }) => { if (name === 'chevron-right') chevronRenders.count += 1; return null; },
 }));
+vi.mock('./lmc/SessionStatusRing', () => ({ SessionStatusRing: 'SessionStatusRing' }));
 vi.mock('./lmc/toolOverlayStore', () => ({ openToolDetail: () => true }));
 vi.mock('./lmc/LiveStepChecklistBar', () => ({ LiveStepChecklistBar: 'LiveStepChecklistBar' }));
 vi.mock('./lmc/SmoothCollapsible', () => ({ SmoothCollapsible: ({ children }: any) => children }));

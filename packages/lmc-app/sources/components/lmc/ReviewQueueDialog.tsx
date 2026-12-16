@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,13 +28,13 @@ function kindLabel(kind: ReviewQueueItem['kind']): string {
     }
 }
 
-function kindColor(kind: ReviewQueueItem['kind'], brand: string): string {
+function kindColor(kind: ReviewQueueItem['kind'], brand: string, warning: string): string {
     switch (kind) {
         case 'plan': return '#7C3AED';
         case 'diff': return brand;
         case 'routine': return '#0D9488';
         case 'alert': return '#DC2626';
-        case 'approval': return '#D97706';
+        case 'approval': return warning;
     }
 }
 
@@ -270,7 +271,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
                 ) : (
                     <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
                         {visibleItems.map((item) => {
-                            const accent = kindColor(item.kind, colors.brand);
+                            const accent = kindColor(item.kind, colors.brand, uiTones(theme).warning.fg);
                             const linkedSession = item.sessionId ? sessionMap.get(item.sessionId) : undefined;
                             const sessionLabel = linkedSession ? getSessionName(linkedSession) : item.sessionTitle;
                             const isBusy = busyId === item.id;

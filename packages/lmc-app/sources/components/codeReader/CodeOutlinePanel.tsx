@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { uiTones } from '@/components/ui/tokens';
 import { Platform, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -14,16 +15,16 @@ interface CodeOutlinePanelProps {
     onClose: () => void;
 }
 
-const KIND_BADGE: Record<CodeSymbolKind, { label: string; color: string }> = {
-    class: { label: 'C', color: '#D97706' },
-    interface: { label: 'I', color: '#2563EB' },
-    type: { label: 'T', color: '#7C3AED' },
-    enum: { label: 'E', color: '#EA580C' },
-    struct: { label: 'S', color: '#0891B2' },
-    function: { label: 'F', color: '#059669' },
-    method: { label: 'M', color: '#10B981' },
-    const: { label: 'K', color: '#6366F1' },
-    heading: { label: 'H', color: '#64748B' },
+const KIND_BADGE: Record<CodeSymbolKind, { label: string; hue: string }> = {
+    class: { label: 'C', hue: '#D97706' },
+    interface: { label: 'I', hue: '#2563EB' },
+    type: { label: 'T', hue: '#7C3AED' },
+    enum: { label: 'E', hue: '#EA580C' },
+    struct: { label: 'S', hue: '#0891B2' },
+    function: { label: 'F', hue: '#059669' },
+    method: { label: 'M', hue: '#10B981' },
+    const: { label: 'K', hue: '#6366F1' },
+    heading: { label: 'H', hue: '#64748B' },
 };
 
 export const CodeOutlinePanel = React.memo(function CodeOutlinePanel({
@@ -85,8 +86,8 @@ export const CodeOutlinePanel = React.memo(function CodeOutlinePanel({
                                     pressed && { backgroundColor: theme.colors.surfacePressed },
                                 ]}
                             >
-                                <View style={[styles.badge, { backgroundColor: badge.color + '1F' }]}>
-                                    <Text style={[styles.badgeText, { color: badge.color }]}>{badge.label}</Text>
+                                <View style={[styles.badge, { backgroundColor: badge.hue + '1F' }]}>
+                                    <Text style={[styles.badgeText, { color: badge === KIND_BADGE.class ? uiTones(theme).warning.fg : badge.hue }]}>{badge.label}</Text>
                                 </View>
                                 <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>
                                     {sym.name}

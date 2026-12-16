@@ -1,7 +1,7 @@
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { DetailSummary } from '@/components/lmc/DetailSummary';
-import { openResourceSharing } from '@/components/lmc/ResourceSharingDialog';
+import { openResourceSharing } from '@/components/lmc/lazyDialogs';
 import { openWorkspaceDirDialog } from '@/components/lmc/WorkspaceDirDialog';
 import { openAgyStorageMaintenanceDialog } from '@/components/lmc/AgyStorageMaintenanceDialog';
 import { DeviceCliAuthGroup } from '@/components/lmc/DeviceCliAuthSection';

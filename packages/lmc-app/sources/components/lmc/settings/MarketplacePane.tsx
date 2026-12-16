@@ -19,7 +19,7 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { storage } from '@/sync/storage';
 import { useWorkspaceBus } from '../workspaceBusStore';
 import { contrastTextColor, lmcColors } from '../lmcColors';
-import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace } from '@/components/ui/tokens';
+import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace, uiTones } from '@/components/ui/tokens';
 import {
     deleteAdminMarketplaceItem,
     deletePersonalMarketplaceItem,
@@ -760,7 +760,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     <Text
                         testID={`marketplace-probe-hint-${item.id}`}
                         style={{
-                            fontSize: 11.5,
+                            fontSize: 12,
                             lineHeight: 16,
                             color: described?.tone === 'danger' ? probeToneStyle('danger').fg : theme.colors.textSecondary,
                             ...Typography.default(),
@@ -825,8 +825,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 <Text
                                     numberOfLines={1}
                                     style={{
-                                        fontSize: 14.5,
-                                        lineHeight: 19.5,
+                                        fontSize: 14,
+                                        lineHeight: 20,
                                         color: theme.colors.text,
                                         flexShrink: 1,
                                         ...Typography.default('semiBold'),
@@ -848,7 +848,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         <Text
                                             numberOfLines={1}
                                             style={{
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 lineHeight: 14,
                                                 color: theme.dark ? '#93C5FD' : '#1D4ED8',
                                                 ...Typography.default('semiBold'),
@@ -863,10 +863,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
                                         numberOfLines={1}
                                         style={{
-                                            fontSize: 11.5,
+                                            fontSize: 12,
                                             lineHeight: 16,
                                             color: item.kind === 'context' && contextTokens > 1500
-                                                ? '#D97706'
+                                                ? uiTones(theme).warning.fg
                                                 : colors.tertiary,
                                             flexShrink: 0,
                                             ...Typography.mono(),
@@ -879,8 +879,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             <Text
                                 numberOfLines={1}
                                 style={{
-                                    fontSize: 12.5,
-                                    lineHeight: 17.5,
+                                    fontSize: 13,
+                                    lineHeight: 18,
                                     color: theme.colors.textSecondary,
                                     ...Typography.default(),
                                 }}
@@ -1206,7 +1206,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     }}
                 >
                     <YulorIcon name="key" size={12.5} color="#059669" />
-                    <Text style={{ fontSize: 11.5, color: '#059669', ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 12, color: '#059669', ...Typography.default('semiBold') }}>
                         {managedSecrets.length}
                     </Text>
                 </Pressable>
@@ -1336,7 +1336,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         >
                             <Text
                                 style={{
-                                    fontSize: 13.5,
+                                    fontSize: 13,
                                     color: active ? theme.colors.text : theme.colors.textSecondary,
                                     ...Typography.default(active ? 'semiBold' : 'regular'),
                                 }}
@@ -1344,7 +1344,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 {kindTabLabel(kind)}
                             </Text>
                             {!isCompact ? (
-                                <Text style={{ fontSize: 11.5, color: active ? theme.colors.textSecondary : colors.tertiary, ...Typography.default() }}>
+                                <Text style={{ fontSize: 12, color: active ? theme.colors.textSecondary : colors.tertiary, ...Typography.default() }}>
                                     {countText}
                                 </Text>
                             ) : null}
@@ -1409,7 +1409,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             style={{
                                 flex: 1,
                                 minWidth: 0,
-                                fontSize: 12.5,
+                                fontSize: 13,
                                 color: theme.colors.text,
                                 ...Typography.default(),
                                 ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
@@ -1568,7 +1568,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             <View style={{ flex: 1, minWidth: 180, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                 <Text
                                     style={{
-                                        fontSize: 12.5,
+                                        fontSize: 13,
                                         lineHeight: 18,
                                         color: theme.dark ? '#FBBF24' : '#92400E',
                                         ...Typography.default('semiBold'),
@@ -1590,8 +1590,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 >
                                     <Text
                                         style={{
-                                            fontSize: 11.5,
-                                            color: theme.dark ? '#FDE68A' : '#78350F',
+                                            fontSize: 12,
+                                            color: uiTones(theme).warning.fg,
                                             ...Typography.default(),
                                         }}
                                     >
@@ -1645,7 +1645,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 style={{
                                     fontSize: 12,
                                     lineHeight: 17,
-                                    color: kindSummary.warn ? '#D97706' : theme.colors.textSecondary,
+                                    color: kindSummary.warn ? uiTones(theme).warning.fg : theme.colors.textSecondary,
                                     flex: 1,
                                     ...Typography.default(),
                                 }}
@@ -1673,7 +1673,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     })}
                                 >
                                     {probingAll ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
-                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                         {zh ? '检测全部 MCP' : 'Test MCPs'}
                                     </Text>
                                 </Pressable>
@@ -1696,7 +1696,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             onPress={() => void refresh(true)}
                             style={{ paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: primaryInkBg }}
                         >
-                            <Text style={{ fontSize: 12.5, color: primaryInkFg, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, color: primaryInkFg, ...Typography.default('semiBold') }}>
                                 {zh ? '重试' : 'Retry'}
                             </Text>
                         </Pressable>
@@ -1725,7 +1725,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     {zh ? '核心内置' : 'Built-in Core'}
                                 </Text>
                                 {isCompact ? renderFilterTextRow() : (
-                                    <Text style={{ fontSize: 11.5, color: colors.tertiary }}>
+                                    <Text style={{ fontSize: 12, color: colors.tertiary }}>
                                         {zh ? '默认随会话就绪' : 'Ready in every session'}
                                     </Text>
                                 )}
@@ -1739,7 +1739,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     {zh ? '团队与生态连接器' : 'Team & Ecosystem Connectors'}
                                 </Text>
                                 {!isCompact ? (
-                                    <Text style={{ fontSize: 11.5, color: colors.tertiary }}>
+                                    <Text style={{ fontSize: 12, color: colors.tertiary }}>
                                         {zh ? `按成员身份独立隔离凭据 · 共 ${ecosystemMcps.length} 项` : `Per-member isolated credentials · ${ecosystemMcps.length}`}
                                     </Text>
                                 ) : null}

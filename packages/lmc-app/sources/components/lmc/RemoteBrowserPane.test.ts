@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
     session: { shared: false } as any,
     sendInput: vi.fn(async () => ({ ok: true })),
     frame: { ok: false, error: 'no-frame' } as any,
+    privacySeen: true,
+    setPrivacySeen: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -34,7 +36,10 @@ vi.mock('react-native-unistyles', () => ({
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
-vi.mock('@/sync/storage', () => ({ useSession: () => mocks.session }));
+vi.mock('@/sync/storage', () => ({
+    useSession: () => mocks.session,
+    useLocalSettingMutable: () => [mocks.privacySeen, mocks.setPrivacySeen],
+}));
 vi.mock('@/sync/workspaceFeatures', () => ({
     closeBrowserHandoff: vi.fn(async () => ({ ok: true })),
     completeBrowserHandoff: vi.fn(async () => ({ ok: true })),
@@ -50,7 +55,7 @@ vi.mock('./browserDesignMode', () => ({
     extractStyleSummaryChips: () => [],
     formatDesignModePrompt: () => '',
 }));
-vi.mock('./lmcColors', () => ({ lmcColors: () => new Proxy({}, { get: () => '#000' }) }));
+vi.mock('./lmcColors', () => ({ lmcColors: () => new Proxy({}, { get: () => '#000' }), withAlpha: () => '#000' }));
 vi.mock('./Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), alert: vi.fn() } }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
@@ -127,6 +132,8 @@ describe('RemoteBrowserPane tab strip', () => {
         ];
         expect(buttons).toHaveLength(3);
         for (const button of buttons) {
+            // Neighbours sit 4px apart, so neither side may reach past the middle of that gap.
+            expect(Math.max(button.props.hitSlop.left, button.props.hitSlop.right)).toBeLessThanOrEqual(2);
             expect(button.props.accessibilityLabel).toBeTruthy();
             const { height } = button.props.style;
             expect(height + button.props.hitSlop.top + button.props.hitSlop.bottom).toBeGreaterThanOrEqual(44);
@@ -134,6 +141,57 @@ describe('RemoteBrowserPane tab strip', () => {
         }
         await act(async () => { buttons[1].props.onPress(); await Promise.resolve(); });
         expect(mocks.sendInput).toHaveBeenCalledWith('s1', { type: 'closeTab', targetId: 'b' });
+        await act(async () => tree.unmount());
+    });
+});
+
+describe('RemoteBrowserPane privacy note and chrome', () => {
+    beforeEach(() => {
+        mocks.width = 900;
+        mocks.session = { shared: false };
+        mocks.privacySeen = true;
+    });
+    afterEach(() => { mocks.frame = { ok: false, error: 'no-frame' }; vi.clearAllMocks(); });
+
+    const bar = (tree: any) => findByTestId(tree.root, 'remote-browser-info-bar');
+    const toggle = (tree: any) => findByTestId(tree.root, 'remote-browser-privacy-toggle')[0];
+
+    it('explains itself on first use, then stays behind the shield', async () => {
+        mocks.privacySeen = false;
+        const first = await mount();
+        expect(bar(first)).toHaveLength(1);
+        expect(mocks.setPrivacySeen).toHaveBeenCalledWith(true);
+        await act(async () => { toggle(first).props.onPress(); });
+        expect(bar(first)).toHaveLength(0);
+        await act(async () => first.unmount());
+
+        mocks.privacySeen = true;
+        const later = await mount();
+        expect(bar(later)).toHaveLength(0);
+        expect(toggle(later).props.accessibilityState.expanded).toBe(false);
+        await act(async () => { toggle(later).props.onPress(); });
+        expect(bar(later)).toHaveLength(1);
+        await act(async () => later.unmount());
+    });
+
+    it('always shows the note while the agent waits for a person, with the reason', async () => {
+        mocks.session = { shared: false, metadata: { activeBrowserHandoff: { status: 'awaiting_handoff', reason: 'Sign in' } } };
+        const tree = await mount();
+        const text = () => bar(tree)[0].findAll((n: any) => n.type === 'Text').map((n: any) => n.props.children).join('');
+        expect(text()).toContain('Sign in');
+        expect(text()).toContain('lmc.workspace.browserPrivacyHint');
+        // It cannot be put away while someone is about to type a password.
+        await act(async () => { toggle(tree).props.onPress(); toggle(tree).props.onPress(); });
+        expect(bar(tree)).toHaveLength(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('drops the tab strip for a single page but keeps the new-tab button', async () => {
+        mocks.frame = { ok: true, tabs: [{ id: 'a', title: 'Docs', active: true }] };
+        const tree = await mount();
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(tree.root.findAll((n: any) => n.props?.accessibilityRole === 'tab' && typeof n.type === 'string')).toHaveLength(0);
+        expect(findByTestId(tree.root, 'remote-browser-new-tab')).toHaveLength(1);
         await act(async () => tree.unmount());
     });
 });

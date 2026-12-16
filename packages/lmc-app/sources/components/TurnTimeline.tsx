@@ -1,6 +1,6 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
@@ -11,6 +11,7 @@ import { getTimelineToolLabel, getToolSummaryCategory, type ToolSummaryCategory 
 import { formatWorkDuration, type AgentWorkGroupItem } from '@/hooks/useGroupedMessages';
 import type { Metadata } from '@/sync/storageTypes';
 import { openToolDetail } from './lmc/toolOverlayStore';
+import { SessionStatusRing } from './lmc/SessionStatusRing';
 import { LiveStepChecklistBar } from './lmc/LiveStepChecklistBar';
 import { SmoothCollapsible } from './lmc/SmoothCollapsible';
 import { MessageView } from './MessageView';
@@ -184,10 +185,10 @@ const TimelineRow = React.memo(function TimelineRow({ step, selected, onOpen, me
         <View>
             <Pressable onPress={() => onOpen(step.id)} accessibilityRole="button"
                 accessibilityLabel={[title, timelineStatusLabel(step.status), duration].filter(Boolean).join(', ')}
-                style={({ pressed }) => [styles.row, (running || selected || pressed) && styles.highlight]}
+                style={({ pressed }) => [styles.row, (selected || pressed) && styles.highlight]}
                 testID={`timeline-step-${step.id}`}>
                 <View style={[styles.status, step.status === 'completed' && styles.subdued]} testID={`timeline-status-${step.id}`}>
-                    {running ? <View style={styles.spinner}><ActivityIndicator size="small" color={color} style={styles.spinnerScale} /></View>
+                    {running ? <SessionStatusRing tone="working" size={12} />
                         : <YulorIcon name={icon} size={13.5} color={color} strokeWidth={1.85} />}
                 </View>
                 <View testID={`timeline-type-${step.id}`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.typeIcon}>
@@ -223,13 +224,11 @@ const styles = StyleSheet.create(theme => ({
     title: { fontSize: 14, lineHeight: 22, color: theme.colors.textSecondary, ...Typography.default() },
     subtitle: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
     elapsed: { ...uiFont.micro, flexShrink: 0, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() },
-    spinner: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center' },
-    spinnerScale: { transform: [{ scale: 0.7 }] },
     parallel: {
-        marginVertical: 2, paddingHorizontal: 10, paddingVertical: 8, gap: 4,
-        borderRadius: 8, borderWidth: 1,
+        // The process card is the only surface; a hairline above and below is enough to hold a group.
+        marginVertical: 4, paddingVertical: 8, gap: 4,
+        borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.processGroupBorder,
-        backgroundColor: theme.colors.processSurface,
     },
     parallelTitle: { paddingHorizontal: 8, fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
     earlier: { minHeight: 28, justifyContent: 'center', marginBottom: 4, borderRadius: 6, paddingHorizontal: 8 },

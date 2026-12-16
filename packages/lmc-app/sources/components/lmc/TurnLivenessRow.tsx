@@ -5,6 +5,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
+import { useTicker } from '@/hooks/useTicker';
 import { useWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
 import { sessionAbort } from '@/sync/ops';
 import { RECONNECTING_AFTER_MS, usePlatformStatus } from '@/sync/platformNotice';
@@ -116,11 +117,7 @@ function RunningTurnRow({ sessionId, maxWidth }: { sessionId: string; maxWidth?:
     const communications = useSessionPendingCommunications(sessionId);
     const workers = useWorkingHubWorkers(sessionId);
     const outageSince = usePlatformStatus((state) => state.outageSince);
-    const [now, setNow] = React.useState(Date.now);
-    React.useEffect(() => {
-        const timer = setInterval(() => setNow(Date.now()), RECHECK_MS);
-        return () => clearInterval(timer);
-    }, []);
+    const now = useTicker(RECHECK_MS);
     const transcript = React.useMemo(() => visibleTranscriptMessages(messages, session?.agentState?.queue), [messages, session?.agentState?.queue]);
     if (!session) return null;
     const requests = session.agentState?.requests;

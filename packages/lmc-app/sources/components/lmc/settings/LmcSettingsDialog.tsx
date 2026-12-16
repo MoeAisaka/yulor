@@ -11,13 +11,17 @@ import ConversationSettingsScreen from '@/app/(app)/settings/conversation';
 import AppearanceSettingsScreen from '@/app/(app)/settings/appearance';
 import AgentsSettingsScreen from '@/app/(app)/settings/agents';
 import AccountSettings from '@/app/(app)/settings/account';
-import { ChangelogDialog } from '../ChangelogDialog';
-import { MachineDialog } from '../MachineDialog';
-import { MembersDialog } from '../MembersDialog';
-import { LanSshGuideDialog } from '../LanSshGuideDialog';
-import { ResourceSharingDialog, ResourceSharingList } from '../ResourceSharingDialog';
-import { DevicesUpgradePane } from './DevicesUpgradePane';
-import { MarketplacePane } from './MarketplacePane';
+import {
+    LazyChangelogDialog,
+    LazyDevicesUpgradePane,
+    LazyLanSshGuideDialog,
+    LazyMachineDialog,
+    LazyMarketplacePane,
+    LazyMembersDialog,
+    LazyResourceSharingDialog,
+    LazyResourceSharingList,
+    prefetchSettingsSection,
+} from './lazySettingsPanes';
 import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -84,7 +88,7 @@ const styles = StyleSheet.create((theme) => ({
         marginHorizontal: 12,
         marginBottom: 10,
     },
-    sidebarSearchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 13.5, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
+    sidebarSearchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 13, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
     sidebarNav: { flex: 1, paddingHorizontal: 10 },
     sidebarGroupDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 8, marginHorizontal: 6, opacity: 0.7 },
     sidebarItem: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 36, borderRadius: 9, marginVertical: 1 },
@@ -102,7 +106,7 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.divider,
     },
-    contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16.5, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
+    contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 10, minHeight: 50 },
     headerScrolled: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
     title: { fontSize: 17, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
@@ -132,16 +136,22 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)',
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.028)',
     },
-    backLabel: { fontSize: 13.5, lineHeight: 19, ...Typography.default('semiBold') },
+    backLabel: { fontSize: 13, lineHeight: 19, ...Typography.default('semiBold') },
     breadcrumbs: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
     breadcrumbButton: { flexShrink: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 7 },
-    breadcrumbLink: { fontSize: 13.5, lineHeight: 19, color: theme.colors.textSecondary, ...Typography.default() },
-    subpageTitle: { flexShrink: 1, fontSize: 14.5, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
+    breadcrumbLink: { fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary, ...Typography.default() },
+    subpageTitle: { flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
     results: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 20 },
     result: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 12, marginVertical: 2, borderRadius: 10 },
     resultDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, opacity: 0.55, marginHorizontal: 12 },
-    resultHint: { fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 3, ...Typography.default() },
+    resultHint: { fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 3, ...Typography.default() },
 }));
+
+/** Hover and keyboard focus on desktop, finger-down on touch: each lands before the press does. */
+function prefetchOnIntent(section: LmcSettingsSection) {
+    const prefetch = () => prefetchSettingsSection(section);
+    return { onHoverIn: prefetch, onFocus: prefetch, onPressIn: prefetch };
+}
 
 interface TabRect { x: number; y: number; width: number; height: number }
 
@@ -300,13 +310,13 @@ export function LmcSettingsDialog({
             pushSubpage({
                 key: 'changelog',
                 title: t('lmc.dialogs.changelog'),
-                render: () => <ChangelogDialog onClose={popSubpage} />,
+                render: () => <LazyChangelogDialog onClose={popSubpage} />,
             }),
         openMachineDetails: (machineId: string) =>
             pushSubpage({
                 key: `machine:${machineId}`,
                 title: t('lmc.dialogs.machineDetails'),
-                render: () => <MachineDialog machineId={machineId} onClose={popSubpage} />,
+                render: () => <LazyMachineDialog machineId={machineId} onClose={popSubpage} />,
             }),
         // Members is a top-level admin pane: jump there instead of nesting a redundant subpage.
         openMembers: () => selectRef.current('members'),
@@ -314,7 +324,7 @@ export function LmcSettingsDialog({
             pushSubpage({
                 key: 'lan-ssh-guide',
                 title: t('lmc.lanSsh.title'),
-                render: () => <LanSshGuideDialog onClose={popSubpage} />,
+                render: () => <LazyLanSshGuideDialog onClose={popSubpage} />,
             }),
         openResourceSharingList: (ownerId?: string, ownerLabel?: string) =>
             pushSubpage({
@@ -324,14 +334,14 @@ export function LmcSettingsDialog({
                         ? `${ownerLabel} · ${t('lmc.sharing.sharedResources')}`
                         : t('lmc.sharing.resourceSharingTitle')
                     : t('lmc.account.mySharing'),
-                render: () => <ResourceSharingList ownerId={ownerId} onClose={popSubpage} />,
+                render: () => <LazyResourceSharingList ownerId={ownerId} onClose={popSubpage} />,
             }),
         openResourceSharing: (kind, id, options) =>
             pushSubpage({
                 key: `sharing-item:${kind}:${id}`,
                 title: t('lmc.sharing.settingsTitle'),
                 render: () => (
-                    <ResourceSharingDialog
+                    <LazyResourceSharingDialog
                         kind={kind}
                         id={id}
                         onClose={popSubpage}
@@ -358,6 +368,8 @@ export function LmcSettingsDialog({
         setMobileSearchOpen(false);
     }, [isWide, onSectionChange]);
     selectRef.current = select;
+    // The open section's own pages, so drilling in does not wait on the network.
+    React.useEffect(() => { prefetchSettingsSection(section); }, [section]);
     React.useEffect(() => {
         const rect = tabPositions.current[section];
         if (rect) {
@@ -392,10 +404,10 @@ export function LmcSettingsDialog({
         : section === 'appearance' ? <AppearanceSettingsScreen onCloseSettings={close} />
         : section === 'conversation' ? <ConversationSettingsScreen />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
-        : section === 'marketplace' ? <MarketplacePane onCloseSettings={close} />
-        : section === 'members' ? <MembersDialog />
+        : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
+        : section === 'members' ? <LazyMembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />
-        : section === 'devices' ? <ScrollView contentContainerStyle={styles.scrollPaneContent}><DevicesUpgradePane onNavigate={close} /></ScrollView>
+        : section === 'devices' ? <ScrollView contentContainerStyle={styles.scrollPaneContent}><LazyDevicesUpgradePane onNavigate={close} /></ScrollView>
         : <ScrollView contentContainerStyle={styles.scrollPaneContent}><AboutPane onNavigate={close} /></ScrollView>;
 
     const subpageHeaderInner = activeSubpage ? (
@@ -576,6 +588,7 @@ export function LmcSettingsDialog({
                                                             setActiveSidebarRect((prev) => (prev && prev.y === y && prev.height === h ? prev : { y, height: h }));
                                                         }
                                                     }}
+                                                    {...prefetchOnIntent(item.key)}
                                                     onPress={() => select(item.key)}
                                                     style={({ pressed }) => [
                                                         styles.sidebarItem,
@@ -651,13 +664,14 @@ export function LmcSettingsDialog({
                         {paneScrolled && !activeSubpage ? sectionLabel(current) : t('settings.title')}
                     </Text>
                 )}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, flexShrink: 0 }}>
+                {/* The gap is exactly both touch margins, so the two hit areas meet and never overlap. */}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: touchSlop(HEADER_ICON_SIZE) * 2, flexShrink: 0 }}>
                     <Pressable
                         testID="settings-mobile-search-toggle"
                         accessibilityRole="button"
                         accessibilityLabel={mobileSearchOpen ? t('lmc.list.closeSearch') : t('lmc.settings.search')}
                         accessibilityState={{ expanded: mobileSearchOpen }}
-                        hitSlop={{ top: touchSlop(HEADER_ICON_SIZE), bottom: touchSlop(HEADER_ICON_SIZE), left: touchSlop(HEADER_ICON_SIZE), right: uiSpace.xs }}
+                        hitSlop={touchSlop(HEADER_ICON_SIZE)}
                         dataSet={{ yulorHit: 'icon' }}
                         onPress={toggleMobileSearch}
                         style={({ pressed }) => [styles.close, (pressed || mobileSearchOpen) && { backgroundColor: colors.rowSelected }]}
@@ -708,6 +722,7 @@ export function LmcSettingsDialog({
                                     nav.current?.scrollTo({ x: Math.max(0, x - 24), animated: false });
                                 }
                             }}
+                            {...prefetchOnIntent(item.key)}
                             onPress={() => select(item.key)}
                             style={({ pressed }) => [
                                 styles.navItem,

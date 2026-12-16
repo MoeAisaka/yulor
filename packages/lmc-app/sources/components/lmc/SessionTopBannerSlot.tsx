@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
-import { lmcElevation, lmcSurfaceBorder, touchTarget, uiFont, uiHeight, uiRadius, uiSpace, uiTones, type UiTone } from '@/components/ui/tokens';
+import { lmcElevation, lmcSurfaceBorder, touchTarget, touchTargetBelow, uiFont, uiHeight, uiRadius, uiSpace, uiTones, type UiTone } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting, storage } from '@/sync/storage';
 import type { Metadata } from '@/sync/storageTypes';
@@ -31,6 +31,9 @@ export const SESSION_TOP_NOTICE_PRIORITY = [
     'plan',
     'cluster',
 ] as const;
+
+/** Leaves 4px of touch area on each side, which exactly fills the 8px gap between stacked notices. */
+const PILL_HEIGHT = 36;
 
 export type SessionTopNoticeKey = (typeof SESSION_TOP_NOTICE_PRIORITY)[number];
 
@@ -111,7 +114,7 @@ export function SessionTopBannerSlot({ notices, centered }: { notices: readonly 
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.usage.showMoreCount', { count: waiting })}
                     accessibilityState={{ expanded: showAll }}
-                    {...touchTarget(uiHeight.xs)}
+                    {...touchTargetBelow(uiHeight.xs)}
                     onPress={() => setExpanded((value) => !value)}
                     style={[styles.more, { alignSelf: centered ? 'center' : 'flex-start' }]}
                 >
@@ -142,7 +145,7 @@ export function SessionTopPill({ icon, label, tone = 'neutral', onPress, testID,
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
-            {...touchTarget(34)}
+            {...touchTarget(PILL_HEIGHT)}
             onPress={onPress}
             style={[styles.pill, tone !== 'neutral' && { borderColor: palette.border }]}
         >
@@ -190,7 +193,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: uiSpace.sm,
-        minHeight: 34,
+        minHeight: PILL_HEIGHT,
         maxWidth: '100%',
         minWidth: 0,
         paddingHorizontal: uiSpace.md,

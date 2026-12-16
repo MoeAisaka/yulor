@@ -31,6 +31,8 @@ export const LocalSettingsSchema = z.object({
     // Dismissed failed session-refresh banners - keyed by sessionId -> failure signature
     dismissedRefreshErrors: z.record(z.string(), z.string()).describe('Dismissed failed CLI refresh cards per session'),
 
+    browserPrivacyHintSeen: z.boolean().describe('The browser pane has explained once where typed credentials go'),
+
     // First-run coach marks: which step the tour is on, or null once it is done.
     onboardingStep: z.enum(['device', 'session']).nullable().describe('Remaining first-run step, null once the tour is finished'),
 });
@@ -67,6 +69,7 @@ export const localSettingsDefaults: LocalSettings = {
     acknowledgedCliVersions: {},
     collapsedProjects: {},
     dismissedRefreshErrors: {},
+    browserPrivacyHintSeen: false,
     onboardingStep: null,
 };
 Object.freeze(localSettingsDefaults);
