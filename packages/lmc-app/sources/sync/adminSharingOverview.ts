@@ -21,6 +21,8 @@ export interface AdminSharingOverviewState {
     effectivePolicy: EffectiveMemberPolicy | null;
     /** True only while an admin has DingTalk sign-in switched on. */
     dingtalkLogin: boolean;
+    /** True only while an admin has OpenID Connect sign-in switched on. */
+    oidcLogin: boolean;
     /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
     approvalPending: boolean;
     hasOtherAccounts: boolean;
@@ -38,6 +40,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     isCoAdmin: false,
     effectivePolicy: null,
     dingtalkLogin: false,
+    oidcLogin: false,
     approvalPending: false,
     hasOtherAccounts: false,
     memberNameById: {},
@@ -138,6 +141,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             isCoAdmin: me.role === 'co_admin',
             effectivePolicy: me.effectivePolicy ?? null,
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
+            oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
             memberNameById,
@@ -269,6 +273,7 @@ export function useCurrentLmcAccount() {
         canViewTeamUsage,
         effectivePolicy: overview.effectivePolicy,
         dingtalkLogin: overview.dingtalkLogin,
+        oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,
         showQuota,
     };

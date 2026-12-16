@@ -23,12 +23,15 @@ const ALLOWED_ROUTES: ReadonlySet<string> = new Set([
     'POST /v1/lmc/logout',
     'GET /v1/lmc/accounts/me',
     'GET /v1/lmc/dingtalk/me',
+    'GET /v1/lmc/auth/oidc/me',
     'GET /v1/account/profile',
     // Public routes that never depend on the caller's identity.
     'GET /v1/lmc/setup/status',
     'POST /v1/lmc/login',
     'POST /v1/lmc/dingtalk/login/start',
     'GET /v1/lmc/dingtalk/callback',
+    'POST /v1/lmc/auth/oidc/login/start',
+    'GET /v1/lmc/auth/oidc/callback',
 ]);
 
 /**

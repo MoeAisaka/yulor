@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.27 — 发送按钮转圈至打勾同色系视觉衔接精修",
+  "latestTitle": "Yulor 2.10.28 — 纯开源通用 OIDC / OAuth2 单点登录与统一登出支持",
   "entries": [
+    {
+      "title": "Yulor 2.10.28 — 纯开源通用 OIDC / OAuth2 单点登录与统一登出支持",
+      "summary": "2026-12-16 · 新增纯开源、提供商无关的通用 OIDC / OAuth2 单点登录能力（默认关闭，支持通过环境变量或后台管理面板配置任意标准 OIDC 提供方，如 Ory Hydra、Keycloak、Authentik、Okta 等）：服务端内置零依赖 `node:crypto` JWKS 非对称验签（RS/PS/ES 系列，严格校验精确 `issuer`、`aud`/`azp`、`exp`/`nbf`、`sub` 与 `nonce`）、PKCE S256、防重放一次性 `state` 与浏览器 `nonce` Cookie、按账号 AAD 加密托管 `id_token` 实现规范 `end_session_endpoint` 统一登出回跳；支持与现有账号密码和钉钉扫码登录并行共存、零破坏既有会话与 MCP 凭据，并提供可选的用户信息字段映射与自动绑定/待审批准入流程。",
+      "markdown": "- **服务端通用 OIDC / OAuth2 登录与统一登出（`packages/lmc-server/sources/lmc/access/oidc/*` + `routes.ts` + `pendingApproval.ts` + Prisma 迁移 `202612160001_oidc_sso`）**：\n  - 新增 `LmcOidcBinding` 与 `LmcOidcLoginState` 数据表（`utf8mb4_bin` 联合唯一索引 `(issuer, subject)`），支持环境变量预设（`LMC_OIDC_*`）与管理员界面热配置（`DATA_DIR/lmc-oidc.json`，`clientSecret` 仅写不可读、以 HKDF + AES-256-GCM 加密存储）。\n  - 实现无外部依赖的 `node:crypto` JWKS 验签器（仅允许 `RS256/384/512`、`PS256/384/512`、`ES256/384/512`，拒绝 `none`/`HS*` 与未知 `crit` 扩展，支持未知 `kid` 限频自动刷新轮换），严格保留 `issuer` 尾斜杠精确匹配、支持标准扁平与 `{ data }` 封装的 `userinfo` 响应解析，并对全部服务端出站请求禁止 3xx 跳转与云元数据地址访问。\n  - 回调路径为标准 `/v1/lmc/auth/oidc/callback`，内置 PKCE `S256` 与防点段标准化开放重定向校验；登录签发与现有网页会话完全一致的 `lmc_session` 凭据，并将加密 `id_token` 绑定于会话 `extras`，在 `POST /v1/lmc/logout` 时按需返回 `end_session_endpoint` 统一登出地址（含 `id_token_hint` 与 `post_logout_redirect_uri`）。\n  - 支持与密码登录、钉钉登录无缝共存：管理员账号始终保留密码兜底且永不被外部声明静默自动绑定；可选配置外部目录标识声明实现老成员无感自动关联，或开启 `autoProvisionPending` 将授权新成员纳入零权限待审批收件箱。\n- **网页端单点登录、统一登出、自助绑定与后台管理面板（`packages/lmc-app/sources/components/lmc/oidc/*` + `LmcLogin.tsx` + `AuthContext.tsx` + `account.tsx` + `MembersDialog.tsx`）**：\n  - 登录页支持自定义展示名称的主 SSO 按钮，可与钉钉登录并行排布并保留可展开密码登录入口；登出时在清理本地态后安全校验并跳转至 OIDC 统一登出地址。\n  - 个人账户设置新增统一登录绑定状态与一键自助绑定/解绑；管理员设置新增「OIDC / SSO 单点登录」配置页（含可复制回调地址、主开关、发现与 JWKS 一键在线测试、高级端点覆盖与自定义 Claim 映射），成员详情页同步展示绑定状态与解绑操作。\n- **验证**：`lmc-server` 与 `lmc-app` 全量类型检查及 143 项关联单测（服务端 63/63、网页端 80/80）全部通过，经 Claude Fable 5.2 与 Codex GPT-6-Luna 双线独立跨模型代码复审与纯开源隐私扫描验证。"
+    },
     {
       "title": "Yulor 2.10.27 — 发送按钮转圈至打勾同色系视觉衔接精修",
       "summary": "2026-12-16 · 统一输入框发送按钮在「发送中转圈」「已送达打勾」「红色停止」三态之间的视觉衔接：将送达打勾态纳入桌面端与移动端活跃圆钮底色判定，彻底消除转圈结束瞬间圆钮掉灰塌陷的断层感；同步将打勾图标由旧版绿色粗线勾升级为与发送箭头同源、与转圈同前景色的高对比细线 `YulorIcon(\"check\")`，并微调转圈视觉比例至 1:1 匹配及补齐 180ms 克制缩放淡入与移动端圆钮底色过渡。本次仅更新网页端，零服务端、Agent 与数据库变更。",

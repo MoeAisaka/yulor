@@ -74,7 +74,7 @@ export type LmcAccount = {
     approvalPending?: boolean;
     approvalRequestedAt?: number | null;
 };
-export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true } };
+export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; oidcLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
 export type OnboardingPreset = {
     machines: OnboardingMachineGrantPreset[];

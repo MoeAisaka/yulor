@@ -43,6 +43,11 @@ import { dingtalkConfigView, resolveDingtalkRuntime, updateDingtalkConfig } from
 import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
+import { createOidcClient, type OidcClient, type FetchLike as OidcFetchLike } from './access/oidc/client';
+import { oidcConfigView, resolveOidcRuntime, updateOidcConfig, type OidcCredentials } from './access/oidc/config';
+import { prismaOidcRepo } from './access/oidc/repo';
+import { createOidcService } from './access/oidc/service';
+import { registerOidcRoutes } from './access/oidc/routes';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
 function safeHexEqual(a: string, b: string): boolean {
@@ -85,14 +90,17 @@ const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
  * Best-effort heads-up for administrators when a DingTalk scan created a pending member:
  * refreshes open admin consoles and sends a Web Push (no names or identifiers in the payload).
  */
-async function notifyAdminsOfPendingMember(): Promise<void> {
+async function notifyAdminsOfPendingMember(source: 'dingtalk' | 'oidc' = 'dingtalk'): Promise<void> {
     try {
         const admins = await db.account.findMany({ where: { role: 'admin', enabled: true }, select: { id: true }, take: 50 });
         const adminIds = admins.map((a) => a.id);
         notifyAccountAccessChanged(adminIds);
+        const body = source === 'oidc'
+            ? '有新成员通过统一登录加入，请在成员管理中分配权限'
+            : '有新成员通过钉钉扫码加入，请在成员管理中分配权限';
         await Promise.all(adminIds.map((id) => deliverWebPush(prismaWebPushRepo, id, {
             title: '新成员待分配权限',
-            body: '有新成员通过钉钉扫码加入，请在成员管理中分配权限',
+            body,
             kind: 'approval',
             sessionId: null,
             url: '/',
@@ -105,8 +113,15 @@ async function notifyAdminsOfPendingMember(): Promise<void> {
 export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const origin=new URL(process.env.LMC_PUBLIC_ORIGIN||'http://127.0.0.1:4193').origin;
     const accessDeps = { enabled: multiAccountEnabled, origin, verifyToken: (token: string) => lmcAuth.verifyToken(token) };
-    // Evaluated per request; `dingtalk` is created further down in this function.
-    registerAccountRoutes(app, { ...accessDeps, accounts: accountsService, extraCapabilities: (): Record<string, true> => (dingtalk.active() ? { dingtalkLogin: true } : {}) });
+    // Evaluated per request; `dingtalk` and `oidc` are created further down in this function.
+    registerAccountRoutes(app, {
+        ...accessDeps,
+        accounts: accountsService,
+        extraCapabilities: (): Record<string, true> => ({
+            ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
+            ...(oidc.active() ? { oidcLogin: true as const } : {}),
+        }),
+    });
     registerResourceRoutes(app, { ...accessDeps, resources: resourcesService });
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);
@@ -666,6 +681,91 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
     });
     dingtalk.reconcileScheduler();
+    // Generic OIDC / OAuth2 SSO: off unless enabled via admin UI or LMC_OIDC_ENABLED=true.
+    let oidcClientCache: { key: string; client: OidcClient } | null = null;
+    const oidc = createOidcService({
+        repo: prismaOidcRepo,
+        runtime: resolveOidcRuntime,
+        clientFor: (credentials: OidcCredentials) => {
+            const key = digest(JSON.stringify(credentials));
+            if (oidcClientCache?.key !== key) {
+                oidcClientCache = {
+                    key,
+                    client: createOidcClient({ credentials, fetch: fetch as unknown as OidcFetchLike }),
+                };
+            }
+            return oidcClientCache.client;
+        },
+        origin,
+        isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
+        onPendingProvisioned: () => { void notifyAdminsOfPendingMember('oidc'); },
+        matchExistingAccount: async ({ dingtalkUserId, dingtalkUnionId }) => {
+            if (dingtalkUnionId) {
+                const byUnion = await db.lmcDingtalkBinding.findUnique({
+                    where: { unionId: dingtalkUnionId },
+                    select: { accountId: true, offboardedAt: true },
+                });
+                if (byUnion) return { kind: 'matched', accountId: byUnion.accountId, blocked: byUnion.offboardedAt !== null };
+            }
+            if (dingtalkUserId) {
+                const dtRuntime = resolveDingtalkRuntime();
+                if (dtRuntime.credentials?.corpId) {
+                    const byCorpUser = await db.lmcDingtalkBinding.findUnique({
+                        where: { corpId_userId: { corpId: dtRuntime.credentials.corpId, userId: dingtalkUserId } },
+                        select: { accountId: true, offboardedAt: true },
+                    });
+                    if (byCorpUser) return { kind: 'matched', accountId: byCorpUser.accountId, blocked: byCorpUser.offboardedAt !== null };
+                } else {
+                    const rows = await db.lmcDingtalkBinding.findMany({
+                        where: { userId: dingtalkUserId },
+                        select: { accountId: true, offboardedAt: true },
+                        take: 2,
+                    });
+                    if (rows.length === 1) return { kind: 'matched', accountId: rows[0].accountId, blocked: rows[0].offboardedAt !== null };
+                }
+            }
+            return { kind: 'none' };
+        },
+        resolveExternalDingtalkBinding: async ({ dingtalkUserId, dingtalkUnionId }) => {
+            const dtRuntime = resolveDingtalkRuntime();
+            if (!dtRuntime.active || !dtRuntime.credentials) return null;
+            if (!dingtalkUserId) return null;
+            const key = digest(`${dtRuntime.credentials.appKey}\u0000${dtRuntime.credentials.appSecret}\u0000${dtRuntime.credentials.corpId}`);
+            if (dingtalkClient?.key !== key) {
+                dingtalkClient = { key, client: createDingtalkClient({ credentials: dtRuntime.credentials, fetch: fetch as unknown as FetchLike }) };
+            }
+            const status = await dingtalkClient.client.memberStatus(dingtalkUserId, dingtalkUnionId ?? undefined);
+            if (status.kind === 'active' && status.unionId) {
+                if (dingtalkUnionId && status.unionId !== dingtalkUnionId) return null;
+                return { corpId: dtRuntime.credentials.corpId, userId: dingtalkUserId, unionId: status.unionId };
+            }
+            return null;
+        },
+        isAccountBlocked: async (accountId: string) => {
+            const dt = await db.lmcDingtalkBinding.findUnique({ where: { accountId }, select: { offboardedAt: true } });
+            return Boolean(dt?.offboardedAt);
+        },
+        log: (message: string) => console.log(message),
+    });
+    registerOidcRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        service: oidc,
+        multiAccountEnabled,
+        config: { view: oidcConfigView, update: updateOidcConfig },
+        audit: async (entry) => {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: entry.actorId,
+                    targetId: entry.targetId,
+                    kind: 'account',
+                    action: entry.action,
+                    ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
+                },
+            });
+        },
+        sessionCookie: (token: string) => cookie(token, 30 * 86400),
+    });
     const attempts=new Map<string,{count:number,until:number}>();
     const accountAttempts=new Map<string,{count:number,until:number}>();
     app.addHook('onRequest',async(req,reply)=>{
@@ -674,8 +774,21 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     app.addHook('onRequest',async(req,reply)=>{if(req.url.startsWith('/v1/lmc')||req.url.startsWith('/v1/auth'))reply.header('Cache-Control','no-store');});
     app.get('/v1/lmc/setup/status', async () => {
         const status = await getFirstRunSetupStatus(origin);
-        const loginMethods = dingtalkLoginOptions(dingtalk, () => resolveDingtalkRuntime().allowPasswordLogin);
-        return loginMethods ? { ...status, loginMethods } : status;
+        const dtOptions = dingtalkLoginOptions(dingtalk, () => resolveDingtalkRuntime().allowPasswordLogin);
+        if (!oidc.active()) {
+            return dtOptions ? { ...status, loginMethods: dtOptions } : status;
+        }
+        const dtActive = dingtalk.active();
+        const dtAllowPwd = !dtActive || resolveDingtalkRuntime().allowPasswordLogin;
+        const oidcAllowPwd = resolveOidcRuntime().allowPasswordLogin;
+        return {
+            ...status,
+            loginMethods: {
+                dingtalk: dtActive,
+                password: dtAllowPwd && oidcAllowPwd,
+                oidc: { enabled: true as const, displayName: oidc.displayName() },
+            },
+        };
     });
     app.post('/v1/lmc/setup', async (req, reply) => {
         if (req.headers.origin !== origin) return reply.code(403).send({ error: '请求来源无效' });
@@ -726,13 +839,22 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
         const normalizedUser=parsed.data.username.trim().toLowerCase();
         if(!checkRateBucket(accountAttempts,normalizedUser,20,15*60_000))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
-        // While DingTalk sign-in is off the original password path runs unchanged.
+        // While both DingTalk and OIDC sign-in are off the original password path runs unchanged.
         let result:{token:string;secret:string}|null;
-        if(!dingtalk.active()){
+        if(!dingtalk.active()&&!oidc.active()){
             result=await lmcAuth.login(parsed.data.username,parsed.data.password);
         }else{
-            const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,account=>dingtalk.passwordLoginAllowed({id:account.id,role:account.role as 'admin'|'co_admin'|'member'}));
-            if(!outcome.ok&&outcome.reason==='blocked')return reply.code(403).send({error:'该账号已绑定钉钉，请使用钉钉登录',code:'password_login_disabled'});
+            let blockedBy:'dingtalk'|'oidc'|null=null;
+            const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,async account=>{
+                const role = account.role as 'admin'|'co_admin'|'member';
+                if(dingtalk.active()&&!(await dingtalk.passwordLoginAllowed({id:account.id,role}))){blockedBy='dingtalk';return false;}
+                if(oidc.active()&&!(await oidc.passwordLoginAllowed({id:account.id,role}))){blockedBy='oidc';return false;}
+                return true;
+            });
+            if(!outcome.ok&&outcome.reason==='blocked'){
+                if(blockedBy==='oidc')return reply.code(403).send({error:'该账号已绑定统一登录，请使用统一登录',code:'oidc_password_login_disabled'});
+                return reply.code(403).send({error:'该账号已绑定钉钉，请使用钉钉登录',code:'password_login_disabled'});
+            }
             result=outcome.ok?{token:outcome.token,secret:outcome.secret}:null;
         }
         if(!result)return reply.code(401).send({error:'账号或密码错误'});
@@ -748,10 +870,22 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     app.post('/v1/lmc/logout',async(req,reply)=>{
         if(req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
-        for(const token of cookieTokens(req)){
+        const tokens = cookieTokens(req);
+        let logoutUrl: string | null = null;
+        if (oidc.active()) {
+            for (const token of tokens) {
+                const verified = await lmcAuth.verifyToken(token);
+                if (verified && verified.kind === 'web') {
+                    logoutUrl = await oidc.buildSessionLogoutUrl(verified.userId, verified.extras);
+                    if (logoutUrl) break;
+                }
+            }
+        }
+        for(const token of tokens){
             await lmcAuth.invalidateToken(token);
         }
-        reply.header('Set-Cookie',cookie('',0));return {success:true};
+        reply.header('Set-Cookie',cookie('',0));
+        return logoutUrl ? {success:true,logoutUrl} : {success:true};
     });
     app.post('/v1/auth',async(_req,reply)=>reply.code(410).send({error:'请使用 LMC 账号登录或在浏览器配对设备'}));
     app.post('/v1/auth/request',async(req,reply)=>{

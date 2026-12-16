@@ -9,6 +9,7 @@ import { trackLogout } from '@/track';
 import { apiSocket } from '@/sync/apiSocket';
 import { broadcastAccountChange, watchAccountChanges } from './accountBroadcast';
 import { currentInvitation } from './invitation';
+import { isSafeExternalLogoutUrl } from '@/sync/apiOidc';
 
 interface AuthContextType {
     isAuthenticated: boolean;
@@ -47,7 +48,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     };
 
     const logout = async () => {
-        if (Platform.OS === 'web') await lmcLogout();
+        const { logoutUrl } = Platform.OS === 'web' ? await lmcLogout() : ({} as { logoutUrl?: string });
         apiSocket.disconnect();
         broadcastAccountChange();
         trackLogout();
@@ -60,6 +61,11 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         
         if (Platform.OS === 'web') {
             const invite = currentInvitation();
+            // Single sign-on: end the provider session too, unless an invitation is waiting to be accepted.
+            if (!invite && isSafeExternalLogoutUrl(logoutUrl)) {
+                window.location.replace(logoutUrl);
+                return;
+            }
             window.location.replace(invite ? '/#lmc-invite=' + invite : '/');
         } else {
             try {

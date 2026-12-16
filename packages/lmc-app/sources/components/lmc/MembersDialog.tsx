@@ -77,6 +77,8 @@ import {
 import { hasModelRestrictions } from '@/utils/lmc/memberModelPolicy';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import { useDingtalkBindings } from './dingtalk/MemberDingtalkControls';
+import { useOidcBindings } from './oidc/MemberOidcControls';
+import { currentOidcCopy } from '@/sync/apiOidc';
 import { PendingApprovalPanel, presetIsEmpty, summarizeDefaultPresetBadges } from './dingtalk/PendingApprovalPanel';
 import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 
@@ -125,6 +127,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     // DingTalk binding status per member; stays null (and unrequested) while the feature is off.
     const [dingtalkOn, setDingtalkOn] = React.useState(false);
     const dingtalk = useDingtalkBindings(dingtalkOn);
+    // Single sign-on bindings behave the same way: requested only while an admin has it on.
+    const [oidcOn, setOidcOn] = React.useState(false);
+    const oidc = useOidcBindings(oidcOn);
 
     const sortedMachines = React.useMemo(() => {
         return [...machines].sort((a, b) => {
@@ -168,6 +173,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         if (active.current) {
             setMe(self.account);
             setDingtalkOn(self.capabilities?.dingtalkLogin === true);
+            setOidcOn(self.capabilities?.oidcLogin === true);
             setMembers(list.accounts);
             setInvites(invitations.invitations);
             if (defaults) {
@@ -406,6 +412,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         if (dingtalk.rows) {
             parts.push(binding?.offboarded ? t('dingtalk.members.offboarded') : binding ? t('dingtalk.members.linked') : t('dingtalk.members.unlinked'));
         }
+        if (oidc.rows?.[member.id]) parts.push(currentOidcCopy().members.label);
         if (member.role !== 'admin' && member.effectivePolicy?.clusterAccess?.enabled) parts.push(getV290Copy(language).access.badge);
         if (member.effectivePolicy) {
             parts.push(member.effectivePolicy.promptReviewLevel === 'strict' ? t('lmc.sharing.promptReviewStrictBadge') : t('lmc.sharing.promptReviewNoneBadge'));
@@ -427,6 +434,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     machineRoles={machineRoles}
                     savedDefaultPreset={savedDefaultPreset}
                     dingtalkRows={dingtalk.rows}
+                    oidcRows={oidc.rows}
                     language={language}
                     onBack={() => { setError(''); setDetailMemberId(null); }}
                     onUpdate={update}
@@ -437,6 +445,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     }}
                     onReload={async () => { await run(load); }}
                     onDingtalkChanged={async () => { await dingtalk.reload(); await load(); }}
+                    onOidcChanged={async () => { await oidc.reload(); await load(); }}
                     onOpenSharedResources={openSharedResources}
                 />
             </UtilityDialog>

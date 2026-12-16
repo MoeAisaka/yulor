@@ -59,12 +59,12 @@ describe('DingTalk client helpers', () => {
 describe('login page methods', () => {
     it('treats a center without the field exactly as today (password only)', async () => {
         vi.stubGlobal('fetch', async () => new Response('{"needsSetup":false,"tokenRequired":false}', { status: 200 }));
-        expect(await lmcSetupStatus()).toEqual({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: false, passwordForAll: true } });
+        expect(await lmcSetupStatus()).toEqual({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: false, oidc: null, passwordForAll: true } });
     });
 
     it('surfaces DingTalk as available and whether passwords are limited', async () => {
         vi.stubGlobal('fetch', async () => new Response('{"needsSetup":false,"tokenRequired":false,"loginMethods":{"dingtalk":true,"password":false}}', { status: 200 }));
-        expect((await lmcSetupStatus()).loginMethods).toEqual({ dingtalk: true, passwordForAll: false });
+        expect((await lmcSetupStatus()).loginMethods).toEqual({ dingtalk: true, oidc: null, passwordForAll: false });
     });
 
     it('explains a server-side password block instead of "wrong password"', async () => {

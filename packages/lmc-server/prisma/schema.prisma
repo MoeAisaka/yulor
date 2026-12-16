@@ -33,6 +33,7 @@ model Account {
   lmcSecret       String?     @db.Text
   lmcLogins       LmcLogin[]
   dingtalkBinding LmcDingtalkBinding?
+  oidcBinding     LmcOidcBinding?
   seq             Int         @default(0)
   feedSeq         BigInt      @default(0)
   createdAt       DateTime    @default(now())
@@ -692,6 +693,39 @@ model LmcDingtalkLoginState {
   expiresAt  DateTime
   consumedAt DateTime?
   createdAt  DateTime  @default(now())
+
+  @@index([expiresAt])
+}
+
+// Generic OIDC / OAuth2 SSO sign-in (off by default).
+// One binding per account and per (issuer, subject) pair.
+model LmcOidcBinding {
+  accountId         String    @id
+  account           Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  issuer            String    @db.VarChar(255)
+  subject           String    @db.VarChar(255)
+  preferredUsername String?   @db.VarChar(128)
+  displayName       String?   @db.VarChar(128)
+  boundById         String
+  createdAt         DateTime  @default(now())
+  lastLoginAt       DateTime?
+
+  @@unique([issuer, subject])
+}
+
+// One-time OIDC OAuth2 state + PKCE S256 verifier, bound to the starting browser by a nonce cookie.
+model LmcOidcLoginState {
+  stateHash    String    @id @db.Char(64)
+  nonceHash    String    @db.Char(64)
+  oidcNonce    String    @db.VarChar(128)
+  codeVerifier String    @db.VarChar(128)
+  purpose      String    @db.VarChar(16)
+  accountId    String?
+  loginHash    String?   @db.Char(64)
+  returnPath   String    @db.VarChar(512)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
 
   @@index([expiresAt])
 }

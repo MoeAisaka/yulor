@@ -14,6 +14,7 @@ import {
 } from './settings/settingsPrimitives';
 import type { LmcAccount, MachineDeviceRole, OnboardingPreset } from '@/sync/apiAccounts';
 import type { DingtalkBindingRow } from '@/sync/apiDingtalk';
+import type { OidcBindingRow } from '@/sync/apiOidc';
 import type { Machine } from '@/sync/storageTypes';
 import { t } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
@@ -23,6 +24,8 @@ import { formatYulorMemberTierBadgeLabel, getYulorTierCopy } from '@/utils/lmc/y
 import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
 import { MemberDingtalkControls } from './dingtalk/MemberDingtalkControls';
+import { MemberOidcControls } from './oidc/MemberOidcControls';
+import { currentOidcCopy } from '@/sync/apiOidc';
 import { UsernameEditor } from './settings/UsernameEditor';
 
 export function memberRoleLabel(role: LmcAccount['role']): string {
@@ -106,6 +109,7 @@ export function MemberDetailView({
     machineRoles,
     savedDefaultPreset,
     dingtalkRows,
+    oidcRows = null,
     language,
     onBack,
     onUpdate,
@@ -113,6 +117,7 @@ export function MemberDetailView({
     onRenameUsername,
     onReload,
     onDingtalkChanged,
+    onOidcChanged,
     onOpenSharedResources,
 }: {
     member: LmcAccount;
@@ -124,6 +129,8 @@ export function MemberDetailView({
     machineRoles: Record<string, MachineDeviceRole>;
     savedDefaultPreset: OnboardingPreset | null;
     dingtalkRows: Record<string, DingtalkBindingRow> | null;
+    /** Single sign-on bindings per member; null while the feature is off. */
+    oidcRows?: Record<string, OidcBindingRow> | null;
     language: SupportedLanguage;
     onBack: () => void;
     onUpdate: (member: LmcAccount, patch: Pick<LmcAccount, 'role' | 'enabled'>) => Promise<void> | void;
@@ -132,6 +139,7 @@ export function MemberDetailView({
     onRenameUsername: (member: LmcAccount, username: string) => Promise<unknown>;
     onReload: () => Promise<void> | void;
     onDingtalkChanged: () => Promise<void> | void;
+    onOidcChanged?: () => Promise<void> | void;
     onOpenSharedResources: (member: LmcAccount, displayName: string) => void;
 }) {
     const { theme } = useUnistyles();
@@ -375,6 +383,17 @@ export function MemberDetailView({
                                     binding={dingtalkRows[member.id] ?? null}
                                     disabled={busy}
                                     onChanged={onDingtalkChanged}
+                                />
+                            </DetailRow>
+                        ) : null}
+
+                        {oidcRows ? (
+                            <DetailRow label={currentOidcCopy().members.label}>
+                                <MemberOidcControls
+                                    accountId={member.id}
+                                    binding={oidcRows[member.id] ?? null}
+                                    disabled={busy}
+                                    onChanged={onOidcChanged ?? (() => undefined)}
                                 />
                             </DetailRow>
                         ) : null}

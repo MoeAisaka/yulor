@@ -19,6 +19,7 @@ import { openSessionDrawer } from '@/components/lmc/sessionDrawerStore';
 import { useOrchestrationSpawnRelay } from '@/sync/orchestrationSpawnRelay';
 import { useScheduledRoutinesRuntime } from '@/sync/scheduledRoutinesRuntime';
 import { DingtalkResultHandler } from '@/components/lmc/dingtalk/DingtalkResultHandler';
+import { OidcResultHandler } from '@/components/lmc/oidc/OidcResultHandler';
 import { DingtalkPendingApprovalScreen } from '@/components/lmc/dingtalk/DingtalkPendingApprovalScreen';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
@@ -68,6 +69,7 @@ export default function RootLayout() {
         >
             <MobileGlassBackdrop enabled={!isDesktop} />
             {auth.isAuthenticated && <DingtalkResultHandler />}
+            {auth.isAuthenticated && <OidcResultHandler />}
             {auth.isAuthenticated && !pendingApproval && <WorkspaceRuntime />}
         <Stack
             screenLayout={({ children }) => auth.isAuthenticated && !currentInvitation()

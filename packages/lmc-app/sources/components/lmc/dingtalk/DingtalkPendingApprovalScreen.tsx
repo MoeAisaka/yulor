@@ -9,6 +9,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { accountMe } from '@/sync/apiAccounts';
 import { invalidateAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { SettingsBadge, SettingsButton, useSettingsTokens } from '@/components/lmc/settings/settingsPrimitives';
+import { currentOidcCopy } from '@/sync/apiOidc';
 import { t } from '@/text';
 
 const AUTO_CHECK_MS = 20_000;
@@ -125,7 +126,7 @@ export const DingtalkPendingApprovalScreen = React.memo(function DingtalkPending
                 </View>
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <SettingsBadge label={t('dingtalk.pending.verified')} tone="success" icon="shield-checkmark" />
+                    <SettingsBadge label={account.oidcLogin && !account.dingtalkLogin ? currentOidcCopy().members.verified : t('dingtalk.pending.verified')} tone="success" icon="shield-checkmark" />
                     {account.username ? (
                         <Text
                             numberOfLines={1}

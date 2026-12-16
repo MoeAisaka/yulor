@@ -20,6 +20,9 @@ import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
 import { DingtalkAccountGroup } from '@/components/lmc/dingtalk/DingtalkAccountGroup';
 import { DingtalkAdminPanel } from '@/components/lmc/dingtalk/DingtalkAdminPanel';
+import { OidcAccountGroup } from '@/components/lmc/oidc/OidcAccountGroup';
+import { OidcAdminPanel } from '@/components/lmc/oidc/OidcAdminPanel';
+import { currentOidcCopy } from '@/sync/apiOidc';
 
 type Device = { id: string; createdAt: string; expiresAt: string };
 export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigate?: () => void } = {}) {
@@ -66,6 +69,7 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             serverUrl={getServerUrl()}
         />
         <DingtalkAccountGroup enabled={membership?.capabilities.dingtalkLogin === true} />
+        <OidcAccountGroup enabled={membership?.capabilities.oidcLogin === true} />
         {membership && (
             <ItemGroup title={t('lmc.account.sharingSection')}>
                 <Item
@@ -91,6 +95,17 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
                             ? settingsNav.pushSubpage({ key: 'dingtalk-admin', title: t('dingtalk.admin.title'), render: () => <DingtalkAdminPanel /> })
                             // Standalone dialog only outside embedded settings; loaded on demand.
                             : void import('@/components/lmc/dingtalk/openDingtalkAdmin').then((m) => m.openDingtalkAdmin()))}
+                    />
+                )}
+                {membership.account.role === 'admin' && (
+                    <Item
+                        title={currentOidcCopy().admin.entry}
+                        subtitle={membership.capabilities.oidcLogin ? currentOidcCopy().admin.entryOn : currentOidcCopy().admin.entryOff}
+                        icon={<SettingsRowIcon name="shield-checkmark-outline" tone={membership.capabilities.oidcLogin ? 'success' : 'neutral'} />}
+                        onPress={() => (settingsNav
+                            ? settingsNav.pushSubpage({ key: 'oidc-admin', title: currentOidcCopy().admin.title, render: () => <OidcAdminPanel /> })
+                            // Standalone dialog only outside embedded settings; loaded on demand.
+                            : void import('@/components/lmc/oidc/openOidcAdmin').then((m) => m.openOidcAdmin()))}
                     />
                 )}
             </ItemGroup>

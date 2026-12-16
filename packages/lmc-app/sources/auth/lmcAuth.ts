@@ -1,16 +1,34 @@
 import { getServerUrl } from '@/sync/serverConfig';
 import type { AuthCredentials } from './tokenStorage';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { oidcMessageFor } from '@/utils/lmc/oidcCopy';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
 export type LmcLoginMethods = {
     /** DingTalk sign-in is switched on by an admin. */
     dingtalk: boolean;
+    /** Generic OpenID Connect sign-in is switched on; `displayName` labels the button. */
+    oidc: { enabled: true; displayName: string } | null;
     /** Password sign-in is open to everyone (false: admins and unlinked members only). */
     passwordForAll: boolean;
 };
 export type LmcSetupStatus = { needsSetup: boolean; tokenRequired: boolean; loginMethods: LmcLoginMethods };
-const DEFAULT_LOGIN_METHODS: LmcLoginMethods = { dingtalk: false, passwordForAll: true };
+export const DEFAULT_LOGIN_METHODS: LmcLoginMethods = { dingtalk: false, oidc: null, passwordForAll: true };
+
+const OIDC_FALLBACK_NAME = 'SSO';
+
+/** Reads `loginMethods` leniently: a center without the field behaves exactly like password-only. */
+export function parseLoginMethods(methods: unknown): LmcLoginMethods {
+    const raw = (methods && typeof methods === 'object' ? methods : {}) as {
+        dingtalk?: unknown; password?: unknown; oidc?: { enabled?: unknown; displayName?: unknown } | null;
+    };
+    const dingtalk = raw.dingtalk === true;
+    const oidcRaw = raw.oidc;
+    const oidcName = typeof oidcRaw?.displayName === 'string' ? oidcRaw.displayName.trim().slice(0, 40) : '';
+    const oidc = oidcRaw?.enabled === true ? { enabled: true as const, displayName: oidcName || OIDC_FALLBACK_NAME } : null;
+    if (!dingtalk && !oidc) return DEFAULT_LOGIN_METHODS;
+    return { dingtalk, oidc, passwordForAll: raw.password !== false };
+}
 
 export async function lmcSetupStatus(): Promise<LmcSetupStatus> {
     try {
@@ -21,9 +39,7 @@ export async function lmcSetupStatus(): Promise<LmcSetupStatus> {
         return {
             needsSetup: body?.needsSetup === true,
             tokenRequired: body?.tokenRequired === true,
-            loginMethods: methods?.dingtalk === true
-                ? { dingtalk: true, passwordForAll: methods.password !== false }
-                : DEFAULT_LOGIN_METHODS,
+            loginMethods: parseLoginMethods(methods),
         };
     } catch {
         return { needsSetup: false, tokenRequired: false, loginMethods: DEFAULT_LOGIN_METHODS };
@@ -47,6 +63,7 @@ export async function lmcLogin(username: string, password: string): Promise<Auth
     const body = await result.json();
     if (!result.ok) {
         if (body.code === 'password_login_disabled') throw new Error(t('dingtalk.login.passwordLoginDisabled'));
+        if (body.code === 'oidc_password_login_disabled') throw new Error(oidcMessageFor(getCurrentLanguage(), body.code));
         throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.login.retryLater'));
     }
     return body;
@@ -57,10 +74,13 @@ export async function lmcRestore(): Promise<AuthCredentials | null> {
     if (!result.ok) throw new Error(t('lmc.login.unreachable'));
     return result.json();
 }
-export async function lmcLogout(): Promise<void> {
+/** `logoutUrl` is the provider's end-session address when single sign-on ended this session. */
+export async function lmcLogout(): Promise<{ logoutUrl?: string }> {
     clearCachedLmcIdentity();
     const result=await fetch(`${getServerUrl()}/v1/lmc/logout`,{method:'POST',credentials:'same-origin'});
     if(!result.ok)throw new Error(t('lmc.login.signOutFailed'));
+    const body = await result.json().catch(() => null);
+    return typeof body?.logoutUrl === 'string' && body.logoutUrl ? { logoutUrl: body.logoutUrl } : {};
 }
 
 const CACHED_IDENTITY_STORAGE_KEY = 'lmc.cachedIdentity.v1';

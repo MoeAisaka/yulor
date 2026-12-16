@@ -7,8 +7,9 @@ import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
-import { lmcCompleteSetup, lmcLogin, lmcSetupStatus, type LmcSetupStatus } from '@/auth/lmcAuth';
+import { DEFAULT_LOGIN_METHODS, lmcCompleteSetup, lmcLogin, lmcSetupStatus, type LmcSetupStatus } from '@/auth/lmcAuth';
 import { consumeDingtalkResult, dingtalkMessage, startDingtalkLogin } from '@/sync/apiDingtalk';
+import { consumeOidcResult, currentOidcCopy, oidcMessage, startOidcLogin } from '@/sync/apiOidc';
 import {
     ensureLanguageLoaded,
     getCurrentLanguage,
@@ -120,9 +121,10 @@ export function LmcLogin() {
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [setupToken, setSetupToken] = useState(initialParams.token);
-    const [setupMode, setSetupMode] = useState<LmcSetupStatus>({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: false, passwordForAll: true } });
+    const [setupMode, setSetupMode] = useState<LmcSetupStatus>({ needsSetup: false, tokenRequired: false, loginMethods: DEFAULT_LOGIN_METHODS });
     const [passwordOpen, setPasswordOpen] = useState(false);
     const [dingtalkBusy, setDingtalkBusy] = useState(false);
+    const [oidcBusy, setOidcBusy] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [invitation, setInvitation] = useState(currentInvitation);
@@ -158,9 +160,12 @@ export function LmcLogin() {
 
     const isFirstRunSetup = !invitation && setupMode.needsSetup;
     const isRegistration = Boolean(invitation || isFirstRunSetup);
-    // DingTalk is the primary action whenever an admin has it on; passwords become secondary.
+    // Single sign-on (DingTalk and/or OpenID Connect) is the primary action whenever an admin has it on;
+    // passwords become secondary.
     const dingtalkMode = !isRegistration && setupMode.loginMethods.dingtalk;
-    const showPasswordForm = !dingtalkMode || passwordOpen;
+    const oidcProvider = !isRegistration ? setupMode.loginMethods.oidc : null;
+    const ssoMode = dingtalkMode || oidcProvider !== null;
+    const showPasswordForm = !ssoMode || passwordOpen;
     const trimmedUsername = username.trim();
     const usernameValid = USERNAME_PATTERN.test(trimmedUsername);
     const strength = useMemo(() => evaluatePasswordStrength(password), [password]);
@@ -170,7 +175,22 @@ export function LmcLogin() {
         // The DingTalk callback lands back here with ?dingtalk=<result> when sign-in failed.
         const code = consumeDingtalkResult();
         if (code && code !== 'signed_in' && code !== 'bound') setError(dingtalkMessage(code));
+        // The OpenID Connect callback uses its own marker.
+        const oidcCode = consumeOidcResult();
+        if (oidcCode && oidcCode !== 'signed_in' && oidcCode !== 'bound') setError(oidcMessage(oidcCode));
     }, []);
+
+    const signInWithOidc = async () => {
+        if (oidcBusy) return;
+        setError('');
+        setOidcBusy(true);
+        try {
+            await startOidcLogin(); // leaves the page on success
+        } catch (e) {
+            setError(e instanceof Error ? e.message : currentOidcCopy().login.startFailed);
+            setOidcBusy(false);
+        }
+    };
 
     const signInWithDingtalk = async () => {
         if (dingtalkBusy) return;
@@ -402,28 +422,48 @@ export function LmcLogin() {
             <Text style={{ fontSize: 15, marginTop: 10, marginBottom: 16, color: theme.colors.textSecondary }}>
                 {isFirstRunSetup ? t('lmc.login.setupSubtitle') : t('lmc.empty.loginSubtitle')}
             </Text>
-            {dingtalkMode && (
-                <View testID="dingtalk-login-block">
-                    <Pressable
-                        testID="dingtalk-login-button"
-                        interaction="control"
-                        accessibilityRole="button"
-                        accessibilityLabel={t('dingtalk.login.signIn')}
-                        disabled={dingtalkBusy}
-                        onPress={() => void signInWithDingtalk()}
-                        style={{ borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }}
-                    >
-                        {dingtalkBusy
-                            ? <ActivityIndicator color={theme.colors.surface} />
-                            : <Text style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{t('dingtalk.login.signIn')}</Text>}
-                    </Pressable>
+            {ssoMode && (
+                <View testID={dingtalkMode ? 'dingtalk-login-block' : 'oidc-login-block'}>
+                    {oidcProvider && (
+                        <Pressable
+                            testID="oidc-login-button"
+                            interaction="control"
+                            accessibilityRole="button"
+                            accessibilityLabel={currentOidcCopy().login.signIn(oidcProvider.displayName)}
+                            disabled={oidcBusy}
+                            onPress={() => void signInWithOidc()}
+                            style={{ borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: oidcBusy ? 0.6 : 1 }}
+                        >
+                            {oidcBusy
+                                ? <ActivityIndicator color={theme.colors.surface} />
+                                : <Text numberOfLines={2} style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16, textAlign: 'center', flexShrink: 1 }}>{currentOidcCopy().login.signIn(oidcProvider.displayName)}</Text>}
+                        </Pressable>
+                    )}
+                    {dingtalkMode && (
+                        <Pressable
+                            testID="dingtalk-login-button"
+                            interaction="control"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('dingtalk.login.signIn')}
+                            disabled={dingtalkBusy}
+                            onPress={() => void signInWithDingtalk()}
+                            // Beside another provider the DingTalk button steps down to an outline so only one action is primary.
+                            style={oidcProvider
+                                ? { marginTop: 10, borderRadius: 24, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }
+                                : { borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }}
+                        >
+                            {dingtalkBusy
+                                ? <ActivityIndicator color={oidcProvider ? theme.colors.text : theme.colors.surface} />
+                                : <Text style={{ color: oidcProvider ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{t('dingtalk.login.signIn')}</Text>}
+                        </Pressable>
+                    )}
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 18 }}>
                         <View style={{ flex: 1, height: 1, backgroundColor: theme.colors.divider }} />
-                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{t('dingtalk.login.or')}</Text>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{oidcProvider ? currentOidcCopy().login.or : t('dingtalk.login.or')}</Text>
                         <View style={{ flex: 1, height: 1, backgroundColor: theme.colors.divider }} />
                     </View>
                     <Pressable
-                        testID="dingtalk-login-password-toggle"
+                        testID={dingtalkMode ? 'dingtalk-login-password-toggle' : 'oidc-login-password-toggle'}
                         interaction="control"
                         accessibilityRole="button"
                         accessibilityState={{ expanded: passwordOpen }}
@@ -432,11 +472,15 @@ export function LmcLogin() {
                     >
                         <YulorIcon name={passwordOpen ? 'arrow-up' : 'key'} size={14} color={theme.colors.textLink} />
                         <Text style={{ color: theme.colors.textLink, fontSize: 14, fontWeight: '600', textAlign: 'center' }}>
-                            {passwordOpen ? t('dingtalk.login.hidePassword') : t('dingtalk.login.usePassword')}
+                            {passwordOpen
+                                ? (oidcProvider ? currentOidcCopy().login.hidePassword : t('dingtalk.login.hidePassword'))
+                                : (oidcProvider ? currentOidcCopy().login.usePassword : t('dingtalk.login.usePassword'))}
                         </Text>
                     </Pressable>
                     {passwordOpen && !setupMode.loginMethods.passwordForAll && (
-                        <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 4 }}>{t('dingtalk.login.passwordLimitedHint')}</Text>
+                        <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 4 }}>
+                            {oidcProvider ? currentOidcCopy().login.passwordLimitedHint : t('dingtalk.login.passwordLimitedHint')}
+                        </Text>
                     )}
                 </View>
             )}
