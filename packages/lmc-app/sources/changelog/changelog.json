@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.34 — 定时巡检本机优先调度防借壳署名与成员「仅执行节点」交互解耦",
+  "latestTitle": "Yulor 2.10.35 — 成员中枢脱敏额度可见性与自主多引擎执行节点调度规则升级",
   "entries": [
+    {
+      "title": "Yulor 2.10.35 — 成员中枢脱敏额度可见性与自主多引擎执行节点调度规则升级",
+      "summary": "2026-12-16 · 升级服务端、Agent `1.2.283` 与网页端版本标记，打通普通成员中枢会话按任务、权限与实时额度自主调度执行节点的最后一环：（1）`GET /v1/lmc/shared-machines` 面向非管理员新增严格脱敏的按引擎 `quotaHeadroom`（仅含已授权引擎的 5h/7d 剩余百分比与 `ok / low / exhausted` 状态，零邮箱、账号、池 ID 与账单透出）；（2）Agent `list_machines` 与 `get_quota_status` 同步向成员中枢透传 `quotaHeadroom` 与 `accountModelPolicy`；（3）成员共享全局规则新增 `YULOR-HUB-AUTO-DISPATCH` 自主分工条款，明确直做优先、派前四因子动态评估（任务复杂度、含仅执行节点在内的账号权限、实时出口与目录健康、脱敏额度余量与并发）、三家引擎分工与异构跨模型复审原则。",
+      "markdown": "- **服务端脱敏额度余量接口（`deviceRuns.ts` + `sharedMachineQuotaHeadroom.spec.ts`）**：\n  - 新增 `buildSharedMachineQuotaHeadroom` 辅助函数，在 `GET /v1/lmc/shared-machines` 中仅针对在线宿主机与调用方已获授权的 `allowedEngines` 输出取整后的 `fiveHourRemainingPct`、`sevenDayRemainingPct` 与分级状态（`ok` / `low` / `exhausted`）。\n  - 严格隔离宿主隐私：绝不透出任何未授权引擎、`poolId`、邮箱、订阅档位或账单余额。\n- **成员中枢工具与自主调度全局规则升级（`tools.ts` + `toolSchemas.ts` + `sharedUserEnv.ts` + `tools.test.ts` + `marketplaceRuntime.test.ts`）**：\n  - `list_machines` 在每台共享宿主机及顶层 `quotaSummary` 中向非管理员中枢会话返回脱敏 `quotaHeadroom`；`get_quota_status` 同步返回 `quotaHeadroomByMachine` 与 `accountModelPolicy`（保持原始管理员 `providerQuota` 与 `poeBalance` 为 `null`）。\n  - 在所有共享成员同步的全局规则 `ALL_MEMBER_GLOBAL_RULES_MD` 中新增 `YULOR-HUB-AUTO-DISPATCH v1` 区块：明确中枢务实直做优先、无需等待用户催促即可按需自主调度绑定执行节点、派前必查 `list_machines`/`get_quota_status`（覆盖 `workerOnlyEngines`/`workerOnlyModels`、`allowedModels`、思考层级、出口健康、`quotaHeadroom` 与并发），按三家引擎特长（Gemini 统筹回归、Codex 后端工程、Claude 前端审美与方案复审）与异构跨模型 Code Review 原则动态选型，额度紧或受限时自动切池回退，并禁止用 CLI 隐形子代理替代。\n- **验证**：`lmc-server`、`lmc-cli`（`1.2.283`）与 `lmc-app` 类型检查及全部关联单测通过，经独立跨模型复审、纯开源隐私扫描、四机 Agent 升级与双中心上线核验。"
+    },
     {
       "title": "Yulor 2.10.34 — 定时巡检本机优先调度防借壳署名与成员「仅执行节点」交互解耦",
       "summary": "2026-12-16 · 升级 Agent `1.2.282` 与网页端，修复两项高频交互与多机协同体验问题：（1）根治多机在线时定时巡检被非宿主机抢锁而借用无关会话发信导致署名错乱的问题——本机守护进程零延迟直投、非本机远端兜底延迟 30 秒，且远端兜底加密体自带 `kind: 'routine'` 标记不再冒用无关会话名称或诱导回信，前端排队条同步统一展示「定时巡检 · 任务名」；（2）按整条 CLI 与单模型彻底解耦改造「仅执行节点」设置界面——将整条 CLI 锁定改为独立开关、移除模型行左侧冗余圆圈复选框、整条锁定时模型行克制呈现「允许 / 禁用」且切换开关不破坏单模型状态，并修复成员详情拉取策略时漏回填 `workerOnly` 字段的问题。",

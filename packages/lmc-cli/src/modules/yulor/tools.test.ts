@@ -820,7 +820,7 @@ describe('Yulor Agent MCP tools', () => {
         expect(legacyBody.command).toContain(pubKey);
     });
 
-    it('surfaces accountModelPolicy (workerOnlyEngines/workerOnlyModels), cliAvailability, and modelCatalogs in list_machines for shared Hub sessions', async () => {
+    it('surfaces accountModelPolicy (workerOnlyEngines/workerOnlyModels), cliAvailability, modelCatalogs, and sanitized quotaHeadroom in list_machines and get_quota_status for shared Hub sessions', async () => {
         const sharedPort = makePort({
             actorRole: 'member',
             isSharedRuntime: true,
@@ -837,6 +837,11 @@ describe('Yulor Agent MCP tools', () => {
                     cliAvailability: { agy: true, codex: true, claude: true },
                     modelCatalogs: { codex: { models: [{ id: 'gpt-6-luna' }] } },
                     egressStatus: { agy: 'ok', codex: 'ok', claude: 'ok' },
+                    quotaHeadroom: {
+                        agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
+                        codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
+                        claude: { fiveHourRemainingPct: 92, sevenDayRemainingPct: 81, status: 'ok' },
+                    },
                 },
             ]),
             readAccountModelPolicy: () => ({
@@ -857,5 +862,37 @@ describe('Yulor Agent MCP tools', () => {
         expect(body.machines[0].cliAvailability).toEqual({ agy: true, codex: true, claude: true });
         expect(body.machines[0].modelCatalogs).toEqual({ codex: { models: [{ id: 'gpt-6-luna' }] } });
         expect(body.machines[0].egressStatus).toEqual({ agy: 'ok', codex: 'ok', claude: 'ok' });
+        expect(body.machines[0].quotaHeadroom).toEqual({
+            agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
+            codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
+            claude: { fiveHourRemainingPct: 92, sevenDayRemainingPct: 81, status: 'ok' },
+        });
+        expect(body.quotaSummary).toEqual({
+            source: 'shared-machines',
+            byMachine: {
+                'Cluster-Node-A': {
+                    agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
+                    codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
+                    claude: { fiveHourRemainingPct: 92, sevenDayRemainingPct: 81, status: 'ok' },
+                },
+            },
+        });
+
+        const quotaRes = await runGetQuotaStatus(sharedPort, { include_usage_hours: 24 });
+        expect(quotaRes.isError).toBe(false);
+        const quotaBody = JSON.parse(quotaRes.text);
+        expect(quotaBody.quotaSource).toBe('shared-machines');
+        expect(quotaBody.providerQuota).toBeNull();
+        expect(quotaBody.poeBalance).toBeNull();
+        expect(quotaBody.accountModelPolicy).toEqual({
+            workerOnlyEngines: ['codex'],
+            workerOnlyModels: { claude: ['claude-fable-5-2'] },
+            allowFastMode: true,
+        });
+        expect(quotaBody.quotaHeadroomByMachine['Cluster-Node-A'].quotaHeadroom.codex).toEqual({
+            fiveHourRemainingPct: 16,
+            sevenDayRemainingPct: 60,
+            status: 'low',
+        });
     });
 });

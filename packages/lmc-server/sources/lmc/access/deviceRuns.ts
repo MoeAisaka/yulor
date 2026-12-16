@@ -19,7 +19,7 @@ import { sharedActionTarget, sharedMachineTarget } from './execution';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { sessionResponse, readableSession } from './sessions';
 import { multiAccountEnabled } from './features';
-import { SharedRuntimeSchema } from 'lmc-wire';
+import { SharedRuntimeSchema, type AccountQuotaSnapshot } from 'lmc-wire';
 import { requireSessionAction } from './execution';
 import { notifyAccountAccessChanged, notifySessionAccessChanged, notifySharedSession } from './sessionNotifications';
 import { sharingChanges } from './resources';
@@ -34,7 +34,7 @@ import {
 } from './memberPolicies';
 import { clusterStore } from './clusterStore';
 import { readVaultMeta } from './clusterSessionSync';
-import { parseClusterEgress, rebalanceClusterRun } from './clusterRuntime';
+import { parseClusterEgress, parseClusterPools, rebalanceClusterRun } from './clusterRuntime';
 import { clusterBreakers, engineBreakerKey, machineBreakerKey } from './clusterScheduler';
 import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { trafficEgressStore } from './trafficEgress';
@@ -148,6 +148,60 @@ const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
 const SHARED_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'yolo', 'read-only', 'safe-yolo', 'auto'] as const;
 const sharedPermissionModeSchema = z.enum(SHARED_PERMISSION_MODES);
 const SHARED_PERMISSION_MODE_SET = new Set<string>(SHARED_PERMISSION_MODES);
+export type SharedMachineEngineQuotaHeadroom = {
+    fiveHourRemainingPct?: number;
+    sevenDayRemainingPct?: number;
+    status: 'ok' | 'low' | 'exhausted' | 'unknown';
+};
+
+/**
+ * Computes a strictly sanitized per-engine quota headroom map for shared-machine callers.
+ * Scoped strictly to `allowedEngines` with rounded integer percentages and discrete status;
+ * never exposes emails, account identifiers, pool IDs, credits, or Poe/billing details.
+ */
+export function buildSharedMachineQuotaHeadroom(input: {
+    daemonState: unknown;
+    metadata: unknown;
+    liveQuotaSnapshot: AccountQuotaSnapshot | null;
+    allowedEngines: readonly SharedMachineEngine[];
+}): Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom>> {
+    const pools = parseClusterPools(input.daemonState, input.metadata, input.liveQuotaSnapshot);
+    const liveProviders = Array.isArray(input.liveQuotaSnapshot?.providers) ? input.liveQuotaSnapshot!.providers : [];
+    const out: Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom>> = {};
+    for (const eng of input.allowedEngines) {
+        const pool = pools[eng];
+        const five = typeof pool?.fiveHourRemainingPct === 'number' && Number.isFinite(pool.fiveHourRemainingPct)
+            ? Math.max(0, Math.min(100, Math.round(pool.fiveHourRemainingPct)))
+            : undefined;
+        const seven = typeof pool?.sevenDayRemainingPct === 'number' && Number.isFinite(pool.sevenDayRemainingPct)
+            ? Math.max(0, Math.min(100, Math.round(pool.sevenDayRemainingPct)))
+            : undefined;
+        if (five !== undefined || seven !== undefined) {
+            const minPct = five !== undefined && seven !== undefined ? Math.min(five, seven) : (five ?? seven)!;
+            const status: SharedMachineEngineQuotaHeadroom['status'] =
+                minPct <= 5 ? 'exhausted' : minPct <= 20 ? 'low' : 'ok';
+            out[eng] = {
+                ...(five !== undefined ? { fiveHourRemainingPct: five } : {}),
+                ...(seven !== undefined ? { sevenDayRemainingPct: seven } : {}),
+                status,
+            };
+            continue;
+        }
+        // Fallback for credit-based providers (e.g. Codex usageCredits without 5h/7d windows):
+        // emit only a discrete headroom tier and never expose exact credit/billing balances.
+        const provider = liveProviders.find((p) => p?.engine === eng);
+        const credits = provider?.usageCredits;
+        if (credits && (credits.unlimited === true || typeof credits.balance === 'number')) {
+            const status: SharedMachineEngineQuotaHeadroom['status'] =
+                credits.unlimited === true || (typeof credits.balance === 'number' && credits.balance > 20)
+                    ? 'ok'
+                    : (typeof credits.balance === 'number' && credits.balance > 0 ? 'low' : 'exhausted');
+            out[eng] = { status };
+        }
+    }
+    return out;
+}
+
 export async function requireMachineExecution(
     tx: Prisma.TransactionClient,
     actorId: string,
@@ -1094,6 +1148,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
                 resources?: SharedMachineResources;
                 egressStatus?: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>>;
+                quotaHeadroom?: Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom>>;
                 clusterMode?: 'pinned' | 'cluster';
                 accessSource?: 'grant' | 'cluster' | 'both';
             }> = [];
@@ -1209,6 +1264,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         if (st) egressStatus[eng] = st;
                     }
                 }
+                const quotaHeadroom = isMachineActive
+                    ? buildSharedMachineQuotaHeadroom({
+                        daemonState,
+                        metadata,
+                        liveQuotaSnapshot: cachedQuotaByMachine.get(machine.id) ?? null,
+                        allowedEngines,
+                    })
+                    : {};
                 result.push({
                     id: machine.id,
                     name: String(displayName ?? host ?? '共享设备'),
@@ -1226,6 +1289,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(concurrencyLimits ? { concurrencyLimits } : {}),
                     ...(resources ? { resources } : {}),
                     ...(Object.keys(egressStatus).length > 0 ? { egressStatus } : {}),
+                    ...(Object.keys(quotaHeadroom).length > 0 ? { quotaHeadroom } : {}),
                     clusterMode: clusterStore.getMachineMode(machine.id),
                     accessSource: entry.source,
                 });

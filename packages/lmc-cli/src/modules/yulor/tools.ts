@@ -76,6 +76,12 @@ export interface YulorAccountModelPolicy {
     workerOnlyModels?: Partial<Record<'claude' | 'codex' | 'agy', string[]>>;
 }
 
+export interface YulorEngineQuotaHeadroom {
+    fiveHourRemainingPct?: number;
+    sevenDayRemainingPct?: number;
+    status: 'ok' | 'low' | 'exhausted' | 'unknown';
+}
+
 export interface YulorMachineSummary {
     id: string;
     active: boolean;
@@ -90,6 +96,7 @@ export interface YulorMachineSummary {
     cliAvailability?: Record<string, unknown>;
     modelCatalogs?: Record<string, unknown>;
     egressStatus?: Record<string, string>;
+    quotaHeadroom?: Record<string, YulorEngineQuotaHeadroom>;
 }
 
 export interface YulorToolPort {
@@ -215,6 +222,7 @@ export function createHttpYulorPort(opts: {
                         cliAvailability?: Record<string, unknown>;
                         modelCatalogs?: Record<string, unknown>;
                         egressStatus?: Record<string, string>;
+                        quotaHeadroom?: Record<string, YulorEngineQuotaHeadroom>;
                     }>;
                     modelPolicy?: YulorAccountModelPolicy;
                 }>(
@@ -237,6 +245,7 @@ export function createHttpYulorPort(opts: {
                     ...(m.cliAvailability ? { cliAvailability: m.cliAvailability } : {}),
                     ...(m.modelCatalogs ? { modelCatalogs: m.modelCatalogs } : {}),
                     ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
+                    ...(m.quotaHeadroom ? { quotaHeadroom: m.quotaHeadroom } : {}),
                 }));
             }
             const res = await axios.get<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number }>>(
@@ -852,7 +861,7 @@ export async function runGetQuotaStatus(
         const now = Date.now();
         const isNonAdmin = Boolean(port.actorRole === 'member' || port.isSharedRuntime);
 
-        const [quotaResult, capabilitiesByMachine, directory, poeBalance, usage] = await Promise.all([
+        const [quotaResult, capabilitiesByMachine, directory, poeBalance, usage, sharedMachines] = await Promise.all([
             resolveMergedQuotaSnapshot(port, args.force_refresh === true, isNonAdmin),
             resolveMachineCapabilities(port, isNonAdmin),
             port.listDirectorySessions().catch(() => [] as DirectoryEntry[]),
@@ -862,6 +871,7 @@ export async function runGetQuotaStatus(
                 endTime: Math.floor(now / 1000),
                 groupBy: hours <= 48 ? 'hour' : 'day',
             }).catch((error) => ({ error: extractHttpError(error, 'usage query failed') })),
+            isNonAdmin ? port.fetchMachines().catch(() => [] as YulorMachineSummary[]) : Promise.resolve([] as YulorMachineSummary[]),
         ]);
 
         const concurrency = buildAccountAndMachineConcurrency({
@@ -869,14 +879,41 @@ export async function runGetQuotaStatus(
             isNonAdmin,
             visibleSessions: directory,
             capabilitiesByMachine,
+            machines: isNonAdmin ? sharedMachines : undefined,
         });
+
+        const quotaHeadroomByMachine: Record<string, {
+            id: string;
+            active: boolean;
+            allowedEngines?: string[];
+            egressStatus?: Record<string, string>;
+            quotaHeadroom: Record<string, YulorEngineQuotaHeadroom>;
+        }> = {};
+        if (isNonAdmin) {
+            for (const m of sharedMachines) {
+                if (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0) {
+                    const label = m.name || m.id;
+                    quotaHeadroomByMachine[label] = {
+                        id: m.id,
+                        active: m.active,
+                        ...(Array.isArray(m.allowedEngines) ? { allowedEngines: m.allowedEngines } : {}),
+                        ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
+                        quotaHeadroom: m.quotaHeadroom,
+                    };
+                }
+            }
+        }
+        const hasSharedHeadroom = Object.keys(quotaHeadroomByMachine).length > 0;
+        const accountModelPolicy = isNonAdmin ? (port.readAccountModelPolicy?.() ?? null) : null;
 
         return {
             isError: false,
             text: compactJson({
                 capturedAt: new Date(now).toISOString(),
-                quotaSource: quotaResult.quotaSource,
+                quotaSource: isNonAdmin && hasSharedHeadroom ? 'shared-machines' : quotaResult.quotaSource,
                 providerQuota: quotaResult.providerQuota,
+                ...(hasSharedHeadroom ? { quotaHeadroomByMachine } : {}),
+                ...(accountModelPolicy ? { accountModelPolicy } : {}),
                 poeBalance,
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
                 cliCapabilitiesByMachine: buildCompactCliCapabilitiesByMachine(capabilitiesByMachine, concurrency.perMachine),
@@ -927,6 +964,18 @@ export async function runListMachines(
         const selfHost = os.hostname();
         const filtered = includeOffline ? machines : machines.filter(m => m.active);
         const accountModelPolicy = port.readAccountModelPolicy?.() ?? null;
+        const adminQuotaSummary = buildConciseQuotaSummary(quotaResult.quotaSource, quotaResult.providerQuota, poeBalance);
+        const sharedQuotaHeadroomByMachine: Record<string, Record<string, YulorEngineQuotaHeadroom>> = {};
+        if (isNonAdmin) {
+            for (const m of filtered) {
+                if (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0) {
+                    sharedQuotaHeadroomByMachine[m.name || m.id] = m.quotaHeadroom;
+                }
+            }
+        }
+        const effectiveQuotaSummary = isNonAdmin && Object.keys(sharedQuotaHeadroomByMachine).length > 0
+            ? { source: 'shared-machines', byMachine: sharedQuotaHeadroomByMachine }
+            : adminQuotaSummary;
 
         return {
             isError: false,
@@ -954,6 +1003,7 @@ export async function runListMachines(
                         ...(m.concurrencyLimits ? { concurrencyLimits: m.concurrencyLimits } : {}),
                         ...(machineConcurrency ? { concurrency: machineConcurrency } : {}),
                         ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
+                        ...(m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0 ? { quotaHeadroom: m.quotaHeadroom } : {}),
                         ...(mergedCliAvailability ? { cliAvailability: mergedCliAvailability } : {}),
                         ...(cap?.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
                         ...(cap?.claudeProvider ? { claudeProvider: cap.claudeProvider } : {}),
@@ -963,7 +1013,7 @@ export async function runListMachines(
                 }),
                 ...(accountModelPolicy ? { accountModelPolicy } : {}),
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
-                quotaSummary: buildConciseQuotaSummary(quotaResult.quotaSource, quotaResult.providerQuota, poeBalance),
+                quotaSummary: effectiveQuotaSummary,
                 liveSessionsByMachineName: Object.fromEntries(sessionsByMachine.entries()),
             }),
         };
