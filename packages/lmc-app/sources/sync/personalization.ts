@@ -16,6 +16,14 @@ export const PersonalizationSchema = z.object({
 });
 export type Personalization = z.infer<typeof PersonalizationSchema>;
 export const personalizationDefaults = Object.freeze(PersonalizationSchema.parse({}));
+export function migrateLegacyMisansPersonalization(value: Personalization): Personalization {
+    const uiFont = value.uiFont === 'misans' ? 'system' : value.uiFont;
+    const codeFont = value.codeFont === 'misans' ? 'system' : value.codeFont;
+    if (uiFont === value.uiFont && codeFont === value.codeFont) {
+        return value;
+    }
+    return { ...value, uiFont, codeFont };
+}
 export const PERSONALIZATION_PRESETS = {
     classic: { ...personalizationDefaults },
     focus: { ...personalizationDefaults, motion: 'off', density: 'compact', sidebarWidth: 'narrow' },

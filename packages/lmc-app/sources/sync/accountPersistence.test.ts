@@ -25,7 +25,7 @@ import {
 } from './persistence';
 import { settingsDefaults } from './settings';
 import { localSettingsDefaults } from './localSettings';
-import { PERSONALIZATION_PRESETS } from './personalization';
+import { PERSONALIZATION_PRESETS, personalizationDefaults } from './personalization';
 import { getCurrentLanguage, t } from '@/text';
 import { compactTokens } from './usageAnalytics';
 beforeEach(() => { mocks.stores.clear(); });
@@ -109,4 +109,41 @@ it('syncs theme, personalization, and layout settings per account and migrates n
         commandPaletteEnabled: true,
         personalization: PERSONALIZATION_PRESETS.scholar,
     });
+});
+
+it('normalizes legacy MiSans fonts during local-settings and pending-settings migration while preserving explicit opt-in', () => {
+    selectAccountPersistence('center-a', 'carol');
+    saveLocalSettings({
+        ...localSettingsDefaults,
+        personalization: { ...personalizationDefaults, uiFont: 'misans', codeFont: 'misans' },
+    });
+    expect(extractMigratedAppearanceFromLocalSettings()).toEqual({});
+
+    saveLocalSettings({
+        ...localSettingsDefaults,
+        personalization: { ...personalizationDefaults, accent: 'purple', uiFont: 'misans', codeFont: 'misans' },
+    });
+    expect(extractMigratedAppearanceFromLocalSettings()).toEqual({
+        personalization: { ...personalizationDefaults, accent: 'purple', uiFont: 'system', codeFont: 'system' },
+    });
+
+    markLocalAppearanceMigrated();
+    saveSettings({
+        ...settingsDefaults,
+        personalization: { ...personalizationDefaults, uiFont: 'misans', codeFont: 'misans' },
+    }, 4);
+    expect(loadInitialPersonalization()).toMatchObject({ uiFont: 'system', codeFont: 'system' });
+
+    savePendingSettings({
+        personalization: { ...personalizationDefaults, accent: 'green', uiFont: 'misans', codeFont: 'misans' },
+    });
+    expect(loadPendingSettings().personalization).toMatchObject({ accent: 'green', uiFont: 'system', codeFont: 'system' });
+    expect(loadInitialPersonalization()).toMatchObject({ accent: 'green', uiFont: 'system', codeFont: 'system' });
+
+    savePendingSettings({
+        systemFontDefaultMigrated: true,
+        personalization: { ...personalizationDefaults, uiFont: 'misans', codeFont: 'misans' },
+    });
+    expect(loadPendingSettings().personalization).toMatchObject({ uiFont: 'misans', codeFont: 'misans' });
+    expect(loadInitialPersonalization()).toMatchObject({ uiFont: 'misans', codeFont: 'misans' });
 });

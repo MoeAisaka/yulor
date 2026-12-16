@@ -1,7 +1,7 @@
 import { MMKV } from 'react-native-mmkv';
 import { Settings, settingsDefaults, settingsParse, settingsToSyncPayload, SettingsSchema } from './settings';
 import { LocalSettings, localSettingsDefaults, localSettingsParse } from './localSettings';
-import { PersonalizationSchema, personalizationDefaults, type Personalization } from './personalization';
+import { PersonalizationSchema, migrateLegacyMisansPersonalization, personalizationDefaults, type Personalization } from './personalization';
 import { Purchases, purchasesDefaults, purchasesParse } from './purchases';
 import { Profile, profileDefaults, profileParse } from './profile';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
@@ -68,8 +68,11 @@ export function extractMigratedAppearanceFromLocalSettings(
         for (const key of ACCOUNT_SYNCED_APPEARANCE_KEYS) {
             if (existingKnownKeys?.has(key)) continue;
             if (!(key in parsedRaw)) continue;
-            if (JSON.stringify(parsedLocal[key]) === JSON.stringify(localSettingsDefaults[key])) continue;
-            (migrated as Record<string, unknown>)[key] = parsedLocal[key];
+            const value = key === 'personalization'
+                ? migrateLegacyMisansPersonalization(parsedLocal.personalization)
+                : parsedLocal[key];
+            if (JSON.stringify(value) === JSON.stringify(localSettingsDefaults[key])) continue;
+            (migrated as Record<string, unknown>)[key] = value;
         }
         return migrated;
     } catch {
@@ -149,6 +152,9 @@ export function loadPendingSettings(): Partial<Settings> {
                 if (key in parsed) {
                     (result as any)[key] = parsed[key];
                 }
+            }
+            if (result.personalization && result.systemFontDefaultMigrated !== true) {
+                result.personalization = migrateLegacyMisansPersonalization(result.personalization);
             }
             return result;
         } catch (e) {

@@ -1250,6 +1250,7 @@ class Sync {
         // Save pending settings
         this.pendingSettings = {
             ...this.pendingSettings, ...delta,
+            ...(delta.personalization ? { systemFontDefaultMigrated: true } : {}),
             ...(delta.projectAvatarOverrides ? { projectAvatarOverrides: { ...this.pendingSettings.projectAvatarOverrides, ...delta.projectAvatarOverrides } } : {}),
             ...(delta.sessionProjectOrder ? { sessionProjectOrder: { ...this.pendingSettings.sessionProjectOrder, ...delta.sessionProjectOrder } } : {}),
             ...(delta.sessionNameOverrides ? { sessionNameOverrides: {
@@ -2318,6 +2319,9 @@ class Sync {
                         if (!(key in sentPending) || this.pendingSettings[key] !== sentPending[key]) {
                             (newPending as any)[key] = this.pendingSettings[key];
                         }
+                    }
+                    if ('personalization' in newPending && this.pendingSettings.systemFontDefaultMigrated === true) {
+                        newPending.systemFontDefaultMigrated = true;
                     }
                     this.pendingSettings = newPending;
                     savePendingSettings(this.pendingSettings);

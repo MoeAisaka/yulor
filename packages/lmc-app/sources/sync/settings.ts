@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { AgentDefaultOverridesSchema } from './agentDefaults';
-import { PersonalizationSchema, personalizationDefaults } from './personalization';
+import { PersonalizationSchema, migrateLegacyMisansPersonalization, personalizationDefaults } from './personalization';
 import { DEFAULT_USER_MESSAGE_BUBBLE_COLOR } from '../utils/userMessageBubbleColor';
 
 //
@@ -123,6 +123,7 @@ export const SettingsSchema = z.object({
     sessionNameOverrides: z.record(z.string(), z.string().max(200).nullable()),
     agentDefaultOverrides: AgentDefaultOverridesSchema.describe('User-selected agent defaults. Missing values use code defaults and are not sent as agent metadata.'),
     personalization: PersonalizationSchema.catch(personalizationDefaults).describe('Account-synced presentation, typography, color accent, and reading preferences'),
+    systemFontDefaultMigrated: z.boolean().optional().describe('Marks accounts whose UI/code font preference was explicitly chosen after system font defaults rolled out'),
     themePreference: z.enum(['light', 'dark', 'adaptive']).describe('Theme preference: light, dark, or adaptive (follows system)'),
     chatWideMode: z.boolean().describe('Use available conversation width on wide screens'),
     zenMode: z.boolean().describe('Collapse the desktop left sidebar for focused work'),
@@ -297,6 +298,14 @@ function applySettingsMigrations(data: Partial<Settings>): void {
     ) {
         data.fileDiffsSidebar = true;
     }
+    // One-time migration for accounts that persisted the legacy MiSans font defaults
+    // before native system UI and monospace code stacks became the product default.
+    if (data.systemFontDefaultMigrated !== true && data.personalization) {
+        const migrated = migrateLegacyMisansPersonalization(data.personalization);
+        if (migrated !== data.personalization) {
+            data.personalization = migrated;
+        }
+    }
 }
 
 export function settingsParse(settings: unknown): Settings {
@@ -439,7 +448,8 @@ export function applySettings(settings: Settings, delta: Partial<Settings>): Set
             delta.dismissedInteractivePanelKeys,
         );
     }
-    if (delta.personalization) {
+    if ('personalization' in delta && delta.personalization !== undefined) {
+        result.systemFontDefaultMigrated = true;
         result.personalization = PersonalizationSchema.catch(personalizationDefaults).parse({
             ...settings.personalization,
             ...delta.personalization,

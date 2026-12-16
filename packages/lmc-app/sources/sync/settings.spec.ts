@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { SettingsSchema, settingsParse, applySettings, settingsDefaults, settingsToSyncPayload, type Settings } from './settings';
-import { personalizationDefaults } from './personalization';
+import { matchingPersonalizationPreset, personalizationDefaults } from './personalization';
 
 describe('settings', () => {
     describe('settingsParse', () => {
@@ -277,6 +277,45 @@ describe('settings', () => {
             expect(optedOut.fileDiffsSidebarDefaultMigrated).toBe(true);
             const reparsed = settingsParse(optedOut);
             expect(reparsed.fileDiffsSidebar).toBe(false);
+        });
+
+        it('migrates legacy MiSans personalization font defaults to system while preserving custom fonts and explicit opt-ins', () => {
+            const legacy = settingsParse({
+                personalization: { ...personalizationDefaults, uiFont: 'misans', codeFont: 'misans' },
+            });
+            expect(legacy.personalization.uiFont).toBe('system');
+            expect(legacy.personalization.codeFont).toBe('system');
+            expect(matchingPersonalizationPreset(legacy.personalization)).toBe('classic');
+
+            const partialUi = settingsParse({
+                personalization: { ...personalizationDefaults, uiFont: 'wenkai', codeFont: 'misans' },
+            });
+            expect(partialUi.personalization.uiFont).toBe('wenkai');
+            expect(partialUi.personalization.codeFont).toBe('system');
+
+            const partialCode = settingsParse({
+                personalization: { ...personalizationDefaults, uiFont: 'misans', codeFont: 'jetbrains' },
+            });
+            expect(partialCode.personalization.uiFont).toBe('system');
+            expect(partialCode.personalization.codeFont).toBe('jetbrains');
+
+            const salvaged = settingsParse({
+                viewInline: 'not-a-boolean',
+                personalization: { ...personalizationDefaults, accent: 'purple', uiFont: 'misans', codeFont: 'misans' },
+            });
+            expect(salvaged.personalization).toMatchObject({
+                accent: 'purple',
+                uiFont: 'system',
+                codeFont: 'system',
+            });
+
+            const optedIn = applySettings(legacy, {
+                personalization: { ...legacy.personalization, uiFont: 'misans', codeFont: 'misans' },
+            });
+            expect(optedIn.systemFontDefaultMigrated).toBe(true);
+            const reparsed = settingsParse(optedIn);
+            expect(reparsed.personalization.uiFont).toBe('misans');
+            expect(reparsed.personalization.codeFont).toBe('misans');
         });
     });
 

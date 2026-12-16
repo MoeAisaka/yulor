@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.36 — 实时撤权与设备取消授权无感衔接、平台更新倒计时提示、会话等待状态承接与 Windows 视觉及心跳性能优化",
+  "latestTitle": "Yulor 2.10.37 — 存量账号历史 MiSans 字体自动平滑迁移至系统默认栈",
   "entries": [
+    {
+      "title": "Yulor 2.10.37 — 存量账号历史 MiSans 字体自动平滑迁移至系统默认栈",
+      "summary": "2026-12-16 · 为先前已保存旧默认 `MiSans` 界面与代码字体的存量账号补齐一次性平滑迁移：加载云端设置、本地旧版缓存及离线待同步队列时自动将历史 `misans` 切换为现代原生系统界面与等宽代码字体栈（`system`），同时保留其他已选字体，并在用户后续显式于设置中重新选择时永久尊重其偏好。",
+      "markdown": "- **历史 `MiSans` 默认字体一次性迁移（`personalization.ts` + `settings.ts` + `persistence.ts` + `sync.ts`）**：\n  - 新增 `migrateLegacyMisansPersonalization` 与 `systemFontDefaultMigrated` 一次性迁移标记：存量账号首次加载旧版云端设置或本地缓存中的 `uiFont`/`codeFont: 'misans'` 时，自动迁移为原生系统界面与等宽代码栈（`system`），并恢复默认 `Classic` 预设匹配；用户单独挑选过的其他界面或代码字体保持不变。\n  - 同步覆盖旧版浏览器 `local-settings` 迁移与升级前离线 `pending-settings` 队列，避免旧默认 `misans` 回流覆盖云端设置；升级后若用户在外观设置中再次主动选择 `MiSans`，自动写入 `systemFontDefaultMigrated: true` 并永久保留其选择。\n- **验证**：`lmc-app` 类型检查、`settings.spec.ts`、`accountPersistence.test.ts`、`personalization.test.ts`、`persistence.spec.ts` 全绿，经独立跨模型复审与双中心网页端实时核验。"
+    },
     {
       "title": "Yulor 2.10.36 — 实时撤权与设备取消授权无感衔接、平台更新倒计时提示、会话等待状态承接与 Windows 视觉及心跳性能优化",
       "summary": "2026-12-16 · 升级共享协议、服务端、Agent `1.2.284` 与网页端，落地五项核心体验与稳定性升级：（1）实时撤权与设备取消授权无感衔接——统一策略钳制覆盖模型、思考层级、快速模式、CLI 与设备撤权，普通会话不再卡死 403 或丢失草稿，支持跨机切引擎续接上下文、90 秒思考回合宽限保护及执行节点遇撤权自动换路；（2）Windows 字体清晰度与滚动条平齐——默认字体切出 `MiSans` 改用现代系统字体与等宽代码栈（补齐 `Segoe UI Variable` / `Microsoft YaHei UI` / `Cascadia Mono`），修复 Chromium 滚动条、100% 缩放 `zoom: 1` 与 ClearType 抗锯齿；（3）全局平台更新与维护倒计时胶囊——服务端支持停机前抢先广播与历史重启耗时 P80 预估，前端单枚胶囊统一承接计划更新、重启倒计时、超时正向计时与恢复淡出；（4）会话等待状态承接行与 Antigravity 接入共用静默诊断——替换写死进聊天记录的灰色停滞文本，修复运行中工具 2 秒误判窗口；（5）心跳渲染隔离优化——纯时间戳心跳落入独立 `sessionPresence` 不再触发全局会话重排重绘，并清理残留上游文案与主按钮对比度。",
