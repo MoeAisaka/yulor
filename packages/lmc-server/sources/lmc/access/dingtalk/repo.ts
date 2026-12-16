@@ -127,6 +127,13 @@ export const prismaDingtalkRepo: DingtalkRepo = {
                     if (await tx.lmcDingtalkBinding.findUnique({ where: { unionId: input.unionId }, select: { accountId: true } })) throw IDENTITY_TAKEN;
                     await assertUsernameAvailableForAccount(tx, null, username);
                     const id = await create(tx); // role defaults to member; zero machine or extension grants
+                    const cleanDisplayName = input.adminNote?.trim().slice(0, 64) || null;
+                    if (cleanDisplayName) {
+                        await tx.account.update({
+                            where: { id },
+                            data: { firstName: cleanDisplayName },
+                        });
+                    }
                     await tx.lmcDingtalkBinding.create({
                         data: { accountId: id, corpId: input.corpId, unionId: input.unionId, userId: input.userId, boundById: 'system' },
                     });

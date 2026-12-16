@@ -1080,6 +1080,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 modelCatalogs?: unknown;
                 concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
                 resources?: SharedMachineResources;
+                egressStatus?: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>>;
                 clusterMode?: 'pinned' | 'cluster';
                 accessSource?: 'grant' | 'cluster' | 'both';
             }> = [];
@@ -1176,6 +1177,25 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     && isValidLimit(rawConcurrency.machineTotal)
                     ? { accountLimit: rawConcurrency.sharedAccount, machineTotalLimit: rawConcurrency.machineTotal }
                     : undefined;
+                const binding = trafficBindings[machine.id] ?? null;
+                const profile = binding ? (trafficProfilesById.get(binding.egressId) ?? null) : null;
+                const nodeEgress = isMachineActive
+                    ? parseClusterEgress({
+                        daemonState,
+                        metadata,
+                        liveQuotaSnapshot: cachedQuotaByMachine.get(machine.id) ?? null,
+                        trafficBinding: binding,
+                        trafficProfile: profile,
+                        cliAvailability: filteredCliAvailability,
+                    })
+                    : null;
+                const egressStatus: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>> = {};
+                if (nodeEgress) {
+                    for (const eng of allowedEngines) {
+                        const st = nodeEgress.engines[eng]?.status;
+                        if (st) egressStatus[eng] = st;
+                    }
+                }
                 result.push({
                     id: machine.id,
                     name: String(displayName ?? host ?? '共享设备'),
@@ -1192,24 +1212,13 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(filteredModelCatalogs !== undefined ? { modelCatalogs: filteredModelCatalogs } : {}),
                     ...(concurrencyLimits ? { concurrencyLimits } : {}),
                     ...(resources ? { resources } : {}),
+                    ...(Object.keys(egressStatus).length > 0 ? { egressStatus } : {}),
                     clusterMode: clusterStore.getMachineMode(machine.id),
                     accessSource: entry.source,
                 });
                 if (entry.source !== 'grant') {
                     clusterTotal += 1;
                     if (isMachineActive) clusterOnline += 1;
-                    const binding = trafficBindings[machine.id] ?? null;
-                    const profile = binding ? (trafficProfilesById.get(binding.egressId) ?? null) : null;
-                    const nodeEgress = isMachineActive
-                        ? parseClusterEgress({
-                            daemonState,
-                            metadata,
-                            liveQuotaSnapshot: cachedQuotaByMachine.get(machine.id) ?? null,
-                            trafficBinding: binding,
-                            trafficProfile: profile,
-                            cliAvailability: filteredCliAvailability,
-                        })
-                        : null;
                     const machineTripped = activeClusterBreakers.has(machineBreakerKey(machine.id));
                     for (const eng of allowedEngines) {
                         allowedClusterEngines.add(eng);

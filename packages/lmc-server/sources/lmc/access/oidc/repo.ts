@@ -106,6 +106,13 @@ export const prismaOidcRepo: OidcRepo = {
                     }
                     await assertUsernameAvailableForAccount(tx, null, username);
                     const id = await create(tx);
+                    const cleanDisplayName = (input.displayName ?? input.adminNote)?.trim().slice(0, 64) || null;
+                    if (cleanDisplayName) {
+                        await tx.account.update({
+                            where: { id },
+                            data: { firstName: cleanDisplayName },
+                        });
+                    }
                     await tx.lmcOidcBinding.create({
                         data: {
                             accountId: id,

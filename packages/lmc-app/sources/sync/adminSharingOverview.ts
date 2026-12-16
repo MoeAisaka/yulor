@@ -15,6 +15,8 @@ export interface AdminSharingOverviewState {
     loaded: boolean;
     accountId: string | null;
     accountUsername: string | null;
+    /** Name from the identity provider (SSO sign-in); null for password accounts. */
+    accountDisplayName: string | null;
     accountRole: AccountRole | null;
     isAdmin: boolean;
     isCoAdmin: boolean;
@@ -35,6 +37,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     loaded: false,
     accountId: null,
     accountUsername: null,
+    accountDisplayName: null,
     accountRole: null,
     isAdmin: false,
     isCoAdmin: false,
@@ -136,6 +139,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             loaded: true,
             accountId: me.id,
             accountUsername: me.username?.trim() || null,
+            accountDisplayName: me.displayName?.trim() || null,
             accountRole: me.role,
             isAdmin: me.role === 'admin',
             isCoAdmin: me.role === 'co_admin',
@@ -265,6 +269,7 @@ export function useCurrentLmcAccount() {
         loaded: overview.loaded,
         accountId: overview.accountId,
         username: overview.accountUsername,
+        displayName: overview.accountDisplayName,
         role: overview.accountRole,
         isAdmin: overview.isAdmin,
         isCoAdmin,

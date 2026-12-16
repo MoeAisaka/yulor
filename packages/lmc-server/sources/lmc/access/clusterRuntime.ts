@@ -37,6 +37,105 @@ import { trafficEgressStore, type MachineTrafficEgressBinding, type StoredTraffi
 
 export const EGRESS_FRESH_MS = 180_000;
 export const QUOTA_REGION_FRESH_MS = 900_000;
+export const PENDING_RUN_GRACE_MS = 120_000;
+
+/**
+ * Counts only genuinely live `LmcDeviceRun` rows for `machineIds`:
+ * - A run counts as live if its `Session.active === true`, OR it is `pending`/`claimed` updated
+ *   within `PENDING_RUN_GRACE_MS` (covering an in-flight launch before session-alive arrives).
+ * - Stale rows (`Session.active === false` or missing session, outside the launch grace) are
+ *   excluded immediately and lazily reconciled to `state: 'inactive'` (best-effort, guarded by
+ *   `updatedAt < now - PENDING_RUN_GRACE_MS`) so dead rows never cause false `machine_full`.
+ */
+export async function loadLiveDeviceRunCounts(opts: {
+    machineIds: readonly string[];
+    accountId?: string;
+    now?: number;
+    reconcileStale?: boolean;
+}): Promise<{
+    byMachine: Map<string, number>;
+    byMachineEngine: Map<string, number>;
+    reconciledCount: number;
+}> {
+    const byMachine = new Map<string, number>();
+    const byMachineEngine = new Map<string, number>();
+    if (opts.machineIds.length === 0) {
+        return { byMachine, byMachineEngine, reconciledCount: 0 };
+    }
+    const now = opts.now ?? Date.now();
+    const canInspectSessions = typeof db.lmcDeviceRun?.findMany === 'function'
+        && typeof db.session?.findMany === 'function';
+
+    if (!canInspectSessions) {
+        // Legacy test-mock fallback when a unit test only stubs `lmcDeviceRun.groupBy`.
+        const rows = await db.lmcDeviceRun.groupBy({
+            by: ['machineId', 'engine'],
+            where: {
+                machineId: { in: [...opts.machineIds] },
+                ...(opts.accountId ? { accountId: opts.accountId } : {}),
+                state: { in: ['pending', 'claimed', 'active'] },
+            },
+            _count: { _all: true },
+        }).catch(() => [] as Array<{ machineId: string; engine?: string; _count: { _all: number } }>);
+        for (const r of rows) {
+            byMachine.set(r.machineId, (byMachine.get(r.machineId) ?? 0) + r._count._all);
+            if (r.engine) {
+                byMachineEngine.set(`${r.machineId}:${r.engine}`, (byMachineEngine.get(`${r.machineId}:${r.engine}`) ?? 0) + r._count._all);
+            }
+        }
+        return { byMachine, byMachineEngine, reconciledCount: 0 };
+    }
+
+    const runs = await db.lmcDeviceRun.findMany({
+        where: {
+            machineId: { in: [...opts.machineIds] },
+            ...(opts.accountId ? { accountId: opts.accountId } : {}),
+            state: { in: ['pending', 'claimed', 'active'] },
+        },
+        select: { sessionId: true, machineId: true, engine: true, state: true, updatedAt: true },
+    }).catch(() => [] as Array<{ sessionId: string; machineId: string; engine: string; state: string; updatedAt: Date }>);
+
+    if (runs.length === 0) {
+        return { byMachine, byMachineEngine, reconciledCount: 0 };
+    }
+
+    const sessionIds = Array.from(new Set(runs.map((r) => r.sessionId)));
+    const activeSessions = await db.session.findMany({
+        where: { id: { in: sessionIds }, active: true },
+        select: { id: true },
+    }).catch(() => [] as Array<{ id: string }>);
+    const activeSet = new Set(activeSessions.map((s) => s.id));
+
+    const staleSessionIds: string[] = [];
+    for (const run of runs) {
+        const updatedMs = run.updatedAt instanceof Date ? run.updatedAt.getTime() : 0;
+        const recentLaunch = (run.state === 'pending' || run.state === 'claimed')
+            && updatedMs > 0
+            && now - updatedMs < PENDING_RUN_GRACE_MS;
+        const isLive = activeSet.has(run.sessionId) || recentLaunch;
+        if (isLive) {
+            byMachine.set(run.machineId, (byMachine.get(run.machineId) ?? 0) + 1);
+            byMachineEngine.set(`${run.machineId}:${run.engine}`, (byMachineEngine.get(`${run.machineId}:${run.engine}`) ?? 0) + 1);
+        } else if (updatedMs > 0 && now - updatedMs >= PENDING_RUN_GRACE_MS) {
+            staleSessionIds.push(run.sessionId);
+        }
+    }
+
+    let reconciledCount = 0;
+    if (opts.reconcileStale !== false && staleSessionIds.length > 0 && typeof db.lmcDeviceRun?.updateMany === 'function') {
+        const res = await db.lmcDeviceRun.updateMany({
+            where: {
+                sessionId: { in: staleSessionIds },
+                state: { in: ['pending', 'claimed', 'active'] },
+                updatedAt: { lt: new Date(now - PENDING_RUN_GRACE_MS) },
+            },
+            data: { state: 'inactive' },
+        }).catch(() => ({ count: 0 }));
+        reconciledCount = typeof res?.count === 'number' ? res.count : 0;
+    }
+
+    return { byMachine, byMachineEngine, reconciledCount };
+}
 
 export interface ClusterNodeEgressEngine {
     status: ClusterEgressStatus;
@@ -331,17 +430,9 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
         select: { id: true },
     });
     const adminOwners = new Set(owners.map((o) => o.id));
-    const runCountsByEngine = await db.lmcDeviceRun.groupBy({
-        by: ['machineId', 'engine'],
-        where: { machineId: { in: ids }, state: { in: ['pending', 'claimed', 'active'] } },
-        _count: { _all: true },
-    }).catch(() => [] as Array<{ machineId: string; engine: string; _count: { _all: number } }>);
-    const runsByMachine = new Map<string, number>();
-    const runsByMachineEngine = new Map<string, number>();
-    for (const r of runCountsByEngine) {
-        runsByMachine.set(r.machineId, (runsByMachine.get(r.machineId) ?? 0) + r._count._all);
-        runsByMachineEngine.set(`${r.machineId}:${r.engine}`, r._count._all);
-    }
+    const { byMachine: runsByMachine, byMachineEngine: runsByMachineEngine } = await loadLiveDeviceRunCounts({
+        machineIds: ids,
+    });
     const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
     const trafficBindings = trafficEgressStore.getAllBindings();
     const trafficProfilesById = new Map(trafficEgressStore.listEgresses().map((p) => [p.id, p]));
@@ -505,12 +596,11 @@ export function aggregateClusterPoolLoad(
 
 /** Converts nodes into scheduler candidates for `engine` from the perspective of `accountId`. */
 export async function buildClusterCandidates(nodes: readonly ClusterNode[], engine: ClusterEngine, accountId: string): Promise<ClusterCandidate[]> {
-    const accountRuns = await db.lmcDeviceRun.groupBy({
-        by: ['machineId'],
-        where: { accountId, machineId: { in: nodes.map((n) => n.machineId) }, state: { in: ['pending', 'claimed', 'active'] } },
-        _count: { _all: true },
-    }).catch(() => [] as Array<{ machineId: string; _count: { _all: number } }>);
-    const byMachine = new Map(accountRuns.map((r) => [r.machineId, r._count._all]));
+    const { byMachine } = await loadLiveDeviceRunCounts({
+        machineIds: nodes.map((n) => n.machineId),
+        accountId,
+        reconcileStale: false,
+    });
     const poolTotals = aggregateClusterPoolLoad(nodes, engine);
     return nodes.map((n) => {
         const pool = n.pools[engine];

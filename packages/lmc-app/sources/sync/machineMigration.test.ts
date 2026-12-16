@@ -4,8 +4,12 @@ const mockState: any = { sessions: {}, machines: {}, sessionMessages: {} };
 const mockMachineRPC = vi.fn();
 const mockGetSessionReconnectKey = vi.fn();
 const mockRefreshSessions = vi.fn(async () => {});
+const mockRebalance = vi.fn();
+const lang = vi.hoisted(() => ({ chinese: false }));
 
 vi.mock('./apiSocket', () => ({ apiSocket: { machineRPC: (...args: any[]) => mockMachineRPC(...args) } }));
+vi.mock('./apiCluster', () => ({ rebalanceClusterSession: (...args: any[]) => mockRebalance(...args) }));
+vi.mock('@/text', () => ({ isChineseLanguage: () => lang.chinese, t: (key: string) => key }));
 vi.mock('./storage', () => ({ storage: { getState: () => mockState } }));
 vi.mock('./sync', () => ({
     sync: {
@@ -14,7 +18,14 @@ vi.mock('./sync', () => ({
     },
 }));
 
-import { canMigrateSession, getMigrationTargetMachines, migrateSessionToMachine } from './machineMigration';
+import {
+    canMigrateSession,
+    getMigrationTargetMachines,
+    getSharedMigrationTargetMachines,
+    isSharedDeviceMigrationSession,
+    migrateSessionToMachine,
+    migrateSharedDeviceSession,
+} from './machineMigration';
 import { clearMigrationInFlight, isMigrationInFlight } from './migrationInFlight';
 
 const makeMachine = (id: string, name: string, active: boolean, sessionMigration = true): any => ({
@@ -43,7 +54,14 @@ describe('machineMigration guards and target discovery', () => {
         expect(canMigrateSession(makeSession())).toBe(true);
         expect(canMigrateSession(makeSession({ active: false }))).toBe(true);
         expect(canMigrateSession(makeSession({ shared: true }))).toBe(false);
-        expect(canMigrateSession(makeSession({ metadata: { sharedDevice: true, flavor: 'agy' } }))).toBe(false);
+        // Own session on a granted shared device migrates through the server cluster API.
+        expect(canMigrateSession(makeSession({ metadata: { sharedDevice: true, flavor: 'agy' } }))).toBe(true);
+        // A session someone shared with the caller never does, even when it sits on a shared device.
+        expect(canMigrateSession(makeSession({ shared: true, metadata: { sharedDevice: true, flavor: 'agy' } }))).toBe(false);
+        expect(canMigrateSession(makeSession({ metadata: { sharedDevice: true, flavor: 'openclaw' } }))).toBe(false);
+        expect(canMigrateSession(makeSession({ metadata: { sharedDevice: true, flavor: 'agy', client: { id: 'rig' } } }))).toBe(false);
+        expect(canMigrateSession({ id: 'x' } as any)).toBe(false);
+        expect(canMigrateSession(null)).toBe(false);
         expect(canMigrateSession(makeSession({ metadata: { flavor: 'openclaw' } }))).toBe(false);
     });
 
@@ -174,5 +192,162 @@ describe('sends made while a session is between machines', () => {
         });
         await migrateSessionToMachine({ sessionId: 'sess-1', targetMachineId: 'm-book' });
         expect(seen.every(marked => marked === false)).toBe(true);
+    });
+});
+
+
+const makeShared = (id: string, overrides: Record<string, any> = {}): any => ({
+    id,
+    name: id,
+    platform: 'linux',
+    active: true,
+    canExecute: true,
+    allowedEngines: ['agy', 'codex', 'claude'],
+    ...overrides,
+});
+
+const sharedSession = (overrides: Record<string, any> = {}): any => makeSession({
+    metadata: { sharedDevice: true, machineId: 's-cur', flavor: 'codex', ...overrides.metadata },
+    ...Object.fromEntries(Object.entries(overrides).filter(([k]) => k !== 'metadata')),
+});
+
+describe('isSharedDeviceMigrationSession', () => {
+    it('is true only for own migratable sessions on a shared device', () => {
+        expect(isSharedDeviceMigrationSession(sharedSession())).toBe(true);
+        expect(isSharedDeviceMigrationSession(makeSession())).toBe(false);
+        expect(isSharedDeviceMigrationSession(sharedSession({ shared: true }))).toBe(false);
+        expect(isSharedDeviceMigrationSession(null)).toBe(false);
+    });
+});
+
+describe('getSharedMigrationTargetMachines', () => {
+    it('excludes the current host and dedupes, sorting healthy cluster nodes first and unavailable last', () => {
+        const targets = getSharedMigrationTargetMachines(sharedSession(), [
+            makeShared('s-cur'),
+            makeShared('s-off', { name: 'Offline', active: false, clusterMode: 'cluster' }),
+            makeShared('s-grant', { name: 'Granted' }),
+            makeShared('s-cluster', { name: 'ClusterNode', clusterMode: 'cluster', accessSource: 'cluster' }),
+            makeShared('s-deg', { name: 'Degraded', clusterMode: 'cluster', egressStatus: { codex: 'degraded' } }),
+            makeShared('s-grant', { name: 'DuplicateGrant' }),
+        ]);
+        expect(targets.map((c) => c.id)).toEqual(['s-cluster', 's-grant', 's-deg', 's-off']);
+        expect(targets.map((c) => c.disabledReason)).toEqual([null, null, null, 'offline']);
+        expect(targets.find((c) => c.id === 's-deg')?.degraded).toBe(true);
+        expect(targets.find((c) => c.id === 's-cluster')?.cluster).toBe(true);
+    });
+
+    it('derives disabled reasons for the session engine only', () => {
+        const targets = getSharedMigrationTargetMachines(sharedSession(), [
+            makeShared('forbidden', { allowedEngines: ['agy'] }),
+            makeShared('noexec', { canExecute: false }),
+            makeShared('nocli', { cliAvailability: { codex: false, claude: true } }),
+            makeShared('blocked', { egressStatus: { codex: 'region_restricted' } }),
+            makeShared('unreach', { egressStatus: { codex: 'unreachable' } }),
+            makeShared('otherEngineBlocked', { egressStatus: { claude: 'unreachable' }, cliAvailability: { agy: false } }),
+            makeShared('unknown', { egressStatus: { codex: 'unknown' } }),
+        ]);
+        const reason = (id: string) => targets.find((c) => c.id === id)?.disabledReason;
+        expect(reason('forbidden')).toBe('engine-forbidden');
+        expect(reason('noexec')).toBe('engine-forbidden');
+        expect(reason('nocli')).toBe('cli-unavailable');
+        expect(reason('blocked')).toBe('egress-unavailable');
+        expect(reason('unreach')).toBe('egress-unavailable');
+        expect(reason('otherEngineBlocked')).toBeNull();
+        expect(reason('unknown')).toBeNull();
+    });
+
+    it('skips rig hosts, refines overlapping own records, and includes additional own paired machines', () => {
+        const ownA = makeMachine('s-a', 'Renamed Box', true, true);
+        ownA.metadata.platform = 'darwin';
+        const ownB = makeMachine('own-peer', 'Owner Peer', true, true);
+        ownB.metadata.platform = 'linux';
+        const ownRig = makeMachine('own-rig', 'Rig Host', true, true);
+        ownRig.metadata.platform = 'rig';
+        const targets = getSharedMigrationTargetMachines(sharedSession(), [
+            makeShared('s-a', { name: 'raw-a', active: false }),
+            makeShared('s-rig', { platform: 'rig' }),
+        ], [ownA, ownB, ownRig]);
+        expect(targets.map((c) => c.id)).toEqual(['own-peer', 's-a']);
+        expect(targets.find((c) => c.id === 's-a')?.name).toBe('Renamed Box');
+        expect(targets.find((c) => c.id === 's-a')?.online).toBe(true);
+        expect(targets.find((c) => c.id === 'own-peer')?.disabledReason).toBeNull();
+    });
+
+    it('returns nothing without a session', () => {
+        expect(getSharedMigrationTargetMachines(null, [makeShared('x')])).toEqual([]);
+    });
+});
+
+describe('migrateSharedDeviceSession', () => {
+    const arrangeShared = () => {
+        mockMachineRPC.mockReset();
+        mockRebalance.mockReset();
+        mockRefreshSessions.mockClear();
+        lang.chinese = false;
+        mockState.sessions = { 'sess-s': sharedSession({ id: 'sess-s' }) };
+        mockState.machines = {};
+        mockState.sharedMachines = [makeShared('s-peer', { name: 'Peer Node' })];
+    };
+
+    it('rebalances through the server without touching machineRPC and refreshes sessions', async () => {
+        arrangeShared();
+        mockRebalance.mockResolvedValue({
+            type: 'success', sessionId: 'sess-s', machineId: 's-peer', machineName: 'Peer One',
+            previousMachineId: 's-cur', leaseEpoch: 4, reason: 'manual', nativeResumed: true,
+        });
+        const stages: string[] = [];
+        const res = await migrateSharedDeviceSession({ sessionId: 'sess-s', onStage: (s) => stages.push(s) });
+        expect(mockRebalance).toHaveBeenCalledWith('sess-s', undefined);
+        expect(mockMachineRPC).not.toHaveBeenCalled();
+        expect(mockRefreshSessions).toHaveBeenCalledTimes(1);
+        expect(stages).toEqual(['adopting']);
+        expect(res).toMatchObject({ ok: true, targetMachineId: 's-peer', targetMachineName: 'Peer One', nativeResumed: true, previousMachineId: 's-cur' });
+    });
+
+    it('passes an explicit target and falls back to the shared machine name', async () => {
+        arrangeShared();
+        mockRebalance.mockResolvedValue({ type: 'success', sessionId: 'sess-s', machineId: 's-peer', leaseEpoch: 2 });
+        const res = await migrateSharedDeviceSession({ sessionId: 'sess-s', targetMachineId: 's-peer' });
+        expect(mockRebalance).toHaveBeenCalledWith('sess-s', 's-peer');
+        expect(res.targetMachineName).toBe('Peer Node');
+        expect(res.nativeResumed).toBe(false);
+    });
+
+    it('rejects sessions that are not own shared-device sessions without calling the server', async () => {
+        arrangeShared();
+        mockState.sessions['sess-o'] = makeSession({ id: 'sess-o' });
+        mockState.sessions['sess-c'] = sharedSession({ id: 'sess-c', shared: true });
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-o' })).rejects.toThrow('cannot be moved');
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-c' })).rejects.toThrow('cannot be moved');
+        await expect(migrateSharedDeviceSession({ sessionId: 'missing' })).rejects.toThrow('cannot be moved');
+        expect(mockRebalance).not.toHaveBeenCalled();
+    });
+
+    it('refuses a target equal to the current host locally', async () => {
+        arrangeShared();
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-s', targetMachineId: 's-cur' })).rejects.toMatchObject({ code: 'already_on_target' });
+        expect(mockRebalance).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['session_busy', 'still working', '仍在处理中'],
+        ['no_migration_target', 'No healthy device', '暂无健康的设备'],
+        ['target_unavailable', 'not available', '当前不可用'],
+        ['target_egress_unavailable', 'engine network', '引擎网络'],
+        ['already_on_target', 'already on that device', '已经在该设备上'],
+        ['session_owner_required', 'owner or an administrator', '所有者或管理员'],
+        ['session_draining', 'already being moved', '正在迁移中'],
+    ])('maps server error %s to clean English and Chinese messages', async (code, en, zh) => {
+        arrangeShared();
+        mockRebalance.mockRejectedValue(Object.assign(new Error('raw server text'), { code, status: 409 }));
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-s' })).rejects.toThrow(en);
+        lang.chinese = true;
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-s' })).rejects.toThrow(zh);
+    });
+
+    it('hides raw server text for unknown failures', async () => {
+        arrangeShared();
+        mockRebalance.mockRejectedValue(Object.assign(new Error('prisma exploded at /srv/db'), { code: 'weird' }));
+        await expect(migrateSharedDeviceSession({ sessionId: 'sess-s' })).rejects.toThrow('Failed to move the session');
     });
 });

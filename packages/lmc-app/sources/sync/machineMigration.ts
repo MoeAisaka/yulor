@@ -1,3 +1,4 @@
+import { rebalanceClusterSession } from './apiCluster';
 import { apiSocket } from './apiSocket';
 import { compileHandoff, formatHandoffBriefing } from './engineHandoff';
 import { isSwitchableEngine, mapPermissionMode, type SwitchableEngine } from './engineSwitch';
@@ -7,7 +8,10 @@ import { storage } from './storage';
 import type { Machine, Session } from './storageTypes';
 import { sync } from './sync';
 import { MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION } from './turnQueue';
+import type { SharedMachineEgressStatus, SharedMachineSummary } from './apiAccounts';
 import { isMachineOnline } from '@/utils/machineUtils';
+import { SHARED_MACHINE_ENGINES } from '@/utils/lmc/machineEngineGrants';
+import { getSharedMigrationCopy, isSharedMigrationErrorCode, sharedMigrationErrorMessage } from '@/utils/lmc/sharedMigrationCopy';
 import { isVersionSupported } from '@/utils/versionUtils';
 
 function resolveMachineLabel(machine: Machine | null | undefined, fallback: string): string {
@@ -54,11 +58,18 @@ export interface MigrationTargetCandidate {
 /** Whether a session is eligible for in-place cross-machine migration. */
 export function canMigrateSession(session: Session | null | undefined): boolean {
     if (!session?.metadata) return false;
-    if (session.shared || session.metadata.sharedDevice) return false;
+    // Sessions shared *with* the caller belong to someone else. Sessions the caller runs on an
+    // explicitly granted shared device are the caller's own and move through the cluster API.
+    if (session.shared) return false;
     if (isRigMetadata(session.metadata)) return false;
     const flavor = session.metadata.flavor;
     if (!isSwitchableEngine(flavor)) return false;
     return true;
+}
+
+/** Own session running on an explicitly granted shared device (migrates via the server, never machineRPC). */
+export function isSharedDeviceMigrationSession(session: Session | null | undefined): boolean {
+    return Boolean(session?.metadata?.sharedDevice) && canMigrateSession(session);
 }
 
 /** Build the ordered list of other paired devices that could adopt this session. */
@@ -303,4 +314,193 @@ async function settleMigrationInFlight(sessionId: string, targetMachineId: strin
     }
     await new Promise((resolve) => setTimeout(resolve, 4_000));
     clearMigrationInFlight(sessionId);
+}
+
+export type SharedMigrationDisabledReason = 'offline' | 'engine-forbidden' | 'cli-unavailable' | 'egress-unavailable';
+
+export interface SharedMigrationTargetCandidate {
+    id: string;
+    name: string;
+    platform?: string;
+    online: boolean;
+    cluster: boolean;
+    /** Reported outbound network health for the session's engine, when the server knows it. */
+    egress: SharedMachineEgressStatus | null;
+    /** Reachable and able to run the engine, but the engine network is flaky. */
+    degraded: boolean;
+    disabledReason: SharedMigrationDisabledReason | null;
+}
+
+function isRigMachine(machine: { platform?: string; metadata?: { platform?: string; client?: { id?: string } } | null }): boolean {
+    return machine.platform === 'rig'
+        || machine.metadata?.platform === 'rig'
+        || machine.metadata?.client?.id === 'rig';
+}
+
+/**
+ * Peers (other than the session's current host) that may adopt a shared-device session.
+ * The engine is fixed to the session's own engine. Candidates merge the shared-machine list
+ * (grants + cluster) with any additional non-rig self-owned paired machines (which admins and
+ * self-paired members are also authorized to execute on). Sorted available + healthy + cluster
+ * first, unavailable last.
+ */
+export function getSharedMigrationTargetMachines(
+    session: Session | null | undefined,
+    sharedMachines: readonly SharedMachineSummary[],
+    ownMachines: readonly Machine[] = [],
+): SharedMigrationTargetCandidate[] {
+    if (!session?.metadata) return [];
+    const currentMachineId = session.metadata.machineId ?? '';
+    const flavor = session.metadata.flavor;
+    const engine = SHARED_MACHINE_ENGINES.find((e) => e === flavor) ?? null;
+    const own = new Map<string, Machine>();
+    for (const machine of ownMachines) {
+        if (machine?.id) own.set(machine.id, machine);
+    }
+    const seen = new Set<string>();
+    const candidates: SharedMigrationTargetCandidate[] = [];
+    for (const shared of sharedMachines) {
+        if (!shared?.id || shared.id === currentMachineId || seen.has(shared.id)) continue;
+        seen.add(shared.id);
+        const ownRecord = own.get(shared.id);
+        if (isRigMachine({ platform: shared.platform, metadata: ownRecord?.metadata })) continue;
+        const online = ownRecord ? isMachineOnline(ownRecord) : shared.active === true;
+        const egress = engine ? (shared.egressStatus?.[engine] ?? null) : null;
+        let disabledReason: SharedMigrationDisabledReason | null = null;
+        if (!online) {
+            disabledReason = 'offline';
+        } else if (
+            shared.canExecute === false
+            || (engine && Array.isArray(shared.allowedEngines) && !shared.allowedEngines.includes(engine))
+        ) {
+            disabledReason = 'engine-forbidden';
+        } else if (engine && shared.cliAvailability?.[engine] === false) {
+            disabledReason = 'cli-unavailable';
+        } else if (egress === 'unreachable' || egress === 'region_restricted') {
+            disabledReason = 'egress-unavailable';
+        }
+        candidates.push({
+            id: shared.id,
+            name: (ownRecord ? resolveMachineLabel(ownRecord, '') : '')
+                || shared.displayName?.trim()
+                || shared.name?.trim()
+                || shared.host?.trim()
+                || shared.id.slice(0, 8),
+            platform: ownRecord?.metadata?.platform || shared.platform || undefined,
+            online,
+            cluster: shared.clusterMode === 'cluster' || shared.accessSource === 'cluster' || shared.accessSource === 'both',
+            egress,
+            degraded: egress === 'degraded',
+            disabledReason,
+        });
+    }
+    for (const machine of ownMachines) {
+        if (!machine?.id || machine.id === currentMachineId || seen.has(machine.id)) continue;
+        if (isRigMachine({ metadata: machine.metadata })) continue;
+        seen.add(machine.id);
+        const online = isMachineOnline(machine);
+        const availability = machine.metadata?.cliAvailability as Partial<Record<string, boolean>> | undefined;
+        const catalogs = machine.metadata?.modelCatalogs as Partial<Record<string, unknown>> | undefined;
+        const cliReady = engine
+            ? (availability && typeof availability[engine] === 'boolean'
+                ? availability[engine] === true
+                : (catalogs && catalogs[engine] !== undefined ? true : null))
+            : null;
+        let disabledReason: SharedMigrationDisabledReason | null = null;
+        if (!online) {
+            disabledReason = 'offline';
+        } else if (cliReady === false) {
+            disabledReason = 'cli-unavailable';
+        }
+        candidates.push({
+            id: machine.id,
+            name: resolveMachineLabel(machine, machine.id.slice(0, 8)),
+            platform: machine.metadata?.platform || undefined,
+            online,
+            cluster: false,
+            egress: null,
+            degraded: false,
+            disabledReason,
+        });
+    }
+    candidates.sort((a, b) => {
+        const rank = (c: SharedMigrationTargetCandidate) => (c.disabledReason ? 2 : c.degraded ? 1 : 0);
+        const byRank = rank(a) - rank(b);
+        if (byRank !== 0) return byRank;
+        if (a.cluster !== b.cluster) return a.cluster ? -1 : 1;
+        return a.name.localeCompare(b.name);
+    });
+    return candidates;
+}
+
+export interface SharedMigrateResult {
+    ok: true;
+    sessionId: string;
+    targetMachineId: string;
+    targetMachineName: string;
+    previousMachineId?: string;
+    nativeResumed: boolean;
+    reason?: string | null;
+}
+
+/** A migration failure whose message is already localized and safe to show. */
+export class SharedMigrationError extends Error {
+    readonly code?: string;
+    constructor(message: string, code?: string) {
+        super(message);
+        this.name = 'SharedMigrationError';
+        this.code = code;
+    }
+}
+
+/**
+ * Move an own shared-device session to another authorized peer through the server
+ * (`POST /v1/lmc/runtime/:id/rebalance`). Omit `targetMachineId` to let the server pick the best
+ * healthy node. This never uses the owner-only `machineRPC` adopt path.
+ */
+export async function migrateSharedDeviceSession(params: {
+    sessionId: string;
+    targetMachineId?: string;
+    onStage?: (stage: MigrationStage) => void;
+}): Promise<SharedMigrateResult> {
+    const state = storage.getState();
+    const session = state.sessions[params.sessionId];
+    const copy = getSharedMigrationCopy();
+    if (!isSharedDeviceMigrationSession(session)) {
+        throw new SharedMigrationError(copy.errors.unsupported);
+    }
+    const currentMachineId = session.metadata?.machineId ?? '';
+    if (params.targetMachineId && params.targetMachineId === currentMachineId) {
+        throw new SharedMigrationError(copy.errors.already_on_target, 'already_on_target');
+    }
+    params.onStage?.('adopting');
+    let response: Awaited<ReturnType<typeof rebalanceClusterSession>>;
+    try {
+        response = await rebalanceClusterSession(params.sessionId, params.targetMachineId);
+    } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (isSharedMigrationErrorCode(code)) {
+            throw new SharedMigrationError(sharedMigrationErrorMessage(code), code);
+        }
+        throw new SharedMigrationError(copy.errors.generic, typeof code === 'string' ? code : undefined);
+    }
+    // Best-effort: the session list also updates through the sync socket.
+    try {
+        void Promise.resolve(sync.refreshSessions()).catch(() => {});
+    } catch {
+        // ignored
+    }
+    const latest = storage.getState();
+    const targetName = response.machineName?.trim()
+        || latest.sharedMachines?.find((m) => m.id === response.machineId)?.name
+        || resolveMachineLabel(latest.machines?.[response.machineId], response.machineId.slice(0, 8));
+    return {
+        ok: true,
+        sessionId: params.sessionId,
+        targetMachineId: response.machineId,
+        targetMachineName: targetName,
+        previousMachineId: response.previousMachineId,
+        nativeResumed: response.nativeResumed === true,
+        reason: response.reason ?? null,
+    };
 }

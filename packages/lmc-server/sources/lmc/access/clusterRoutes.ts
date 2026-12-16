@@ -21,21 +21,18 @@ import {
     readVaultMeta,
     SAFE_SESSION_ID,
 } from './clusterSessionSync';
-import { buildClusterCandidates, loadClusterNodes, rebalanceClusterRun, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
+import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
 import {
     createAndDispatchSharedWorkerRun,
     dispatchSharedDeviceRun,
-    ensurePortableSshProfileOnHost,
-    patchSharedSessionRefreshMetadata,
 } from './deviceRuns';
-import { requireSessionAction } from './execution';
-import { accessTransaction } from './transaction';
 import { memberPolicyStore } from './memberPolicies';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
     drainRevokedMachineSessions,
     hasNonEmptyDrainSummary,
+    migrateSharedDeviceSession,
     type MachineRevocationDrainSummary,
     type MachineRevocationScope,
 } from './sessionDrain';
@@ -466,20 +463,13 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const actor = await identity(req.headers.authorization, ['web']);
             const { id: sessionId } = idParams.parse(req.params);
             const { targetMachineId } = RebalanceBodySchema.parse(req.body ?? {});
-            if (targetMachineId && actor.role !== 'admin') {
-                throw new AccessError(403, 'admin_required', '仅管理员可指定迁移目标节点');
-            }
-            await accessTransaction(tx => requireSessionAction(tx, actor.userId, sessionId, 'send'));
-            const result = await rebalanceClusterRun({
+            const result = await migrateSharedDeviceSession({
                 actorId: actor.userId,
+                actorRole: actor.role,
                 sessionId,
-                force: true,
                 ...(targetMachineId ? { targetMachineId } : {}),
-                dispatch: (id) => dispatchSharedDeviceRun(id),
-                patchMetadata: patchSharedSessionRefreshMetadata,
-                syncPortableSsh: ensurePortableSshProfileOnHost,
+                dispatch: (id, opts) => dispatchSharedDeviceRun(id, opts),
             });
-            if (!result) throw new AccessError(409, 'rebalance_skipped', '当前节点已是最优，无需迁移');
             return { type: 'success' as const, ...result };
         });
 

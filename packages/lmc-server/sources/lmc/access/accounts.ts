@@ -90,9 +90,18 @@ export type ApproveMemberInput = {
 export const accountsService = {
     async me(id: string) {
         await loadActor(id);
-        const account = await db.account.findUniqueOrThrow({ where: { id }, select: publicAccount });
+        const account = await db.account.findUniqueOrThrow({
+            where: { id },
+            select: { ...publicAccount, firstName: true, lastName: true },
+        });
+        const displayName = [account.firstName, account.lastName]
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .join(' ')
+            .trim() || null;
+        const { firstName: _firstName, lastName: _lastName, ...base } = account;
         return {
-            ...account,
+            ...base,
+            ...(displayName ? { displayName } : {}),
             effectivePolicy: resolveEffectiveMemberPolicy(account.id, account.role),
             ...approvalView(account.id, account.role),
         };

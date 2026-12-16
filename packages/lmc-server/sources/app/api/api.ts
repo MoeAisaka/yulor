@@ -27,6 +27,9 @@ import {
     registerStaleRefreshMaintenanceRoutes,
     startStaleSessionAutoRefreshScheduler,
 } from "@/lmc/access/staleSessionAutoRefresh";
+import {
+    startClusterEgressAutoDrainScheduler,
+} from "@/lmc/access/clusterEgressAutoDrain";
 import { v3SessionRoutes } from "./routes/v3SessionRoutes";
 import { attachmentRoutes } from "./routes/attachmentRoutes";
 import { fileAssetRoutes } from "./routes/fileAssetRoutes";
@@ -254,9 +257,13 @@ export async function startApi(opts: StartApiOptions = {}) {
     const stopStaleRefreshScheduler = (!process.env.VITEST && process.env.LMC_DISABLE_STALE_REFRESH_SCHEDULER !== '1')
         ? startStaleSessionAutoRefreshScheduler()
         : null;
+    const stopEgressAutoDrainScheduler = (!process.env.VITEST && process.env.LMC_DISABLE_CLUSTER_EGRESS_AUTO_DRAIN !== '1')
+        ? startClusterEgressAutoDrainScheduler()
+        : null;
     await app.listen({ port, host });
     onShutdown('api', async () => {
         stopStaleRefreshScheduler?.();
+        stopEgressAutoDrainScheduler?.();
         await app.close();
     });
 

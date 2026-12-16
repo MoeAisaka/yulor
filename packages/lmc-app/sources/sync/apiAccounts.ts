@@ -73,6 +73,8 @@ export type LmcAccount = {
     /** Self-onboarded (DingTalk scan) and still waiting for an administrator. Never true for admins. */
     approvalPending?: boolean;
     approvalRequestedAt?: number | null;
+    /** Display name from the identity provider (SSO sign-in); `null` / absent for password accounts. */
+    displayName?: string | null;
 };
 export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; oidcLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
@@ -310,7 +312,10 @@ export type SharedMachineSummary = {
     clusterMode?: 'pinned' | 'cluster';
     /** Why the caller can see this machine: a pinned grant, the cluster, or both. */
     accessSource?: 'grant' | 'cluster' | 'both';
+    /** Per-engine outbound network health, reported for the engines the caller may use on an active machine. */
+    egressStatus?: Partial<Record<SharedMachineEngine, SharedMachineEgressStatus>>;
 };
+export type SharedMachineEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
 export type SharedMachinesClusterSummary = {
     enabled: boolean;
     allowedEngines: SharedMachineEngine[];

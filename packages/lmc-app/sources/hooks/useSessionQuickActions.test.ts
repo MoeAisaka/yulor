@@ -31,7 +31,17 @@ vi.mock('@/components/lmc/MigrateMachineDialog', () => ({ openMigrateMachineDial
 vi.mock('@/components/lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
 vi.mock('@/utils/lmc/sessionConcurrency', () => ({ evaluateMachineConcurrency: vi.fn(), parseConcurrencyLimitError: vi.fn() }));
 vi.mock('@/components/ClaudeNativeDialog', () => ({ openClaudeNative: vi.fn() }));
-vi.mock('@/sync/machineMigration', () => ({ canMigrateSession: () => false }));
+vi.mock('@/sync/apiCluster', () => ({ rebalanceClusterSession: vi.fn() }));
+vi.mock('@/sync/apiSocket', () => ({ apiSocket: {} }));
+vi.mock('@/sync/engineHandoff', () => ({ compileHandoff: vi.fn(), formatHandoffBriefing: vi.fn() }));
+vi.mock('@/sync/migrationInFlight', () => ({ markMigrationInFlight: vi.fn(), clearMigrationInFlight: vi.fn() }));
+vi.mock('@/sync/turnQueue', () => ({ MIN_QUEUE_ORPHAN_WITHDRAW_AGENT_VERSION: '0.0.0' }));
+vi.mock('@/utils/versionUtils', () => ({ isVersionSupported: () => true }));
+vi.mock('@/utils/lmc/sharedMigrationCopy', () => ({
+    getSharedMigrationCopy: vi.fn(),
+    isSharedMigrationErrorCode: () => false,
+    sharedMigrationErrorMessage: () => '',
+}));
 vi.mock('@/sync/sessionCapabilities', () => ({ sessionCapabilities: () => ({}) }));
 vi.mock('@/sync/engineAuthentication', () => ({ checkSessionAuthentication: vi.fn() }));
 vi.mock('@/sync/sessionConfiguration', () => ({ formatSessionRefreshNotice: vi.fn(), refreshSessionCli: vi.fn(), sessionRefreshNoticeTone: vi.fn() }));
@@ -75,16 +85,16 @@ vi.mock('@/utils/sessionFork', () => ({ getSessionForkSource: () => null, suppor
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/components/DuplicateSheet', () => ({ DuplicateSheet: 'DuplicateSheet' }));
 vi.mock('@/utils/resumeCommand', () => ({ buildResumeCommand: vi.fn() }));
-vi.mock('@/sync/rig', () => ({ isRigMetadata: () => false }));
+vi.mock('@/sync/rig', () => ({ isRigMetadata: (m: any) => m?.client?.id === 'rig' }));
 
 import { useSessionQuickActions } from './useSessionQuickActions';
 
 const session: any = { id: 's1', shared: true, active: false, metadata: {} };
 
-async function actionIds(): Promise<string[]> {
+async function actionIds(target: any = session): Promise<string[]> {
     let ids: string[] = [];
     function Probe() {
-        ids = useSessionQuickActions(session).actionItems.map((item) => item.id);
+        ids = useSessionQuickActions(target).actionItems.map((item) => item.id);
         return null;
     }
     let tree: any;
@@ -128,5 +138,29 @@ describe('useSessionQuickActions open-split gating', () => {
         mocks.splitSessionId = 's1';
         mocks.width = 1280;
         expect(await actionIds()).toContain('open-split');
+    });
+});
+
+describe('useSessionQuickActions migrate-machine gating', () => {
+    const ownSession = (metadata: Record<string, unknown>, extra: Record<string, unknown> = {}): any => ({
+        id: 's2', shared: false, active: false, metadata: { machineId: 'm1', flavor: 'codex', ...metadata }, ...extra,
+    });
+
+    it('offers migrate for an own session on an explicitly granted shared device', async () => {
+        expect(await actionIds(ownSession({ sharedDevice: true }))).toContain('migrate-machine');
+    });
+
+    it('offers migrate for an ordinary own-device session', async () => {
+        expect(await actionIds(ownSession({}))).toContain('migrate-machine');
+    });
+
+    it('does not offer migrate to a collaborator on a shared session', async () => {
+        expect(await actionIds(ownSession({ sharedDevice: true }, { shared: true }))).not.toContain('migrate-machine');
+        expect(await actionIds(ownSession({}, { shared: true }))).not.toContain('migrate-machine');
+    });
+
+    it('does not offer migrate for rig or non-switchable engines', async () => {
+        expect(await actionIds(ownSession({ sharedDevice: true, client: { id: 'rig' } }))).not.toContain('migrate-machine');
+        expect(await actionIds(ownSession({ sharedDevice: true, flavor: 'openclaw' }))).not.toContain('migrate-machine');
     });
 });

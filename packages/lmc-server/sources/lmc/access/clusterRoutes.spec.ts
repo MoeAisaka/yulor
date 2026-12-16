@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     sessions: new Map<string, { accountId: string }>(),
     runs: new Map<string, { sessionId: string; machineId: string; hostOwnerId: string; accountId: string; engine?: string; requestId?: string; state?: string }>(),
     createRun: vi.fn(),
+    migrateSession: vi.fn(),
     nodes: [] as unknown[],
 }));
 
@@ -47,6 +48,13 @@ vi.mock('./deviceRuns', () => ({
 vi.mock('./execution', () => ({ requireSessionAction: vi.fn() }));
 vi.mock('./transaction', () => ({ accessTransaction: async (fn: any) => fn({}) }));
 vi.mock('./sessionNotifications', () => ({ notifyAccountAccessChanged: vi.fn() }));
+vi.mock('./sessionDrain', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./sessionDrain')>();
+    return {
+        ...actual,
+        migrateSharedDeviceSession: mocks.migrateSession,
+    };
+});
 vi.mock('./clusterRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./clusterRuntime')>();
     return {
@@ -79,6 +87,7 @@ beforeEach(() => {
     process.env.DATA_DIR = dataDir;
     mocks.tokens.clear(); mocks.accounts.clear(); mocks.machines.clear(); mocks.sessions.clear(); mocks.runs.clear();
     mocks.createRun.mockReset();
+    mocks.migrateSession.mockReset();
     mocks.nodes = [{ machineId: 'node1', ownerId: 'admin', name: 'Node 1', active: true, cliAvailability: { claude: true, codex: true, agy: true }, modelCatalogs: {}, pools: { claude: { poolId: 'p1' } }, activeRuns: 0, platform: 'linux', lastActiveAt: 0 }];
     clusterBreakers.reset();
     mocks.accounts.set('admin', { id: 'admin', enabled: true, role: 'admin' });
@@ -305,5 +314,59 @@ describe('cluster routes fail-closed', () => {
         });
         expect(rec.statusCode).toBe(200);
         expect(clusterBreakers.list()).toHaveLength(0);
+    });
+
+    it('allows owning members to rebalance auto or explicit authorized targets and forwards actorRole cleanly', async () => {
+        const a = app();
+        mocks.migrateSession.mockResolvedValueOnce({
+            sessionId: 's1',
+            machineId: 'node2',
+            machineName: 'Node 2',
+            previousMachineId: 'node1',
+            leaseEpoch: 2,
+            reason: 'manual',
+            nativeResumed: true,
+        });
+        const explicit = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/runtime/s1/rebalance',
+            headers: auth('member-web'),
+            payload: { targetMachineId: 'node2' },
+        });
+        expect(explicit.statusCode).toBe(200);
+        expect(explicit.json()).toMatchObject({
+            type: 'success',
+            sessionId: 's1',
+            machineId: 'node2',
+            machineName: 'Node 2',
+            previousMachineId: 'node1',
+            leaseEpoch: 2,
+            reason: 'manual',
+            nativeResumed: true,
+        });
+        expect(mocks.migrateSession).toHaveBeenCalledWith(expect.objectContaining({
+            actorId: 'member',
+            actorRole: 'member',
+            sessionId: 's1',
+            targetMachineId: 'node2',
+        }));
+
+        mocks.migrateSession.mockResolvedValueOnce({
+            sessionId: 's1',
+            machineId: 'node2',
+            machineName: 'Node 2',
+            previousMachineId: 'node1',
+            leaseEpoch: 3,
+            reason: 'auto',
+            nativeResumed: false,
+        });
+        const autoRes = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/runtime/s1/rebalance',
+            headers: auth('member-web'),
+            payload: {},
+        });
+        expect(autoRes.statusCode).toBe(200);
+        expect(autoRes.json()).toMatchObject({ type: 'success', reason: 'auto', machineId: 'node2' });
     });
 });

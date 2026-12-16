@@ -27,13 +27,14 @@ import {
 import {
     buildClusterCandidates,
     loadClusterNodes,
+    loadLiveDeviceRunCounts,
     parseClusterEgress,
     resolveClusterAllowedEngines,
 } from './clusterRuntime';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { memberPolicyStore } from './memberPolicies';
 import { notifyAccountAccessChanged } from './sessionNotifications';
-import { isSessionCurrentlyThinking } from './userTelemetry';
+import { getSessionThinkingDurationMs, isSessionCurrentlyThinking } from './userTelemetry';
 import {
     clearDrainInFlight,
     clearPendingDrain,
@@ -98,6 +99,7 @@ export interface DrainTargetCandidate {
     hostName: string;
     clusterManaged: boolean;
     isOnline: boolean;
+    egressBlocked?: boolean;
     tier: 1 | 2 | 3 | 4;
 }
 
@@ -193,6 +195,7 @@ export function rankAuthorizedPinnedCandidates(
         hostName: item.hostName,
         clusterManaged: false,
         isOnline: item.isOnline,
+        egressBlocked: item.egressBlocked,
         tier,
     }));
 }
@@ -267,14 +270,20 @@ export function compileDrainHandoffBriefing(input: {
     engine: SharedMachineEngine;
     turns: readonly ReadableTranscriptTurn[];
     sourceHostLabel?: string | null;
+    reasonKind?: 'revoked' | 'egress_unhealthy' | 'manual';
 }): string {
     const label = ENGINE_LABELS[input.engine];
     const fromHost = input.sourceHostLabel?.trim()
         ? ` (${input.sourceHostLabel.trim().slice(0, 64)})`
         : '';
+    const sourceDesc = input.reasonKind === 'egress_unhealthy'
+        ? `a host whose outbound network became unavailable${fromHost} onto a healthy cluster host`
+        : input.reasonKind === 'manual'
+            ? `its previous host${fromHost} onto a new host at user request`
+            : `a revoked host${fromHost} onto a newly authorized host`;
     const header = [
         `[handoff from ${label}]`,
-        `This session was gracefully drained from a revoked host${fromHost} onto a newly authorized host. Call read_session_transcript if you need full prior conversation history.`,
+        `This session was gracefully drained from ${sourceDesc}. Call read_session_transcript if you need full prior conversation history.`,
     ].join('\n\n');
 
     const recent = input.turns.slice(-MAX_HANDOFF_TURNS);
@@ -309,6 +318,8 @@ export interface SessionDrainMetadataPatchInput {
      * the session was NOT archived before the drain started.
      */
     clearTransientArchive?: boolean;
+    /** Metadata `clusterRebalanceReason` stamp (defaults to `'machine_grant_revoked'`). */
+    rebalanceReason?: string;
     now: number;
 }
 
@@ -348,7 +359,7 @@ export function buildSessionDrainMetadataPatch(
             : {}),
         clusterRebalancedFrom: input.sourceMachineId,
         clusterRebalancedAt: input.now,
-        clusterRebalanceReason: 'machine_grant_revoked',
+        clusterRebalanceReason: input.rebalanceReason ?? 'machine_grant_revoked',
         ...(input.clearTransientArchive === true
             ? {
                 lifecycleState: 'running',
@@ -549,14 +560,10 @@ export async function selectAuthorizedDrainTargets(input: {
     }
 
     const pinnedIds = Array.from(validMachines.keys());
-    const runCounts = pinnedIds.length > 0
-        ? await db.lmcDeviceRun.groupBy({
-            by: ['machineId'],
-            where: { machineId: { in: pinnedIds }, state: { in: ['pending', 'claimed', 'active'] } },
-            _count: { _all: true },
-        }).catch(() => [] as Array<{ machineId: string; _count: { _all: number } }>)
-        : [];
-    const runCountByMachine = new Map(runCounts.map((r) => [r.machineId, r._count._all]));
+    const { byMachine: runCountByMachine } = await loadLiveDeviceRunCounts({
+        machineIds: pinnedIds,
+        reconcileStale: false,
+    });
     const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
     const trafficBindings = trafficEgressStore.getAllBindings();
     const trafficProfilesById = new Map(trafficEgressStore.listEgresses().map((p) => [p.id, p]));
@@ -742,11 +749,20 @@ async function rebindSessionToDrainTarget(input: {
     engine: SharedMachineEngine;
     target: DrainTargetCandidate;
     nextRunState: 'inactive' | 'pending';
-    auditAction: 'device.session.drain' | 'device.session.drain_resume';
+    auditAction: 'device.session.drain' | 'device.session.drain_resume' | 'cluster.session.egress_drain' | 'cluster.session.rebalance';
     stopSourceRunner: boolean;
+    beforeStop?: (ctx: { sessionActive: boolean }) => Promise<void>;
     skipIfArchived?: boolean;
     reasonDetail?: string;
-}): Promise<{ rebound: boolean; stoppedRunner: boolean; skippedArchived?: boolean; launchId?: string }> {
+    metadataRebalanceReason?: string;
+}): Promise<{
+    rebound: boolean;
+    stoppedRunner: boolean;
+    skippedArchived?: boolean;
+    launchId?: string;
+    leaseEpoch?: number;
+    hasMatchingVault?: boolean;
+}> {
     const session = await db.session.findUnique({
         where: { id: input.sessionId },
         select: { id: true, accountId: true, seq: true, active: true, metadata: true, dataEncryptionKey: true },
@@ -766,6 +782,10 @@ async function rebindSessionToDrainTarget(input: {
     const wasArchivedBeforeStop = isSessionMetadataArchived(metaObj);
     if (input.skipIfArchived && wasArchivedBeforeStop && !session.active) {
         return { rebound: false, stoppedRunner: false, skippedArchived: true };
+    }
+
+    if (input.beforeStop) {
+        await input.beforeStop({ sessionActive: session.active });
     }
 
     const stoppedRunner = input.stopSourceRunner
@@ -792,6 +812,11 @@ async function rebindSessionToDrainTarget(input: {
             engine: input.engine,
             turns,
             sourceHostLabel: typeof metaObj.host === 'string' ? metaObj.host : null,
+            reasonKind: input.auditAction === 'cluster.session.egress_drain'
+                ? 'egress_unhealthy'
+                : input.auditAction === 'cluster.session.rebalance'
+                    ? 'manual'
+                    : 'revoked',
         });
     }
 
@@ -856,6 +881,7 @@ async function rebindSessionToDrainTarget(input: {
     const now = Date.now();
     const shouldClearTransientArchive =
         input.auditAction === 'device.session.drain_resume'
+        || input.auditAction === 'cluster.session.rebalance'
         || (!wasArchivedBeforeStop && stoppedRunner);
     const metadataPatch = buildSessionDrainMetadataPatch(metaObj, {
         engine: input.engine,
@@ -868,6 +894,7 @@ async function rebindSessionToDrainTarget(input: {
         hasPriorHistory: session.seq > 0,
         fallbackBriefing,
         clearTransientArchive: shouldClearTransientArchive,
+        rebalanceReason: input.metadataRebalanceReason,
         now,
     });
     await patchSharedSessionRefreshMetadata(input.sessionId, input.accountId, metadataPatch).catch(() => {});
@@ -888,7 +915,7 @@ async function rebindSessionToDrainTarget(input: {
     }
     notifyAccountAccessChanged([input.accountId]);
 
-    return { rebound: true, stoppedRunner, launchId: nextLaunchId };
+    return { rebound: true, stoppedRunner, launchId: nextLaunchId, leaseEpoch, hasMatchingVault };
 }
 
 async function runWithConcurrency<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -1178,6 +1205,499 @@ export async function drainRevokedMachineSessions(
 
     summary.targetMachineIds = Array.from(targetIds);
     return summary;
+}
+
+const DEFAULT_EGRESS_WEDGED_THINKING_GRACE_MS = 90_000;
+
+export interface ClusterEgressDrainSummary {
+    drained: number;
+    forcedWedged: number;
+    deferredBusy: number;
+    skippedNoHealthyPeer: number;
+    stoppedRunners: number;
+    targetMachineIds: string[];
+}
+
+/**
+ * Gracefully drains live sessions off a cluster host whose outbound egress for `engine`
+ * has been continuously unreachable or region-restricted onto healthy online peers
+ * (`tier <= 2`, `isOnline === true`, `!egressBlocked`).
+ *
+ * Safety guarantees:
+ * - Normal mid-turn responses (`thinking === true` below `wedgedThinkingGraceMs`) are deferred.
+ * - Sessions wedged in upstream retry loops (`thinkingDurationMs >= wedgedThinkingGraceMs` AND
+ *   `unhealthyDurationMs >= wedgedThinkingGraceMs`) are force-stopped and drained ONLY when at
+ *   least one healthy online peer exists.
+ * - Never stops or strands ANY session when zero healthy online peer exists (no global outage amplification).
+ * - Preserves encrypted cluster vaults (advancing `clusterLeaseEpoch`) or compiles a bounded handoff briefing.
+ */
+export async function drainClusterUnhealthyEgressSessions(input: {
+    machineId: string;
+    engine: SharedMachineEngine;
+    reason: 'egress_unreachable' | 'egress_region_restricted';
+    actorId?: string;
+    unhealthyDurationMs?: number;
+    wedgedThinkingGraceMs?: number;
+    now?: number;
+}): Promise<ClusterEgressDrainSummary> {
+    const summary: ClusterEgressDrainSummary = {
+        drained: 0,
+        forcedWedged: 0,
+        deferredBusy: 0,
+        skippedNoHealthyPeer: 0,
+        stoppedRunners: 0,
+        targetMachineIds: [],
+    };
+    if (!input.machineId || !isSharedMachineEngine(input.engine)) return summary;
+    if (clusterStore.getMachineMode(input.machineId) !== 'cluster') return summary;
+
+    const now = input.now ?? Date.now();
+    const wedgedGraceMs = input.wedgedThinkingGraceMs ?? DEFAULT_EGRESS_WEDGED_THINKING_GRACE_MS;
+    const unhealthyMs = Math.max(0, input.unhealthyDurationMs ?? 0);
+
+    const liveRuns = await db.lmcDeviceRun.findMany({
+        where: {
+            machineId: input.machineId,
+            engine: input.engine,
+            state: 'active',
+        },
+        select: { sessionId: true, accountId: true, machineId: true, engine: true },
+    });
+    if (liveRuns.length === 0) return summary;
+
+    const liveSessionIds = liveRuns.map((r) => r.sessionId);
+    const activeSessions = await db.session.findMany({
+        where: { id: { in: liveSessionIds }, active: true },
+        select: { id: true },
+    });
+    const activeSet = new Set(activeSessions.map((s) => s.id));
+    const candidates = liveRuns.filter((r) => activeSet.has(r.sessionId) && isSharedMachineEngine(r.engine));
+    if (candidates.length === 0) return summary;
+
+    const actorId = input.actorId ?? 'system';
+    const targetIds = new Set<string>();
+    const targetsCache = new Map<string, Promise<DrainTargetCandidate[]>>();
+    const getHealthyOnlineTargets = (accountId: string) => {
+        let promise = targetsCache.get(accountId);
+        if (!promise) {
+            promise = selectAuthorizedDrainTargets({
+                accountId,
+                engine: input.engine,
+                excludedMachineIds: [input.machineId],
+                allowOfflineFallback: false,
+            }).then((rows) => rows.filter((t) => t.isOnline && !t.egressBlocked && t.tier <= 2));
+            targetsCache.set(accountId, promise);
+        }
+        return promise;
+    };
+
+    await runWithConcurrency(candidates, DRAIN_CONCURRENCY, async (run) => {
+        if (isDrainInFlight(run.sessionId)) return;
+        const targets = await getHealthyOnlineTargets(run.accountId);
+        if (targets.length === 0) {
+            summary.skippedNoHealthyPeer += 1;
+            return;
+        }
+        let forceWedged = false;
+        if (isSessionCurrentlyThinking(run.sessionId, now)) {
+            const thinkingMs = getSessionThinkingDurationMs(run.sessionId, now);
+            if (thinkingMs >= wedgedGraceMs && unhealthyMs >= wedgedGraceMs) {
+                forceWedged = true;
+            } else {
+                summary.deferredBusy += 1;
+                return;
+            }
+        }
+
+        const drainEntry: PendingSessionDrain = {
+            sessionId: run.sessionId,
+            accountId: run.accountId,
+            sourceMachineId: run.machineId,
+            engine: run.engine as SharedMachineEngine,
+            actorId,
+            excludedMachineIds: [run.machineId],
+            enqueuedAt: now,
+            expiresAt: now + 60_000,
+        };
+        if (!markDrainInFlight(drainEntry)) return;
+        try {
+            // Re-check right before stopping the runner in case a healthy turn just began.
+            if (!forceWedged && isSessionCurrentlyThinking(run.sessionId, now)) {
+                summary.deferredBusy += 1;
+                return;
+            }
+            for (const target of targets.slice(0, 3)) {
+                const res = await rebindSessionToDrainTarget({
+                    actorId,
+                    sessionId: run.sessionId,
+                    accountId: run.accountId,
+                    sourceMachineId: run.machineId,
+                    engine: run.engine as SharedMachineEngine,
+                    target,
+                    nextRunState: 'inactive',
+                    auditAction: 'cluster.session.egress_drain',
+                    stopSourceRunner: true,
+                    skipIfArchived: true,
+                    reasonDetail: forceWedged ? `${input.reason}_wedged` : input.reason,
+                    metadataRebalanceReason: input.reason,
+                });
+                if (res.skippedArchived) break;
+                if (res.stoppedRunner) summary.stoppedRunners += 1;
+                if (res.rebound) {
+                    summary.drained += 1;
+                    if (forceWedged) summary.forcedWedged += 1;
+                    targetIds.add(target.machineId);
+                    break;
+                }
+            }
+        } finally {
+            clearDrainInFlight(run.sessionId);
+        }
+    });
+
+    summary.targetMachineIds = Array.from(targetIds);
+    return summary;
+}
+
+export interface MigrateSharedDeviceSessionInput {
+    actorId: string;
+    actorRole: AccountRole;
+    sessionId: string;
+    targetMachineId?: string;
+    dispatch: (sessionId: string, opts?: { refresh?: boolean; replaceZombie?: boolean }) => Promise<void>;
+}
+
+export interface MigrateSharedDeviceSessionResult {
+    sessionId: string;
+    machineId: string;
+    machineName: string;
+    previousMachineId: string;
+    leaseEpoch: number;
+    reason: 'manual' | 'auto';
+    nativeResumed: boolean;
+}
+
+async function isSourceMachineUnhealthyForEngine(
+    machineId: string,
+    engine: SharedMachineEngine,
+    now: number,
+): Promise<boolean> {
+    const machine = await db.machine.findUnique({
+        where: { id: machineId },
+        select: { id: true, accountId: true, active: true, lastActiveAt: true, metadata: true, daemonState: true, dataEncryptionKey: true },
+    });
+    if (!machine || !machine.active || now - machine.lastActiveAt.getTime() >= MACHINE_HEARTBEAT_FRESH_MS) {
+        return true;
+    }
+    if (!machine.dataEncryptionKey) return false;
+    try {
+        const decrypted = await db.$transaction(tx => lmcAuth.withResourceKey(
+            tx,
+            { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+            key => {
+                const meta = rec(decryptResourceJson(key, machine.metadata)) ?? {};
+                let state: unknown = null;
+                if (machine.daemonState) {
+                    try { state = decryptResourceJson(key, machine.daemonState); } catch { state = null; }
+                }
+                return { meta, state };
+            },
+        ));
+        const binding = trafficEgressStore.getAllBindings()[machine.id] ?? null;
+        const profile = binding ? (trafficEgressStore.listEgresses().find((p) => p.id === binding.egressId) ?? null) : null;
+        const parsed = parseClusterEgress({
+            daemonState: decrypted.state,
+            metadata: decrypted.meta,
+            liveQuotaSnapshot: getCachedTeamQuotaByMachine().get(machine.id) ?? null,
+            trafficBinding: binding,
+            trafficProfile: profile,
+            now,
+        });
+        const st = parsed.engines[engine]?.status;
+        return st === 'unreachable' || st === 'region_restricted';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Interactive session migration for shared-device and compute-cluster sessions (both owning
+ * members and admins). Supports offline sessions, online-idle sessions (gracefully stopping
+ * the outgoing runner), and wedged mid-turn sessions whose current host is offline or
+ * egress-blocked. Fail-closed: collaborators cannot migrate another user's session, and any
+ * explicit `targetMachineId` is verified against `requireMachineExecution` for the session owner.
+ */
+export async function migrateSharedDeviceSession(
+    input: MigrateSharedDeviceSessionInput,
+): Promise<MigrateSharedDeviceSessionResult> {
+    const now = Date.now();
+    const initial = await accessTransaction(async tx => {
+        await requireSessionAction(tx, input.actorId, input.sessionId, 'send');
+        const [session, run] = await Promise.all([
+            tx.session.findUnique({
+                where: { id: input.sessionId },
+                select: { id: true, accountId: true, active: true, seq: true, metadata: true, dataEncryptionKey: true },
+            }),
+            tx.lmcDeviceRun.findUnique({ where: { sessionId: input.sessionId } }),
+        ]);
+        if (!session) throw new AccessError(404, 'not_found', '会话不存在');
+        if (session.accountId !== input.actorId && input.actorRole !== 'admin') {
+            throw new AccessError(403, 'session_owner_required', '仅会话所属成员或管理员可迁移会话节点');
+        }
+        if (!run || !session.dataEncryptionKey || !isSharedMachineEngine(run.engine)) {
+            throw new AccessError(409, 'not_shared_device_session', '该会话不支持服务端节点迁移');
+        }
+        return { session, run, engine: run.engine as SharedMachineEngine };
+    });
+
+    const { session, run, engine } = initial;
+    if (input.targetMachineId && input.targetMachineId === run.machineId) {
+        throw new AccessError(409, 'already_on_target', '会话当前已在该设备运行，无需重复迁移');
+    }
+
+    const match = { accountId: run.accountId, machineId: run.machineId, engine };
+    if (isDrainInFlight(input.sessionId) || isActiveGraceDrain(input.sessionId, match)) {
+        throw new AccessError(409, 'session_draining', '会话正在切换设备，请稍候重试');
+    }
+
+    if (isSessionCurrentlyThinking(input.sessionId, now)) {
+        const sourceDead = await isSourceMachineUnhealthyForEngine(run.machineId, engine, now);
+        if (!sourceDead) {
+            throw new AccessError(409, 'session_busy', '会话正在生成回复，请等待当前回合结束或先点击停止后再迁移');
+        }
+    }
+
+    const preMetaRaw = await db.$transaction(tx => lmcAuth.withResourceKey(
+        tx,
+        { accountId: run.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+        key => decryptResourceJson(key, session.metadata),
+    )).catch(() => null);
+    const preMeta = rec(preMetaRaw) ?? {};
+    const launchMeta = rec(preMeta.sharedLaunch);
+    const sessionModelMode = (typeof launchMeta?.modelMode === 'string' && launchMeta.modelMode.trim())
+        ? launchMeta.modelMode.trim()
+        : (typeof preMeta.modelMode === 'string' && preMeta.modelMode.trim() ? preMeta.modelMode.trim() : null);
+
+    let candidates: DrainTargetCandidate[];
+    if (input.targetMachineId) {
+        const targetId = input.targetMachineId;
+        const targetAccess = await accessTransaction(tx =>
+            requireMachineExecution(tx, run.accountId, targetId, engine),
+        );
+        const targetMachine = targetAccess.machine;
+        if (!targetMachine.active || now - targetMachine.lastActiveAt.getTime() >= MACHINE_HEARTBEAT_FRESH_MS) {
+            throw new AccessError(409, 'target_unavailable', '目标设备当前离线或未就绪所选引擎');
+        }
+        let hostName = targetMachine.id.slice(0, 8);
+        let cliReady: boolean | null = null;
+        let egressBlocked = false;
+        if (targetMachine.dataEncryptionKey) {
+            try {
+                const decrypted = await db.$transaction(tx => lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: targetMachine.accountId, ownerKey: targetMachine.dataEncryptionKey!, keyMode: 'sealed' },
+                    key => {
+                        const meta = rec(decryptResourceJson(key, targetMachine.metadata)) ?? {};
+                        let state: unknown = null;
+                        if (targetMachine.daemonState) {
+                            try { state = decryptResourceJson(key, targetMachine.daemonState); } catch { state = null; }
+                        }
+                        return { meta, state };
+                    },
+                ));
+                const meta = decrypted.meta;
+                const displayName = typeof meta.displayName === 'string' && meta.displayName.trim() ? meta.displayName.trim() : '';
+                const host = typeof meta.host === 'string' && meta.host.trim() ? meta.host.trim() : '';
+                if (displayName || host) hostName = displayName || host;
+
+                const availability = rec(meta.cliAvailability);
+                const catalogs = rec(meta.modelCatalogs);
+                if (availability && typeof availability[engine] === 'boolean') {
+                    cliReady = availability[engine] === true;
+                } else if (catalogs && catalogs[engine] !== undefined) {
+                    cliReady = true;
+                }
+                const binding = trafficEgressStore.getAllBindings()[targetMachine.id] ?? null;
+                const profile = binding ? (trafficEgressStore.listEgresses().find((p) => p.id === binding.egressId) ?? null) : null;
+                const parsedEgress = parseClusterEgress({
+                    daemonState: decrypted.state,
+                    metadata: meta,
+                    liveQuotaSnapshot: getCachedTeamQuotaByMachine().get(targetMachine.id) ?? null,
+                    trafficBinding: binding,
+                    trafficProfile: profile,
+                    now,
+                });
+                const st = parsedEgress.engines[engine]?.status;
+                egressBlocked = st === 'unreachable' || st === 'region_restricted';
+            } catch {
+                // Keep basic host fallback when metadata decryption fails.
+            }
+        }
+        if (cliReady === false) {
+            throw new AccessError(409, 'target_unavailable', '目标设备当前离线或未就绪所选引擎');
+        }
+        if (egressBlocked) {
+            throw new AccessError(409, 'target_egress_unavailable', '目标设备所选引擎的网络出口不可达或地区受限');
+        }
+        candidates = [{
+            machineId: targetMachine.id,
+            hostOwnerId: targetMachine.accountId,
+            hostName,
+            clusterManaged: clusterStore.getMachineMode(targetMachine.id) === 'cluster',
+            isOnline: true,
+            egressBlocked: false,
+            tier: clusterStore.getMachineMode(targetMachine.id) === 'cluster' ? 1 : 2,
+        }];
+    } else {
+        const allTargets = await selectAuthorizedDrainTargets({
+            accountId: run.accountId,
+            engine,
+            excludedMachineIds: [run.machineId],
+            sessionModelMode,
+            allowOfflineFallback: false,
+        });
+        candidates = allTargets.filter((t) => t.isOnline && !t.egressBlocked).slice(0, 3);
+        if (candidates.length === 0) {
+            throw new AccessError(409, 'no_migration_target', '暂无其他在线且健康的已授权设备可迁移');
+        }
+    }
+
+    const drainEntry: PendingSessionDrain = {
+        sessionId: input.sessionId,
+        accountId: run.accountId,
+        sourceMachineId: run.machineId,
+        engine,
+        actorId: input.actorId,
+        excludedMachineIds: [run.machineId],
+        enqueuedAt: now,
+        expiresAt: now + 120_000,
+    };
+    if (!markDrainInFlight(drainEntry)) {
+        throw new AccessError(409, 'session_draining', '会话正在切换设备，请稍候重试');
+    }
+
+    const previousMachineId = run.machineId;
+    const previousHostOwnerId = run.hostOwnerId;
+    const previousPolicyVersion = run.policyVersion;
+    const nativeKey = NATIVE_THREAD_ID_KEY[engine];
+    const rollbackMetaPatch: Record<string, unknown> = {
+        machineId: preMeta.machineId,
+        host: preMeta.host,
+        path: preMeta.path,
+        clusterManaged: preMeta.clusterManaged,
+        clusterLeaseEpoch: preMeta.clusterLeaseEpoch,
+        clusterRebalancedFrom: preMeta.clusterRebalancedFrom,
+        clusterRebalancedAt: preMeta.clusterRebalancedAt,
+        clusterRebalanceReason: preMeta.clusterRebalanceReason,
+        [nativeKey]: preMeta[nativeKey],
+        engineThreadHistory: preMeta.engineThreadHistory,
+        pendingHandoff: preMeta.pendingHandoff,
+    };
+
+    let currentSourceMachineId = previousMachineId;
+    let mutated = false;
+    let succeeded = false;
+    let stoppedSourceRunner = false;
+    let lastLeaseEpoch = typeof preMeta.clusterLeaseEpoch === 'number' ? preMeta.clusterLeaseEpoch : 0;
+    let hadVault = false;
+    let lastError: unknown = null;
+
+    const assertNotBusyOnHealthySource = async () => {
+        const checkNow = Date.now();
+        if (!isSessionCurrentlyThinking(input.sessionId, checkNow)) return;
+        const sourceDead = await isSourceMachineUnhealthyForEngine(previousMachineId, engine, checkNow);
+        if (!sourceDead) {
+            throw new AccessError(409, 'session_busy', '会话正在生成回复，请等待当前回合结束或先点击停止后再迁移');
+        }
+    };
+
+    try {
+        await assertNotBusyOnHealthySource();
+        for (let idx = 0; idx < candidates.length; idx += 1) {
+            const target = candidates[idx];
+            const res = await rebindSessionToDrainTarget({
+                actorId: input.actorId,
+                sessionId: input.sessionId,
+                accountId: run.accountId,
+                sourceMachineId: currentSourceMachineId,
+                engine,
+                target,
+                nextRunState: 'pending',
+                auditAction: 'cluster.session.rebalance',
+                stopSourceRunner: idx === 0,
+                beforeStop: idx === 0
+                    ? async () => {
+                        await assertNotBusyOnHealthySource();
+                    }
+                    : undefined,
+                reasonDetail: input.targetMachineId ? 'manual_target' : 'manual_auto',
+                metadataRebalanceReason: 'manual',
+            });
+            if (res.stoppedRunner) stoppedSourceRunner = true;
+            if (!res.rebound) continue;
+            mutated = true;
+            currentSourceMachineId = target.machineId;
+            if (typeof res.leaseEpoch === 'number') lastLeaseEpoch = Math.max(lastLeaseEpoch, res.leaseEpoch);
+            if (res.hasMatchingVault) hadVault = true;
+            try {
+                await input.dispatch(input.sessionId, { replaceZombie: true });
+                succeeded = true;
+                return {
+                    sessionId: input.sessionId,
+                    machineId: target.machineId,
+                    machineName: target.hostName,
+                    previousMachineId,
+                    leaseEpoch: res.leaseEpoch ?? 1,
+                    reason: input.targetMachineId ? 'manual' : 'auto',
+                    nativeResumed: Boolean(res.hasMatchingVault),
+                };
+            } catch (err) {
+                lastError = err;
+                if (
+                    target.clusterManaged
+                    && !(err instanceof AccessError && [400, 403, 404].includes(err.status))
+                ) {
+                    clusterBreakers.record({ kind: 'start_failed', machineId: target.machineId });
+                }
+                await db.lmcDeviceRun.updateMany({
+                    where: { sessionId: input.sessionId, machineId: target.machineId, state: { in: ['pending', 'claimed'] } },
+                    data: { state: 'inactive' },
+                }).catch(() => {});
+            }
+        }
+        throw lastError ?? new AccessError(409, 'no_migration_target', '迁移至目标设备失败，请稍后重试');
+    } finally {
+        if (mutated && !succeeded) {
+            await db.lmcDeviceRun.updateMany({
+                where: { sessionId: input.sessionId },
+                data: {
+                    machineId: previousMachineId,
+                    hostOwnerId: previousHostOwnerId,
+                    policyVersion: previousPolicyVersion,
+                    state: 'inactive',
+                    launchId: randomUUID(),
+                },
+            }).catch(() => {});
+            if (stoppedSourceRunner) {
+                await db.session.updateMany({
+                    where: { id: input.sessionId },
+                    data: { active: false },
+                }).catch(() => {});
+                activityCache.clearSessionUpdates(input.sessionId);
+                eventRouter.emitEphemeral({
+                    userId: run.accountId,
+                    payload: buildSessionActivityEphemeral(input.sessionId, false, Date.now(), false),
+                    recipientFilter: { type: 'user-scoped-only' },
+                });
+            }
+            if (hadVault) {
+                const rolledEpoch = advanceClusterLease(input.sessionId, previousMachineId, lastLeaseEpoch + 1);
+                rollbackMetaPatch.clusterLeaseEpoch = rolledEpoch;
+            }
+            await patchSharedSessionRefreshMetadata(input.sessionId, run.accountId, rollbackMetaPatch).catch(() => {});
+        }
+        clearDrainInFlight(input.sessionId);
+    }
 }
 
 /**

@@ -70,9 +70,12 @@ export type ClusterRebalanceResponse = {
     type: 'success';
     sessionId: string;
     machineId: string;
+    machineName?: string;
     previousMachineId?: string;
     leaseEpoch: number;
     reason?: string | null;
+    /** The target resumed the engine's native conversation instead of a briefing-only handoff. */
+    nativeResumed?: boolean;
 };
 
 export const fetchClusterOverview = () =>

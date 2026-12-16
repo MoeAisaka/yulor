@@ -1,4 +1,9 @@
+import * as React from 'react';
+// @ts-ignore - react-test-renderer types are not installed in this workspace
+import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const accountMeMock = vi.fn();
 const accountDirectoryMock = vi.fn();
@@ -22,6 +27,7 @@ import {
     getAdminSharingOverviewSnapshot,
     refreshAdminSharingOverview,
     refreshAdminSharingOverviewIfStale,
+    useCurrentLmcAccount,
 } from './adminSharingOverview';
 
 const flushMicrotasks = async () => {
@@ -203,5 +209,48 @@ describe('adminSharingOverview', () => {
         expect(snap.isAdmin).toBe(true);
         expect(snap.approvalPending).toBe(false);
     });
-});
 
+    it('exposes the identity-provider display name next to the username, trimmed, and null when blank or absent', async () => {
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'new-1', username: 'sso_user', displayName: '  Alex Rivera  ', role: 'member', enabled: true, accessVersion: 1, approvalPending: true },
+        });
+        refreshAdminSharingOverview(true);
+        await flushMicrotasks();
+        let snap = getAdminSharingOverviewSnapshot();
+        expect(snap.accountUsername).toBe('sso_user');
+        expect(snap.accountDisplayName).toBe('Alex Rivera');
+
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'new-2', username: 'pw_user', displayName: '   ', role: 'member', enabled: true, accessVersion: 1, approvalPending: true },
+        });
+        refreshAdminSharingOverview(true);
+        await flushMicrotasks();
+        snap = getAdminSharingOverviewSnapshot();
+        expect(snap.accountDisplayName).toBeNull();
+
+        accountMeMock.mockResolvedValueOnce({
+            account: { id: 'new-3', username: 'plain', displayName: null, role: 'member', enabled: true, accessVersion: 1, approvalPending: true },
+        });
+        refreshAdminSharingOverview(true);
+        await flushMicrotasks();
+        expect(getAdminSharingOverviewSnapshot().accountDisplayName).toBeNull();
+    });
+
+    it('useCurrentLmcAccount returns displayName alongside username', async () => {
+        getCredentialsMock.mockReturnValue({ token: 'tok-1' });
+        accountMeMock.mockResolvedValue({
+            account: { id: 'new-1', username: 'sso_user', displayName: ' Alex Rivera ', role: 'member', enabled: true, accessVersion: 1, approvalPending: true },
+        });
+        const seen: Array<{ username: string | null; displayName: string | null }> = [];
+        function Probe() {
+            const account = useCurrentLmcAccount();
+            seen.push({ username: account.username, displayName: account.displayName });
+            return null;
+        }
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(Probe)); });
+        await act(async () => { await flushMicrotasks(); });
+        expect(seen[seen.length - 1]).toEqual({ username: 'sso_user', displayName: 'Alex Rivera' });
+        await act(async () => tree.unmount());
+    });
+});

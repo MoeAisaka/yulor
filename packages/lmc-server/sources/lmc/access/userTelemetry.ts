@@ -25,6 +25,7 @@ export interface LiveSessionActivitySample {
     sessionId: string;
     accountId: string;
     thinking: boolean;
+    thinkingSince: number | null;
     updatedAt: number;
 }
 
@@ -321,6 +322,20 @@ export function isSessionCurrentlyThinking(sessionId: string, now = Date.now()):
     return sample.thinking === true;
 }
 
+/** Returns how long a session has continuously stayed `thinking === true` (0 when idle or stale). */
+export function getSessionThinkingDurationMs(sessionId: string, now = Date.now()): number {
+    if (!sessionId) return 0;
+    const sample = sessionActivity.get(sessionId);
+    if (!sample) return 0;
+    if (now - sample.updatedAt > SESSION_MEMORY_TTL_MS) {
+        sessionActivity.delete(sessionId);
+        return 0;
+    }
+    if (!sample.thinking) return 0;
+    const since = sample.thinkingSince ?? sample.updatedAt;
+    return Math.max(0, now - since);
+}
+
 export function recordSessionActivitySample(input: {
     sessionId: string;
     accountId: string;
@@ -330,10 +345,20 @@ export function recordSessionActivitySample(input: {
     if (!input.sessionId || !input.accountId) return;
     const now = input.now ?? Date.now();
     const thinking = Boolean(input.thinking);
+    const prior = sessionActivity.get(input.sessionId);
+    const priorFreshThinking = Boolean(
+        prior
+        && prior.thinking
+        && now - prior.updatedAt <= SESSION_MEMORY_TTL_MS,
+    );
+    const thinkingSince = thinking
+        ? (priorFreshThinking ? (prior!.thinkingSince ?? prior!.updatedAt) : now)
+        : null;
     sessionActivity.set(input.sessionId, {
         sessionId: input.sessionId,
         accountId: input.accountId,
         thinking,
+        thinkingSince,
         updatedAt: now,
     });
     pruneStaleMemory(now);
