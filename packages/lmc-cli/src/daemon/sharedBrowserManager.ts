@@ -1,9 +1,11 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import WebSocket from 'ws';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
@@ -16,6 +18,8 @@ import {
     applyChromeProfileAntiRiskPreferences,
     resolveHostNetworkBrowserOptions,
 } from './hostNetworkEnv';
+
+const execFileAsync = promisify(execFile);
 
 export interface IsolatedBrowserInstance {
     accountId: string;
@@ -34,16 +38,69 @@ interface StoredBrowserState {
     startedAt: number;
     lastActivityAt?: number;
     handoffUntil?: number;
+    supportsAutoWake?: boolean;
+}
+
+interface SharedProfileActivityLease {
+    port?: number;
+    wsEndpoint?: string;
+    lastActivityAt?: number;
+    handoffUntil?: number;
+    ownerLmcHome?: string;
+    supportsAutoWake?: boolean;
 }
 
 const OWNER_BROWSER_KEY = '__owner__';
-const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 20 * 60 * 1000;
 const DEFAULT_BROWSER_REAP_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_BROWSER_STARTUP_REAP_DELAY_MS = 20_000;
 const DEFAULT_HANDOFF_LEASE_MS = 16 * 60 * 1000; // Covers 900s manual sign-in wait + margin
 const TOUCH_THROTTLE_MS = 30_000;
 const inFlightLaunches = new Map<string, Promise<IsolatedBrowserInstance>>();
 const activeHandoffCounts = new Map<string, number>();
 const lastTouchWriteMs = new Map<string, number>();
+
+function resolveSharedProfileActivityPath(statePath: string, profileDir: string): string | null {
+    if (!profileDir || !profileDir.trim()) return null;
+    const profileParent = resolve(dirname(profileDir));
+    const stateParent = resolve(dirname(statePath));
+    if (profileParent === stateParent) return null;
+    return join(profileParent, 'browser-activity.json');
+}
+
+function readSharedProfileActivity(activityPath: string | null): SharedProfileActivityLease | null {
+    if (!activityPath || !existsSync(activityPath)) return null;
+    try {
+        const parsed = JSON.parse(readFileSync(activityPath, 'utf8'));
+        if (!isPlainRecord(parsed)) return null;
+        return parsed as SharedProfileActivityLease;
+    } catch {
+        return null;
+    }
+}
+
+function writeSharedProfileActivity(
+    statePath: string,
+    profileDir: string,
+    ownerLmcHome: string,
+    state: StoredBrowserState,
+): void {
+    const activityPath = resolveSharedProfileActivityPath(statePath, profileDir);
+    if (!activityPath) return;
+    try {
+        const lease: SharedProfileActivityLease = {
+            port: state.port,
+            wsEndpoint: state.wsEndpoint,
+            lastActivityAt: state.lastActivityAt ?? state.startedAt,
+            ...(typeof state.handoffUntil === 'number' ? { handoffUntil: state.handoffUntil } : {}),
+            ...(state.supportsAutoWake === true ? { supportsAutoWake: true } : {}),
+            ownerLmcHome: resolve(ownerLmcHome),
+        };
+        writeBrowserStateAtomic(activityPath, lease as unknown as StoredBrowserState);
+    } catch {
+        // Non-fatal: statePath remains primary.
+    }
+}
 
 function writeBrowserStateAtomic(statePath: string, state: StoredBrowserState): void {
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
@@ -93,22 +150,25 @@ export function setIsolatedBrowserHandoffActive(
     // happening inside separate session runner processes.
     const now = opts.now ?? Date.now();
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
-    const { statePath } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
+    const { statePath, profileDir } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
     if (!existsSync(statePath)) return;
     try {
         const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<StoredBrowserState>;
         if (!isPlainRecord(parsed) || typeof parsed.port !== 'number') return;
         const leaseMs = Math.max(60_000, opts.leaseMs ?? DEFAULT_HANDOFF_LEASE_MS);
+        const resolvedProfileDir = typeof parsed.profileDir === 'string' && parsed.profileDir ? parsed.profileDir : profileDir;
         const next: StoredBrowserState = {
             ...(typeof parsed.pid === 'number' ? { pid: parsed.pid } : {}),
             port: parsed.port,
             wsEndpoint: typeof parsed.wsEndpoint === 'string' ? parsed.wsEndpoint : '',
-            profileDir: typeof parsed.profileDir === 'string' ? parsed.profileDir : '',
+            profileDir: resolvedProfileDir,
             startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : now,
             lastActivityAt: now,
             ...(active ? { handoffUntil: now + leaseMs } : {}),
+            ...(parsed.supportsAutoWake === true ? { supportsAutoWake: true } : {}),
         };
         writeBrowserStateAtomic(statePath, next);
+        writeSharedProfileActivity(statePath, resolvedProfileDir, resolvedLmcHome, next);
     } catch {
         // Non-fatal.
     }
@@ -116,7 +176,7 @@ export function setIsolatedBrowserHandoffActive(
 
 export function touchIsolatedBrowser(
     accountId: string,
-    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; now?: number; force?: boolean; renewHandoff?: boolean } = {},
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; now?: number; force?: boolean; renewHandoff?: boolean; supportsAutoWake?: boolean } = {},
 ): void {
     const now = opts.now ?? Date.now();
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
@@ -124,7 +184,7 @@ export function touchIsolatedBrowser(
     if (!opts.force && (now - (lastTouchWriteMs.get(cacheKey) ?? 0)) < TOUCH_THROTTLE_MS) {
         return;
     }
-    const { statePath } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
+    const { statePath, profileDir } = getIsolatedBrowserPaths(accountId, resolvedLmcHome, opts.accountUsername, opts.hostHomeDir);
     if (!existsSync(statePath)) return;
     try {
         const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<StoredBrowserState>;
@@ -133,19 +193,139 @@ export function touchIsolatedBrowser(
             ? parsed.handoffUntil
             : undefined;
         const nextHandoffUntil = opts.renewHandoff ? now + DEFAULT_HANDOFF_LEASE_MS : existingHandoffUntil;
+        const resolvedProfileDir = typeof parsed.profileDir === 'string' && parsed.profileDir ? parsed.profileDir : profileDir;
+        const supportsAutoWake = opts.supportsAutoWake === true || parsed.supportsAutoWake === true;
         const next: StoredBrowserState = {
             ...(typeof parsed.pid === 'number' ? { pid: parsed.pid } : {}),
             port: parsed.port,
             wsEndpoint: typeof parsed.wsEndpoint === 'string' ? parsed.wsEndpoint : '',
-            profileDir: typeof parsed.profileDir === 'string' ? parsed.profileDir : '',
+            profileDir: resolvedProfileDir,
             startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : now,
             lastActivityAt: now,
             ...(nextHandoffUntil ? { handoffUntil: nextHandoffUntil } : {}),
+            ...(supportsAutoWake ? { supportsAutoWake: true } : {}),
         };
         writeBrowserStateAtomic(statePath, next);
+        writeSharedProfileActivity(statePath, resolvedProfileDir, resolvedLmcHome, next);
         lastTouchWriteMs.set(cacheKey, now);
     } catch {
         // Non-fatal; next touch or launch refreshes state.
+    }
+}
+
+/**
+ * Gracefully close an isolated Chrome browser over its loopback CDP WebSocket
+ * (`Browser.close`), flushing cookies/storage cleanly and terminating the full
+ * renderer/GPU tree across Windows, macOS, and Linux regardless of launcher stub PIDs.
+ */
+export function closeBrowserViaCdp(wsEndpoint: string, timeoutMs = 2500): Promise<boolean> {
+    if (typeof wsEndpoint !== 'string' || !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\//.test(wsEndpoint)) {
+        return Promise.resolve(false);
+    }
+    return new Promise((resolveClose) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { ws.terminate(); } catch {}
+            resolveClose(ok);
+        };
+        let ws: WebSocket;
+        const timer = setTimeout(() => finish(false), Math.max(500, timeoutMs));
+        try {
+            ws = new WebSocket(wsEndpoint, { handshakeTimeout: Math.max(500, timeoutMs) });
+        } catch {
+            clearTimeout(timer);
+            resolveClose(false);
+            return;
+        }
+        ws.once('open', () => {
+            try {
+                ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+            } catch {
+                finish(false);
+            }
+        });
+        ws.once('message', () => finish(true));
+        ws.once('close', () => finish(true));
+        ws.once('error', () => finish(false));
+    });
+}
+
+/**
+ * Resolve the actual live browser root PID (excluding Chrome child `--type=` helpers)
+ * bound to a specific loopback debugging port and optional profile directory.
+ * Needed on Windows where Chrome's initial launcher stub PID exits immediately.
+ */
+export async function findLiveBrowserPidByPort(port: number, profileDir?: string): Promise<number | null> {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+    const normalizedProfile = profileDir ? resolve(profileDir) : '';
+
+    if (process.platform === 'win32') {
+        const script = [
+            "$ErrorActionPreference = 'SilentlyContinue'",
+            '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+            `$portRe = '--remote-debugging-port=${port}(?:\\s|$)'`,
+            `$prof = ${JSON.stringify(normalizedProfile.toLowerCase())}`,
+            "$p = Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | Where-Object {",
+            "  $c = [string]$_.CommandLine",
+            "  $c -and ($c -notmatch '--type=') -and ($c -match $portRe) -and (-not $prof -or $c.ToLowerInvariant().Replace('/', '\\').Contains($prof))",
+            '} | Select-Object -First 1',
+            'if ($p) { [Console]::Out.Write($p.ProcessId.ToString()) }',
+        ].join('\n');
+        try {
+            const { stdout } = await execFileAsync(
+                'powershell.exe',
+                ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+                { timeout: 6000, windowsHide: true, encoding: 'utf8' },
+            );
+            const pid = Number.parseInt(stdout.replace(/^\uFEFF/, '').trim(), 10);
+            return Number.isInteger(pid) && pid > 0 ? pid : null;
+        } catch {
+            return null;
+        }
+    }
+
+    try {
+        const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,command='], {
+            timeout: 5000,
+            maxBuffer: 4 * 1024 * 1024,
+            encoding: 'utf8',
+        });
+        const portRe = new RegExp(`--remote-debugging-port=${port}(?:\\s|$)`);
+        for (const line of stdout.split('\n')) {
+            if (!portRe.test(line) || line.includes('--type=')) continue;
+            if (normalizedProfile && !line.includes(normalizedProfile)) continue;
+            const match = line.trim().match(/^(\d+)\s+/);
+            if (!match) continue;
+            const pid = Number.parseInt(match[1], 10);
+            if (Number.isInteger(pid) && pid > 0) return pid;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+async function waitForBrowserPortDown(
+    port: number,
+    probe: (port: number) => Promise<string | null>,
+    maxWaitMs: number,
+): Promise<boolean> {
+    const deadline = Date.now() + Math.max(0, maxWaitMs);
+    while (true) {
+        if (!(await probe(port))) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((r) => setTimeout(r, 150));
+    }
+}
+
+function removeStaleDevToolsActivePort(profileDir: string, expectedPort: number): void {
+    if (!profileDir) return;
+    const info = readDevToolsActivePortInfo(profileDir);
+    if (info && info.port === expectedPort) {
+        try { unlinkSync(join(profileDir, 'DevToolsActivePort')); } catch {}
     }
 }
 
@@ -185,7 +365,10 @@ export async function reapIdleIsolatedBrowsers(opts: {
     idleTimeoutMs?: number;
     now?: number;
     probePort?: (port: number) => Promise<string | null>;
+    closeViaCdp?: (wsEndpoint: string) => Promise<boolean>;
+    findPidByPort?: (port: number, profileDir?: string) => Promise<number | null>;
     killPid?: (pid: number) => void;
+    waitPortDownMs?: number;
     getActiveAccountIds?: () => Set<string> | Iterable<string>;
 } = {}): Promise<{ reapedAccountIds: string[]; cleanedStaleIds: string[] }> {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
@@ -194,74 +377,234 @@ export async function reapIdleIsolatedBrowsers(opts: {
     }
     const now = opts.now ?? Date.now();
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
+    const usingRealProbe = !opts.probePort;
     const probe = opts.probePort ?? probeRunningBrowser;
+    const closeCdp = opts.closeViaCdp ?? (usingRealProbe ? closeBrowserViaCdp : undefined);
+    const findPid = opts.findPidByPort ?? (usingRealProbe ? findLiveBrowserPidByPort : undefined);
     const kill = opts.killPid ?? terminateBrowserProcess;
+    const waitPortDownMs = opts.waitPortDownMs ?? (usingRealProbe ? 2500 : 0);
     const activeAccounts = opts.getActiveAccountIds ? new Set(opts.getActiveAccountIds()) : null;
 
-    const candidates: Array<{ accountId: string; statePath: string }> = [];
+    const candidates: Array<{ accountId: string; statePath: string; hasStateFile: boolean }> = [];
     const sharedProfilesRoot = join(resolvedLmcHome, 'shared-profiles');
     if (existsSync(sharedProfilesRoot)) {
         try {
             for (const entry of readdirSync(sharedProfilesRoot, { withFileTypes: true })) {
                 if (!entry.isDirectory()) continue;
                 const statePath = join(sharedProfilesRoot, entry.name, 'browser-instance.json');
-                if (existsSync(statePath)) {
-                    candidates.push({ accountId: entry.name, statePath });
-                }
+                candidates.push({
+                    accountId: entry.name,
+                    statePath,
+                    hasStateFile: existsSync(statePath),
+                });
             }
         } catch {
             // Ignore unreadable directory.
         }
     }
     const ownerState = join(resolvedLmcHome, 'browser-profiles', 'owner-default', 'browser-instance.json');
-    if (existsSync(ownerState)) {
-        candidates.push({ accountId: OWNER_BROWSER_KEY, statePath: ownerState });
+    const ownerProfileDir = join(resolvedLmcHome, 'browser-profiles', 'owner-default', 'chrome-profile');
+    if (existsSync(ownerState) || existsSync(join(ownerProfileDir, 'DevToolsActivePort'))) {
+        candidates.push({
+            accountId: OWNER_BROWSER_KEY,
+            statePath: ownerState,
+            hasStateFile: existsSync(ownerState),
+        });
     }
 
     const reapedAccountIds: string[] = [];
     const cleanedStaleIds: string[] = [];
 
-    for (const { accountId, statePath } of candidates) {
+    for (const { accountId, statePath, hasStateFile } of candidates) {
         const launchKey = `${resolvedLmcHome}::${accountId}`;
         if (inFlightLaunches.has(launchKey)) continue;
         if ((activeHandoffCounts.get(accountId) ?? 0) > 0) continue;
-        if (activeAccounts && activeAccounts.has(accountId)) continue;
-        let state: Partial<StoredBrowserState>;
-        try {
-            const parsed = JSON.parse(readFileSync(statePath, 'utf8'));
-            if (!isPlainRecord(parsed)) continue;
-            state = parsed as Partial<StoredBrowserState>;
-        } catch {
+
+        let state: Partial<StoredBrowserState> | null = null;
+        let profileDir = '';
+        let adoptedFromDevTools = false;
+        let devToolsWsPath: string | undefined;
+
+        if (hasStateFile) {
+            try {
+                const parsed = JSON.parse(readFileSync(statePath, 'utf8'));
+                if (!isPlainRecord(parsed)) continue;
+                state = parsed as Partial<StoredBrowserState>;
+                profileDir = typeof state.profileDir === 'string' && state.profileDir
+                    ? state.profileDir
+                    : getIsolatedBrowserPaths(accountId, resolvedLmcHome).profileDir;
+            } catch {
+                continue;
+            }
+        } else {
+            // Untracked profile (missing browser-instance.json, e.g. from older daemon or interrupted reap):
+            // check both the active resolved profileDir and any legacy local `chrome-profile` folder.
+            const candidateDirs: string[] = [];
+            try {
+                candidateDirs.push(getIsolatedBrowserPaths(accountId, resolvedLmcHome).profileDir);
+            } catch {
+                // Fall through to legacy local dir check.
+            }
+            if (accountId !== OWNER_BROWSER_KEY) {
+                const legacyLocalProfile = join(sharedProfilesRoot, accountId, 'chrome-profile');
+                if (!candidateDirs.some((d) => resolve(d) === resolve(legacyLocalProfile))) {
+                    candidateDirs.push(legacyLocalProfile);
+                }
+            }
+            let dtInfo: ReturnType<typeof readDevToolsActivePortInfo> = null;
+            for (const dir of candidateDirs) {
+                const info = readDevToolsActivePortInfo(dir);
+                if (info) {
+                    profileDir = dir;
+                    dtInfo = info;
+                    break;
+                }
+            }
+            if (!dtInfo || !profileDir) continue;
+            const liveWs = await probe(dtInfo.port);
+            if (!liveWs) {
+                removeStaleDevToolsActivePort(profileDir, dtInfo.port);
+                continue;
+            }
+            // Only claim the running browser if its DevToolsActivePort WS path matches the live endpoint.
+            if (dtInfo.wsPath && !liveWs.endsWith(dtInfo.wsPath)) {
+                removeStaleDevToolsActivePort(profileDir, dtInfo.port);
+                continue;
+            }
+            adoptedFromDevTools = true;
+            devToolsWsPath = dtInfo.wsPath;
+            state = {
+                port: dtInfo.port,
+                wsEndpoint: liveWs,
+                profileDir,
+                startedAt: dtInfo.mtimeMs,
+                lastActivityAt: dtInfo.mtimeMs,
+            };
+        }
+
+        const activityPath = resolveSharedProfileActivityPath(statePath, profileDir);
+        const sharedLease = readSharedProfileActivity(activityPath);
+        const supportsAutoWake = state.supportsAutoWake === true || sharedLease?.supportsAutoWake === true;
+
+        // If another daemon sharing the same data-disk profile owns an active state file,
+        // avoid cross-reaping an untracked shadow folder while that owner's lease is fresh.
+        if (
+            adoptedFromDevTools
+            && sharedLease?.ownerLmcHome
+            && resolve(sharedLease.ownerLmcHome) !== resolvedLmcHome
+            && existsSync(join(sharedLease.ownerLmcHome, 'shared-profiles', accountId, 'browser-instance.json'))
+        ) {
             continue;
         }
-        if (typeof state.handoffUntil === 'number' && state.handoffUntil > now) {
+
+        const stateHandoffUntil = typeof state.handoffUntil === 'number' ? state.handoffUntil : 0;
+        const sharedHandoffUntil = typeof sharedLease?.handoffUntil === 'number' ? sharedLease.handoffUntil : 0;
+        if (Math.max(stateHandoffUntil, sharedHandoffUntil) > now) {
             continue;
         }
-        const lastActive = typeof state.lastActivityAt === 'number'
+
+        // Sessions without auto-wake proxy keep their bound browser alive while the account has
+        // an active session on this daemon; auto-wake sessions refresh lastActivityAt on every
+        // browser command and transparently relaunch Chrome after idle reaping.
+        if (!supportsAutoWake && activeAccounts && activeAccounts.has(accountId)) {
+            continue;
+        }
+
+        const stateLastActive = typeof state.lastActivityAt === 'number'
             ? state.lastActivityAt
             : (typeof state.startedAt === 'number' ? state.startedAt : 0);
+        const sharedLastActive = typeof sharedLease?.lastActivityAt === 'number' ? sharedLease.lastActivityAt : 0;
+        const lastActive = Math.max(stateLastActive, sharedLastActive);
         if (lastActive <= 0 || (now - lastActive) < idleTimeoutMs) {
+            if (adoptedFromDevTools && typeof state.port === 'number' && typeof state.wsEndpoint === 'string') {
+                writeBrowserStateAtomic(statePath, {
+                    port: state.port,
+                    wsEndpoint: state.wsEndpoint,
+                    profileDir,
+                    startedAt: state.startedAt ?? now,
+                    lastActivityAt: lastActive || now,
+                    ...(supportsAutoWake ? { supportsAutoWake: true } : {}),
+                });
+            }
             continue;
         }
-        const liveWs = typeof state.port === 'number' && state.port > 0
-            ? await probe(state.port)
-            : null;
+
+        const port = typeof state.port === 'number' && state.port > 0 ? state.port : 0;
+        const liveWs = port > 0 ? await probe(port) : null;
         if (!liveWs) {
-            try { unlinkSync(statePath); } catch {}
-            cleanedStaleIds.push(accountId);
+            if (hasStateFile) {
+                try { unlinkSync(statePath); } catch {}
+                cleanedStaleIds.push(accountId);
+            }
+            if (port > 0) removeStaleDevToolsActivePort(profileDir, port);
             continue;
         }
-        // Guard against PID reuse or port re-binding by another browser instance:
-        // only kill state.pid when the live wsEndpoint matches the recorded instance.
-        if (typeof state.wsEndpoint === 'string' && state.wsEndpoint && liveWs !== state.wsEndpoint) {
-            try { unlinkSync(statePath); } catch {}
-            cleanedStaleIds.push(accountId);
+
+        // Guard against PID reuse or port re-binding by another unrelated browser instance:
+        // only close when liveWs matches recorded state.wsEndpoint (or verified DevToolsActivePort).
+        const matchesStateWs = typeof state.wsEndpoint === 'string' && state.wsEndpoint && liveWs === state.wsEndpoint;
+        const matchesDevToolsWs = adoptedFromDevTools && (!devToolsWsPath || liveWs.endsWith(devToolsWsPath));
+        if (typeof state.wsEndpoint === 'string' && state.wsEndpoint && !matchesStateWs && !matchesDevToolsWs) {
+            if (hasStateFile) {
+                try { unlinkSync(statePath); } catch {}
+                cleanedStaleIds.push(accountId);
+            }
             continue;
         }
-        if (typeof state.pid === 'number' && state.pid > 0) {
-            kill(state.pid);
+
+        let closedCleanly = false;
+        if (closeCdp) {
+            const sent = await closeCdp(liveWs);
+            if (sent) {
+                closedCleanly = waitPortDownMs > 0
+                    ? await waitForBrowserPortDown(port, probe, waitPortDownMs)
+                    : !(await probe(port));
+            }
         }
-        try { unlinkSync(statePath); } catch {}
+
+        if (!closedCleanly) {
+            let pidToKill: number | null = null;
+            if (findPid && port > 0) {
+                pidToKill = await findPid(port, profileDir);
+            }
+            if (!pidToKill && typeof state.pid === 'number' && state.pid > 0) {
+                pidToKill = state.pid;
+            }
+            if (pidToKill) {
+                kill(pidToKill);
+                if (usingRealProbe && port > 0) {
+                    closedCleanly = await waitForBrowserPortDown(port, probe, waitPortDownMs);
+                } else {
+                    closedCleanly = true;
+                }
+            }
+        }
+
+        // Never unlink statePath while Chrome is STILL reachable on this port (prevents permanent zombies).
+        if (!closedCleanly) {
+            if (adoptedFromDevTools && port > 0) {
+                writeBrowserStateAtomic(statePath, {
+                    port,
+                    wsEndpoint: liveWs,
+                    profileDir,
+                    startedAt: state.startedAt ?? now,
+                    lastActivityAt: lastActive,
+                    ...(supportsAutoWake ? { supportsAutoWake: true } : {}),
+                });
+            }
+            logger.debug(`[sharedBrowserManager] Idle isolated browser for ${accountId} on port ${port} did not exit; keeping state for retry`);
+            continue;
+        }
+
+        if (hasStateFile) {
+            try { unlinkSync(statePath); } catch {}
+        }
+        if (port > 0) {
+            removeStaleDevToolsActivePort(profileDir, port);
+            if (activityPath && sharedLease?.port === port) {
+                try { unlinkSync(activityPath); } catch {}
+            }
+        }
         reapedAccountIds.push(accountId);
         logger.debug(`[sharedBrowserManager] Reaped idle isolated browser for ${accountId} (idle ${Math.round((now - lastActive) / 60000)}m; profile preserved)`);
     }
@@ -273,12 +616,14 @@ export function startIsolatedBrowserIdleReaper(opts: {
     lmcHomeDir?: string;
     idleTimeoutMs?: number;
     intervalMs?: number;
+    startupDelayMs?: number;
     getActiveAccountIds?: () => Set<string> | Iterable<string>;
 } = {}): () => void {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
     if (idleTimeoutMs <= 0) return () => {};
     const intervalMs = Math.max(15_000, opts.intervalMs ?? DEFAULT_BROWSER_REAP_INTERVAL_MS);
-    const timer = setInterval(() => {
+    const startupDelayMs = Math.max(1_000, opts.startupDelayMs ?? DEFAULT_BROWSER_STARTUP_REAP_DELAY_MS);
+    const runSweep = () => {
         void reapIdleIsolatedBrowsers({
             lmcHomeDir: opts.lmcHomeDir,
             idleTimeoutMs,
@@ -286,9 +631,13 @@ export function startIsolatedBrowserIdleReaper(opts: {
         }).catch((error) => {
             logger.debug('[sharedBrowserManager] Idle browser reaper tick error:', error);
         });
-    }, intervalMs);
+    };
+    const startupTimer = setTimeout(runSweep, startupDelayMs);
+    startupTimer.unref?.();
+    const timer = setInterval(runSweep, intervalMs);
     timer.unref();
     return () => {
+        clearTimeout(startupTimer);
         clearInterval(timer);
     };
 }
@@ -476,16 +825,25 @@ async function probeRunningBrowser(port: number): Promise<string | null> {
     return info.webSocketDebuggerUrl;
 }
 
-function readDevToolsActivePort(profileDir: string): number | null {
+function readDevToolsActivePortInfo(profileDir: string): { port: number; wsPath?: string; mtimeMs: number } | null {
     const filePath = join(profileDir, 'DevToolsActivePort');
     if (!existsSync(filePath)) return null;
     try {
-        const firstLine = readFileSync(filePath, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
+        const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+        const firstLine = lines[0]?.trim() ?? '';
         const parsed = Number.parseInt(firstLine, 10);
-        return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+        if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) return null;
+        const secondLine = lines[1]?.trim() ?? '';
+        const wsPath = secondLine.startsWith('/devtools/') ? secondLine : undefined;
+        const st = statSync(filePath);
+        return { port: parsed, wsPath, mtimeMs: st.mtimeMs || Date.now() };
     } catch {
         return null;
     }
+}
+
+function readDevToolsActivePort(profileDir: string): number | null {
+    return readDevToolsActivePortInfo(profileDir)?.port ?? null;
 }
 
 const ISOLATED_CHROME_DISABLED_FEATURES = [
@@ -549,7 +907,7 @@ export function buildIsolatedChromeLaunchArgs(opts: {
 
 async function launchIsolatedBrowser(
     accountId: string,
-    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string; supportsAutoWake?: boolean } = {},
 ): Promise<IsolatedBrowserInstance> {
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const executable = discoverChromeExecutable(opts.executablePath);
@@ -578,6 +936,8 @@ async function launchIsolatedBrowser(
                         lmcHomeDir: resolvedLmcHome,
                         hostHomeDir: opts.hostHomeDir,
                         accountUsername: opts.accountUsername,
+                        force: opts.supportsAutoWake === true && raw.supportsAutoWake !== true,
+                        supportsAutoWake: opts.supportsAutoWake,
                     });
                     return {
                         accountId,
@@ -609,13 +969,18 @@ async function launchIsolatedBrowser(
         const ws = await probeRunningBrowser(candidatePort);
         if (ws) {
             const now = Date.now();
-            writeBrowserStateAtomic(statePath, {
+            const livePid = await findLiveBrowserPidByPort(candidatePort, profileDir).catch(() => null);
+            const recoveredState: StoredBrowserState = {
+                ...(livePid ? { pid: livePid } : {}),
                 port: candidatePort,
                 wsEndpoint: ws,
                 profileDir,
                 startedAt: now,
                 lastActivityAt: now,
-            });
+                ...(opts.supportsAutoWake === true ? { supportsAutoWake: true } : {}),
+            };
+            writeBrowserStateAtomic(statePath, recoveredState);
+            writeSharedProfileActivity(statePath, profileDir, resolvedLmcHome, recoveredState);
             logger.debug(`[sharedBrowserManager] Recovered existing isolated browser for ${accountId} on 127.0.0.1:${candidatePort}`);
             return {
                 accountId,
@@ -623,6 +988,7 @@ async function launchIsolatedBrowser(
                 browserUrl: `http://127.0.0.1:${candidatePort}`,
                 wsEndpoint: ws,
                 profileDir,
+                ...(livePid ? { pid: livePid } : {}),
             };
         }
     }
@@ -664,16 +1030,23 @@ async function launchIsolatedBrowser(
         throw new Error(`隔离浏览器启动超时（port ${port}）`);
     }
 
+    // On Windows, chrome.exe's initial launcher stub exits immediately after spawning the real browser root.
+    const realPid = process.platform === 'win32'
+        ? (await findLiveBrowserPidByPort(port, profileDir).catch(() => null)) ?? child.pid
+        : child.pid;
+
     const now = Date.now();
     const state: StoredBrowserState = {
-        pid: child.pid,
+        ...(typeof realPid === 'number' && realPid > 0 ? { pid: realPid } : {}),
         port,
         wsEndpoint,
         profileDir,
         startedAt: now,
         lastActivityAt: now,
+        ...(opts.supportsAutoWake === true ? { supportsAutoWake: true } : {}),
     };
     writeBrowserStateAtomic(statePath, state);
+    writeSharedProfileActivity(statePath, profileDir, resolvedLmcHome, state);
 
     logger.debug(`[sharedBrowserManager] Isolated browser ready for ${accountId} on 127.0.0.1:${port}`);
     return {
@@ -682,7 +1055,7 @@ async function launchIsolatedBrowser(
         browserUrl: `http://127.0.0.1:${port}`,
         wsEndpoint,
         profileDir,
-        pid: child.pid,
+        pid: realPid,
     };
 }
 
@@ -692,7 +1065,7 @@ async function launchIsolatedBrowser(
  */
 export async function ensureIsolatedBrowser(
     accountId: string,
-    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string } = {},
+    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string; supportsAutoWake?: boolean } = {},
 ): Promise<IsolatedBrowserInstance> {
     const key = `${resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir)}::${accountId}`;
     const existing = inFlightLaunches.get(key);

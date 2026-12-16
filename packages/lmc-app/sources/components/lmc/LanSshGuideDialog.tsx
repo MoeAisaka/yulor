@@ -124,6 +124,12 @@ function osIconName(os: LanSshDeviceOs): keyof typeof Ionicons.glyphMap {
     return 'terminal-outline';
 }
 
+function osLabel(os: LanSshDeviceOs): string {
+    if (os === 'windows') return 'Windows';
+    if (os === 'macos') return 'macOS';
+    return 'Linux';
+}
+
 export type LanSshGuideFocus = 'ssh' | 'companion' | 'devices';
 
 export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => void; initialFocus?: LanSshGuideFocus }) {
@@ -176,6 +182,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(false);
     const [companionBusy, setCompanionBusy] = React.useState<{ alias: string; action: 'install' | 'check' | 'uninstall' } | null>(null);
     const [expandedPanel, setExpandedPanel] = React.useState<{ alias: string; mode: 'security' | 'audit' } | null>(null);
+    const [moreActionsAlias, setMoreActionsAlias] = React.useState<string | null>(null);
     const [companionFeedback, setCompanionFeedback] = React.useState<{
         alias: string;
         ok: boolean;
@@ -866,12 +873,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             }
             if (res.ok) {
                 const portStr = res.device?.companion?.port ? `:${res.device.companion.port}` : '';
+                const installedVersion = res.device?.companion?.version;
+                const versionStr = installedVersion ? ` v${installedVersion}` : '';
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。`
-                        : `Yulor Companion installed & verified (${device.alias}${portStr}, ${res.latencyMs}ms).`,
+                        ? `增强组件${versionStr ? `${versionStr} ` : ''}已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。`
+                        : `Yulor Companion${versionStr} installed & verified (${device.alias}${portStr}, ${res.latencyMs}ms).`,
                 });
             } else {
                 setCompanionFeedback({
@@ -927,7 +936,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: false,
-                    message: res.error || (zh ? '未能连通客户机增强组件，可点击「更新」重新部署。' : 'Companion is unreachable.'),
+                    message: res.error || (zh ? '未能连通客户机增强组件，可更新或重新安装组件后再试。' : 'Companion is unreachable.'),
                 });
             }
         } catch (err) {
@@ -1360,23 +1369,85 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     const compUpdateAvailable = compInstalled && isCompanionOutdated(comp?.version);
                                     const isCompBusy = companionBusy?.alias === dev.alias;
                                     const devCompFeedback = companionFeedback?.alias === dev.alias ? companionFeedback : null;
+                                    // One pill carries everything: health (only when abnormal) and version (with the
+                                    // target version when an update is pending).
+                                    const compHealthLabel = comp?.lastHealthStatus === 'paused'
+                                        ? (zh ? '已暂停' : 'Paused')
+                                        : comp?.lastHealthStatus === 'offline'
+                                            ? (zh ? '离线' : 'Offline')
+                                            : null;
+                                    const compVersionLabel = comp?.version ? `v${comp.version}` : (zh ? '旧版' : 'Legacy');
                                     const compBadgeLabel = compInstalled
-                                        ? (comp?.lastHealthStatus === 'paused'
-                                            ? (zh ? `组件暂停 :${comp.port}` : `Paused :${comp.port}`)
-                                            : comp?.lastHealthStatus === 'offline'
-                                                ? (zh ? `组件离线 :${comp.port}` : `Offline :${comp.port}`)
-                                                : (zh ? `增强组件 v${comp?.version}` : `Companion v${comp?.version}`))
+                                        ? [
+                                            compHealthLabel,
+                                            compUpdateAvailable
+                                                ? `${compVersionLabel} → v${LATEST_COMPANION_VERSION}`
+                                                : compVersionLabel,
+                                        ].filter(Boolean).join(' · ')
                                         : (zh ? '仅 SSH' : 'SSH only');
-                                    const compBadgeTone = !compInstalled ? 'neutral' : compOnline ? 'success' : 'warning';
+                                    const compBadgeTone = !compInstalled
+                                        ? 'neutral'
+                                        : compOnline && !compUpdateAvailable ? 'success' : 'warning';
                                     const panelOpenMode = expandedPanel?.alias === dev.alias ? expandedPanel.mode : null;
-                                    const policyPresetLabel = compInstalled
-                                        ? formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)
-                                        : '';
-                                    const policyPresetTone = comp?.policy?.preset === 'unrestricted'
-                                        ? 'warning'
-                                        : comp?.policy?.preset === 'readonly'
-                                            ? 'accent'
-                                            : 'neutral';
+                                    const moreOpen = moreActionsAlias === dev.alias;
+                                    const actionsDisabled = testing || Boolean(companionBusy);
+                                    const securityIcon = comp?.policyLocked
+                                        ? 'lock-closed-outline'
+                                        : comp?.policy?.preset === 'unrestricted'
+                                            ? 'alert-circle-outline'
+                                            : 'shield-checkmark-outline';
+
+                                    const checkButton = (
+                                        <SettingsButton
+                                            testID={`lan-ssh-check-companion-${dev.alias}`}
+                                            size="sm"
+                                            variant="secondary"
+                                            icon="pulse-outline"
+                                            loading={isCompBusy && companionBusy?.action === 'check'}
+                                            disabled={actionsDisabled}
+                                            label={zh ? '检测' : 'Check'}
+                                            onPress={() => void handleCheckCompanion(dev)}
+                                        />
+                                    );
+                                    const reinstallButton = (
+                                        <SettingsButton
+                                            testID={`lan-ssh-reinstall-companion-${dev.alias}`}
+                                            size="sm"
+                                            variant={compUpdateAvailable ? 'primary' : 'ghost'}
+                                            icon={compUpdateAvailable ? 'arrow-up-circle-outline' : undefined}
+                                            loading={isCompBusy && companionBusy?.action === 'install'}
+                                            disabled={actionsDisabled}
+                                            label={compUpdateAvailable
+                                                ? (zh ? `更新到 v${LATEST_COMPANION_VERSION}` : `Update to v${LATEST_COMPANION_VERSION}`)
+                                                : (zh ? '重新安装' : 'Reinstall')}
+                                            onPress={() => void handleInstallCompanion(dev)}
+                                        />
+                                    );
+                                    const sshMaintenanceButtons = (
+                                        <>
+                                            <SettingsButton
+                                                testID={`lan-ssh-retest-${dev.alias}`}
+                                                size="sm"
+                                                variant="ghost"
+                                                disabled={actionsDisabled}
+                                                label={t('lmc.lanSsh.retest')}
+                                                onPress={() => void runTestAndSave(dev)}
+                                            />
+                                            <SettingsButton
+                                                testID={`lan-ssh-remove-${dev.alias}`}
+                                                size="sm"
+                                                variant="ghost"
+                                                icon="trash-outline"
+                                                disabled={removingAlias === dev.alias || Boolean(companionBusy)}
+                                                label={t('lmc.lanSsh.remove')}
+                                                onPress={() => void handleRemove(dev)}
+                                            />
+                                        </>
+                                    );
+                                    const togglePanel = (mode: 'security' | 'audit') =>
+                                        setExpandedPanel((prev) =>
+                                            prev?.alias === dev.alias && prev.mode === mode ? null : { alias: dev.alias, mode },
+                                        );
 
                                     return (
                                         <View
@@ -1388,148 +1459,153 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 borderTopColor: tokens.divider,
                                             }}
                                         >
+                                            {/* Header: identity + one status pill, and a single focal action */}
                                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 210 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 170 }}>
                                                     <SettingsRowIcon
                                                         name={osIconName(dev.os)}
                                                         tone={compOnline ? 'success' : 'neutral'}
                                                     />
-                                                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                                            <Text style={{ fontSize: 13.5, fontWeight: '600', fontFamily: monoFont, color: theme.colors.text }}>
-                                                                ssh {dev.alias}
-                                                            </Text>
-                                                            <SettingsBadge label={dev.os} tone="neutral" />
-                                                            <SettingsBadge label={compBadgeLabel} tone={compBadgeTone} />
-                                                            {compUpdateAvailable && (
-                                                                <SettingsBadge
-                                                                    label={zh ? `有新版 v${LATEST_COMPANION_VERSION}` : `Update v${LATEST_COMPANION_VERSION}`}
-                                                                    tone="warning"
-                                                                    icon="arrow-up-circle-outline"
-                                                                />
-                                                            )}
-                                                            {compInstalled && (
-                                                                <SettingsBadge
-                                                                    label={policyPresetLabel}
-                                                                    tone={policyPresetTone}
-                                                                    icon={comp?.policyLocked ? 'lock-closed-outline' : 'shield-checkmark-outline'}
-                                                                />
-                                                            )}
-                                                        </View>
-                                                        <Text style={{ fontSize: 12, fontFamily: monoFont, color: theme.colors.textSecondary }}>
-                                                            {dev.username}@{dev.host}:{dev.port}
+                                                    <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, rowGap: 4 }}>
+                                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                            {dev.alias}
                                                         </Text>
-                                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
-                                                            {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
+                                                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                                            {osLabel(dev.os)}
                                                         </Text>
-                                                        <Text numberOfLines={1} style={{ fontSize: 11.5, fontFamily: monoFont, color: theme.colors.textSecondary }}>
-                                                            {zh ? '默认下载路径：' : 'Download folder: '}
-                                                            {resolveBoundDeviceDownloadDir(dev, storedSshDownloadDirs)}
-                                                        </Text>
+                                                        <SettingsBadge
+                                                            testID={`lan-ssh-companion-status-${dev.alias}`}
+                                                            label={compBadgeLabel}
+                                                            tone={compBadgeTone}
+                                                        />
                                                     </View>
                                                 </View>
+                                                {!compInstalled ? (
+                                                    <SettingsButton
+                                                        testID={`lan-ssh-install-companion-${dev.alias}`}
+                                                        size="sm"
+                                                        variant="primary"
+                                                        icon="sparkles-outline"
+                                                        loading={isCompBusy && companionBusy?.action === 'install'}
+                                                        disabled={actionsDisabled}
+                                                        label={zh ? '安装增强组件' : 'Install Companion'}
+                                                        onPress={() => void handleInstallCompanion(dev)}
+                                                    />
+                                                ) : compUpdateAvailable ? reinstallButton : checkButton}
+                                            </View>
 
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 1, maxWidth: '100%' }}>
-                                                    <SettingsButton
+                                            {/* Metadata: connection, then download folder with a quiet inline edit */}
+                                            <View style={{ gap: 4 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, rowGap: 2 }}>
+                                                    <Text selectable style={{ flexShrink: 1, fontSize: 12, lineHeight: 17, fontFamily: monoFont, color: theme.colors.text }}>
+                                                        {`${dev.username}@${dev.host}:${dev.port}`}
+                                                    </Text>
+                                                    <Text style={{ flexShrink: 1, fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                                        {t('lmc.lanSsh.verifiedAt', { time: new Date(dev.verifiedAt).toLocaleString(locale) })}
+                                                    </Text>
+                                                </View>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                    <Text style={{ flexShrink: 0, fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                                        {zh ? '下载目录' : 'Download folder'}
+                                                    </Text>
+                                                    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, fontSize: 11.5, lineHeight: 17, fontFamily: monoFont, color: theme.colors.textSecondary }}>
+                                                        {resolveBoundDeviceDownloadDir(dev, storedSshDownloadDirs)}
+                                                    </Text>
+                                                    <Pressable
                                                         testID={`lan-ssh-download-dir-${dev.alias}`}
-                                                        size="sm"
-                                                        variant="secondary"
-                                                        icon="download-outline"
-                                                        disabled={testing || Boolean(companionBusy)}
-                                                        label={zh ? '默认下载路径' : 'Download folder'}
+                                                        accessibilityRole="button"
+                                                        accessibilityLabel={zh ? `修改 ${dev.alias} 的下载目录` : `Change download folder for ${dev.alias}`}
+                                                        disabled={actionsDisabled}
+                                                        hitSlop={10}
                                                         onPress={() => openBoundDeviceDownloadDirDialog(dev)}
-                                                    />
-                                                    {!compInstalled ? (
-                                                        <SettingsButton
-                                                            testID={`lan-ssh-install-companion-${dev.alias}`}
-                                                            size="sm"
-                                                            variant={initialFocus === 'companion' ? 'primary' : 'secondary'}
-                                                            icon="sparkles-outline"
-                                                            loading={isCompBusy && companionBusy?.action === 'install'}
-                                                            disabled={testing || Boolean(companionBusy)}
-                                                            label={zh ? '安装增强组件' : 'Install Companion'}
-                                                            onPress={() => void handleInstallCompanion(dev)}
-                                                        />
-                                                    ) : (
-                                                        <>
-                                                            <SettingsButton
-                                                                testID={`lan-ssh-security-companion-${dev.alias}`}
-                                                                size="sm"
-                                                                variant={panelOpenMode === 'security' ? 'primary' : 'secondary'}
-                                                                icon="shield-checkmark-outline"
-                                                                disabled={testing || Boolean(companionBusy)}
-                                                                label={zh ? '安全管控' : 'Security'}
-                                                                onPress={() =>
-                                                                    setExpandedPanel((prev) =>
-                                                                        prev?.alias === dev.alias && prev.mode === 'security'
-                                                                            ? null
-                                                                            : { alias: dev.alias, mode: 'security' },
-                                                                    )
-                                                                }
-                                                            />
-                                                            <SettingsButton
-                                                                testID={`lan-ssh-audit-companion-${dev.alias}`}
-                                                                size="sm"
-                                                                variant={panelOpenMode === 'audit' ? 'primary' : 'secondary'}
-                                                                icon="document-text-outline"
-                                                                disabled={testing || Boolean(companionBusy)}
-                                                                label={zh ? '审计日志' : 'Audit'}
-                                                                onPress={() =>
-                                                                    setExpandedPanel((prev) =>
-                                                                        prev?.alias === dev.alias && prev.mode === 'audit'
-                                                                            ? null
-                                                                            : { alias: dev.alias, mode: 'audit' },
-                                                                    )
-                                                                }
-                                                            />
-                                                            <SettingsButton
-                                                                testID={`lan-ssh-check-companion-${dev.alias}`}
-                                                                size="sm"
-                                                                variant="secondary"
-                                                                loading={isCompBusy && companionBusy?.action === 'check'}
-                                                                disabled={testing || Boolean(companionBusy)}
-                                                                label={zh ? '检测' : 'Check'}
-                                                                onPress={() => void handleCheckCompanion(dev)}
-                                                            />
-                                                            <SettingsButton
-                                                                testID={`lan-ssh-reinstall-companion-${dev.alias}`}
-                                                                size="sm"
-                                                                variant={compUpdateAvailable ? 'primary' : 'secondary'}
-                                                                icon={compUpdateAvailable ? 'arrow-up-circle-outline' : undefined}
-                                                                loading={isCompBusy && companionBusy?.action === 'install'}
-                                                                disabled={testing || Boolean(companionBusy)}
-                                                                label={compUpdateAvailable
-                                                                    ? (zh ? `更新到 v${LATEST_COMPANION_VERSION}` : `Update v${LATEST_COMPANION_VERSION}`)
-                                                                    : (zh ? '更新' : 'Update')}
-                                                                onPress={() => void handleInstallCompanion(dev)}
-                                                            />
-                                                            <SettingsButton
-                                                                testID={`lan-ssh-uninstall-companion-${dev.alias}`}
-                                                                size="sm"
-                                                                variant="ghost"
-                                                                loading={isCompBusy && companionBusy?.action === 'uninstall'}
-                                                                disabled={testing || Boolean(companionBusy)}
-                                                                label={zh ? '卸载组件' : 'Uninstall'}
-                                                                onPress={() => void handleUninstallCompanion(dev)}
-                                                            />
-                                                        </>
-                                                    )}
-                                                    <SettingsButton
-                                                        size="sm"
-                                                        variant="secondary"
-                                                        disabled={testing || Boolean(companionBusy)}
-                                                        label={t('lmc.lanSsh.retest')}
-                                                        onPress={() => void runTestAndSave(dev)}
-                                                    />
-                                                    <SettingsButton
-                                                        size="sm"
-                                                        variant="danger"
-                                                        disabled={removingAlias === dev.alias || Boolean(companionBusy)}
-                                                        label={t('lmc.lanSsh.remove')}
-                                                        onPress={() => void handleRemove(dev)}
-                                                    />
+                                                        style={({ pressed }) => ({
+                                                            flexShrink: 0,
+                                                            flexDirection: 'row',
+                                                            alignItems: 'center',
+                                                            gap: 3,
+                                                            paddingHorizontal: 5,
+                                                            paddingVertical: 2,
+                                                            borderRadius: 6,
+                                                            opacity: actionsDisabled ? 0.5 : pressed ? 0.7 : 1,
+                                                        })}
+                                                    >
+                                                        <Ionicons name="pencil-outline" size={11} color={tokens.accentInk} />
+                                                        <Text style={{ fontSize: 11.5, lineHeight: 17, color: tokens.accentInk }}>
+                                                            {zh ? '修改' : 'Edit'}
+                                                        </Text>
+                                                    </Pressable>
                                                 </View>
                                             </View>
+
+                                            {/* Footer: workspace controls on the left, quiet maintenance on the right */}
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                                {compInstalled && (
+                                                    <>
+                                                        <SettingsButton
+                                                            testID={`lan-ssh-security-companion-${dev.alias}`}
+                                                            size="sm"
+                                                            variant={panelOpenMode === 'security' ? 'primary' : 'secondary'}
+                                                            icon={securityIcon}
+                                                            disabled={actionsDisabled}
+                                                            label={`${zh ? '安全管控' : 'Security'} · ${formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)}`}
+                                                            onPress={() => togglePanel('security')}
+                                                        />
+                                                        <SettingsButton
+                                                            testID={`lan-ssh-audit-companion-${dev.alias}`}
+                                                            size="sm"
+                                                            variant={panelOpenMode === 'audit' ? 'primary' : 'secondary'}
+                                                            icon="document-text-outline"
+                                                            disabled={actionsDisabled}
+                                                            label={zh ? '审计日志' : 'Audit log'}
+                                                            onPress={() => togglePanel('audit')}
+                                                        />
+                                                        {compUpdateAvailable && checkButton}
+                                                    </>
+                                                )}
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: 'auto', opacity: 0.75 }}>
+                                                    {compInstalled ? (
+                                                        <SettingsButton
+                                                            testID={`lan-ssh-more-${dev.alias}`}
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            icon={moreOpen ? 'chevron-up-outline' : 'ellipsis-horizontal'}
+                                                            label={moreOpen ? (zh ? '收起' : 'Less') : (zh ? '更多' : 'More')}
+                                                            onPress={() => setMoreActionsAlias(moreOpen ? null : dev.alias)}
+                                                        />
+                                                    ) : sshMaintenanceButtons}
+                                                </View>
+                                            </View>
+
+                                            {compInstalled && (
+                                                <SmoothCollapsible expanded={moreOpen} unmountWhenCollapsed>
+                                                    <View
+                                                        testID={`lan-ssh-more-actions-${dev.alias}`}
+                                                        style={{
+                                                            flexDirection: 'row',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'flex-end',
+                                                            flexWrap: 'wrap',
+                                                            gap: 2,
+                                                            paddingTop: 8,
+                                                            borderTopWidth: 1,
+                                                            borderTopColor: tokens.divider,
+                                                            opacity: 0.75,
+                                                        }}
+                                                    >
+                                                        {!compUpdateAvailable && reinstallButton}
+                                                        <SettingsButton
+                                                            testID={`lan-ssh-uninstall-companion-${dev.alias}`}
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            loading={isCompBusy && companionBusy?.action === 'uninstall'}
+                                                            disabled={actionsDisabled}
+                                                            label={zh ? '卸载组件' : 'Uninstall Companion'}
+                                                            onPress={() => void handleUninstallCompanion(dev)}
+                                                        />
+                                                        {sshMaintenanceButtons}
+                                                    </View>
+                                                </SmoothCollapsible>
+                                            )}
 
                                             {compInstalled && panelOpenMode && selectedHostId && (
                                                 <LanCompanionSecurityPanel

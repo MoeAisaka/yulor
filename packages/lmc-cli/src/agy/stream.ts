@@ -86,6 +86,11 @@ export function isAgyAcpAuthRequiredError(raw: string | null | undefined): boole
   return /\bAuthentication required\b|\bauth_required\b/i.test(raw);
 }
 
+export function isAgyUnknownModelIdError(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return /\bUnknown model ID\b/i.test(raw);
+}
+
 export function isInvalidArgumentAgyError(raw: string | null | undefined): boolean {
   if (!raw) return false;
   return /\bINVALID_ARGUMENT\b|\bcode\s*400\b|\bRequest contains an invalid argument\b/i.test(raw);
@@ -121,6 +126,21 @@ export function formatAgyTurnError(rawError: string | null | undefined, fallback
     return `Antigravity turn timed out: ${clean}`;
   }
   return `Antigravity did not complete the turn: ${clean}`;
+}
+
+/**
+ * Format an Antigravity status error line for chat output without duplicating
+ * the leading `Antigravity` brand prefix (e.g. `Antigravity: Antigravity did not...`).
+ */
+export function formatAgyStatusMessageText(detail: string): string {
+  const trimmed = detail.trim();
+  if (!trimmed) {
+    return `\n${GENERIC_AGY_RESULT_ERROR}\n`;
+  }
+  if (/^Antigravity(?:\b|:)/i.test(trimmed)) {
+    return `\n${trimmed}\n`;
+  }
+  return `\nAntigravity: ${trimmed}\n`;
 }
 
 export interface AgyFinishOptions {

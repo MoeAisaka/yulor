@@ -425,11 +425,32 @@ const activeSharedAccountsBySession = new Map<string, string>();
 const inFlightSharedAccountsBySession = new Map<string, string>();
 
 /**
+ * Immediately forget an exited shared session so idle resource reapers
+ * do not treat dead sessions as active until the next shared launch.
+ */
+export function unregisterActiveSharedSession(sessionId: string | undefined): void {
+    if (!sessionId) return;
+    activeSharedAccountsBySession.delete(sessionId);
+}
+
+/**
  * Return the set of shared account IDs that currently have at least one live
  * or in-flight shared session tracked on this daemon, so the idle browser
  * reaper never kills a browser actively bound to a live session's `--browserUrl`.
  */
-export function getActiveSharedAccountIds(): Set<string> {
+export function getActiveSharedAccountIds(isSessionLive?: (sessionId: string) => boolean): Set<string> {
+    if (isSessionLive) {
+        for (const sid of Array.from(activeSharedAccountsBySession.keys())) {
+            if (inFlightSharedAccountsBySession.has(sid)) continue;
+            try {
+                if (!isSessionLive(sid)) {
+                    activeSharedAccountsBySession.delete(sid);
+                }
+            } catch {
+                activeSharedAccountsBySession.delete(sid);
+            }
+        }
+    }
     const ids = new Set<string>(activeSharedAccountsBySession.values());
     for (const acctId of inFlightSharedAccountsBySession.values()) {
         ids.add(acctId);

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import {
     buildPosixAutoStartCompanionSh,
+    buildPosixInstallSh,
     buildWindowsAutoStartCompanionPs1,
     buildWindowsEncodedPsCommand,
     buildWindowsInstallPs1,
@@ -2065,4 +2066,81 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(escapeSync.ok).toBe(false);
         expect(escapeSync.error).toContain('nested'.replace('nested', 'workspace'));
     }, 25_000);
+
+    it('writes companion.pid only after server.listen succeeds, never clobbers live PID on EADDRINUSE, and stops stray daemons in Windows/POSIX upgrade scripts', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-pid-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'comp-home');
+        mkdirSync(compHome, { recursive: true });
+        const port = await getFreePort();
+        const token = randomBytes(16).toString('hex');
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                schemaVersion: 2,
+                alias: 'pid-test-pc',
+                port,
+                bindHost: '127.0.0.1',
+                allowedHosts: ['127.0.0.1'],
+                members: {
+                    'acct-1': { accountId: 'acct-1', alias: 'pid-test-pc', tokenHash, allowDesktop: false, allowBrowser: false },
+                },
+            }),
+            'utf8',
+        );
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        const scriptSrc = buildYulorCompanionScript();
+        writeFileSync(scriptPath, scriptSrc, 'utf8');
+
+        // 1. Spawn primary companion and verify companion.pid holds its PID after ready
+        const primary = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(primary);
+        await new Promise<void>((resolveReady, rejectReady) => {
+            const timer = setTimeout(() => rejectReady(new Error('Primary companion start timeout')), 8000);
+            primary.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolveReady();
+                }
+            });
+            primary.once('exit', (code) => {
+                clearTimeout(timer);
+                rejectReady(new Error(`Primary exited early: ${code}`));
+            });
+        });
+        expect(readFileSync(join(compHome, 'companion.pid'), 'utf8').trim()).toBe(String(primary.pid));
+
+        // 2. Spawn duplicate companion on the SAME port -> MUST exit non-zero on EADDRINUSE without clobbering companion.pid!
+        const dup = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let dupStderr = '';
+        dup.stderr?.on('data', (c) => { dupStderr += String(c); });
+        const dupCode = await new Promise<number | null>((resolveExit) => {
+            dup.once('exit', (code) => resolveExit(code));
+        });
+        expect(dupCode).not.toBe(0);
+        expect(dupStderr).toContain('YULOR_COMPANION_LISTEN_ERROR');
+        expect(readFileSync(join(compHome, 'companion.pid'), 'utf8').trim()).toBe(String(primary.pid));
+
+        // 3. Windows & POSIX install scripts stop scheduled task / service and sweep stray yulor-companion.mjs processes
+        const winInstall = buildWindowsInstallPs1({ stagedScriptName: 'yulor-companion.new-1.mjs', upsertFileName: 'member-upsert-1.json' });
+        expect(winInstall).toContain('Stop-ScheduledTask -TaskName "YulorCompanion"');
+        expect(winInstall).toContain('Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'"');
+        expect(winInstall).toContain('yulor-companion.mjs');
+        expect(winInstall).toContain('for ($waitTry = 0; $waitTry -lt 14; $waitTry++)');
+
+        const macInstall = buildPosixInstallSh('macos', { stagedScriptName: 'yulor-companion.new-1.mjs', upsertFileName: 'member-upsert-1.json' });
+        expect(macInstall.indexOf('launchctl bootout')).toBeLessThan(macInstall.indexOf('\nstop_old_companion\n'));
+        expect(macInstall.indexOf('\nstop_old_companion\n')).toBeLessThan(macInstall.indexOf('mv -f "$STAGED_SCRIPT"'));
+
+        const linuxInstall = buildPosixInstallSh('linux', { stagedScriptName: 'yulor-companion.new-1.mjs', upsertFileName: 'member-upsert-1.json' });
+        expect(linuxInstall.indexOf('systemctl --user stop yulor-companion.service')).toBeLessThan(linuxInstall.indexOf('\nstop_old_companion\n'));
+        expect(linuxInstall).toContain('systemctl --user restart yulor-companion.service');
+    }, 20_000);
 });

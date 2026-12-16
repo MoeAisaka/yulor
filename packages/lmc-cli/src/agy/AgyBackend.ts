@@ -233,6 +233,7 @@ type AttemptOutcome =
       fatalSpawnError?: Error;
       rpcErrorCode?: number;
       sessionNotFound?: boolean;
+      transientModelCatalogFailure?: boolean;
     };
 
 interface PrintProcessHandle {
@@ -413,6 +414,7 @@ export class AgyBackend implements AgentBackend {
     let baseReplayPrompt = prompt;
     let currentPrompt = prompt;
     let authRetried = false;
+    let modelCatalogRetriesUsed = 0;
     let mediaRepairRetried = false;
     let transientStreamRetriesUsed = 0;
     let bgWakeupContinuationsUsed = 0;
@@ -598,6 +600,65 @@ export class AgyBackend implements AgentBackend {
       }
 
       if (
+        !this.cancelled &&
+        attemptFailed &&
+        outcome.transientModelCatalogFailure === true &&
+        this.transport === 'acp' &&
+        modelCatalogRetriesUsed < this.transientStreamRetryDelaysMs.length &&
+        stickyRetrySafety !== 'unsafe_side_effects' &&
+        outcome.retrySafety !== 'unsafe_side_effects'
+      ) {
+        const delayMs = this.transientStreamRetryDelaysMs[modelCatalogRetriesUsed++];
+        this.log(
+          `agy ACP server failed to load model catalog (${outcome.rawTurnError ?? 'unknown'}); waiting ${delayMs}ms, cycling ACP server, and retrying (${modelCatalogRetriesUsed}/${this.transientStreamRetryDelaysMs.length})`,
+        );
+        await this.waitForRetryDelay(delayMs);
+        if (this.cancelled) {
+          this.emit({ type: 'status', status: 'idle' });
+          throw new AgyTurnCancelledError();
+        }
+        const effectiveSafety = await this.resolveCurrentRetrySafety(
+          outcome,
+          priorAcpAttempts,
+          stickyRetrySafety,
+        );
+        if (effectiveSafety === 'unsafe_side_effects') {
+          stickyRetrySafety = 'unsafe_side_effects';
+          this.log(
+            'agy observed late tool activity or unverified conversation state during model-catalog retry backoff; skipping automatic retry to prevent duplicate side effects',
+          );
+        } else {
+          if (this.acpSession) {
+            try {
+              await this.acpSession.closeProcess({ requireExit: true });
+            } catch (closeErr) {
+              const msg = closeErr instanceof Error ? closeErr.message : String(closeErr);
+              this.emit({ type: 'status', status: 'error', detail: msg });
+              throw closeErr instanceof Error ? closeErr : new Error(msg);
+            }
+            if (this.cancelled) {
+              this.emit({ type: 'status', status: 'idle' });
+              throw new AgyTurnCancelledError();
+            }
+          }
+          const continuationPrompt = this.conversationId ? AGY_STREAM_RETRY_PROMPT : null;
+          currentPrompt =
+            effectiveSafety === 'continue_persisted_turn' && continuationPrompt !== null
+              ? continuationPrompt
+              : baseReplayPrompt;
+          pendingRetryGate = {
+            priorAttempts: [...priorAcpAttempts],
+            baselineSafety: stickyRetrySafety,
+            replayPrompt: baseReplayPrompt,
+            continuationPrompt,
+            abortDetail: outcome.detail,
+            abortRawTurnError: outcome.rawTurnError,
+          };
+          continue;
+        }
+      }
+
+      if (
         !mediaRepairRetried &&
         !this.cancelled &&
         this.conversationId &&
@@ -710,10 +771,18 @@ export class AgyBackend implements AgentBackend {
         }
       }
 
-      // Never leave a wedged `auth_required` ACP child process alive across turns; recycling it
-      // ensures the user's next turn spawns a fresh ACP server once host proxy/OAuth recovers.
-      if (isAcpAuthRequired && this.transport === 'acp' && this.acpSession) {
-        this.log('agy ACP server remains in auth_required after retry; tearing down wedged ACP server for next turn');
+      // Never leave a wedged `auth_required` or empty-catalog ACP child process alive across turns;
+      // recycling it ensures the user's next turn spawns a fresh ACP server once host proxy/OAuth recovers.
+      if (
+        (isAcpAuthRequired || outcome.transientModelCatalogFailure === true) &&
+        this.transport === 'acp' &&
+        this.acpSession
+      ) {
+        this.log(
+          isAcpAuthRequired
+            ? 'agy ACP server remains in auth_required after retry; tearing down wedged ACP server for next turn'
+            : 'agy ACP server still lacks a valid model catalog after retry; tearing down poisoned ACP server for next turn',
+        );
         await this.acpSession.closeProcess({ requireExit: true }).catch(() => {});
       }
 
@@ -785,6 +854,7 @@ export class AgyBackend implements AgentBackend {
       fatalSpawnError: acpOutcome.fatalSpawnError,
       rpcErrorCode: acpOutcome.rpcErrorCode,
       sessionNotFound: acpOutcome.sessionNotFound,
+      transientModelCatalogFailure: acpOutcome.transientModelCatalogFailure,
     };
   }
 

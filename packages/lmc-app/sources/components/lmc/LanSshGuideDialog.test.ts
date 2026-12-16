@@ -69,17 +69,17 @@ vi.mock('@/components/lmc/SmoothCollapsible', () => ({
     SmoothCollapsible: ({ expanded, children }: any) => (expanded ? React.createElement('Collapsible', null, children) : null),
 }));
 vi.mock('@/components/lmc/LanCompanionSecurityPanel', () => ({
-    LanCompanionSecurityPanel: () => React.createElement('SecurityPanel'),
-    formatCompanionPolicyPresetLabel: () => '严格防护',
+    LanCompanionSecurityPanel: ({ mode }: any) => React.createElement('SecurityPanel', { mode }),
+    formatCompanionPolicyPresetLabel: () => (mocks.zh ? '严格防护' : 'Strict guard'),
 }));
 vi.mock('@/components/lmc/DownloadToMachineDialog', () => ({
     openBoundDeviceDownloadDirDialog: mocks.openBoundDeviceDownloadDirDialog,
 }));
 vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
-    SettingsBadge: ({ label, testID }: any) => React.createElement('Badge', { testID }, label),
+    SettingsBadge: ({ label, testID, tone }: any) => React.createElement('Badge', { testID, tone }, label),
     SettingsBanner: ({ message, testID, action }: any) => React.createElement('Banner', { testID }, message, action),
-    SettingsButton: ({ label, testID, disabled, onPress }: any) =>
-        React.createElement('Button', { testID, disabled, onPress }, label),
+    SettingsButton: ({ label, testID, disabled, onPress, variant }: any) =>
+        React.createElement('Button', { testID, disabled, onPress, variant }, label),
     SettingsCard: ({ children, testID }: any) => React.createElement('Card', { testID }, children),
     SettingsRowIcon: ({ name }: any) => React.createElement('RowIcon', { name }),
     SettingsSegmentedControl: () => React.createElement('Segmented'),
@@ -137,7 +137,7 @@ vi.mock('@/utils/lmc/openSavedFileQuickActions', () => ({
 }));
 vi.mock('@/utils/lmc/yulorTier', () => ({
     LATEST_COMPANION_VERSION: '1.6.0',
-    isCompanionOutdated: () => false,
+    isCompanionOutdated: (version?: string) => version !== '1.6.0',
     resolveYulorTier: () => null,
 }));
 vi.mock('@/utils/lmc/lanSshScript', () => ({
@@ -493,5 +493,170 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-node-badge')).toHaveLength(0);
         expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-msi-badge')).toHaveLength(1);
         await act(async () => absent.unmount());
+    });
+});
+
+describe('LanSshGuideDialog bound PC card', () => {
+    const companionDevice = (companion: Record<string, unknown> | null) => ({
+        ...sampleProfile.devices[0],
+        lastTestStatus: 'ok' as const,
+        ...(companion
+            ? { companion: { installed: true, port: 18790, installedAt: '2026-12-15T00:00:00.000Z', lastHealthStatus: 'online', ...companion } }
+            : {}),
+    });
+
+    const mountWith = async (device: any) => {
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: { ...sampleProfile, devices: [device] },
+            hosts: samplePortableHosts,
+        });
+        mocks.fetchMachineLanSshStatus.mockResolvedValue({
+            publicKey: sampleProfile.publicKey,
+            fingerprint: sampleProfile.fingerprint,
+            devices: [device],
+        });
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'devices' }));
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        return tree;
+    };
+    const one = (tree: any, testID: string) => {
+        const nodes = findHostNodesByTestId(tree.root, testID);
+        expect(nodes, testID).toHaveLength(1);
+        return nodes[0];
+    };
+    const count = (tree: any, testID: string) => findHostNodesByTestId(tree.root, testID).length;
+    const press = async (tree: any, testID: string) => {
+        await act(async () => {
+            one(tree, testID).props.onPress();
+            // Enough turns for confirm -> request -> state update to settle.
+            for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        });
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.zh = true;
+        mocks.ownedMachines = [];
+        mocks.createLanSshSetupTicket.mockResolvedValue(null);
+        mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'pending' });
+        mocks.fetchSharedMachines.mockResolvedValue({ machines: [] });
+    });
+
+    it('merges an outdated companion into one amber pill with Update as the only primary action', async () => {
+        const tree = await mountWith(companionDevice({ version: '1.4.1' }));
+
+        const pill = one(tree, 'lan-ssh-companion-status-my-pc');
+        expect(collectText(pill)).toBe('v1.4.1 → v1.6.0');
+        expect(pill.props.tone).toBe('warning');
+        const text = collectText(tree.toJSON());
+        expect(text).not.toContain('有新版');
+        expect(text).not.toContain('ssh my-pc');
+        expect(text).toContain('Windows');
+
+        const update = one(tree, 'lan-ssh-reinstall-companion-my-pc');
+        expect(collectText(update)).toBe('更新到 v1.6.0');
+        expect(update.props.variant).toBe('primary');
+        expect(one(tree, 'lan-ssh-check-companion-my-pc').props.variant).toBe('secondary');
+        expect(collectText(one(tree, 'lan-ssh-security-companion-my-pc'))).toBe('安全管控 · 严格防护');
+        expect(count(tree, 'lan-ssh-audit-companion-my-pc')).toBe(1);
+
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps maintenance actions behind More and still runs them', async () => {
+        const device = companionDevice({ version: '1.6.0' });
+        mocks.uninstallMachineLanCompanion.mockResolvedValue({ ok: true, devices: [companionDevice(null)] });
+        const tree = await mountWith(device);
+
+        const pill = one(tree, 'lan-ssh-companion-status-my-pc');
+        expect(collectText(pill)).toBe('v1.6.0');
+        expect(pill.props.tone).toBe('success');
+        for (const id of ['uninstall-companion', 'reinstall-companion', 'retest', 'remove']) {
+            expect(count(tree, `lan-ssh-${id}-my-pc`)).toBe(0);
+        }
+
+        await press(tree, 'lan-ssh-more-my-pc');
+        for (const id of ['uninstall-companion', 'reinstall-companion', 'retest', 'remove']) {
+            expect(one(tree, `lan-ssh-${id}-my-pc`).props.variant).toBe('ghost');
+        }
+        // Check is the header action when nothing needs updating, never shown twice.
+        expect(count(tree, 'lan-ssh-check-companion-my-pc')).toBe(1);
+
+        // The dialog re-reads the profile after any change, so the server has to agree.
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: { ...sampleProfile, devices: [companionDevice(null)] },
+            hosts: samplePortableHosts,
+        });
+        await press(tree, 'lan-ssh-uninstall-companion-my-pc');
+        expect(mocks.uninstallMachineLanCompanion).toHaveBeenCalledWith('host-a', 'my-pc');
+        expect(count(tree, 'lan-ssh-install-companion-my-pc')).toBe(1);
+
+        await act(async () => tree.unmount());
+    });
+
+    it('offers Install as the focal action on an SSH-only PC and names the verified version afterwards', async () => {
+        const installed = companionDevice({ version: '1.6.0' });
+        mocks.installMachineLanCompanion.mockResolvedValue({ ok: true, latencyMs: 31, device: installed, devices: [installed] });
+        const tree = await mountWith(companionDevice(null));
+
+        const pill = one(tree, 'lan-ssh-companion-status-my-pc');
+        expect(collectText(pill)).toBe('仅 SSH');
+        expect(pill.props.tone).toBe('neutral');
+        expect(one(tree, 'lan-ssh-install-companion-my-pc').props.variant).toBe('primary');
+        expect(count(tree, 'lan-ssh-more-my-pc')).toBe(0);
+        expect(count(tree, 'lan-ssh-security-companion-my-pc')).toBe(0);
+
+        await press(tree, 'lan-ssh-install-companion-my-pc');
+        expect(collectText(tree.toJSON())).toContain('增强组件 v1.6.0 已通过 SSH 一键安装并连通（my-pc:18790，31ms）');
+
+        await act(async () => tree.unmount());
+    });
+
+    it('omits the version from the success copy when the host does not report one', async () => {
+        mocks.installMachineLanCompanion.mockResolvedValue({ ok: true, latencyMs: 31 });
+        const tree = await mountWith(companionDevice(null));
+        await press(tree, 'lan-ssh-install-companion-my-pc');
+        expect(collectText(tree.toJSON())).toContain('增强组件已通过 SSH 一键安装并连通（my-pc，31ms）');
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps offline and paused health visible in the single pill', async () => {
+        const offline = await mountWith(companionDevice({ version: '1.4.1', lastHealthStatus: 'offline' }));
+        expect(collectText(one(offline, 'lan-ssh-companion-status-my-pc'))).toBe('离线 · v1.4.1 → v1.6.0');
+        await act(async () => offline.unmount());
+
+        const paused = await mountWith(companionDevice({ version: '1.6.0', lastHealthStatus: 'paused' }));
+        const pill = one(paused, 'lan-ssh-companion-status-my-pc');
+        expect(collectText(pill)).toBe('已暂停 · v1.6.0');
+        expect(pill.props.tone).toBe('warning');
+        await act(async () => paused.unmount());
+    });
+
+    it('toggles the security and audit panels, and opens the folder editor from the inline trigger', async () => {
+        const tree = await mountWith(companionDevice({ version: '1.6.0' }));
+        await press(tree, 'lan-ssh-security-companion-my-pc');
+        expect(tree.root.findAllByType('SecurityPanel').map((n: any) => n.props.mode)).toEqual(['security']);
+        await press(tree, 'lan-ssh-audit-companion-my-pc');
+        expect(tree.root.findAllByType('SecurityPanel').map((n: any) => n.props.mode)).toEqual(['audit']);
+        await press(tree, 'lan-ssh-audit-companion-my-pc');
+        expect(tree.root.findAllByType('SecurityPanel')).toHaveLength(0);
+
+        await press(tree, 'lan-ssh-download-dir-my-pc');
+        expect(mocks.openBoundDeviceDownloadDirDialog).toHaveBeenCalledWith(expect.objectContaining({ alias: 'my-pc' }));
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps the English card free of CJK text', async () => {
+        mocks.zh = false;
+        const tree = await mountWith(companionDevice({ version: undefined }));
+        expect(collectText(one(tree, 'lan-ssh-companion-status-my-pc'))).toBe('Legacy → v1.6.0');
+        await press(tree, 'lan-ssh-more-my-pc');
+        expect(collectText(tree.toJSON())).not.toMatch(/[\u3400-\u9fff]/);
+        await act(async () => tree.unmount());
     });
 });

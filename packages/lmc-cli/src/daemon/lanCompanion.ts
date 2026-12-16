@@ -5931,7 +5931,6 @@ if (process.argv[2] === '--remove-member' && process.argv[3]) {
 const bootConfig = loadConfig();
 cachedConfigObj = bootConfig;
 mkdirSync(BASE_DIR, { recursive: true });
-writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
 
 const server = http.createServer(async (req, res) => {
   let activePolicy = null;
@@ -6210,7 +6209,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on('error', (err) => {
+  process.stderr.write('YULOR_COMPANION_LISTEN_ERROR ' + String(err && (err.code || err.message) || err) + '\\n');
+  process.exit(1);
+});
+
 server.listen(bootConfig.port, bootConfig.bindHost, () => {
+  try {
+    writeFileSync(PID_PATH, String(process.pid) + '\\n', 'utf8');
+  } catch {}
   process.stdout.write('YULOR_COMPANION_READY port=' + bootConfig.port + ' pid=' + process.pid + '\\n');
 });
 
@@ -6219,7 +6226,11 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     for (const j of BG_JOBS.values()) {
       if (j.running) killTree(j.pid, j.detached);
     }
-    try { unlinkSync(PID_PATH); } catch {}
+    try {
+      if (existsSync(PID_PATH) && String(readFileSync(PID_PATH, 'utf8')).trim() === String(process.pid)) {
+        unlinkSync(PID_PATH);
+      }
+    } catch {}
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
   });
@@ -6477,7 +6488,8 @@ export function buildWindowsInstallPs1(opts?: {
         '  exit 2',
         '}',
         ...upsertLines,
-        '# Stop previous companion PID if running and clear stale PID marker',
+        '# Stop scheduled task and any live companion process (PID file + command-line fallback) before promoting script',
+        'try { Stop-ScheduledTask -TaskName "YulorCompanion" -ErrorAction SilentlyContinue } catch {}',
         '$pidFile = Join-Path $base "companion.pid"',
         'if (Test-Path $pidFile) {',
         '  $oldPidRaw = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)',
@@ -6487,6 +6499,18 @@ export function buildWindowsInstallPs1(opts?: {
         '    Start-Sleep -Milliseconds 300',
         '  }',
         '  Remove-Item -Force -ErrorAction SilentlyContinue $pidFile',
+        '}',
+        '$baseLc = $base.ToLowerInvariant().Replace("/", "\\")',
+        'for ($stopTry = 0; $stopTry -lt 12; $stopTry++) {',
+        '  $stray = @(Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" -ErrorAction SilentlyContinue | Where-Object {',
+        '    $c = [string]$_.CommandLine',
+        '    if (-not $c) { return $false }',
+        '    $cl = $c.ToLowerInvariant().Replace("/", "\\")',
+        '    ([int]$_.ProcessId -ne $PID) -and $cl.Contains($baseLc) -and $cl.Contains("yulor-companion.mjs") -and (-not $cl.Contains("--upsert-member")) -and (-not $cl.Contains("--remove-member"))',
+        '  })',
+        '  if ($stray.Count -eq 0) { break }',
+        '  foreach ($sp in $stray) { Stop-Process -Id ([int]$sp.ProcessId) -Force -ErrorAction SilentlyContinue }',
+        '  Start-Sleep -Milliseconds 250',
         '}',
         '$scriptPath = Join-Path $base "yulor-companion.mjs"',
         ...promoteStagedLines,
@@ -6515,7 +6539,14 @@ export function buildWindowsInstallPs1(opts?: {
         '  Start-ScheduledTask -TaskName "YulorCompanion" -ErrorAction Stop',
         '  $startedInteractive = $true',
         '} catch {}',
-        'Start-Sleep -Milliseconds 1200',
+        'if ($startedInteractive) {',
+        '  for ($waitTry = 0; $waitTry -lt 14; $waitTry++) {',
+        '    if (Test-Path $pidFile) { break }',
+        '    Start-Sleep -Milliseconds 250',
+        '  }',
+        '} else {',
+        '  Start-Sleep -Milliseconds 300',
+        '}',
         'if (-not $startedInteractive -or -not (Test-Path $pidFile)) {',
         '  Start-Process -FilePath $node -ArgumentList ("`"" + $scriptPath + "`"") -WindowStyle Hidden',
         '}',
@@ -6625,13 +6656,22 @@ export function buildWindowsUninstallPs1(opts?: { removeFileName?: string }): st
         '    Start-Sleep -Milliseconds 300',
         '  }',
         '}',
+        '$baseLc = $base.ToLowerInvariant().Replace("/", "\\")',
+        '$stray = @(Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" -ErrorAction SilentlyContinue | Where-Object {',
+        '  $c = [string]$_.CommandLine',
+        '  if (-not $c) { return $false }',
+        '  $cl = $c.ToLowerInvariant().Replace("/", "\\")',
+        '  ([int]$_.ProcessId -ne $PID) -and $cl.Contains($baseLc) -and $cl.Contains("yulor-companion.mjs") -and (-not $cl.Contains("--upsert-member")) -and (-not $cl.Contains("--remove-member"))',
+        '})',
+        'foreach ($sp in $stray) { Stop-Process -Id ([int]$sp.ProcessId) -Force -ErrorAction SilentlyContinue }',
+        'if ($stray.Count -gt 0) { Start-Sleep -Milliseconds 300 }',
         'Remove-NetFirewallRule -Name "Yulor-Companion-In-TCP"',
         'if (Test-Path $base) { Remove-Item -Recurse -Force $base }',
         'Write-Output "YULOR_COMPANION_UNINSTALLED"',
     ].join('\r\n');
 }
 
-function buildPosixInstallSh(
+export function buildPosixInstallSh(
     targetOs: 'macos' | 'linux',
     opts?: { stagedScriptName?: string; upsertFileName?: string; forceRestart?: boolean },
 ): string {
@@ -6677,15 +6717,32 @@ function buildPosixInstallSh(
         '  exit 2',
         'fi',
         ...upsertLines,
-        'if [ -f "$BASE/companion.pid" ]; then',
-        '  OLD_PID="$(cat "$BASE/companion.pid" 2>/dev/null || true)"',
-        '  if [ -n "$OLD_PID" ]; then kill "$OLD_PID" 2>/dev/null || true; sleep 0.3; fi',
-        'fi',
-        ...promoteLines,
+        'stop_old_companion() {',
+        '  if [ -f "$BASE/companion.pid" ]; then',
+        '    OLD_PID="$(cat "$BASE/companion.pid" 2>/dev/null || true)"',
+        '    if [ -n "$OLD_PID" ]; then kill "$OLD_PID" 2>/dev/null || true; fi',
+        '    rm -f "$BASE/companion.pid"',
+        '  fi',
+        '  for _i in 1 2 3 4 5 6 7 8 9 10; do',
+        '    STRAY_PIDS="$(ps -eo pid=,args= 2>/dev/null | awk -v pat="$BASE/yulor-companion.mjs" -v self="$$" \'$1 != self && index($0, pat) > 0 && index($0, "--upsert-member") == 0 && index($0, "--remove-member") == 0 { print $1 }\' || true)"',
+        '    [ -z "$STRAY_PIDS" ] && break',
+        '    for _p in $STRAY_PIDS; do kill "$_p" 2>/dev/null || true; done',
+        '    sleep 0.25',
+        '  done',
+        '  STRAY_PIDS="$(ps -eo pid=,args= 2>/dev/null | awk -v pat="$BASE/yulor-companion.mjs" -v self="$$" \'$1 != self && index($0, pat) > 0 && index($0, "--upsert-member") == 0 && index($0, "--remove-member") == 0 { print $1 }\' || true)"',
+        '  if [ -n "$STRAY_PIDS" ]; then',
+        '    for _p in $STRAY_PIDS; do kill -9 "$_p" 2>/dev/null || true; done',
+        '    sleep 0.2',
+        '  fi',
+        '}',
     ];
     if (targetOs === 'macos') {
         return [
             ...commonHeader,
+            'UID_NUM="$(id -u)"',
+            'launchctl bootout "gui/$UID_NUM/cn.yulor.companion" 2>/dev/null || true',
+            'stop_old_companion',
+            ...promoteLines,
             'PLIST_DIR="$HOME/Library/LaunchAgents"',
             'PLIST="$PLIST_DIR/cn.yulor.companion.plist"',
             'mkdir -p "$PLIST_DIR"',
@@ -6704,8 +6761,6 @@ function buildPosixInstallSh(
             '  <key>StandardErrorPath</key><string>$BASE/companion.err.log</string>',
             '</dict></plist>',
             'EOF',
-            'UID_NUM="$(id -u)"',
-            'launchctl bootout "gui/$UID_NUM/cn.yulor.companion" 2>/dev/null || true',
             'if ! launchctl bootstrap "gui/$UID_NUM" "$PLIST" 2>/dev/null; then',
             '  nohup "$NODE_BIN" "$BASE/yulor-companion.mjs" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
             'fi',
@@ -6715,6 +6770,11 @@ function buildPosixInstallSh(
     }
     return [
         ...commonHeader,
+        'if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then',
+        '  systemctl --user stop yulor-companion.service 2>/dev/null || true',
+        'fi',
+        'stop_old_companion',
+        ...promoteLines,
         'UNIT_DIR="$HOME/.config/systemd/user"',
         'UNIT="$UNIT_DIR/yulor-companion.service"',
         'GUI_DISPLAY="${DISPLAY:-}"',
@@ -6746,7 +6806,8 @@ function buildPosixInstallSh(
         '  [ -n "$GUI_XAUTH" ] && sed -i "/^ExecStart=/a Environment=XAUTHORITY=$GUI_XAUTH" "$UNIT" 2>/dev/null || true',
         '  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS 2>/dev/null || true',
         '  systemctl --user daemon-reload',
-        '  systemctl --user enable --now yulor-companion.service',
+        '  systemctl --user enable yulor-companion.service',
+        '  systemctl --user restart yulor-companion.service',
         'else',
         '  DISPLAY="$GUI_DISPLAY" WAYLAND_DISPLAY="$GUI_WAYLAND" XAUTHORITY="$GUI_XAUTH" nohup "$NODE_BIN" "$BASE/yulor-companion.mjs" >"$BASE/companion.log" 2>"$BASE/companion.err.log" </dev/null &',
         'fi',
@@ -6806,6 +6867,11 @@ function buildPosixUninstallSh(targetOs: 'macos' | 'linux', opts?: { removeFileN
         'if [ -f "$BASE/companion.pid" ]; then',
         '  OLD_PID="$(cat "$BASE/companion.pid" 2>/dev/null || true)"',
         '  [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true',
+        'fi',
+        'STRAY_PIDS="$(ps -eo pid=,args= 2>/dev/null | awk -v pat="$BASE/yulor-companion.mjs" -v self="$$" \'$1 != self && index($0, pat) > 0 && index($0, "--remove-member") == 0 { print $1 }\' || true)"',
+        'if [ -n "$STRAY_PIDS" ]; then',
+        '  for _p in $STRAY_PIDS; do kill "$_p" 2>/dev/null || true; done',
+        '  sleep 0.3',
         'fi',
         'rm -rf "$BASE"',
         'echo "YULOR_COMPANION_UNINSTALLED"',
@@ -7620,8 +7686,11 @@ export async function installLanCompanionViaSsh(opts: {
         };
     }
     let probe = await pollCompanionHealth(endpoint.baseUrl, authToken, installRun.hotJoined ? 4_000 : 12_000);
-    if (!probe.ok && installRun.hotJoined) {
-        // Stale PID reuse or hung process prevented hot-join: restart cleanly on preserved port once.
+    const hasTargetVersion = (p: typeof probe): boolean =>
+        p.ok && typeof p.health.version === 'string' && p.health.version === YULOR_COMPANION_VERSION;
+    if (!hasTargetVersion(probe)) {
+        // Either hot-join hit a stale/older daemon in memory or an old companion process kept holding the port:
+        // force a clean full-process restart once and re-verify that the live daemon actually switched to YULOR_COMPANION_VERSION.
         closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
         const restartRun = await pushAndRunInstaller(true);
         if (restartRun.ok) {
@@ -7646,6 +7715,20 @@ export async function installLanCompanionViaSsh(opts: {
             devices: sanitizeLanDevicesForClient(sshInfo.devices),
             error: `增强组件已在客户机部署，但经加密 SSH 隧道健康检查未通过（端口 ${companionPort}）。`,
             detail: probe.error,
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+    if (probe.health.version !== YULOR_COMPANION_VERSION) {
+        const liveVer = typeof probe.health.version === 'string' && probe.health.version.trim()
+            ? probe.health.version.trim()
+            : 'unknown';
+        closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: `增强组件已推送，但目标电脑端口 ${companionPort} 仍由旧版 v${liveVer} 进程占用，未能切换至 v${YULOR_COMPANION_VERSION}；请先在设备卡片点击「卸载组件」或在客户机结束旧的 node.exe 进程后重试。`,
+            detail: `expected=${YULOR_COMPANION_VERSION} actual=${liveVer}`,
             latencyMs: Date.now() - startedAt,
         };
     }

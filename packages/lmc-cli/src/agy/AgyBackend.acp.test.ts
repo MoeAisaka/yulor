@@ -27,7 +27,7 @@ import {
 import { agyUsageRecord, UsageOutbox } from '@/api/usageAnalytics';
 import { AcpSessionManager } from '@/agent/acp/AcpSessionManager';
 import type { Metadata } from '@/api/types';
-import { isAgyTurnCancelledError } from './stream';
+import { formatAgyStatusMessageText, isAgyTurnCancelledError, isAgyUnknownModelIdError } from './stream';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 
 const requireFromHere = createRequire(import.meta.url);
@@ -5431,5 +5431,224 @@ describe('AgyBackend persistent ACP mode', () => {
       await backend.dispose();
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('recycles poisoned ACP process and self-heals when empty startup catalog triggers Unknown model ID on session/set_model', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-acp-empty-catalog-heal-'));
+    const procs: MockAcpProcess[] = [];
+    const outputs: string[] = [];
+
+    const spawnFn = ((() => {
+      const idx = procs.length;
+      const proc = createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          if (idx === 0) {
+            // Simulate loadCodeAssist TLS timeout leaving availableModels empty on attempt 1
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                sessionId: 'acp-heal-conv',
+                models: { availableModels: [], currentModelId: '' },
+                modes: { availableModes: [{ id: 'default' }], currentModeId: 'default' },
+              },
+            });
+          } else {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                sessionId: 'acp-heal-conv',
+                models: {
+                  availableModels: [
+                    { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+                    { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                  ],
+                  currentModelId: 'gemini-4-neon-high',
+                },
+                modes: { availableModes: [{ id: 'default' }], currentModeId: 'default' },
+              },
+            });
+          }
+        } else if (msg.method === 'session/resume') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              sessionId: msg.params.sessionId,
+              models: {
+                availableModels: [
+                  { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+                  { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                ],
+                currentModelId: 'gemini-4-neon-high',
+              },
+              modes: { availableModes: [{ id: 'default' }], currentModeId: 'default' },
+            },
+          });
+        } else if (msg.method === 'session/set_mode') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/set_model') {
+          if (idx === 0) {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'Unknown model ID: gemini-4-carbon-medium' },
+            });
+          } else {
+            self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+          }
+        } else if (msg.method === 'session/prompt') {
+          self.send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered OK' } },
+            },
+          });
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }
+      });
+      procs.push(proc);
+      return proc;
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      model: 'gemini-4-carbon-medium',
+      transientStreamRetryDelaysMs: [10, 10],
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    backend.onMessage((m) => {
+      if (m.type === 'model-output' && m.textDelta) outputs.push(m.textDelta);
+    });
+
+    try {
+      await backend.startSession();
+      await backend.sendPrompt(workDir, 'Hello after network blip');
+      expect(procs.length).toBe(2);
+      expect(procs[0].killed).toBe(true);
+      expect(procs[1].sent.some((m) => m.method === 'session/set_model' && m.params?.modelId === 'gemini-4-carbon-medium')).toBe(true);
+      expect(outputs.join('')).toBe('Recovered OK');
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tears down poisoned ACP server after exhausting empty-catalog retries and surfaces startup diagnostic', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-acp-empty-catalog-exhaust-'));
+    const procs: MockAcpProcess[] = [];
+
+    const spawnFn = ((() => {
+      const proc = createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new' || msg.method === 'session/resume') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              sessionId: 'acp-exhaust-conv',
+              models: { availableModels: [], currentModelId: '' },
+              modes: { availableModes: [{ id: 'default' }], currentModeId: 'default' },
+            },
+          });
+        } else if (msg.method === 'session/set_mode') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/set_model') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Unknown model ID: gemini-4-carbon-medium' },
+          });
+        }
+      });
+      procs.push(proc);
+      return proc;
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      model: 'gemini-4-carbon-medium',
+      transientStreamRetryDelaysMs: [10],
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+
+    try {
+      await backend.startSession();
+      await expect(backend.sendPrompt(workDir, 'Persistent proxy outage')).rejects.toThrow(
+        /could not load the model catalog during session startup/i,
+      );
+      expect(procs.length).toBe(2);
+      // Poisoned ACP server must be torn down so the next turn spawns clean
+      expect(procs[0].killed).toBe(true);
+      expect(procs[1].killed).toBe(true);
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not retry session/set_model Unknown model ID when startup catalog was populated without that model', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-acp-genuinely-unknown-model-'));
+    const procs: MockAcpProcess[] = [];
+
+    const spawnFn = ((() => {
+      const proc = createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-unknown-conv') });
+        } else if (msg.method === 'session/set_mode') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/set_model') {
+          self.send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Unknown model ID: nonexistent-model-999' },
+          });
+        }
+      });
+      procs.push(proc);
+      return proc;
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      model: 'nonexistent-model-999',
+      transientStreamRetryDelaysMs: [10, 10],
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+
+    try {
+      await backend.startSession();
+      await expect(backend.sendPrompt(workDir, 'Invalid model request')).rejects.toThrow(
+        /Unknown model ID: nonexistent-model-999/,
+      );
+      expect(procs.length).toBe(1);
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates leading Antigravity prefix in status error chat output', () => {
+    expect(isAgyUnknownModelIdError('Unknown model ID: gemini-4-carbon-medium')).toBe(true);
+    expect(isAgyUnknownModelIdError('Quota exceeded')).toBe(false);
+    expect(formatAgyStatusMessageText('Antigravity did not complete the turn: Unknown model ID: x')).toBe(
+      '\nAntigravity did not complete the turn: Unknown model ID: x\n',
+    );
+    expect(formatAgyStatusMessageText('Antigravity: already prefixed')).toBe('\nAntigravity: already prefixed\n');
+    expect(formatAgyStatusMessageText('Connection reset by peer')).toBe('\nAntigravity: Connection reset by peer\n');
   });
 });

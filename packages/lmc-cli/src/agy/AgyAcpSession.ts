@@ -54,6 +54,8 @@ import {
   GENERIC_AGY_RESULT_ERROR,
   AGY_STREAM_INTERRUPTED_MESSAGE,
   isAgyTurnCancelledError,
+  isAgyUnknownModelIdError,
+  sanitizeAgyDiagnostic,
   type SpawnFn,
 } from './stream';
 
@@ -374,6 +376,8 @@ interface ActiveTurnState {
   turnSeq: number;
   readonly requestedModel: string | null;
   effectiveModel: string | null;
+  catalogModelCount: number;
+  requestedModelAdvertised: boolean;
   readonly turnStartedAt: number;
   attemptProc: AcpProcessHandle | null;
   prePromptScanReadOk: boolean;
@@ -434,6 +438,7 @@ export type AgyAcpTurnOutcome =
       fatalSpawnError?: Error;
       rpcErrorCode?: number;
       sessionNotFound?: boolean;
+      transientModelCatalogFailure?: boolean;
     };
 
 export interface AgyAcpSessionOptions {
@@ -1076,6 +1081,8 @@ export class AgyAcpSession {
       turnSeq: ++this.nextTurnSeq,
       requestedModel: normalizedReqModel,
       effectiveModel: normalizedReqModel,
+      catalogModelCount: 0,
+      requestedModelAdvertised: false,
       turnStartedAt: resolvedStartedAt,
       attemptProc: null,
       prePromptScanReadOk: false,
@@ -1455,6 +1462,32 @@ export class AgyAcpSession {
           attemptRef,
           rpcErrorCode: error.rpcCode,
           sessionNotFound: true,
+        };
+      }
+
+      const isUnknownModelRpcError =
+        error instanceof AcpRpcError &&
+        isAgyUnknownModelIdError(error.message) &&
+        (error.rpcMethod === 'session/set_model' || error.rpcMethod === 'session/prompt');
+      const transientModelCatalogFailure = Boolean(
+        isUnknownModelRpcError &&
+          (turn.catalogModelCount === 0 ||
+            (error.rpcMethod === 'session/set_model' && turn.requestedModelAdvertised)),
+      );
+      if (transientModelCatalogFailure && error instanceof AcpRpcError) {
+        const cleanErr = sanitizeAgyDiagnostic(error.message);
+        const detail = `Antigravity could not load the model catalog during session startup (${cleanErr}); host network or proxy timed out reaching Google Antigravity, please retry`;
+        return {
+          ok: false,
+          detail,
+          rawTurnError: error.message,
+          stderrError,
+          exitCode: this.lastExitCode,
+          promptDispatched,
+          retrySafety,
+          attemptRef,
+          rpcErrorCode: error.rpcCode,
+          transientModelCatalogFailure: true,
         };
       }
 
@@ -2063,6 +2096,8 @@ export class AgyAcpSession {
       this.assertTurnNotCancelled(turn);
     }
 
+    turn.catalogModelCount = this.availableModels.length;
+    turn.requestedModelAdvertised = this.hasAdvertisedModel(model);
     const targetModelId = this.resolveTargetModelId(model);
     if (targetModelId && this.appliedModelId !== targetModelId) {
       await this.sendRpc(
@@ -2107,6 +2142,17 @@ export class AgyAcpSession {
     if (typeof modesObj.currentModeId === 'string' && modesObj.currentModeId) {
       this.appliedModeId = modesObj.currentModeId;
     }
+  }
+
+  private hasAdvertisedModel(requested?: string | null): boolean {
+    if (!requested || requested === 'default') return false;
+    const lower = requested.trim().toLowerCase();
+    return this.availableModels.some(
+      (m) =>
+        m.modelId === requested ||
+        (typeof m.modelId === 'string' && m.modelId.toLowerCase() === lower) ||
+        (typeof m.name === 'string' && m.name.toLowerCase() === lower),
+    );
   }
 
   private resolveTargetModelId(requested?: string): string | null {

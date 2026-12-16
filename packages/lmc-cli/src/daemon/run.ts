@@ -12,7 +12,7 @@ import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
-import { getActiveSharedAccountIds, getInFlightSharedSessionCount } from './sharedRuntime';
+import { getActiveSharedAccountIds, getInFlightSharedSessionCount, unregisterActiveSharedSession } from './sharedRuntime';
 import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLimits } from './concurrencyLimits';
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
 import { UpgradeManager } from '@/runtime/upgradeManager';
@@ -1186,6 +1186,7 @@ export async function startDaemon(): Promise<void> {
           }
 
           pidToTrackedSession.delete(pid);
+          unregisterActiveSharedSession(sessionId);
           logger.debug(`[DAEMON RUN] Removed session ${sessionId} from tracking`);
           notifyCapabilitiesChanged();
           return true;
@@ -1208,6 +1209,7 @@ export async function startDaemon(): Promise<void> {
         logger.debug(`[DAEMON RUN] Removing exited process PID ${pid} from tracking`);
       }
       pidToTrackedSession.delete(pid);
+      unregisterActiveSharedSession(session?.happySessionId);
       engineConcurrency.forget(pid);
       notifyCapabilitiesChanged();
     };
@@ -2158,7 +2160,7 @@ export async function startDaemon(): Promise<void> {
     });
     const stopIsolatedBrowserReaper = startIsolatedBrowserIdleReaper({
       lmcHomeDir: configuration.lmcHomeDir,
-      getActiveAccountIds: () => getActiveSharedAccountIds(),
+      getActiveAccountIds: () => getActiveSharedAccountIds((sid) => Boolean(findLiveSession(sid)?.pid)),
     });
     try {
       const upgradedSshUsers = refreshExistingSharedUserSshWrappers({ lmcHomeDir: configuration.lmcHomeDir });
@@ -2438,6 +2440,7 @@ export async function startDaemon(): Promise<void> {
           // Process is dead, remove from tracking
           logger.debug(`[DAEMON RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           if (!shuttingDown && tracked.happySessionId) forgetActiveSession(tracked.happySessionId, pid);
+          unregisterActiveSharedSession(tracked.happySessionId);
           pidToTrackedSession.delete(pid);
           prunedAnySession = true;
         }

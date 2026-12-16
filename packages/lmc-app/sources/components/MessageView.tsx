@@ -42,6 +42,8 @@ import { buildBranchContextPrompt } from '@/utils/lmc/messageBranch';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
 import { openConcurrencyLimitDialog } from './lmc/ConcurrencyLimitDialog';
+import { parseTurnErrorNotice } from '@/utils/lmc/parseTurnErrorNotice';
+import { TurnErrorCallout } from './lmc/TurnErrorCallout';
 
 
 /**
@@ -364,10 +366,30 @@ function AgentTextBlock(props: {
 
   const timestampText = timestamp ? <Text testID="message-response-time" style={styles.agentMessageTime} numberOfLines={1}
     accessibilityLabel={timestamp.full}>{timestamp.label}</Text> : null;
+  const timestampNode = timestamp && Platform.OS === 'web'
+    ? <div title={timestamp.full} style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{timestampText}</div>
+    : timestampText;
+
+  const turnError = React.useMemo(() => parseTurnErrorNotice(props.message.text), [props.message.text]);
 
   // Hide thinking messages
   if (props.message.isThinking) {
     return null;
+  }
+
+  // The runner reports a failed turn as agent text. It is a status, not an
+  // answer, so the rich-copy, image and fork actions have nothing to act on.
+  if (turnError) {
+    return (
+      <View
+        {...(Platform.OS === 'web'
+          ? { dataSet: { lmcAgentMessage: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId } }
+          : {})}
+        style={styles.agentMessageContainer}
+      >
+        <TurnErrorCallout notice={turnError} timestamp={timestampNode} />
+      </View>
+    );
   }
 
   const isStreaming = !props.copyText && Date.now() - props.message.createdAt < 120_000;
@@ -396,9 +418,7 @@ function AgentTextBlock(props: {
         <MessageRichTextCopyButton text={props.copyText} />
         <MessageImageCopyButton text={props.copyText} sessionId={props.sessionId} />
         <MessageBranchButton sessionId={props.sessionId} messageId={props.message.id} />
-        {timestamp && (Platform.OS === 'web'
-          ? <div title={timestamp.full} style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{timestampText}</div>
-          : timestampText)}
+        {timestampNode}
       </View> : null}
     </View>
   );

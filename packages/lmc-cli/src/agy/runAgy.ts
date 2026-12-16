@@ -46,7 +46,7 @@ import type { AgentMessage } from '@/agent/core';
 import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
-import { isAgyTurnCancelledError } from './stream';
+import { formatAgyStatusMessageText, isAgyTurnCancelledError } from './stream';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
   migrateAgyConversationIfAbsent,
@@ -870,7 +870,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         }
         void workerFailures?.onFailure(msg.detail);
         messageBuffer.addMessage(`Error: ${msg.detail}`, 'status');
-        sendEnvelopes(sessionManager.mapMessage({ type: 'model-output', textDelta: `\nAntigravity: ${msg.detail}\n` }));
+        sendEnvelopes(sessionManager.mapMessage({ type: 'model-output', textDelta: formatAgyStatusMessageText(msg.detail) }));
       }
       if ((msg.status === 'idle' || msg.status === 'error') && !turnActive && autonomousTurnActive) {
         const endStatus =

@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -48,6 +48,7 @@ import {
     discoverChromeDevtoolsMcpScript,
     discoverChromeExecutable,
     ensureIsolatedBrowser,
+    touchIsolatedBrowser,
 } from './sharedBrowserManager';
 import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
 import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
@@ -1562,19 +1563,29 @@ export async function startSharedAccountPolicyRuntime(
     const shouldInjectIsolatedBrowser = isolatedBrowserCfg?.enabled !== false
         && browserAllowedByMarketplace
         && (!isTestEnv || isolatedBrowserCfg?.enabled === true);
+    let lazyIsolatedBrowser: {
+        accountId: string;
+        lmcHomeDir: string;
+        hostHomeDir: string;
+        accountUsername?: string;
+        executablePath: string;
+    } | null = null;
     if (shouldInjectIsolatedBrowser) {
         try {
-            const browserInst = await ensureIsolatedBrowser(safeAccountId, {
-                lmcHomeDir,
-                hostHomeDir,
-                accountUsername: opts.accountUsername,
-                executablePath: isolatedBrowserCfg?.executablePath,
-            });
-            env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
-            env.LMC_ISOLATED_BROWSER_URL = browserInst.browserUrl;
-            const mcpSpec = buildManagedBrowserMcpServer(browserInst.browserUrl, { hostHomeDir });
-            if (mcpSpec) {
-                stdioMcpServers['yulor-browser'] = mcpSpec;
+            const chromeExecutable = discoverChromeExecutable(isolatedBrowserCfg?.executablePath);
+            const browserMcpScript = discoverChromeDevtoolsMcpScript(hostHomeDir);
+            if (chromeExecutable && browserMcpScript) {
+                // Lazy on-demand browser launch: do NOT spawn Chrome eagerly on session start.
+                // `yulor-browser` points at this session's loopback proxy, which launches or wakes
+                // Chrome on the first actual browser tool call and tracks live CDP command activity.
+                lazyIsolatedBrowser = {
+                    accountId: safeAccountId,
+                    lmcHomeDir,
+                    hostHomeDir,
+                    accountUsername: opts.accountUsername,
+                    executablePath: chromeExecutable,
+                };
+                env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
             }
         } catch (error) {
             logger.debug('[sharedAccountPolicyProxy] Isolated browser unavailable for session:', error);
@@ -1733,7 +1744,10 @@ export async function startSharedAccountPolicyRuntime(
         }
     }
 
-    const needsProxy = upstreamMcpTargets.size > 0 || directSqlHandlers.size > 0 || captureTarget !== null;
+    const needsProxy = upstreamMcpTargets.size > 0
+        || directSqlHandlers.size > 0
+        || captureTarget !== null
+        || lazyIsolatedBrowser !== null;
     if (!needsProxy) {
         return {
             mcpServers: { ...stdioMcpServers },
@@ -1753,6 +1767,67 @@ export async function startSharedAccountPolicyRuntime(
 
     const mcpToken = randomBytes(32).toString('hex');
     const captureToken = randomBytes(32).toString('hex');
+    const browserWsToken = randomBytes(24).toString('hex');
+    let proxyListenPort = 0;
+    let activeBrowserPort: number | null = null;
+    const activeCdpSockets = new Set<net.Socket>();
+
+    const fetchLocalBrowserJson = (port: number, reqPath: string): Promise<unknown> =>
+        new Promise((resolveJson, rejectJson) => {
+            const req = http.get(
+                { hostname: '127.0.0.1', port, path: reqPath, timeout: 4000, agent: false },
+                (upstreamRes) => {
+                    const status = upstreamRes.statusCode ?? 0;
+                    const chunks: Buffer[] = [];
+                    upstreamRes.on('data', (c: Buffer) => chunks.push(c));
+                    upstreamRes.on('end', () => {
+                        if (status < 200 || status >= 300) {
+                            rejectJson(new Error(`Browser CDP HTTP ${status}`));
+                            return;
+                        }
+                        try {
+                            resolveJson(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+                        } catch (err) {
+                            rejectJson(err);
+                        }
+                    });
+                },
+            );
+            req.on('timeout', () => {
+                req.destroy(new Error('Browser CDP JSON timeout'));
+            });
+            req.on('error', rejectJson);
+        });
+
+    const rewriteBrowserWsField = (value: unknown, chromePort: number): unknown => {
+        if (typeof value !== 'string') return value;
+        const prefixRe = new RegExp(`^ws://(?:127\\.0\\.0\\.1|localhost):${chromePort}(/devtools/[^\\s]*)$`);
+        const m = prefixRe.exec(value);
+        if (!m || proxyListenPort <= 0) return value;
+        return `ws://127.0.0.1:${proxyListenPort}/cdp-ws/${browserWsToken}${m[1]}`;
+    };
+
+    const rewriteBrowserCdpPayload = (payload: unknown, chromePort: number): unknown => {
+        if (Array.isArray(payload)) {
+            return payload.map((item) => rewriteBrowserCdpPayload(item, chromePort));
+        }
+        if (payload && typeof payload === 'object') {
+            const out: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+            if (typeof out.webSocketDebuggerUrl === 'string') {
+                out.webSocketDebuggerUrl = rewriteBrowserWsField(out.webSocketDebuggerUrl, chromePort);
+            }
+            return out;
+        }
+        return payload;
+    };
+
+    const isCdpClientCommandChunk = (chunk: Buffer): boolean => {
+        if (!Buffer.isBuffer(chunk) || chunk.length < 6) return false;
+        const opcode = chunk[0] & 0x0f;
+        // Count UTF-8 text (0x1) and continuation (0x0) frames as real CDP commands;
+        // ignore WebSocket control frames (close 0x8, ping 0x9, pong 0xa).
+        return opcode === 0x01 || opcode === 0x00;
+    };
 
     const server = http.createServer((req, res) => {
         // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard).
@@ -1767,6 +1842,44 @@ export async function startSharedAccountPolicyRuntime(
         }
         const rawUrl = req.url ?? '/';
         const pathOnly = rawUrl.split('?')[0];
+
+        if (
+            lazyIsolatedBrowser
+            && req.method === 'GET'
+            && (pathOnly === '/json/version' || pathOnly === '/json/list' || pathOnly === '/json')
+        ) {
+            const browserCfg = lazyIsolatedBrowser;
+            void (async () => {
+                const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
+                    lmcHomeDir: browserCfg.lmcHomeDir,
+                    hostHomeDir: browserCfg.hostHomeDir,
+                    accountUsername: browserCfg.accountUsername,
+                    executablePath: browserCfg.executablePath,
+                    supportsAutoWake: true,
+                });
+                activeBrowserPort = inst.port;
+                touchIsolatedBrowser(browserCfg.accountId, {
+                    lmcHomeDir: browserCfg.lmcHomeDir,
+                    hostHomeDir: browserCfg.hostHomeDir,
+                    accountUsername: browserCfg.accountUsername,
+                    force: true,
+                    supportsAutoWake: true,
+                });
+                const rawJson = await fetchLocalBrowserJson(inst.port, pathOnly);
+                const rewritten = rewriteBrowserCdpPayload(rawJson, inst.port);
+                if (!res.headersSent) {
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                }
+                res.end(JSON.stringify(rewritten));
+            })().catch((error) => {
+                logger.debug('[sharedAccountPolicyProxy] Lazy isolated browser launch/probe failed:', error);
+                sendJson(res, 503, {
+                    error: 'isolated_browser_unavailable',
+                    message: error instanceof Error ? error.message : String(error),
+                });
+            });
+            return;
+        }
 
         if (pathOnly === '/denied' || pathOnly.startsWith('/denied/')) {
             sendJson(res, 403, { error: 'direct_cli_access_disabled_for_shared_account' });
@@ -1816,6 +1929,119 @@ export async function startSharedAccountPolicyRuntime(
         sendJson(res, 404, { error: 'not_found' });
     });
 
+    server.on('upgrade', (req, clientSocket, head) => {
+        const rejectUpgrade = (statusLine: string) => {
+            try { clientSocket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`); } catch {}
+            clientSocket.destroy();
+        };
+        if (req.headers.origin) {
+            rejectUpgrade('403 Forbidden');
+            return;
+        }
+        const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+        if (hostHeader && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
+            rejectUpgrade('403 Forbidden');
+            return;
+        }
+        if (!lazyIsolatedBrowser) {
+            rejectUpgrade('404 Not Found');
+            return;
+        }
+        const rawUrl = req.url ?? '';
+        const prefix = '/cdp-ws/';
+        if (!rawUrl.startsWith(prefix)) {
+            rejectUpgrade('404 Not Found');
+            return;
+        }
+        const rest = rawUrl.slice(prefix.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx <= 0) {
+            rejectUpgrade('401 Unauthorized');
+            return;
+        }
+        const suppliedToken = rest.slice(0, slashIdx);
+        if (!safeTokenEqual(suppliedToken, browserWsToken)) {
+            rejectUpgrade('401 Unauthorized');
+            return;
+        }
+        const cdpPath = rest.slice(slashIdx);
+        if (
+            !cdpPath.startsWith('/devtools/')
+            || cdpPath.includes('..')
+            || /[\r\n\0\s]/.test(cdpPath)
+        ) {
+            rejectUpgrade('400 Bad Request');
+            return;
+        }
+        const targetPort = activeBrowserPort;
+        if (!targetPort || !Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
+            rejectUpgrade('503 Service Unavailable');
+            return;
+        }
+
+        const browserCfg = lazyIsolatedBrowser;
+        const upstreamSocket = net.connect(targetPort, '127.0.0.1');
+        let upstreamConnected = false;
+        activeCdpSockets.add(clientSocket as net.Socket);
+        activeCdpSockets.add(upstreamSocket);
+
+        const cleanupSockets = () => {
+            activeCdpSockets.delete(clientSocket as net.Socket);
+            activeCdpSockets.delete(upstreamSocket);
+            if (!clientSocket.destroyed) clientSocket.destroy();
+            if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        };
+
+        upstreamSocket.once('connect', () => {
+            upstreamConnected = true;
+            const allowHeaders = [
+                'upgrade',
+                'connection',
+                'sec-websocket-key',
+                'sec-websocket-version',
+                'sec-websocket-extensions',
+                'sec-websocket-protocol',
+            ];
+            const headerLines = [`GET ${cdpPath} HTTP/1.1`, `Host: 127.0.0.1:${targetPort}`];
+            for (const name of allowHeaders) {
+                const rawVal = req.headers[name];
+                if (typeof rawVal === 'string' && rawVal.trim()) {
+                    headerLines.push(`${name}: ${rawVal.replace(/[\r\n]+/g, ' ').trim()}`);
+                } else if (Array.isArray(rawVal) && rawVal.length > 0) {
+                    headerLines.push(`${name}: ${rawVal.join(', ').replace(/[\r\n]+/g, ' ').trim()}`);
+                }
+            }
+            upstreamSocket.write(`${headerLines.join('\r\n')}\r\n\r\n`);
+            if (head && head.length > 0) {
+                upstreamSocket.write(head);
+            }
+            // Touch isolated browser activity ONLY on real client->Chrome CDP commands
+            // (never on background Chrome->client console/network push events).
+            clientSocket.on('data', (chunk: Buffer) => {
+                if (isCdpClientCommandChunk(chunk)) {
+                    touchIsolatedBrowser(browserCfg.accountId, {
+                        lmcHomeDir: browserCfg.lmcHomeDir,
+                        hostHomeDir: browserCfg.hostHomeDir,
+                        accountUsername: browserCfg.accountUsername,
+                        supportsAutoWake: true,
+                    });
+                }
+            });
+            upstreamSocket.pipe(clientSocket);
+            clientSocket.pipe(upstreamSocket);
+        });
+
+        upstreamSocket.on('error', () => {
+            if (!upstreamConnected) {
+                rejectUpgrade('502 Bad Gateway');
+            }
+            cleanupSockets();
+        });
+        clientSocket.on('error', cleanupSockets);
+        upstreamSocket.on('close', cleanupSockets);
+        clientSocket.on('close', cleanupSockets);
+    });
+
     await new Promise<void>((resolveListen, rejectListen) => {
         server.once('error', rejectListen);
         server.listen(0, '127.0.0.1', () => {
@@ -1830,9 +2056,17 @@ export async function startSharedAccountPolicyRuntime(
         throw new Error('Failed to bind shared-account policy proxy');
     }
 
+    proxyListenPort = address.port;
     const proxyBaseUrl = `http://127.0.0.1:${address.port}`;
     const appHeader = defaultAppNameForEngine(opts.engine);
     const mcpServers: Record<string, ManagedSharedMcpServer> = { ...stdioMcpServers };
+    if (lazyIsolatedBrowser) {
+        env.LMC_ISOLATED_BROWSER_URL = proxyBaseUrl;
+        const mcpSpec = buildManagedBrowserMcpServer(proxyBaseUrl, { hostHomeDir });
+        if (mcpSpec) {
+            mcpServers['yulor-browser'] = mcpSpec;
+        }
+    }
     for (const serverName of [...upstreamMcpTargets.keys(), ...directSqlHandlers.keys()]) {
         mcpServers[serverName] = {
             type: 'http',
@@ -1863,6 +2097,10 @@ export async function startSharedAccountPolicyRuntime(
     const stop = async () => {
         if (stopped) return;
         stopped = true;
+        for (const sock of activeCdpSockets) {
+            try { sock.destroy(); } catch {}
+        }
+        activeCdpSockets.clear();
         await new Promise<void>((resolveClose) => {
             server.close(() => resolveClose());
             server.closeAllConnections?.();

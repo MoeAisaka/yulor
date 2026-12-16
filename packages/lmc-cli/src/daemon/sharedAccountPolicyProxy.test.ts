@@ -4,6 +4,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import { join } from 'node:path';
+import WebSocket, { WebSocketServer } from 'ws';
 import {
     prepareAgySharedAccountIsolation,
     resolveClaudeSharedAccountIsolation,
@@ -817,6 +818,125 @@ describe('sharedAccountPolicyProxy', () => {
             ).rejects.toThrow(/Invalid auto-provisioned spaceId/);
         } finally {
             await new Promise<void>((r) => failingNas.close(() => r()));
+        }
+    });
+
+    it('lazily attaches isolated browser via loopback CDP proxy, rewrites ws URLs, enforces token/origin guards, and touches activity only on client commands', async () => {
+        const lmcHome = makeTempDir('lmc-lazy-cdp-home-');
+        const hostHome = makeTempDir('lmc-lazy-cdp-host-');
+        const fakeChromeBin = join(hostHome, 'fake-chrome');
+        writeFileSync(fakeChromeBin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        const fakeMcpScript = join(hostHome, '.lmc', 'tools', 'chrome-devtools-mcp-test', 'node_modules', 'chrome-devtools-mcp', 'build', 'src', 'bin', 'chrome-devtools-mcp.js');
+        mkdirSync(join(fakeMcpScript, '..'), { recursive: true });
+        writeFileSync(fakeMcpScript, '// stub\n');
+
+        // Start a fake Chrome HTTP + WS CDP server to prove proxy NEVER hits it until /json/version is requested.
+        let versionHits = 0;
+        const cdpMessages: string[] = [];
+        const fakeChromeHttp = http.createServer((req, res) => {
+            if (req.url === '/json/version') {
+                versionHits += 1;
+                const chromePort = (fakeChromeHttp.address() as AddressInfo).port;
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    Browser: 'Chrome/136.0.0.0',
+                    webSocketDebuggerUrl: `ws://127.0.0.1:${chromePort}/devtools/browser/lazy-test`,
+                }));
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        const fakeChromeWss = new WebSocketServer({ noServer: true });
+        fakeChromeHttp.on('upgrade', (req, sock, head) => {
+            fakeChromeWss.handleUpgrade(req, sock, head, (ws) => {
+                ws.on('message', (data) => {
+                    cdpMessages.push(String(data));
+                    ws.send(JSON.stringify({ id: 1, result: { ok: true } }));
+                });
+            });
+        });
+        await new Promise<void>((r) => fakeChromeHttp.listen(0, '127.0.0.1', () => r()));
+        const chromePort = (fakeChromeHttp.address() as AddressInfo).port;
+
+        // Pre-write DevToolsActivePort so ensureIsolatedBrowser recovers our fake Chrome without spawning real Chrome.
+        const accountId = 'acct_lazy_browser';
+        const profileDir = join(lmcHome, 'shared-profiles', accountId, 'chrome-profile');
+        mkdirSync(profileDir, { recursive: true });
+        writeFileSync(join(profileDir, 'DevToolsActivePort'), `${chromePort}\n/devtools/browser/lazy-test\n`);
+
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({
+                schemaVersion: 2,
+                accounts: {},
+                defaultPolicy: {
+                    isolatedBrowser: { enabled: true, executablePath: fakeChromeBin },
+                },
+            }),
+        );
+
+        let rt: SharedAccountPolicyRuntime | null = null;
+        try {
+            rt = await startSharedAccountPolicyRuntime({
+                accountId,
+                accountUsername: 'lazyuser',
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            // Lazy launch invariant: starting the session MUST NOT touch or probe Chrome eagerly!
+            expect(versionHits).toBe(0);
+            expect(rt.proxyBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+            expect(rt.env.LMC_ISOLATED_BROWSER_URL).toBe(rt.proxyBaseUrl);
+            expect(rt.mcpServers['yulor-browser']).toBeDefined();
+            const browserMcp = rt.mcpServers['yulor-browser'] as { command: string; args: string[] };
+            expect(browserMcp.args).toContain(rt.proxyBaseUrl);
+
+            // Origin-bearing cross-site requests must be rejected
+            const originRes = await fetch(`${rt.proxyBaseUrl}/json/version`, { headers: { Origin: 'https://evil.example' } });
+            expect(originRes.status).toBe(403);
+            expect(versionHits).toBe(0);
+
+            // First real /json/version call wakes/attaches Chrome and rewrites webSocketDebuggerUrl through /cdp-ws/<token>/
+            const verRes = await fetch(`${rt.proxyBaseUrl}/json/version`);
+            expect(verRes.status).toBe(200);
+            expect(versionHits).toBeGreaterThanOrEqual(1);
+            const verJson = await verRes.json() as { webSocketDebuggerUrl: string };
+            expect(verJson.webSocketDebuggerUrl).toMatch(
+                new RegExp(`^ws://127\\.0\\.0\\.1:\\d+/cdp-ws/[a-f0-9]+/devtools/browser/lazy-test$`),
+            );
+            expect(verJson.webSocketDebuggerUrl).not.toContain(`:${chromePort}/`);
+
+            // State file must record supportsAutoWake: true
+            const statePath = join(lmcHome, 'shared-profiles', accountId, 'browser-instance.json');
+            const stBefore = JSON.parse(readFileSync(statePath, 'utf8')) as { supportsAutoWake?: boolean; lastActivityAt: number };
+            expect(stBefore.supportsAutoWake).toBe(true);
+
+            // Bad token upgrade must be rejected
+            const badWsUrl = verJson.webSocketDebuggerUrl.replace(/\/cdp-ws\/[a-f0-9]+\//, '/cdp-ws/0000deadbeef/');
+            await expect(new Promise<void>((resolveWs, rejectWs) => {
+                const ws = new WebSocket(badWsUrl);
+                ws.once('open', () => { ws.close(); resolveWs(); });
+                ws.once('error', (err) => rejectWs(err));
+            })).rejects.toThrow();
+
+            // Valid proxied WebSocket tunnels CDP commands cleanly to upstream Chrome
+            const reply = await new Promise<string>((resolveWs, rejectWs) => {
+                const ws = new WebSocket(verJson.webSocketDebuggerUrl);
+                ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Browser.getVersion' })));
+                ws.once('message', (data) => {
+                    ws.close();
+                    resolveWs(String(data));
+                });
+                ws.once('error', rejectWs);
+            });
+            expect(JSON.parse(reply)).toEqual({ id: 1, result: { ok: true } });
+            expect(cdpMessages).toHaveLength(1);
+        } finally {
+            if (rt) await rt.stop();
+            await new Promise<void>((r) => fakeChromeWss.close(() => r()));
+            await new Promise<void>((r) => fakeChromeHttp.close(() => r()));
         }
     });
 });

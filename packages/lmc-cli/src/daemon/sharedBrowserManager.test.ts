@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { WebSocketServer } from 'ws';
 import {
     buildIsolatedChromeLaunchArgs,
+    closeBrowserViaCdp,
     ensureIsolatedBrowser,
     reapIdleIsolatedBrowsers,
     setIsolatedBrowserHandoffActive,
@@ -163,5 +165,168 @@ describe('sharedBrowserManager idle reaper', () => {
         expect(features).toContain('SafeBrowsingEnhancedProtection');
         expect(features).toContain('Translate');
         expect(new Set(features).size).toBe(features.length);
+    });
+
+    it('reaps idle browsers gracefully via CDP Browser.close without needing PID kill and adopts untracked DevToolsActivePort zombies', async () => {
+        const lmcHome = makeTempDir('lmc-browser-cdp-');
+        const dataDisk = makeTempDir('lmc-browser-data-');
+        const otherDaemonHome = makeTempDir('lmc-browser-other-');
+        const now = 3_000_000_000;
+        const idleMs = 20 * 60 * 1000;
+
+        // 1. Tracked browser with NO pid (simulating recovered Windows Chrome where stub PID exited)
+        const trackedDir = join(lmcHome, 'shared-profiles', 'acct_no_pid');
+        const trackedProfile = join(trackedDir, 'chrome-profile');
+        mkdirSync(trackedProfile, { recursive: true });
+        writeFileSync(join(trackedProfile, 'Cookies'), 'cookie-keep');
+        writeFileSync(join(trackedProfile, 'DevToolsActivePort'), '49201\n/devtools/browser/no-pid\n');
+        writeFileSync(
+            join(trackedDir, 'browser-instance.json'),
+            JSON.stringify({
+                port: 49201,
+                wsEndpoint: 'ws://127.0.0.1:49201/devtools/browser/no-pid',
+                profileDir: trackedProfile,
+                startedAt: now - idleMs - 60_000,
+                lastActivityAt: now - idleMs - 10_000,
+            }),
+        );
+
+        // 2. Auto-wake browser still listed in activeAccounts but idle past timeout -> reaped cleanly
+        const autoWakeDir = join(lmcHome, 'shared-profiles', 'acct_autowake');
+        const autoWakeProfile = join(autoWakeDir, 'chrome-profile');
+        mkdirSync(autoWakeProfile, { recursive: true });
+        writeFileSync(
+            join(autoWakeDir, 'browser-instance.json'),
+            JSON.stringify({
+                port: 49202,
+                wsEndpoint: 'ws://127.0.0.1:49202/devtools/browser/aw',
+                profileDir: autoWakeProfile,
+                startedAt: now - idleMs - 120_000,
+                lastActivityAt: now - idleMs - 30_000,
+                supportsAutoWake: true,
+            }),
+        );
+
+        // 3. Untracked profile (missing browser-instance.json) with old DevToolsActivePort -> adopted & reaped
+        const orphanDir = join(lmcHome, 'shared-profiles', 'acct_orphan');
+        const orphanProfile = join(orphanDir, 'chrome-profile');
+        mkdirSync(orphanProfile, { recursive: true });
+        const orphanDtPath = join(orphanProfile, 'DevToolsActivePort');
+        writeFileSync(orphanDtPath, '49203\n/devtools/browser/orphan-id\n');
+        const oldDate = new Date(now - idleMs - 60_000);
+        utimesSync(orphanDtPath, oldDate, oldDate);
+
+        // 4. Dual-daemon shared data-disk profile owned by otherDaemonHome -> MUST NOT be cross-reaped
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, accounts: {}, defaultPolicy: { workspaceRoot: dataDisk } }),
+        );
+        const dualUserRoot = join(dataDisk, 'member-dual-001122');
+        const dualProfile = join(dualUserRoot, 'browser-profile');
+        mkdirSync(dualProfile, { recursive: true });
+        const dualDtPath = join(dualProfile, 'DevToolsActivePort');
+        writeFileSync(dualDtPath, '49204\n/devtools/browser/dual-id\n');
+        utimesSync(dualDtPath, oldDate, oldDate);
+        writeFileSync(
+            join(dualUserRoot, 'browser-activity.json'),
+            JSON.stringify({
+                port: 49204,
+                wsEndpoint: 'ws://127.0.0.1:49204/devtools/browser/dual-id',
+                lastActivityAt: now - 10_000,
+                ownerLmcHome: otherDaemonHome,
+            }),
+        );
+        mkdirSync(join(lmcHome, 'shared-profiles', 'acct_dual'), { recursive: true });
+        writeFileSync(
+            join(lmcHome, 'shared-profiles', 'acct_dual', 'browser-meta.json'),
+            JSON.stringify({ userRoot: dualUserRoot, accountSlug: 'member-dual' }),
+        );
+        mkdirSync(join(otherDaemonHome, 'shared-profiles', 'acct_dual'), { recursive: true });
+        writeFileSync(
+            join(otherDaemonHome, 'shared-profiles', 'acct_dual', 'browser-instance.json'),
+            JSON.stringify({ port: 49204, wsEndpoint: 'ws://127.0.0.1:49204/devtools/browser/dual-id', profileDir: dualProfile, startedAt: now - 10_000, lastActivityAt: now - 10_000 }),
+        );
+
+        // 5. Hung browser where neither CDP close nor PID lookup can terminate it -> state file MUST remain
+        const hungDir = join(lmcHome, 'shared-profiles', 'acct_hung');
+        const hungProfile = join(hungDir, 'chrome-profile');
+        mkdirSync(hungProfile, { recursive: true });
+        writeFileSync(
+            join(hungDir, 'browser-instance.json'),
+            JSON.stringify({
+                port: 49205,
+                wsEndpoint: 'ws://127.0.0.1:49205/devtools/browser/hung',
+                profileDir: hungProfile,
+                startedAt: now - idleMs - 60_000,
+                lastActivityAt: now - idleMs - 10_000,
+            }),
+        );
+
+        const livePorts = new Map<number, string>([
+            [49201, 'ws://127.0.0.1:49201/devtools/browser/no-pid'],
+            [49202, 'ws://127.0.0.1:49202/devtools/browser/aw'],
+            [49203, 'ws://127.0.0.1:49203/devtools/browser/orphan-id'],
+            [49204, 'ws://127.0.0.1:49204/devtools/browser/dual-id'],
+            [49205, 'ws://127.0.0.1:49205/devtools/browser/hung'],
+        ]);
+        const cdpClosed: string[] = [];
+        const killedPids: number[] = [];
+
+        const result = await reapIdleIsolatedBrowsers({
+            lmcHomeDir: lmcHome,
+            idleTimeoutMs: idleMs,
+            now,
+            probePort: async (port) => livePorts.get(port) ?? null,
+            closeViaCdp: async (wsUrl) => {
+                cdpClosed.push(wsUrl);
+                if (wsUrl.includes('49205')) return false;
+                const m = /:(\d+)\//.exec(wsUrl);
+                if (m) livePorts.delete(Number(m[1]));
+                return true;
+            },
+            findPidByPort: async () => null,
+            killPid: (pid) => killedPids.push(pid),
+            getActiveAccountIds: () => new Set(['acct_autowake']),
+        });
+
+        expect(result.reapedAccountIds.sort()).toEqual(['acct_autowake', 'acct_no_pid', 'acct_orphan']);
+        expect(killedPids).toEqual([]);
+        expect(cdpClosed).toContain('ws://127.0.0.1:49201/devtools/browser/no-pid');
+        expect(cdpClosed).toContain('ws://127.0.0.1:49202/devtools/browser/aw');
+        expect(cdpClosed).toContain('ws://127.0.0.1:49203/devtools/browser/orphan-id');
+        expect(cdpClosed).not.toContain('ws://127.0.0.1:49204/devtools/browser/dual-id');
+
+        // Reaped profiles lose state & stale DevToolsActivePort while preserving cookies; hung browser keeps state
+        expect(existsSync(join(trackedDir, 'browser-instance.json'))).toBe(false);
+        expect(existsSync(join(trackedProfile, 'DevToolsActivePort'))).toBe(false);
+        expect(readFileSync(join(trackedProfile, 'Cookies'), 'utf8')).toBe('cookie-keep');
+        expect(existsSync(orphanDtPath)).toBe(false);
+        expect(existsSync(join(hungDir, 'browser-instance.json'))).toBe(true);
+        expect(livePorts.has(49204)).toBe(true);
+    });
+
+    it('closeBrowserViaCdp sends Browser.close on loopback ws and rejects non-loopback endpoints', async () => {
+        expect(await closeBrowserViaCdp('ws://example.com:9222/devtools/browser/1')).toBe(false);
+
+        const receivedMethods: string[] = [];
+        const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+        await new Promise<void>((r) => wss.once('listening', () => r()));
+        const port = (wss.address() as AddressInfo).port;
+        wss.on('connection', (sock) => {
+            sock.on('message', (data) => {
+                const msg = JSON.parse(String(data)) as { id: number; method: string };
+                receivedMethods.push(msg.method);
+                sock.send(JSON.stringify({ id: msg.id, result: {} }));
+                sock.close();
+            });
+        });
+
+        try {
+            const ok = await closeBrowserViaCdp(`ws://127.0.0.1:${port}/devtools/browser/test`);
+            expect(ok).toBe(true);
+            expect(receivedMethods).toEqual(['Browser.close']);
+        } finally {
+            await new Promise<void>((r) => wss.close(() => r()));
+        }
     });
 });
