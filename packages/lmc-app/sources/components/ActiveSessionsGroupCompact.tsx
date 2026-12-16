@@ -297,7 +297,7 @@ export const CompactSessionRow = React.memo(({ session, selected, showBorder }: 
     }
 
     const renderRightActions = () => (
-        <Pressable
+        <Pressable dataSet={{ yulorHover: 'inset' }}
             style={styles.swipeAction}
             onPress={handleArchive}
             disabled={archivingSession}

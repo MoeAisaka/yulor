@@ -22,6 +22,23 @@ describe('useTauriZoom browser defaults', () => {
         expect(css).not.toMatch(/lmc-app-shell[^{]*\{[^}]*zoom:/);
     });
 
+    it('shows a scrollbar only while its scroller is hovered or moving, clear of rounded corners', () => {
+        const css = readFileSync(resolve(__dirname, '../theme.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        expect(css).toMatch(/\n::-webkit-scrollbar \{\s*width: 6px;\s*height: 6px;/);
+        expect(css).toMatch(/::-webkit-scrollbar-track \{\s*background: transparent;\s*margin-block: 8px;\s*margin-inline: 8px;/);
+        expect(css).toMatch(/\[data-lmc-dialog="true"\] ::-webkit-scrollbar-track \{\s*margin-block-end: 14px;/);
+        expect(css).toMatch(/\n::-webkit-scrollbar-thumb \{\s*background: transparent;\s*border-radius: 999px;/);
+        const reveal = css.search(/:hover::-webkit-scrollbar-thumb,\s*\[data-lmc-scrolling="true"\]::-webkit-scrollbar-thumb \{\s*background: var\(--lmc-scrollbar-thumb,/);
+        expect(reveal).toBeGreaterThan(-1);
+        // Equal specificity: the darker thumb only wins from below.
+        expect(css.indexOf('::-webkit-scrollbar-thumb:hover')).toBeGreaterThan(reveal);
+        // Without a style change on the scroller itself, Chromium leaves the old bar painted.
+        expect(css).toMatch(/@property --lmc-scrollbar-live \{[^}]*inherits: false;/);
+        expect(css).toMatch(/\n:hover,\s*\[data-lmc-scrolling="true"\] \{\s*--lmc-scrollbar-live: 1;/);
+        expect(css).toContain('scrollbar-color: transparent transparent');
+        expect(css).toMatch(/:hover,\s*\[data-lmc-scrolling="true"\] \{\s*scrollbar-color: var\(--lmc-scrollbar-thumb,/);
+    });
+
     it('lets Chromium draw the rounded scrollbar and Windows keep ClearType', () => {
         const css = readFileSync(resolve(__dirname, '../theme.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
         const firefoxOnly = css.indexOf('@supports not selector(::-webkit-scrollbar)');
@@ -29,6 +46,8 @@ describe('useTauriZoom browser defaults', () => {
         expect(css.indexOf('scrollbar-color')).toBeGreaterThan(firefoxOnly);
         expect(css.indexOf('scrollbar-width: thin')).toBeGreaterThan(firefoxOnly);
         expect(css).toContain('var(--lmc-scrollbar-thumb,');
+        expect(css.indexOf('scrollbar-width: none')).toBeLessThan(firefoxOnly); // the composer textarea only
+        expect(css.match(/scrollbar-width/g)).toHaveLength(2);
         expect(css.slice(0, css.indexOf('@media (min-resolution: 2dppx)'))).not.toContain('font-smoothing');
     });
 });

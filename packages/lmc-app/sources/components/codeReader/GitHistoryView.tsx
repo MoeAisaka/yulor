@@ -94,7 +94,7 @@ export const GitHistoryView = React.memo(function GitHistoryView({
                 const diffState = diffs[commit.sha];
                 return (
                     <View key={commit.sha} style={[styles.card, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface }]}>
-                        <Pressable
+                        <Pressable dataSet={{ yulorHover: 'inset' }}
                             onPress={() => toggleCommit(commit)}
                             style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.colors.surfacePressed }]}
                         >

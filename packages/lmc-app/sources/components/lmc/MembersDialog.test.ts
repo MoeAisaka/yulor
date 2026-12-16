@@ -980,7 +980,7 @@ describe('accountRequest & MembersDialog', () => {
             });
 
             // Narrow container: the column header and role column drop out, role moves into the subtitle.
-            const directoryInner = tree.root.find((n: any) => typeof n.props?.onLayout === 'function');
+            const directoryInner = tree.root.find((n: any) => n.type === 'View' && typeof n.props?.onLayout === 'function');
             await act(async () => {
                 directoryInner.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } });
             });

@@ -169,7 +169,7 @@ export function PersonalPcWorkspaceSkillsSection({
                                 void loadDir(undefined, first);
                             }
                         }}
-                        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+                        style={({ pressed }) => ({ borderRadius: 6, opacity: pressed ? 0.7 : 1 })}
                     >
                         <Text style={{ fontSize: 11.5, color: colors.brandInk, ...Typography.default('semiBold') }}>
                             {zh ? '+ 关联目录' : '+ Link Folder'}
@@ -190,11 +190,11 @@ export function PersonalPcWorkspaceSkillsSection({
                                 {entry?.error ? (zh ? '扫描失败' : 'Scan failed') : entry ? (zh ? `${entry.skills.length} 个` : `${entry.skills.length}`) : '…'}
                             </Text>
                             {busy ? <ActivityIndicator size="small" /> : (
-                                <Pressable testID={`workspace-skills-refresh-${a}`} accessibilityRole="button" accessibilityLabel={zh ? '重新扫描' : 'Rescan'} onPress={() => void rescan(a, p)} hitSlop={6}>
+                                <Pressable style={{ borderRadius: 6 }} testID={`workspace-skills-refresh-${a}`} accessibilityRole="button" accessibilityLabel={zh ? '重新扫描' : 'Rescan'} onPress={() => void rescan(a, p)} hitSlop={6}>
                                     <Ionicons name="refresh-outline" size={14} color={muted} />
                                 </Pressable>
                             )}
-                            <Pressable testID={`workspace-skills-unlink-${a}`} accessibilityRole="button" accessibilityLabel={zh ? '取消关联' : 'Unlink'} onPress={() => unlink(a, p)} hitSlop={6}>
+                            <Pressable style={{ borderRadius: 6 }} testID={`workspace-skills-unlink-${a}`} accessibilityRole="button" accessibilityLabel={zh ? '取消关联' : 'Unlink'} onPress={() => unlink(a, p)} hitSlop={6}>
                                 <Ionicons name="close" size={14} color={muted} />
                             </Pressable>
                         </View>

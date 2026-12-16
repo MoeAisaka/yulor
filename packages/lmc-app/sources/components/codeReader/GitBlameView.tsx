@@ -150,7 +150,7 @@ export const GitBlameView = React.memo(function GitBlameView({
                                         isSelected && { backgroundColor: `${colors.brand}1F` },
                                     ]}
                                 >
-                                    <Pressable
+                                    <Pressable dataSet={{ yulorHover: 'inset' }}
                                         onPress={() => setSelectedCommit(entry)}
                                         style={[styles.gutter, { borderRightColor: theme.colors.divider }]}
                                     >
@@ -168,7 +168,7 @@ export const GitBlameView = React.memo(function GitBlameView({
                                             </>
                                         ) : null}
                                     </Pressable>
-                                    <Pressable
+                                    <Pressable dataSet={{ yulorHover: 'inset' }}
                                         onPress={() => onJumpToLine?.(entry.line)}
                                         style={styles.lineNumWrap}
                                     >

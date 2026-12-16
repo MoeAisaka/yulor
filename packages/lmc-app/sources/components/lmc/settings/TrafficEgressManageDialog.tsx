@@ -72,21 +72,21 @@ export function TrafficEgressManageDialog({
         borderColor: tokens.divider,
         borderRadius: 10,
         paddingHorizontal: 12,
-        paddingVertical: 9,
-        fontSize: 13.5,
+        paddingVertical: 8,
+        fontSize: 14,
         color: theme.colors.text,
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : '#FAFAFA',
     }), [theme.colors.text, theme.dark, tokens.divider]);
 
     const labelStyle = React.useMemo(() => ({
-        fontSize: 12.5,
-        lineHeight: 17,
+        fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     }), [theme.colors.text]);
 
     const hintStyle = React.useMemo(() => ({
-        fontSize: 11.5,
+        fontSize: 12,
         lineHeight: 16,
         color: theme.colors.textSecondary,
     }), [theme.colors.textSecondary]);
@@ -202,7 +202,7 @@ export function TrafficEgressManageDialog({
             fitContent
             onClose={onClose}
         >
-            <ScrollView contentContainerStyle={{ padding: 18, gap: 14 }}>
+            <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
                 <View style={{ gap: 6 }}>
                     <Text style={labelStyle}>{zh ? '出口名称 *' : 'Egress Name *'}</Text>
                     <TextInput
@@ -370,14 +370,14 @@ export function TrafficEgressManageDialog({
                         alignItems: 'center',
                         gap: 8,
                         paddingHorizontal: 12,
-                        paddingVertical: 9,
+                        paddingVertical: 8,
                         borderRadius: 10,
                         backgroundColor: 'rgba(220, 38, 38, 0.10)',
                         borderWidth: 1,
                         borderColor: 'rgba(220, 38, 38, 0.30)',
                     }}>
                         <Ionicons name="alert-circle-outline" size={16} color="#DC2626" />
-                        <Text style={{ flex: 1, fontSize: 12.5, color: '#DC2626' }}>{errorText}</Text>
+                        <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, color: '#DC2626' }}>{errorText}</Text>
                     </View>
                 )}
 

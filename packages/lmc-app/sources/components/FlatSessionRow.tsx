@@ -243,7 +243,7 @@ export const FlatSessionRow = React.memo(({ row, selected, showBorder, archived 
     }
 
     const renderRightActions = () => (
-        <Pressable style={styles.swipeAction} onPress={handleArchive} disabled={archiving}>
+        <Pressable dataSet={{ yulorHover: 'inset' }} style={styles.swipeAction} onPress={handleArchive} disabled={archiving}>
             <Ionicons name="archive-outline" size={20} color="#FFFFFF" />
             <Text style={styles.swipeActionText} numberOfLines={2}>
                 {t('sessionInfo.archiveSession')}

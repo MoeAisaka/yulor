@@ -12,6 +12,7 @@ import { storage, useAllMachines, useAllSessions, useSetting } from '@/sync/stor
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { buildReflectRecap, type ReflectRangeDays } from '@/utils/lmc/reflectRecap';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
 
@@ -68,7 +69,7 @@ export const ReflectDialog = React.memo(function ReflectDialog({
     ];
 
     return (
-        <UtilityDialog title={t('lmc.workspace.reflectTitle')} onClose={onClose} maxWidth={820} testID="reflect-dialog">
+        <UtilityDialog title={t('lmc.workspace.reflectTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="reflect-dialog">
             <View
                 style={{
                     flexDirection: 'row',
@@ -151,7 +152,7 @@ export const ReflectDialog = React.memo(function ReflectDialog({
                 </View>
             </View>
 
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+            <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, gap: 14 }}>
                 {recap.totalSessions === 0 ? (
                     <Text style={{ fontSize: 13.5, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 32, ...Typography.default() }}>
                         {t('lmc.workspace.reflectEmpty')}

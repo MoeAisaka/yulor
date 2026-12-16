@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseMarkdown } from './parseMarkdown';
 import { parseMarkdownSpans, spansLength } from './parseMarkdownSpans';
 
 const linked = (markdown: string) => parseMarkdownSpans(markdown, false)
@@ -198,7 +199,9 @@ describe('parseMarkdownSpans file links', () => {
             { styles: ['sub'], text: '2', url: null },
             { styles: [], text: 'O ', url: null },
             { styles: ['mark'], text: '重点', url: null },
-            { styles: [], text: ' 异常 API ', url: null },
+            { styles: [], text: ' ', url: null },
+            { styles: [], text: '异常', url: null, tone: 'danger' },
+            { styles: [], text: ' API ', url: null },
             { styles: ['code'], text: 'ok', url: null },
             { styles: [], text: ' ', url: null },
             { styles: ['italic'], text: 'n', url: null },
@@ -233,5 +236,60 @@ describe('parseMarkdownSpans file links', () => {
         expect(parseMarkdownSpans('2 ** 3 + 4 ** 5 = 1032', false)).toEqual([
             { styles: [], text: '2 ** 3 + 4 ** 5 = 1032', url: null },
         ]);
+    });
+});
+
+describe('semantic text tones', () => {
+    const tones = (markdown: string) => parseMarkdownSpans(markdown, false).map((span) => [span.text, span.tone]);
+
+    it.each([
+        ['<span data-tone="accent">x</span>', 'accent'],
+        ['<span class="note tone-success">x</span>', 'success'],
+        ['<font color="orange">x</font>', 'warning'],
+        ["<span style='font-weight:700; COLOR : Crimson !important'>x</span>", 'danger'],
+        ['<FONT color=grey>x</FONT>', 'muted'],
+    ])('maps %s to %s', (markdown, tone) => {
+        expect(tones(markdown)).toEqual([['x', tone]]);
+    });
+
+    it.each([
+        '<span style="color:#ff0000">x</span>',
+        '<span style="color:rgb(255,0,0)">x</span>',
+        '<span style="background-color:red">x</span>',
+        '<span style="background:red">x</span>',
+        '<span style="color:var(--danger)">x</span>',
+        '<font color="hotpink">x</font>',
+        '<span data-color="red">x</span>',
+        '<span data-tone="constructor">x</span>',
+        '<b data-tone="danger">x</b>',
+    ])('gives %s no colour', (markdown) => {
+        expect(tones(markdown)).toEqual([['x', undefined]]);
+    });
+
+    it('tints nested bold, code and links, and lets an inner tone win', () => {
+        expect(parseMarkdownSpans('a <span data-tone="accent">b **c** `d` [e](https://example.com) <span data-tone="danger">f</span></span> g', false)).toEqual([
+            { styles: [], text: 'a ', url: null },
+            { styles: [], text: 'b ', url: null, tone: 'accent' },
+            { styles: ['bold'], text: 'c', url: null, tone: 'accent' },
+            { styles: [], text: ' ', url: null, tone: 'accent' },
+            { styles: ['code'], text: 'd', url: null, tone: 'accent' },
+            { styles: [], text: ' ', url: null, tone: 'accent' },
+            { styles: [], text: 'e', url: 'https://example.com', tone: 'accent' },
+            { styles: [], text: ' ', url: null, tone: 'accent' },
+            { styles: [], text: 'f', url: null, tone: 'danger' },
+            { styles: [], text: ' g', url: null },
+        ]);
+        expect(parseMarkdownSpans('**a <span class="tone-warning">b</span>**', false)).toEqual([
+            { styles: ['bold'], text: 'a ', url: null },
+            { styles: ['bold'], text: 'b', url: null, tone: 'warning' },
+        ]);
+    });
+
+    it('stays off for plain user text, in every kind of block', () => {
+        const red = '<span data-tone="danger">x</span>';
+        const markdown = [`# ${red}`, '', red, '', `- ${red}`, '', `1. ${red}`, '', '| a |', '| - |', `| ${red} |`, '', `<details><summary>${red}</summary>`, 'y', '</details>'].join('\n');
+        const count = (allowTones?: boolean) => JSON.stringify(parseMarkdown(markdown, { allowTones })).match(/"tone":"danger"/g)?.length ?? 0;
+        expect(count()).toBe(6);
+        expect(count(false)).toBe(0);
     });
 });

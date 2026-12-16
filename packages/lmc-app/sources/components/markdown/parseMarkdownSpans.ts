@@ -1,4 +1,5 @@
-import type { MarkdownSpan, MarkdownSpanStyle } from "./parseMarkdown";
+import type { MarkdownSpan, MarkdownSpanStyle, MarkdownSpanTone } from "./parseMarkdown";
+import { toneFromAttributes } from "./markdownTones";
 import { findFileReferences, parseFileReference } from "./linkUtils";
 import { latexToPlainText, matchInlineMathAt } from "./mathUtils";
 
@@ -116,20 +117,21 @@ function mergeStyles(base: MarkdownSpanStyle[], extra?: MarkdownSpanStyle | Mark
     return next;
 }
 
-function appendSpan(spans: MarkdownSpan[], styles: MarkdownSpanStyle[], text: string, url: string | null) {
+function appendSpan(spans: MarkdownSpan[], styles: MarkdownSpanStyle[], text: string, url: string | null, tone?: MarkdownSpanTone) {
     if (!text) return;
     const prev = spans.at(-1);
     if (
         prev
         && !prev.math
         && prev.url === url
+        && prev.tone === tone
         && prev.styles.length === styles.length
         && prev.styles.every((s, idx) => s === styles[idx])
     ) {
         prev.text += text;
         return;
     }
-    spans.push({ styles: [...styles], text, url });
+    spans.push({ styles: [...styles], text, url, ...(tone ? { tone } : {}) });
 }
 
 function appendMathSpan(
@@ -501,7 +503,8 @@ function tokenizeInline(
     header: boolean,
     inheritedStyles: MarkdownSpanStyle[],
     inheritedUrl: string | null,
-    spans: MarkdownSpan[]
+    spans: MarkdownSpan[],
+    allowTones: boolean
 ) {
     let buffer = '';
     const flush = () => {
@@ -635,7 +638,7 @@ function tokenizeInline(
                             if (prev && !prev.text.endsWith('\n')) {
                                 appendSpan(spans, inheritedStyles, '\n', inheritedUrl);
                             }
-                            tokenizeInline(trimmedInner, header, inheritedStyles, inheritedUrl, spans);
+                            tokenizeInline(trimmedInner, header, inheritedStyles, inheritedUrl, spans, allowTones);
                         }
                         i = closed.afterClose;
                         while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++;
@@ -666,7 +669,7 @@ function tokenizeInline(
                             items.forEach((item, idx) => {
                                 if (idx > 0) appendSpan(spans, inheritedStyles, '\n', inheritedUrl);
                                 appendSpan(spans, inheritedStyles, tagLower === 'ol' ? `${idx + 1}. ` : '• ', inheritedUrl);
-                                tokenizeInline(item, header, inheritedStyles, inheritedUrl, spans);
+                                tokenizeInline(item, header, inheritedStyles, inheritedUrl, spans, allowTones);
                             });
                             i = closed.afterClose;
                             while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++;
@@ -679,29 +682,41 @@ function tokenizeInline(
                     flush();
                     if (tagLower === 'b' || tagLower === 'strong') {
                         const nextStyles = header ? inheritedStyles : mergeStyles(inheritedStyles, 'bold');
-                        tokenizeInline(inner, header, nextStyles, inheritedUrl, spans);
+                        tokenizeInline(inner, header, nextStyles, inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'i' || tagLower === 'em' || tagLower === 'cite' || tagLower === 'var' || tagLower === 'dfn') {
                         const nextStyles = header ? inheritedStyles : mergeStyles(inheritedStyles, 'italic');
-                        tokenizeInline(inner, header, nextStyles, inheritedUrl, spans);
+                        tokenizeInline(inner, header, nextStyles, inheritedUrl, spans, allowTones);
                     } else if (tagLower === 's' || tagLower === 'del' || tagLower === 'strike') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'strikethrough'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'strikethrough'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'u' || tagLower === 'ins') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'underline'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'underline'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'small') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'small'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'small'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'sup') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'sup'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'sup'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'sub') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'sub'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'sub'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'mark') {
-                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'mark'), inheritedUrl, spans);
+                        tokenizeInline(inner, header, mergeStyles(inheritedStyles, 'mark'), inheritedUrl, spans, allowTones);
                     } else if (tagLower === 'a') {
                         const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
                         const rawHref = decodeHtmlEntities((hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim());
                         const safeHref = rawHref && !/^(?:javascript|vbscript|data):/i.test(rawHref) ? rawHref : null;
-                        tokenizeInline(inner, header, inheritedStyles, inheritedUrl ?? safeHref, spans);
+                        tokenizeInline(inner, header, inheritedStyles, inheritedUrl ?? safeHref, spans, allowTones);
                     } else {
-                        tokenizeInline(inner, header, inheritedStyles, inheritedUrl, spans);
+                        const tone = allowTones && (tagLower === 'span' || tagLower === 'font') ? toneFromAttributes(attrs) : undefined;
+                        if (tone) {
+                            // Parsed apart, then tinted: an inner tone keeps its own ink.
+                            const toned: MarkdownSpan[] = [];
+                            tokenizeInline(inner, header, inheritedStyles, inheritedUrl, toned, allowTones);
+                            for (const span of toned) {
+                                const ink = span.tone ?? tone;
+                                if (span.math) spans.push({ ...span, tone: ink });
+                                else appendSpan(spans, span.styles, span.text, span.url, ink);
+                            }
+                        } else {
+                            tokenizeInline(inner, header, inheritedStyles, inheritedUrl, spans, allowTones);
+                        }
                     }
                     i = closed.afterClose;
                     continue;
@@ -760,7 +775,7 @@ function tokenizeInline(
             const link = matchMarkdownLink(src, i);
             if (link) {
                 flush();
-                tokenizeInline(link.label, header, inheritedStyles, link.url, spans);
+                tokenizeInline(link.label, header, inheritedStyles, link.url, spans, allowTones);
                 i = link.endIndex;
                 continue;
             }
@@ -776,7 +791,8 @@ function tokenizeInline(
                     header,
                     mergeStyles(inheritedStyles, 'strikethrough'),
                     inheritedUrl,
-                    spans
+                    spans,
+                    allowTones
                 );
                 i = close + 2;
                 continue;
@@ -794,7 +810,7 @@ function tokenizeInline(
                     if (close !== -1) {
                         flush();
                         const nextStyles = header ? inheritedStyles : mergeStyles(inheritedStyles, ['bold', 'italic']);
-                        tokenizeInline(src.slice(i + 3, close), header, nextStyles, inheritedUrl, spans);
+                        tokenizeInline(src.slice(i + 3, close), header, nextStyles, inheritedUrl, spans, allowTones);
                         i = close + 3;
                         continue;
                     }
@@ -806,7 +822,7 @@ function tokenizeInline(
                     if (close !== -1) {
                         flush();
                         const nextStyles = header ? inheritedStyles : mergeStyles(inheritedStyles, 'bold');
-                        tokenizeInline(src.slice(i + 2, close), header, nextStyles, inheritedUrl, spans);
+                        tokenizeInline(src.slice(i + 2, close), header, nextStyles, inheritedUrl, spans, allowTones);
                         i = close + 2;
                         continue;
                     }
@@ -817,7 +833,7 @@ function tokenizeInline(
                     if (close !== -1) {
                         flush();
                         const nextStyles = header ? inheritedStyles : mergeStyles(inheritedStyles, 'italic');
-                        tokenizeInline(src.slice(i + 1, close), header, nextStyles, inheritedUrl, spans);
+                        tokenizeInline(src.slice(i + 1, close), header, nextStyles, inheritedUrl, spans, allowTones);
                         i = close + 1;
                         continue;
                     }
@@ -832,9 +848,9 @@ function tokenizeInline(
     flush();
 }
 
-export function parseMarkdownSpans(markdown: string, header: boolean): MarkdownSpan[] {
+export function parseMarkdownSpans(markdown: string, header: boolean, allowTones = true): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
-    tokenizeInline(markdown, header, [], null, spans);
+    tokenizeInline(markdown, header, [], null, spans, allowTones);
     return spans;
 }
 

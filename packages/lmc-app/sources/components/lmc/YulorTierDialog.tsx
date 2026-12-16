@@ -16,6 +16,7 @@ import {
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { YULOR_TIER_ICON } from './yulorTierMeta';
 import {
     ctaSurfaceStyle,
@@ -64,8 +65,8 @@ export function YulorTierDialog({ onClose }: { onClose?: () => void }) {
     useTierPrismStyles();
 
     return (
-        <UtilityDialog title={copy.dialogTitle} onClose={onClose} maxWidth={520} fitContent testID="yulor-tier-dialog">
-            <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 8 }}>
+        <UtilityDialog title={copy.dialogTitle} onClose={onClose} maxWidth={uiDialog.compactWidth} fitContent testID="yulor-tier-dialog">
+            <ScrollView style={[{ flexShrink: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, gap: 8 }}>
                 {YULOR_TIER_ORDER.map((id, index) => {
                     const tier = copy.tiers[id];
                     const isCurrent = index === currentIndex;

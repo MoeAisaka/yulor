@@ -30,6 +30,28 @@ describe('loadUIFont', () => {
         expect(getLoadedUIFontStatus('misans')).toBeNull();
     });
 
+    it('asks past a cached 404, and at once when the font is chosen again', async () => {
+        const requested = stubDocument();
+        const { loadUIFont, clearUIFontRetryCooldown, getLoadedUIFontStatus } = await import('./personalizationFontAssets');
+        await loadUIFont('misans');
+        expect(requested).toEqual(['/fonts/personalization-v2/misans.css?r=2']);
+        clearUIFontRetryCooldown('misans');
+        await loadUIFont('misans');
+        expect(requested).toHaveLength(2);
+
+        // The local-only Claude face settles on `fallback` for good, until it is chosen again.
+        vi.stubGlobal('document', { ...document, head: { querySelector: () => ({}), appendChild: () => {} } });
+        await expect(loadUIFont('claude')).resolves.toBe('fallback');
+        expect(getLoadedUIFontStatus('claude')).toBe('fallback');
+        clearUIFontRetryCooldown('claude');
+        expect(getLoadedUIFontStatus('claude')).toBeNull();
+
+        // A font that loaded stays loaded.
+        await loadUIFont('system');
+        clearUIFontRetryCooldown('system');
+        expect(getLoadedUIFontStatus('system')).toBe('ready');
+    });
+
     it('needs no files for the system default', async () => {
         const requested = stubDocument();
         const { loadUIFont } = await import('./personalizationFontAssets');

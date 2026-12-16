@@ -277,9 +277,9 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
         backgroundColor: tokens.inputBg,
         color: theme.colors.text,
         paddingHorizontal: 12,
-        paddingVertical: 9,
-        fontSize: 13.5,
-        lineHeight: 19,
+        paddingVertical: 8,
+        fontSize: 14,
+        lineHeight: 20,
         ...Typography.default(),
         ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
     };
@@ -288,7 +288,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
         return (
             <View testID="ai-personalization-loading" style={{ paddingVertical: 40, alignItems: 'center', gap: 10 }}>
                 <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh ? '正在加载个性化配置…' : 'Loading personalization…'}
                 </Text>
             </View>
@@ -460,10 +460,10 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
             </ItemGroup>
 
             <ItemGroup title={zh ? '自定义指令与关于你' : 'Custom Instructions & About You'}>
-                <View style={{ paddingHorizontal: 16, paddingVertical: 14, gap: 14 }}>
+                <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 12 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                         <View style={{ flexGrow: 1, flexBasis: 200, gap: 6 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                 {zh ? '怎么称呼你' : 'Nickname'}
                             </Text>
                             <TextInput
@@ -480,7 +480,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
                             />
                         </View>
                         <View style={{ flexGrow: 1, flexBasis: 220, gap: 6 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                 {zh ? '你的角色或工作领域' : 'Occupation / Role'}
                             </Text>
                             <TextInput
@@ -500,10 +500,10 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
 
                     <View style={{ gap: 6 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                 {zh ? '自定义指令' : 'Custom instructions'}
                             </Text>
-                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.mono() }}>
                                 {instructionsDraft.length} / {MAX_CUSTOM_INSTRUCTIONS_LEN}
                             </Text>
                         </View>
@@ -537,7 +537,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
                             paddingTop: 2,
                         }}
                     >
-                        <Text style={{ fontSize: 12, color: savedFeedback ? tokens.tones.success.fg : theme.colors.textSecondary }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: savedFeedback ? tokens.tones.success.fg : theme.colors.textSecondary }}>
                             {savedFeedback
                                 ? zh
                                     ? '已保存'

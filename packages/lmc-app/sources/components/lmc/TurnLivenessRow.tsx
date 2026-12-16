@@ -100,10 +100,13 @@ function StopButton({ sessionId }: { sessionId: string }) {
     );
 }
 
+/** The timeline's own row already names a running tool, spins and counts; saying it twice is noise. */
+const SHOWN_BY_TIMELINE: ReadonlySet<TurnLiveness['stage']> = new Set(['tool', 'tools', 'waiting-result']);
+
 /**
- * The last line of a running turn: what it is doing and for how long. It is
- * there from the first second to the last and gone with the turn, so "still
- * working" and "cut off" never look alike, and it leaves nothing in the history.
+ * The last line of a running turn while no tool row speaks for it: thinking,
+ * waiting, retrying, quiet or cut off. It goes with the turn and leaves nothing
+ * in the history.
  */
 export const TurnLivenessRow = React.memo(function TurnLivenessRow({ sessionId, maxWidth }: { sessionId: string; maxWidth?: number | string }) {
     const thinking = useSession(sessionId)?.thinking === true;
@@ -132,7 +135,7 @@ function RunningTurnRow({ sessionId, maxWidth }: { sessionId: string; maxWidth?:
         lastHeartbeatAt: storage.getState().sessionPresence[sessionId]?.receivedAt,
         now,
     });
-    if (!liveness) return null;
+    if (!liveness || SHOWN_BY_TIMELINE.has(liveness.stage)) return null;
     const text = turnLivenessText(liveness, getV21036Copy().liveness);
     const canStop = liveness.canStop && rigCanAbort(session.metadata) && (!session.shared || Boolean(session.accessActions?.includes('stop')));
     return (

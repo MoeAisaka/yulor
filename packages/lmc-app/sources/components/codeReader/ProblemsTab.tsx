@@ -386,7 +386,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 4,
         paddingHorizontal: 4,
     },
-    fileHeaderMain: {
+    fileHeaderMain: { borderRadius: 6,
         flex: 1,
         minWidth: 0,
         flexDirection: 'row',
@@ -415,7 +415,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 4,
         borderRadius: 6,
     },
-    diagMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+    diagMain: { borderRadius: 6, flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
     diagBody: { flex: 1, minWidth: 0, gap: 2 },
     diagMessage: { fontSize: 12, lineHeight: 16, ...Typography.default() },
     diagMeta: { flexDirection: 'row', alignItems: 'center', gap: 8 },

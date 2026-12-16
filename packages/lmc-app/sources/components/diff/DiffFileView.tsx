@@ -189,7 +189,7 @@ export const DiffFileView = React.memo(function DiffFileView({
             <MonoProbe fontSize={fontSize} />
             {body}
             {hiddenRowCount > 0 ? (
-                <Pressable
+                <Pressable dataSet={{ yulorHover: 'inset' }}
                     onPress={() => setExpanded(true)}
                     style={{
                         paddingVertical: 10,
@@ -517,7 +517,7 @@ const DiffSplitCell = React.memo(function DiffSplitCell({
     return (
         <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', backgroundColor: palette.rowBg[type] }}>
             {canComment ? (
-                <Pressable
+                <Pressable dataSet={{ yulorHover: 'inset' }}
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.workspace.diffAddComment')}
                     onPress={() => onLineComment!({ side, lineNumber: number!, lineText: lineRowText(line) })}
@@ -599,7 +599,7 @@ const DiffRowCode = React.memo(function DiffRowCode({
                     paddingRight: 8,
                 }}
             >
-                <Pressable onPress={canExpand ? onExpandContext : undefined} disabled={!canExpand} style={{ flexShrink: 1 }}>
+                <Pressable onPress={canExpand ? onExpandContext : undefined} disabled={!canExpand} style={{ borderRadius: 6, flexShrink: 1 }}>
                     <Text
                         numberOfLines={1}
                         style={{
@@ -759,7 +759,7 @@ const DiffRowGutter = React.memo(function DiffRowGutter({
 
     if (canComment) {
         return (
-            <Pressable
+            <Pressable dataSet={{ yulorHover: 'inset' }}
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.workspace.diffAddComment')}
                 onPress={() => onLineComment!({ side, lineNumber: number!, lineText: lineRowText(row) })}
@@ -880,7 +880,7 @@ const DiffRowInline = React.memo(function DiffRowInline({
     return (
         <View style={{ flexDirection: 'row', backgroundColor: palette.rowBg[row.type] }}>
             {canComment ? (
-                <Pressable
+                <Pressable dataSet={{ yulorHover: 'inset' }}
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.workspace.diffAddComment')}
                     onPress={() => onLineComment!({ side, lineNumber: number!, lineText: lineRowText(row) })}
@@ -953,7 +953,7 @@ const HunkBar = React.memo(function HunkBar({
             <Pressable
                 onPress={canExpand ? onExpandContext : undefined}
                 disabled={!canExpand}
-                style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}
+                style={{ borderRadius: 6, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}
             >
                 <Text numberOfLines={1} style={{ ...Typography.mono(), fontSize: metrics.fontSize - 1, color: palette.hunkText }}>
                     {row.hidden

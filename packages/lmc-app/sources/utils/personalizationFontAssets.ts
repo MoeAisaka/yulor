@@ -9,8 +9,11 @@ export function getLoadedUIFontStatus(font: AssetFont): UIFontLoadStatus | null 
     return resolvedStatus.get(font) ?? null;
 }
 
+/** Raised when a font file that was once missing ships: some servers answered that 404 as immutable for a year. */
+const FONT_REVISION = 2;
+
 function loadStylesheet(name: string, version = 'v1') {
-    const url = `/fonts/personalization-${version}/${name}.css`;
+    const url = `/fonts/personalization-${version}/${name}.css?r=${FONT_REVISION}`;
     const existing = pending.get(url);
     if (existing) return existing;
     const promise = new Promise<void>((resolve, reject) => {
@@ -31,6 +34,12 @@ function loadStylesheet(name: string, version = 'v1') {
 /** How long a missing font file is taken at its word before another request. */
 const RETRY_MISSING_MS = 5 * 60_000;
 const missingAt = new Map<AssetFont, number>();
+
+/** Choosing a font by hand is a reason to ask again now, whatever the last answer was. */
+export function clearUIFontRetryCooldown(font: AssetFont): void {
+    missingAt.delete(font);
+    if (resolvedStatus.get(font) === 'fallback') resolvedStatus.delete(font);
+}
 
 /**
  * Selected fonts load from this site only; default users download no new fonts.

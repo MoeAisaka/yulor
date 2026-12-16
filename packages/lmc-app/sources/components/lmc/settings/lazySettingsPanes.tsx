@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
-import { uiFont, uiSpace } from '@/components/ui/tokens';
+import { uiFont, uiSpace, uiSettingsFont } from '@/components/ui/tokens';
 import { t } from '@/text';
 import { SettingsButton } from './settingsPrimitives';
 
@@ -77,7 +77,7 @@ function PaneLoadFailed({ onRetry }: { onRetry: () => void }) {
     const { theme } = useUnistyles();
     return (
         <View testID="settings-pane-load-failed" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: uiSpace.md, padding: uiSpace.xl }}>
-            <Text style={{ ...uiFont.bodySm, color: theme.colors.textSecondary, textAlign: 'center' }}>{t('lmc.menu.retryHint')}</Text>
+            <Text style={{ ...uiSettingsFont.body, color: theme.colors.textSecondary, textAlign: 'center' }}>{t('lmc.menu.retryHint')}</Text>
             <SettingsButton label={t('common.retry')} onPress={onRetry} testID="settings-pane-retry" />
         </View>
     );

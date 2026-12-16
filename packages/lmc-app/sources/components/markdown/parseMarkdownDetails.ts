@@ -3,7 +3,7 @@ import { parseMarkdownSpans } from './parseMarkdownSpans';
 
 // A dedicated Markdown disclosure, never raw HTML. Attributes are discarded
 // except for the boolean `open`; nested content goes through our normal parser.
-export function parseMarkdownDetails(lines: string[], start: number): {
+export function parseMarkdownDetails(lines: string[], start: number, allowTones = true): {
     block: Extract<MarkdownBlock, { type: 'details' }>;
     nextIndex: number;
     trailing: string;
@@ -61,7 +61,7 @@ export function parseMarkdownDetails(lines: string[], start: number): {
     const summary = body.match(/^<summary(?:\s[^>]*)?>([\s\S]*?)(?:<\/summary\s*>|$)/i);
     if (summary) body = body.slice(summary[0].length).trim();
     return {
-        block: { type: 'details', summary: parseMarkdownSpans(summary?.[1].trim() || '', false), content: body, open },
+        block: { type: 'details', summary: parseMarkdownSpans(summary?.[1].trim() || '', false, allowTones), content: body, open },
         nextIndex,
         trailing,
     };

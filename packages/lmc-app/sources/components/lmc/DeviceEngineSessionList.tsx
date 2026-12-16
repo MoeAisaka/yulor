@@ -3,6 +3,8 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import * as React from 'react';
 import { View, ScrollView, TextInput, Platform } from 'react-native';
+import { uiStableGutter } from '@/components/ui/tokens';
+import { captureRowPositions, playListSwap, playRowMove, type RowPositions } from '@/utils/lmc/sessionListMotion';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
@@ -419,7 +421,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     const secondLine = meta && (meta.device || meta.engine || (meta.extras && meta.extras.length) || meta.toggle);
     const hasNestedToggle = Platform.OS === 'web' && !!meta?.toggle;
     return (
-        <View {...outerProps} style={{ width: '100%', minWidth: 0, paddingVertical: 2 }}>
+        <View {...outerProps} {...(Platform.OS === 'web' ? { dataSet: { ...outerProps.dataSet, lmcSessionRow: session.id } } : {})} style={{ width: '100%', minWidth: 0, paddingVertical: 2 }}>
             <Pressable
                 {...(Platform.OS === 'web' && selected ? { dataSet: { lmcTourAnchor: 'active-session-row' } } : {})}
                 accessibilityRole="button"
@@ -1006,6 +1008,9 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const [ownQuery, setQuery] = React.useState('');
     const query = controlledQuery ?? ownQuery;
     const [statusFilter, setStatusFilterState] = React.useState<SessionStatusFilter>(() => lastSessionStatusFilter);
+    const listRef = React.useRef<View>(null);
+    const viewportRef = React.useRef<View>(null);
+    const rowsBeforeSortRef = React.useRef<RowPositions | null>(null);
     const setStatusFilter = React.useCallback((next: SessionStatusFilter) => {
         lastSessionStatusFilter = next;
         setStatusFilterState(next);
@@ -1030,7 +1035,11 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
-    const [rawSortMode, setSortMode] = useSettingMutable('sessionListSortMode');
+    const [rawSortMode, saveSortMode] = useSettingMutable('sessionListSortMode');
+    const setSortMode = React.useCallback((next: SessionListSortMode) => {
+        if (Platform.OS === 'web') rowsBeforeSortRef.current = captureRowPositions(listRef.current as unknown as HTMLElement | null, viewportRef.current as unknown as HTMLElement | null);
+        saveSortMode(next);
+    }, [saveSortMode]);
     const sortMode: SessionListSortMode = isSessionListSortMode(rawSortMode)
         ? rawSortMode
         : DEFAULT_SESSION_LIST_SORT_MODE;
@@ -1072,6 +1081,17 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         };
     }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview]);
 
+    const shownRef = React.useRef({ statusFilter, sortMode });
+    React.useLayoutEffect(() => {
+        const previous = shownRef.current;
+        shownRef.current = { statusFilter, sortMode };
+        if (Platform.OS !== 'web') return;
+        const list = listRef.current as unknown as HTMLElement | null;
+        if (previous.statusFilter !== statusFilter) playListSwap(list);
+        else if (previous.sortMode !== sortMode) playRowMove(list, rowsBeforeSortRef.current);
+        rowsBeforeSortRef.current = null;
+    }, [statusFilter, sortMode]);
+
     const selfSectionId = sharingOverview.accountId || 'self';
     const selfTitle = getDisplayName(profile) || sharingOverview.accountUsername || 'Yulor';
     const selfAvatarUrl = getAvatarUrl(profile)
@@ -1103,7 +1123,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             />
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
-            <View style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+            <View ref={viewportRef} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
             <ScrollView
                 style={[
                     styles.scroll,
@@ -1113,7 +1133,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     // Centred in the card's gutter — flush left it grazed the
                     // border, flush right it grazed the member avatars — and held
                     // clear of the top and bottom so it follows the card's radius.
-                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginTop: 0, marginBottom: 6 } as any),
+                    Platform.OS === 'web' && ({ direction: 'rtl', marginLeft: -4, marginTop: 0, marginBottom: 6, ...uiStableGutter } as any),
                 ]}
                 contentContainerStyle={[
                     { paddingBottom: contentPaddingBottom },
@@ -1139,6 +1159,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 } : undefined}
                 keyboardShouldPersistTaps="handled"
             >
+                <View ref={listRef} testID="session-list-content">
                 {!isDataReady && (
                     // Placeholder rows while the store hydrates: an empty-state
                     // sentence here would claim there are no devices when we
@@ -1324,6 +1345,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         </SmoothCollapsible>
                     </View>
                 )}
+                </View>
             </ScrollView>
             {Platform.OS === 'web' && <SidebarScrollFades ref={scrollFadesRef} color={surfaceBg} />}
             </View>

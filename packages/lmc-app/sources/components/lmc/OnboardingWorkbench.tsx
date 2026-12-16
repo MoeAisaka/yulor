@@ -702,7 +702,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                             <Pressable
                                 interaction="control"
                                 onPress={onShowArchived}
-                                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+                                style={({ pressed }) => ({ borderRadius: 6, opacity: pressed ? 0.65 : 1 })}
                             >
                                 <Text numberOfLines={1} style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                     {zh ? '历史会话' : 'Archived'}

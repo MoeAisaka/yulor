@@ -8,8 +8,10 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import {
+    SettingsSegmentedControl,
     SettingsBadge,
     SettingsBanner,
     SettingsButton,
@@ -20,6 +22,7 @@ import {
     machineRoleTone,
     useSettingsTokens,
 } from './settings/settingsPrimitives';
+import { useTabPanel } from '@/hooks/useTabPanel';
 import {
     accountMe,
     accountList,
@@ -85,6 +88,9 @@ import { currentOidcCopy } from '@/sync/apiOidc';
 import { PendingApprovalPanel, presetIsEmpty, summarizeDefaultPresetBadges } from './dingtalk/PendingApprovalPanel';
 import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 
+type MembersTab = 'members' | 'defaults' | 'invites';
+const MEMBERS_TAB_ORDER: readonly MembersTab[] = ['members', 'defaults', 'invites'];
+
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
@@ -123,7 +129,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [busy, setBusy] = React.useState(true);
     const [link, setLink] = React.useState('');
     const [copied, setCopied] = React.useState(false);
-    const [tab, setTab] = React.useState<'members' | 'defaults' | 'invites'>('members');
+    const tabPanel = useTabPanel<MembersTab>('members', MEMBERS_TAB_ORDER);
+    const tab = tabPanel.tab;
     const [search, setSearch] = React.useState('');
     const [detailMemberId, setDetailMemberId] = React.useState<string | null>(null);
     const [listWidth, setListWidth] = React.useState<number | null>(null);
@@ -436,7 +443,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
     if (detailMember) {
         return (
-            <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={760} testID="members-dialog">
+            <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="members-dialog">
                 <MemberDetailView
                     member={detailMember}
                     isSelf={detailMember.id === me?.id}
@@ -465,7 +472,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         );
     }
 
-    const tabs: Array<{ id: 'members' | 'defaults' | 'invites'; label: string; count?: number }> = [
+    const tabs: Array<{ id: MembersTab; label: string; count?: number }> = [
         { id: 'members', label: copy.tabMembers, count: members.length },
         ...(onboardingSupported ? [{ id: 'defaults' as const, label: copy.tabDefaults }] : []),
         { id: 'invites', label: copy.tabInvites, count: activeInviteCount > 0 ? activeInviteCount : undefined },
@@ -498,8 +505,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             <Text
                 numberOfLines={1}
                 style={{
-                    fontSize: 11.5,
-                    lineHeight: 15,
+                    fontSize: 12,
+                    lineHeight: 16,
                     color: opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary,
                     ...Typography.default(opts.active ? 'semiBold' : 'regular'),
                 }}
@@ -510,64 +517,18 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     );
 
     return (
-        <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={760} testID="members-dialog">
-            <ScrollView contentContainerStyle={{ padding: 18, gap: 14 }} keyboardShouldPersistTaps="handled">
+        <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="members-dialog">
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 16 }} keyboardShouldPersistTaps="handled">
                 {/* Command bar: tabs on the left, invite + refresh on the right */}
                 <View testID="members-command-bar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-                    <View
-                        accessibilityRole="tablist"
-                        style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            padding: 3,
-                            gap: 2,
-                            borderRadius: 11,
-                            borderWidth: 1,
-                            borderColor: tokens.border,
-                            backgroundColor: tokens.trackBg,
-                            flexShrink: 1,
-                        }}
-                    >
-                        {tabs.map((item) => {
-                            const selected = activeTab === item.id;
-                            return (
-                                <Pressable
-                                    key={item.id}
-                                    testID={`members-tab-${item.id}`}
-                                    accessibilityRole="tab"
-                                    accessibilityState={{ selected }}
-                                    onPress={() => setTab(item.id)}
-                                    style={({ pressed }) => ({
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 5,
-                                        minHeight: 30,
-                                        paddingHorizontal: 11,
-                                        borderRadius: 8,
-                                        borderWidth: 1,
-                                        borderColor: selected ? tokens.borderStrong : 'transparent',
-                                        backgroundColor: selected ? tokens.thumbBg : 'transparent',
-                                        opacity: pressed && !selected ? 0.72 : 1,
-                                    })}
-                                >
-                                    <Text
-                                        numberOfLines={1}
-                                        style={{ fontSize: 12.5, color: selected ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}
-                                    >
-                                        {item.label}
-                                    </Text>
-                                    {item.count !== undefined ? (
-                                        <Text
-                                            testID={`members-tab-count-${item.id}`}
-                                            style={{ fontSize: 11.5, color: selected ? theme.colors.text : theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}
-                                        >
-                                            {item.count}
-                                        </Text>
-                                    ) : null}
-                                </Pressable>
-                            );
-                        })}
-                    </View>
+                    <SettingsSegmentedControl<MembersTab>
+                        role="tab"
+                        scrollable
+                        testIDPrefix="members-tab"
+                        value={activeTab}
+                        onChange={tabPanel.select}
+                        options={tabs.map((item) => ({ value: item.id, label: item.label, count: item.count }))}
+                    />
                     <View style={{ flex: 1, minWidth: 0 }} />
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                         {busy ? <ActivityIndicator size="small" color={tokens.accentInk} /> : null}
@@ -627,7 +588,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             <Ionicons name="link-outline" size={16} color={tokens.accentInk} />
-                            <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.text }}>
+                            <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, color: theme.colors.text }}>
                                 {t('lmc.sharing.inviteNotice')}
                             </Text>
                             <Pressable
@@ -635,13 +596,13 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.menu.close')}
                                 onPress={() => setLink('')}
-                                style={{ padding: 4 }}
+                                style={{ borderRadius: 6, padding: 4 }}
                             >
                                 <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
                             </Pressable>
                         </View>
                         <View style={{ paddingVertical: 8, paddingHorizontal: 11, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.cardElevatedBg }}>
-                            <Text selectable style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
+                            <Text selectable style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                 {link}
                             </Text>
                         </View>
@@ -657,6 +618,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     </View>
                 )}
 
+                <View key={activeTab} testID="members-tab-panel" {...tabPanel.panelProps} style={{ gap: 16 }}>
                 {activeTab === 'members' && (
                     <>
                         {/* Pending approvals: the only thing that needs a decision, so it comes first */}
@@ -683,12 +645,12 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     }}
                                 >
                                     <Ionicons name="hourglass-outline" size={15} color={tokens.tones.warning.fg} />
-                                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {t('dingtalk.approval.bannerTitle', { count: pendingMembers.length })}
                                     </Text>
                                     {hasSavedDefaultPreset && savedDefaultBadges.length > 0 ? (
                                         <>
-                                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>{approvalCopy.defaultPresetPrefix}</Text>
+                                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>{approvalCopy.defaultPresetPrefix}</Text>
                                             {savedDefaultBadges.map((badge) => (
                                                 <SettingsBadge key={badge} label={badge} tone="neutral" />
                                             ))}
@@ -707,10 +669,10 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                                                 <MemberAvatar member={member} size={32} />
                                                 <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                                                    <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                                         {displayName}
                                                     </Text>
-                                                    <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                         {t('dingtalk.approval.badge')}
                                                     </Text>
                                                 </View>
@@ -789,7 +751,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     autoCorrect={false}
                                     placeholder={copy.searchPlaceholder}
                                     placeholderTextColor={theme.colors.textSecondary}
-                                    style={{ flex: 1, minWidth: 0, height: '100%', fontSize: 13.5, color: theme.colors.text, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) }}
+                                    style={{ flex: 1, minWidth: 0, height: '100%', fontSize: 14, color: theme.colors.text, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) }}
                                 />
                                 {search ? (
                                     <Pressable
@@ -797,7 +759,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         accessibilityRole="button"
                                         accessibilityLabel={copy.clearSearch}
                                         onPress={() => setSearch('')}
-                                        style={{ padding: 3 }}
+                                        style={{ borderRadius: 6, padding: 3 }}
                                     >
                                         <Ionicons name="close-circle" size={16} color={theme.colors.textSecondary} />
                                     </Pressable>
@@ -867,9 +829,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             }}
                                         >
                                             <View style={{ width: 32 }} />
-                                            <Text style={{ flex: 1, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnMember}</Text>
-                                            <Text style={{ width: roleColumnWidth, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnRole}</Text>
-                                            <Text style={{ width: tierColumnWidth, fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnTier}</Text>
+                                            <Text style={{ flex: 1, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnMember}</Text>
+                                            <Text style={{ width: roleColumnWidth, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnRole}</Text>
+                                            <Text style={{ width: tierColumnWidth, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{copy.columnTier}</Text>
                                             <View style={{ width: 14 }} />
                                         </View>
                                     )}
@@ -880,7 +842,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         const offboarded = binding?.offboarded === true;
                                         const outdated = (member.yulorTier?.outdatedCompanionCount ?? 0) > 0;
                                         return (
-                                            <Pressable
+                                            <Pressable dataSet={{ yulorHover: 'inset' }}
                                                 key={member.id}
                                                 testID={`member-row-${member.id}`}
                                                 accessibilityRole="button"
@@ -902,19 +864,19 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                 <MemberAvatar member={member} size={32} />
                                                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                                             {displayName}
                                                         </Text>
-                                                        {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
-                                                        {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
-                                                        {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
+                                                        {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
+                                                        {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
+                                                        {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
                                                     </View>
                                                     <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                         {memberSubtitle(member)}
                                                     </Text>
                                                 </View>
                                                 {wide && (
-                                                    <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 12.5, color: theme.colors.textSecondary }}>
+                                                    <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                                         {memberRoleLabel(member.role)}
                                                     </Text>
                                                 )}
@@ -947,7 +909,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                 {activeTab === 'defaults' && onboardingSupported && (
                     <SettingsCard testID="members-defaults-view" style={{ gap: 14 }}>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                            <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                 {t('lmc.sharing.onboardingTitle')}
                             </Text>
                             {defaultsSavedNotice ? <SettingsBadge label={t('lmc.sharing.onboardingDefaultsSaved')} tone="success" /> : null}
@@ -955,7 +917,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                 <SettingsBadge key={badge} label={badge} tone="neutral" />
                             ))}
                         </View>
-                                    <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {t('lmc.sharing.onboardingHint')}
                                     </Text>
 
@@ -970,11 +932,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
                                     {/* Machines preset */}
                                     <View style={{ gap: 6 }}>
-                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                             {t('lmc.sharing.onboardingMachinesLabel')}
                                         </Text>
                                         {sortedMachines.length === 0 ? (
-                                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                 {t('lmc.sharing.onboardingNoMachines')}
                                             </Text>
                                         ) : (
@@ -1004,14 +966,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                     accessibilityState={{ checked }}
                                                                     disabled={busy}
                                                                     onPress={() => toggleMachinePreset(machine.id)}
-                                                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}
+                                                                    style={{ borderRadius: 6, flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}
                                                                 >
                                                                     <Ionicons
                                                                         name={checked ? 'checkbox' : 'square-outline'}
                                                                         size={16}
                                                                         color={checked ? tokens.accentInk : theme.colors.textSecondary}
                                                                     />
-                                                                    <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default(checked ? 'semiBold' : 'regular') }}>
+                                                                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default(checked ? 'semiBold' : 'regular') }}>
                                                                         {name}
                                                                     </Text>
                                                                     {role && (
@@ -1039,14 +1001,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                     })}
                                                                 >
                                                                     <Ionicons name="options-outline" size={12} color={tokens.accentInk} />
-                                                                    <Text numberOfLines={1} style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                                                         {formatConcurrencySummary(machine.metadata?.concurrencyLimits)}
                                                                     </Text>
                                                                 </Pressable>
                                                             </View>
                                                             {checked && (
                                                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: 23 }}>
-                                                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                                                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                                         {t('lmc.sharing.allowedClisLabel')}:
                                                                     </Text>
                                                                     {SHARED_MACHINE_ENGINES.map((engine) => {
@@ -1078,7 +1040,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                                     size={12}
                                                                                     color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                                                                 />
-                                                                                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
+                                                                                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
                                                                                     {SHARED_ENGINE_LABELS[engine]}
                                                                                 </Text>
                                                                             </Pressable>
@@ -1138,7 +1100,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
                                     {availableExtensions.length > 0 && (
                                         <View style={{ gap: 6 }}>
-                                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                                 {t('lmc.sharing.onboardingExtensionsLabel')}
                                             </Text>
                                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -1168,7 +1130,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                 size={15}
                                                                 color={checked ? tokens.accentInk : theme.colors.textSecondary}
                                                             />
-                                                            <Text numberOfLines={1} style={{ fontSize: 12.5, color: theme.colors.text }}>
+                                                            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text }}>
                                                                 {ext.title}
                                                             </Text>
                                                         </Pressable>
@@ -1243,7 +1205,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         {summarizeOnboardingPolicyBadges(invite.preset?.policy, zh).map((badge) => (
                                             <SettingsBadge key={badge} label={badge} tone="neutral" />
                                         ))}
-                                        <Text style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: theme.colors.textSecondary }}>
+                                        <Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                             {new Date(invite.expiresAt).toLocaleString(locale)}
                                         </Text>
                                         {valid ? (
@@ -1268,6 +1230,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                         </SettingsCard>
                     )
                 )}
+                </View>
             </ScrollView>
         </UtilityDialog>
     );

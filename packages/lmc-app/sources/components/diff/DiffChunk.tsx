@@ -202,7 +202,7 @@ export const DiffChunk = React.memo(function DiffChunk({
                                     accessibilityRole="button"
                                     onPress={() => setComments((prev) => prev.filter((c) => c.id !== comment.id))}
                                     hitSlop={6}
-                                    style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}
+                                    style={{ borderRadius: 6, width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}
                                 >
                                     <Ionicons name="close-circle-outline" size={14} color={palette.textSecondary} />
                                 </Pressable>

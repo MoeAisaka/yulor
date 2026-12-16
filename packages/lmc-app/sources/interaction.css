@@ -34,6 +34,12 @@ html[data-lmc-motion="off"] { --yulor-interaction-fast: 0ms; --yulor-interaction
     opacity: 0;
     transition: opacity var(--yulor-interaction-fast) var(--yulor-interaction-ease);
 }
+/* Rows that run edge to edge have no corner to inherit: their feedback floats
+   just inside the row instead of squaring off a rounded card. */
+[data-yulor-hover="inset"][data-yulor-interaction]::after {
+    inset: 2px;
+    border-radius: 6px;
+}
 @media (hover: hover) and (pointer: fine) {
     :where([data-yulor-interaction]:not([data-yulor-interaction="none"]), button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="switch"]):not(:disabled):not([aria-disabled="true"]):not([data-yulor-disabled="true"]):not([data-yulor-interaction="none"]):hover::after { opacity: .065; }
     :where(button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="switch"]):not([data-yulor-interaction]):not(:disabled):not([aria-disabled="true"]):active::after { opacity: .12; }
@@ -96,6 +102,7 @@ html[data-lmc-motion="off"] { --yulor-interaction-fast: 0ms; --yulor-interaction
 [data-yulor-segment-thumb="true"] {
     transition: transform 200ms cubic-bezier(.16, 1, .3, 1), width 200ms cubic-bezier(.16, 1, .3, 1);
 }
+[data-yulor-segment-thumb="true"][data-armed="false"] { transition: none; }
 html[data-lmc-motion="gentle"] [data-yulor-segment-thumb="true"] { transition-duration: 140ms; }
 html[data-lmc-motion="off"] [data-yulor-segment-thumb="true"] { transition: none; }
 @media (prefers-reduced-motion: reduce) { [data-yulor-segment-thumb="true"] { transition: none; } }
@@ -214,6 +221,20 @@ html[data-lmc-motion="off"] [data-yulor-surface="menu"] { animation: none; }
 [data-yulor-popover="true"][data-flush="true"][data-state="closing"] {
     opacity: 0;
     transform: translate3d(0, var(--yulor-pop-close-y), 0);
+}
+
+/* Sidebar sessions after a filter change: the new set settles in as one surface. */
+[data-yulor-list-swap="true"] {
+    animation: yulor-list-swap 160ms cubic-bezier(.16, 1, .3, 1);
+}
+@keyframes yulor-list-swap {
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+html[data-lmc-motion="gentle"] [data-yulor-list-swap="true"] { animation-name: yulor-surface-fade; }
+html[data-lmc-motion="off"] [data-yulor-list-swap="true"] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+    [data-yulor-list-swap="true"] { animation: none; }
 }
 
 /* Crisp directional/subtle content transition when switching tabs in Settings & Prompt Assistant. */
@@ -679,10 +700,6 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
 [data-yulor-checklist-arc="true"] {
     transition: stroke-dashoffset 320ms var(--yulor-interaction-ease);
 }
-@keyframes yulor-checklist-spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-}
 @keyframes yulor-step-pulse {
     0%, 100% {
         transform: scale(1);
@@ -692,11 +709,6 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
         transform: scale(1.24);
         opacity: 0.42;
     }
-}
-[data-yulor-checklist-spin="true"] {
-    animation: yulor-checklist-spin 1.2s linear infinite;
-    transform-origin: center;
-    will-change: transform;
 }
 [data-yulor-step-pulse="true"] {
     animation: yulor-step-pulse 1.9s ease-in-out infinite;
@@ -713,7 +725,6 @@ html[data-lmc-motion="off"] [data-yulor-checklist-inner],
 html[data-lmc-motion="off"] [data-yulor-checklist-chevron],
 html[data-lmc-motion="off"] [data-yulor-checklist-fill],
 html[data-lmc-motion="off"] [data-yulor-checklist-arc="true"],
-html[data-lmc-motion="off"] [data-yulor-checklist-spin="true"],
 html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
     transition: none !important;
     animation: none !important;
@@ -727,7 +738,6 @@ html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
     [data-yulor-checklist-chevron],
     [data-yulor-checklist-fill],
     [data-yulor-checklist-arc="true"],
-    [data-yulor-checklist-spin="true"],
     [data-yulor-step-pulse="true"] {
         transition: none !important;
         animation: none !important;

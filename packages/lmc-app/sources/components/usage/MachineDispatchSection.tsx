@@ -231,7 +231,7 @@ export function MachineDispatchSection({
                     const mode = roleLabel(m);
                     return (
                         <View key={m.machineId} style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
-                            <Pressable
+                            <Pressable dataSet={{ yulorHover: 'inset' }}
                                 testID={`dispatch-machine-${m.machineId}`}
                                 accessibilityRole="button"
                                 accessibilityState={{ expanded: open }}

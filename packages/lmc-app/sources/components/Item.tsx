@@ -7,6 +7,7 @@ import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { uiSettingsFont } from './ui/tokens';
 import { useFlatSettings } from './lmc/settings/flatSettings';
 import { BubblePressable } from './BubblePressable';
 import { HOTSPOT_ROW_PADDING_X, HOTSPOT_ROW_RADIUS } from './interactionGeometry';
@@ -88,7 +89,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         ...Typography.default('regular'),
         color: theme.colors.textSecondary,
         fontSize: Platform.select({ ios: 15, default: 14 }),
-        lineHeight: Platform.select({ ios: 22.5, default: 21 }),
+        lineHeight: Platform.select({ ios: 22, default: 21 }),
         letterSpacing: Platform.select({ ios: -0.24, default: 0.1 }),
         marginTop: Platform.select({ ios: 2, default: 0 }),
     },
@@ -110,13 +111,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     pressablePressed: {
         backgroundColor: theme.colors.surfacePressedOverlay,
     },
-    flatContainer: { paddingHorizontal: HOTSPOT_ROW_PADDING_X, minHeight: 56, paddingVertical: 9 },
+    flatContainer: { paddingHorizontal: HOTSPOT_ROW_PADDING_X, minHeight: 48, paddingVertical: 8 },
+    flatContainerTall: { minHeight: 56 },
     flatCenter: { minWidth: 0 },
     flatRight: { flexShrink: 1, maxWidth: '50%', marginLeft: 16 },
     flatIcon: { width: 28, height: 28, marginRight: 12 },
-    flatTitle: { fontSize: 15, lineHeight: 22.5, letterSpacing: 0 },
-    flatSubtitle: { fontSize: 13, lineHeight: 19.5, letterSpacing: 0, marginTop: 4 },
-    flatDetail: { fontSize: 15, letterSpacing: 0 },
+    flatTitle: { ...uiSettingsFont.item, letterSpacing: 0, fontWeight: '500' },
+    flatSubtitle: { ...uiSettingsFont.body, letterSpacing: 0, marginTop: 4 },
+    flatDetail: { ...uiSettingsFont.body, letterSpacing: 0 },
     flatDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, opacity: 0.55, marginHorizontal: HOTSPOT_ROW_PADDING_X },
     webCardDivider: { marginHorizontal: 16 },
 }));
@@ -219,7 +221,7 @@ export const Item = React.memo<ItemProps>((props) => {
     const containerPadding = subtitle ? styles.containerWithSubtitle : styles.containerWithoutSubtitle;
     
     const rowBody = (
-        <View style={[styles.container, containerPadding, flat && styles.flatContainer, style]}>
+        <View style={[styles.container, containerPadding, flat && styles.flatContainer, flat && !!subtitle && styles.flatContainerTall, style]}>
             {/* Left Section */}
             {/* The settings dialog reads as a list of labels: coloured glyphs
                 in every row competed with the values on the right. */}

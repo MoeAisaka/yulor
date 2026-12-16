@@ -24,10 +24,12 @@ import {
 } from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 
 const MENU_WIDTH = 224;
 const ESTIMATED_MENU_HEIGHT = 186;
 const MENU_Z_INDEX = 12000;
+const MENU_EXIT_MS = 135;
 
 const styles = StyleSheet.create((theme) => ({
     bar: {
@@ -53,8 +55,8 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     currentLabel: {
-        fontSize: 12.5,
-        lineHeight: 16,
+        fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },
@@ -63,7 +65,7 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     currentCount: {
-        fontSize: 11.5,
+        fontSize: 12,
         lineHeight: 16,
         color: theme.colors.textSecondary,
         ...Typography.default(),
@@ -225,6 +227,11 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
     const filterOpen = openMenuKind === 'filter';
     const sortOpen = openMenuKind === 'sort';
     const open = openMenuKind !== null;
+    // The menu that was last open stays drawn while it fades out.
+    const lastMenuKindRef = React.useRef<'filter' | 'sort'>('filter');
+    if (openMenuKind) lastMenuKindRef.current = openMenuKind;
+    const shownMenuKind = openMenuKind ?? lastMenuKindRef.current;
+    const presence = usePopoverPresence(open, MENU_EXIT_MS);
 
     const close = React.useCallback(() => setOpenMenuKind(null), []);
 
@@ -354,10 +361,14 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
         ? sortCopy.sortActiveTooltip(currentSortLabel)
         : sortCopy.sortTooltip;
 
-    const menuContent = openMenuKind === 'sort' ? (
+    const opensDown = !anchor || position.top >= anchor.top;
+    const menuMotion = popoverMotionDataSet(presence.phase, opensDown ? 'top-right' : 'bottom-right', opensDown ? 'down' : 'up');
+
+    const menuContent = shownMenuKind === 'sort' ? (
         <View
             ref={menuRef}
             testID="session-list-sort-menu"
+            {...menuMotion}
             accessibilityRole="menu"
             onLayout={(e) => {
                 const h = Math.round(e.nativeEvent.layout.height);
@@ -419,6 +430,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
         <View
             ref={menuRef}
             testID="session-status-filter-menu"
+            {...menuMotion}
             accessibilityRole="menu"
             onLayout={(e) => {
                 const h = Math.round(e.nativeEvent.layout.height);
@@ -484,7 +496,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
     );
 
     let webPortal: React.ReactPortal | null = null;
-    if (open && Platform.OS === 'web' && typeof document !== 'undefined' && document.body) {
+    if (presence.mounted && Platform.OS === 'web' && typeof document !== 'undefined' && document.body) {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { createPortal } = require('react-dom') as typeof import('react-dom');
         webPortal = createPortal(menuContent, document.body);
@@ -594,6 +606,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
                 >
                     <View style={{ flex: 1 }}>
                         <Pressable
+                            interaction="none"
                             accessibilityRole="button"
                             accessibilityLabel={sortOpen ? sortCopy.closeMenu : copy.closeMenu}
                             onPress={close}

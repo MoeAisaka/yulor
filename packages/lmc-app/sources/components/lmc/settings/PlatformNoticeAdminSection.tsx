@@ -77,7 +77,7 @@ export const PlatformNoticeAdminSection = React.memo(function PlatformNoticeAdmi
                 showChevron={false}
                 showDivider
             />
-            <View testID="platform-notice-admin" style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
+            <View testID="platform-notice-admin" style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 10 }}>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                     <SettingsSegmentedControl testIDPrefix="platform-notice-kind" size="sm" value={kind} onChange={setKind} disabled={busy !== null}
                         options={[{ value: 'update', label: copy.kindUpdate }, { value: 'maintenance', label: copy.kindMaintenance }]} />

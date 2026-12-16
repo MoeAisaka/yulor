@@ -3,6 +3,7 @@ import { Modal } from '@/modal';
 import { UsageAnalyticsPanel } from '@/components/usage/UsageAnalyticsPanel';
 import { getAdminSharingOverviewSnapshot } from '@/sync/adminSharingOverview';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
 
 let activeUsageModalId: string | null = null;
@@ -22,7 +23,7 @@ export function UsageDialog({ onClose }: { onClose?: () => void }) {
     }
 
     return (
-        <UtilityDialog title={t('lmc.dialogs.usage')} onClose={handleClose} maxWidth={1200} testID="usage-dialog">
+        <UtilityDialog title={t('lmc.dialogs.usage')} onClose={handleClose} maxWidth={uiDialog.workspaceWidth} testID="usage-dialog">
             <UsageAnalyticsPanel onClose={handleClose} />
         </UtilityDialog>
     );

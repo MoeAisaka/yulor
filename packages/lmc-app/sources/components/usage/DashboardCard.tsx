@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View, type ViewProps, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { uiSegmented } from '@/components/ui/tokens';
 
 /** Information stays selectable; only the real actions inside a card are buttons. */
 export const DashboardCard = React.forwardRef<View, ViewProps & {
@@ -21,7 +22,8 @@ export function DashboardChevron({ expanded, direction = 'down', size = 16, colo
 }
 
 type PillRect = { x: number; y: number; width: number; height: number };
-const PILL_EASE = 'cubic-bezier(.215,.61,.355,1)';
+/** One curve for every sliding selection in the app. */
+const PILL_EASE = uiSegmented.motion.easing;
 
 /**
  * One selection surface that slides between controls of differing widths (Web).

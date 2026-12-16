@@ -15,6 +15,7 @@ import { fileSize } from '@/utils/fileSize';
 import { useUnistyles } from 'react-native-unistyles';
 import { FileIcon } from '@/components/FileIcon';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
+import { popoverMotionDataSet, usePopoverPresence } from '@/components/lmc/PopoverPresence';
 import {
     computeSavedFileMenuPosition,
     SAVED_FILE_MENU_ITEM_HEIGHT as MENU_ITEM_HEIGHT,
@@ -39,6 +40,12 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
     const [menuAnchor, setMenuAnchor] = React.useState<MenuAnchorRect | null>(null);
     const [busy, setBusy] = React.useState(false);
     const menuOpen = menuAnchor !== null;
+
+    // Keeps its place while it fades out.
+    const lastAnchorRef = React.useRef<MenuAnchorRect | null>(null);
+    if (menuAnchor) lastAnchorRef.current = menuAnchor;
+    const shownAnchor = menuAnchor ?? lastAnchorRef.current;
+    const presence = usePopoverPresence(menuOpen, 135);
 
     const closeMenu = React.useCallback(() => {
         setMenuAnchor(null);
@@ -162,9 +169,10 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
         },
     ];
 
-    const menuPos = menuAnchor
-        ? computeSavedFileMenuPosition(menuAnchor, menuItems.length, { width: viewportWidth, height: viewportHeight })
+    const menuPos = shownAnchor
+        ? computeSavedFileMenuPosition(shownAnchor, menuItems.length, { width: viewportWidth, height: viewportHeight })
         : null;
+    const menuOpensDown = !menuPos || !shownAnchor || menuPos.top >= shownAnchor.y;
 
     return (
         <View style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4 }}>
@@ -173,6 +181,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                     width: '100%',
                     padding: 12,
                     borderRadius: 12,
+                    overflow: 'hidden',
                     borderWidth: 1,
                     borderColor: theme.colors.divider,
                     backgroundColor: theme.colors.surface,
@@ -182,6 +191,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                 }}
             >
                 <Pressable
+                    testID={`saved-file-main-${id}`}
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.savedFiles.openFileA11y', { name })}
                     accessibilityHint={t('lmc.savedFiles.openFileHint')}
@@ -192,6 +202,10 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 12,
+                        // The hover surface reaches 4px past the content and keeps the icon tile's corner.
+                        padding: 4,
+                        margin: -4,
+                        borderRadius: 8,
                         opacity: pressed ? 0.72 : 1,
                     })}
                 >
@@ -230,6 +244,10 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         style={({ pressed }) => ({
                             paddingLeft: 12,
                             paddingRight: 9,
+                            borderTopLeftRadius: 999,
+                            borderBottomLeftRadius: 999,
+                            borderTopRightRadius: 4,
+                            borderBottomRightRadius: 4,
                             paddingVertical: 6,
                             flexDirection: 'row',
                             alignItems: 'center',
@@ -238,7 +256,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         })}
                     >
                         {busy && <ActivityIndicator size="small" color={theme.colors.text} />}
-                        <Text style={{ color: theme.colors.text, fontSize: 12.5, lineHeight: 16, fontWeight: '500' }}>
+                        <Text style={{ color: theme.colors.text, fontSize: 13, lineHeight: 16, fontWeight: '500' }}>
                             {zh ? '打开' : 'Open'}
                         </Text>
                     </Pressable>
@@ -253,6 +271,10 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         style={({ pressed }) => ({
                             paddingLeft: 7,
                             paddingRight: 9,
+                            borderTopLeftRadius: 4,
+                            borderBottomLeftRadius: 4,
+                            borderTopRightRadius: 999,
+                            borderBottomRightRadius: 999,
                             paddingVertical: 6,
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -265,13 +287,13 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
             </View>
 
             <Modal
-                visible={menuOpen}
+                visible={presence.mounted}
                 transparent
                 animationType="none"
                 statusBarTranslucent
                 onRequestClose={closeMenu}
             >
-                <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+                <View style={StyleSheet.absoluteFill} pointerEvents={menuOpen ? 'box-none' : 'none'}>
                     <Pressable
                         interaction="none"
                         testID={`saved-file-open-menu-backdrop-${id}`}
@@ -282,6 +304,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                     {menuPos && (
                         <View
                             testID={`saved-file-open-menu-${id}`}
+                            {...popoverMotionDataSet(presence.phase, menuOpensDown ? 'top-right' : 'bottom-right', menuOpensDown ? 'down' : 'up')}
                             style={{
                                 position: 'absolute',
                                 top: menuPos.top,

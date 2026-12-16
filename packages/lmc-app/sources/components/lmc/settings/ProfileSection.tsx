@@ -5,6 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { usePaneInset } from './flatSettings';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
@@ -34,6 +35,7 @@ export function ProfileSection({
     role?: 'admin' | 'co_admin' | 'member';
     serverUrl?: string;
 } = {}) {
+    const inset = usePaneInset();
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const auth = useAuth();
@@ -121,17 +123,17 @@ export function ProfileSection({
     return (
         <View
             style={{
-                marginHorizontal: 14,
+                marginHorizontal: inset,
                 marginTop: 10,
                 marginBottom: 8,
-                padding: 14,
+                padding: 16,
                 borderRadius: 16,
                 borderWidth: 1,
                 borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : theme.colors.divider,
                 backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.03)' : theme.colors.surfaceHigh,
             }}
         >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.profile.changeAvatar')}
@@ -143,7 +145,7 @@ export function ProfileSection({
                         <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}>
                             {avatarUrl
                                 ? <Image source={{ uri: avatarUrl }} style={{ width: 52, height: 52 }} />
-                                : <Text style={{ fontSize: 21, color: colors.onBrand, ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
+                                : <Text style={{ fontSize: 22, lineHeight: 30, color: colors.onBrand, ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
                         </View>
                         <View
                             style={{
@@ -166,13 +168,13 @@ export function ProfileSection({
                 </Pressable>
                 <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 22, color: theme.colors.text, ...Typography.default('semiBold'), flexShrink: 1 }}>
+                        <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold'), flexShrink: 1 }}>
                             {resolvedName}
                         </Text>
                         {roleLabel && (
                             <View
                                 style={{
-                                    paddingHorizontal: 7,
+                                    paddingHorizontal: 8,
                                     paddingVertical: 1.5,
                                     borderRadius: 999,
                                     backgroundColor: role === 'admin'
@@ -183,7 +185,7 @@ export function ProfileSection({
                                 <Text
                                     style={{
                                         fontSize: 11,
-                                        lineHeight: 15,
+                                        lineHeight: 16,
                                         color: role === 'admin'
                                             ? (theme.dark ? '#A5B4FC' : '#4338CA')
                                             : theme.colors.textSecondary,
@@ -199,13 +201,13 @@ export function ProfileSection({
                         <Text
                             testID="profile-section-username"
                             numberOfLines={1}
-                            style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}
+                            style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}
                         >
                             @{trimmedUsername}
                         </Text>
                     )}
                     {!!serverUrl && (
-                        <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}>
+                        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}>
                             {serverUrl}
                         </Text>
                     )}
@@ -219,9 +221,9 @@ export function ProfileSection({
                             style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
+                                gap: 4,
                                 paddingHorizontal: 10,
-                                paddingVertical: 5,
+                                paddingVertical: 4,
                                 borderRadius: 8,
                                 borderWidth: 1,
                                 borderColor: chipBorder,
@@ -230,7 +232,7 @@ export function ProfileSection({
                             })}
                         >
                             <Ionicons name="create-outline" size={13} color={theme.colors.textSecondary} />
-                            <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {t('lmc.profile.name')}
                             </Text>
                         </Pressable>
@@ -242,9 +244,9 @@ export function ProfileSection({
                             style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
+                                gap: 4,
                                 paddingHorizontal: 10,
-                                paddingVertical: 5,
+                                paddingVertical: 4,
                                 borderRadius: 8,
                                 borderWidth: 1,
                                 borderColor: chipBorder,
@@ -253,7 +255,7 @@ export function ProfileSection({
                             })}
                         >
                             <Ionicons name="image-outline" size={13} color={theme.colors.textSecondary} />
-                            <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {t('lmc.profile.changeAvatar')}
                             </Text>
                         </Pressable>
@@ -267,14 +269,14 @@ export function ProfileSection({
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     gap: 4,
-                                    paddingHorizontal: 9,
-                                    paddingVertical: 5,
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 4,
                                     borderRadius: 8,
                                     opacity: busy ? 0.5 : pressed ? 0.65 : 0.85,
                                 })}
                             >
                                 <Ionicons name="trash-outline" size={13} color={theme.colors.textDestructive} />
-                                <Text style={{ fontSize: 12.5, lineHeight: 16, color: theme.colors.textDestructive, ...Typography.default() }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textDestructive, ...Typography.default() }}>
                                     {t('lmc.profile.remove')}
                                 </Text>
                             </Pressable>

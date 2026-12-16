@@ -14,11 +14,11 @@ import { ToolHeader } from '@/components/tools/ToolHeader';
 import { ToolStatusIndicator } from '@/components/tools/ToolStatusIndicator';
 import { FileViewPanel } from '@/components/FileViewPanel';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
 
 // Match SessionPreviewDialog / SessionFilesDialog / SessionChangesDialog single-pane width
 // so tool inspection and file preview windows share one consistent desktop footprint.
-const OVERLAY_DIALOG_MAX_WIDTH = 1100;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 1080, alignItems: 'center', paddingHorizontal: 12, paddingBottom: 12 },
@@ -87,7 +87,7 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
             ]}
             pointerEvents="box-none"
         >
-            <Animated.View testID="session-tool-overlay" style={[styles.card, !filePath && styles.compactCard, style, { maxWidth: OVERLAY_DIALOG_MAX_WIDTH }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)]}>
+            <Animated.View testID="session-tool-overlay" style={[styles.card, !filePath && styles.compactCard, style, { maxWidth: uiDialog.workspaceWidth }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)]}>
                 <View style={styles.header}>
                     <View style={{ flex: 1, minWidth: 0 }}>
                         {filePath

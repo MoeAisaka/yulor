@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { uiSegmented } from '@/components/ui/tokens';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
 import {
     compactTokens as fmt,
@@ -106,9 +107,9 @@ const styles = StyleSheet.create(theme => ({
         borderRadius: 11,
         backgroundColor: lmcColors(theme).subtle,
     },
-    scopeTab: { minHeight: 28, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
+    scopeTab: { minHeight: 28, borderRadius: uiSegmented.thumbRadius, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
     scopeTabActive: { backgroundColor: lmcColors(theme).brand },
-    periodTrack: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: 3, borderRadius: 11, backgroundColor: lmcColors(theme).subtle },
+    periodTrack: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: 3, borderRadius: uiSegmented.trackRadius, backgroundColor: lmcColors(theme).subtle },
     scopeBadge: {
         paddingHorizontal: 8,
         paddingVertical: 2,
@@ -329,7 +330,7 @@ function HourlyConcurrencyChart({
                 {bars.map((bar, i) => (
                     <Pressable
                         key={bar.key}
-                        style={{ flex: 1 }}
+                        style={{ borderRadius: 6, flex: 1 }}
                         accessibilityRole="button"
                         accessibilityLabel={t('lmc.usage.hourlyConcurrencyBarCaption', {
                             hour: `${String(bar.hourOfDay).padStart(2, '0')}:00`,
@@ -396,7 +397,7 @@ function Trend({ buckets, daily, emptyLabel, onSelect, selected }: {
                     {buckets.map((b, i) => (
                         <Pressable
                             key={b.at}
-                            style={{ flex: 1 }}
+                            style={{ borderRadius: 6, flex: 1 }}
                             accessibilityRole="button"
                             accessibilityLabel={t('lmc.usage.bucketA11y', { time: new Date(b.at).toLocaleString(locale), tokens: usageTotal(b.tokens).toLocaleString() })}
                             onPress={() => onSelect(i)}
@@ -443,7 +444,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [showAllModels, setShowAllModels] = React.useState(false);
     const [internalTab, setInternalTab] = React.useState<UsageDashboardTab>('overview');
     const motion = usePersonalizationMotion();
-    const pillDuration = motionDuration(motion, 220);
+    const pillDuration = motionDuration(motion, uiSegmented.motion.duration);
     const barMotion = webTransition(motionDuration(motion, 420), 'width', 'flex-grow', 'background-color');
     // A label turning white waits for its pill rather than flashing ahead of it.
     const pillTextMotion = webTransition(pillDuration, 'color');
@@ -551,9 +552,9 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const selectedDeviceLabel = machineId
         ? (props.machineNames[machineId] ?? t('lmc.usage.deviceFallback', { id: machineId.slice(-6) }))
         : t('lmc.usage.allDevices');
-    const scopePill = useSlidingPill(props.viewScope ?? null, pillDuration, { borderRadius: 8, backgroundColor: colors.brand });
-    const periodPill = useSlidingPill(props.period, pillDuration, { borderRadius: 8, backgroundColor: colors.brand });
-    const tabPill = useSlidingPill(activeTab, pillDuration, { borderRadius: 9, backgroundColor: theme.colors.surface, ...lmcElevation(theme, 1) } as ViewStyle);
+    const scopePill = useSlidingPill(props.viewScope ?? null, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: colors.brand });
+    const periodPill = useSlidingPill(props.period, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: colors.brand });
+    const tabPill = useSlidingPill(activeTab, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: theme.colors.surface, ...lmcElevation(theme, 1) } as ViewStyle);
     // The pane enters from the side its tab sits on; the first one shown simply appears.
     const tabIndex = tabs.findIndex(tab => tab.id === activeTab);
     const tabHistory = React.useRef<{ id: UsageDashboardTab; index: number; direction: 'left' | 'right' | null }>({ id: activeTab, index: tabIndex, direction: null });
@@ -1029,7 +1030,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                         <Caption>{t('lmc.usage.noModelRecords')}</Caption>
                                     )}
                                     {breakdown.models.length > 5 && (
-                                        <Pressable accessibilityRole="button" onPress={() => setShowAllModels(v => !v)} style={{ alignSelf: 'flex-start', paddingVertical: 2 }}>
+                                        <Pressable accessibilityRole="button" onPress={() => setShowAllModels(v => !v)} style={{ borderRadius: 6, alignSelf: 'flex-start', paddingVertical: 2 }}>
                                             <Text style={[styles.muted, { color: colors.brandInk, fontWeight: '500' }]}>
                                                 {showAllModels ? t('lmc.usage.collapseModels') : t('lmc.usage.showAllModels', { count: breakdown.models.length })}
                                             </Text>

@@ -79,7 +79,7 @@ export function UsernameEditor({
     if (!editing) {
         return (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <Text selectable numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: theme.colors.text }}>
+                <Text selectable numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: theme.colors.text }}>
                     {value}
                 </Text>
                 <SettingsButton
@@ -126,11 +126,11 @@ export function UsernameEditor({
                 <SettingsButton size="sm" variant="ghost" disabled={saving} label={t('common.cancel')} onPress={() => { setEditing(false); setError(''); }} />
             </View>
             {error ? (
-                <Text testID={`${testIDPrefix}-error`} accessibilityRole="alert" style={{ fontSize: 12, lineHeight: 17, color: tokens.tones.danger.fg }}>
+                <Text testID={`${testIDPrefix}-error`} accessibilityRole="alert" style={{ fontSize: 12, lineHeight: 16, color: tokens.tones.danger.fg }}>
                     {error}
                 </Text>
             ) : (
-                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{copy.usernameHint}</Text>
+                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{copy.usernameHint}</Text>
             )}
         </View>
     );

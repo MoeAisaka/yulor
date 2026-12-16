@@ -5,6 +5,8 @@ export type MarkdownParseOptions = {
     followups?: boolean;
     /** Parse raw HTML `<img ...>` tags into inline image blocks (disabled in user plain-text bubbles). */
     allowHtmlImg?: boolean;
+    /** Keep the semantic tone of `<span>` / `<font>` text (disabled in user plain-text bubbles). */
+    allowTones?: boolean;
 };
 
 export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
@@ -99,11 +101,15 @@ export type MarkdownBlock = {
 
 export type MarkdownSpanStyle = 'italic' | 'bold' | 'semibold' | 'code' | 'strikethrough' | 'small' | 'underline' | 'sup' | 'sub' | 'mark';
 
+/** The whole palette for coloured prose. Anything else a reply asks for is ignored. */
+export type MarkdownSpanTone = 'accent' | 'success' | 'warning' | 'danger' | 'muted';
+
 export type MarkdownSpan = {
     styles: MarkdownSpanStyle[],
     text: string,
     url: string | null,
     math?: 'inline' | 'display',
+    tone?: MarkdownSpanTone,
 }
 
 export function parseMarkdown(markdown: string, options: MarkdownParseOptions = {}) {

@@ -18,6 +18,7 @@ import {
 import { FileBreadcrumbs, FileReaderTabBar } from '@/components/codeReader/FileReaderTabBar';
 import { openQuickOpenFileDialog } from '@/components/codeReader/QuickOpenFileDialog';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
 
 type PreviewProps = {
@@ -129,7 +130,7 @@ export function SessionPreviewContent({ sessionId, filePath, targetLine, diffFil
     const title = activePath ? fileBaseName(activePath) : t('files.changes');
 
     return (
-        <UtilityDialog title={title} onClose={onClose} maxWidth={splitPath ? 1420 : 1100} testID="session-preview-dialog">
+        <UtilityDialog title={title} onClose={onClose} maxWidth={splitPath ? uiDialog.splitWidth : uiDialog.workspaceWidth} testID="session-preview-dialog">
             {activePath && (
                 <FileReaderTabBar
                     tabs={effectiveTabs}

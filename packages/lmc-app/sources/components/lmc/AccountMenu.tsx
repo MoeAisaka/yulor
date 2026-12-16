@@ -11,6 +11,7 @@ import { create } from 'zustand';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useAuth } from '@/auth/AuthContext';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { uiStableGutter } from '@/components/ui/tokens';
 import { openLmcSettings, type LmcSettingsSection } from './settings/LmcSettingsDialog';
 import { t } from '@/text';
 import { ExternalQuotaPanel } from './ExternalQuotaPanel';
@@ -161,17 +162,19 @@ export function AccountMenu({
                 {/* Match the sidebar session list: place the web scrollbar on the
                     left gutter (2px inside the card edge) and flip content back to
                     LTR so right-aligned chevrons, refresh buttons, and segmented
-                    tabs never collide with the scrollbar track. */}
+                    tabs never collide with the scrollbar track. The lane is held
+                    open and counted as part of the left padding, so opening a
+                    quota card moves nothing sideways and both sides stay 8px. */}
                 <ScrollView
                     testID="account-menu-scroll"
                     showsVerticalScrollIndicator
                     style={[
                         { flexGrow: 0 },
-                        Platform.OS === 'web' && ({ direction: 'rtl' } as any),
+                        Platform.OS === 'web' && ({ direction: 'rtl', ...uiStableGutter } as any),
                     ]}
                     contentContainerStyle={[
                         { paddingHorizontal: 6, paddingVertical: 2 },
-                        Platform.OS === 'web' && ({ direction: 'ltr' } as any),
+                        Platform.OS === 'web' && ({ direction: 'ltr', paddingLeft: 'max(0px, calc(6px - var(--lmc-scrollbar-lane, 0px)))', paddingRight: 6 } as any),
                     ]}
                 >
                 {showQuota ? (

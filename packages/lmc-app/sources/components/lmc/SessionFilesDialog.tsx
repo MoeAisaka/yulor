@@ -14,6 +14,7 @@ import {
 import { FileBreadcrumbs, FileReaderTabBar } from '@/components/codeReader/FileReaderTabBar';
 import { openQuickOpenFileDialog } from '@/components/codeReader/QuickOpenFileDialog';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
 
 export function SessionFilesDialog({ sessionId, onClose }: { sessionId: string; onClose?: () => void }) {
@@ -61,7 +62,7 @@ export function SessionFilesDialog({ sessionId, onClose }: { sessionId: string; 
     }, [activePath, reader.splitPath, reader.tabs, sessionId]);
 
     return (
-        <UtilityDialog title={t('lmc.dialogs.projectFiles')} onClose={onClose} maxWidth={splitPath ? 1420 : 1100} testID="session-files-dialog">
+        <UtilityDialog title={t('lmc.dialogs.projectFiles')} onClose={onClose} maxWidth={splitPath ? uiDialog.splitWidth : uiDialog.workspaceWidth} testID="session-files-dialog">
             <View style={{ flex: 1, minHeight: 0, display: activePath ? 'none' : 'flex' }}>
                 <FilesScreen sessionId={sessionId} onOpen={(p) => openInTab(p)} />
             </View>

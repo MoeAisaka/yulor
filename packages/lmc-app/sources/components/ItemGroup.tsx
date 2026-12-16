@@ -4,7 +4,8 @@ import { View, StyleProp, ViewStyle, TextStyle, Platform } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
 import { StyleSheet } from 'react-native-unistyles';
-import { useFlatSettings } from './lmc/settings/flatSettings';
+import { uiSettingsFont } from './ui/tokens';
+import { useFlatSettings, usePaneInset } from './lmc/settings/flatSettings';
 import { lmcElevation } from './lmc/elevation';
 
 interface ItemChildProps {
@@ -65,14 +66,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingBottom: Platform.select({ ios: 8, default: 16 }),
         paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
     },
-    flatHeader: { paddingTop: 18, paddingBottom: 7, paddingHorizontal: 22 },
-    flatHeaderText: { ...Typography.default('semiBold'), fontSize: 12.5, lineHeight: 17, letterSpacing: 0.15, color: theme.colors.textSecondary, textTransform: 'none', fontWeight: '600' },
+    flatHeader: { paddingTop: 16, paddingBottom: 8 },
+    flatHeaderText: { ...Typography.default('semiBold'), ...uiSettingsFont.section, letterSpacing: 0.15, color: theme.colors.textSecondary, textTransform: 'none', fontWeight: '600' },
     // Soft grouped rounded card inside the Settings sheet (unified 14px radius & calm surface).
     // Uniform 4px concentric inset on all four sides (2px vertical padding + 2px item margin = 4px; 4px horizontal padding),
     // matching the 10px inner row radius cleanly (14 - 4 = 10) with zero edge bleed.
     flatContent: {
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
-        marginHorizontal: 14,
         paddingVertical: 2,
         paddingHorizontal: 4,
         borderRadius: 14,
@@ -84,8 +84,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         ...(Platform.OS === 'web' ? { boxShadow: 'none' } : {}),
     },
     flatTopDivider: { height: 0 },
-    flatFooter: { paddingTop: 7, paddingBottom: 8, paddingHorizontal: 22 },
-    flatFooterText: { ...Typography.default('regular'), fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary },
+    flatFooter: { paddingTop: 8, paddingBottom: 8 },
+    flatFooterText: { ...Typography.default('regular'), ...uiSettingsFont.meta, color: theme.colors.textSecondary },
     footerText: {
         ...Typography.default('regular'),
         color: theme.colors.groupped.sectionTitle,
@@ -98,6 +98,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
 export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const styles = stylesheet;
     const flat = useFlatSettings();
+    const inset = usePaneInset();
 
     const {
         title,
@@ -116,7 +117,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
             <View style={[styles.container, flat && { paddingHorizontal: 0 }]}>
                 {/* Header */}
                 {title ? (
-                    <View style={[styles.header, flat && styles.flatHeader, headerStyle]}>
+                    <View style={[styles.header, flat && styles.flatHeader, flat && { paddingHorizontal: inset + 8 }, headerStyle]}>
                         {typeof title === 'string' ? (
                             <Text style={[styles.headerText, flat && styles.flatHeaderText, titleStyle]}>
                                 {title}
@@ -127,11 +128,11 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                     </View>
                 ) : (
                     // Add top margin when there's no title
-                    <View style={[styles.headerNoTitle, flat && { paddingTop: 12 }, headerStyle]} />
+                    <View style={[styles.headerNoTitle, flat && { paddingTop: 16 }, headerStyle]} />
                 )}
 
                 {/* Content Container */}
-                <View {...(Platform.OS === 'web' && !flat ? {dataSet: {lmcSurface: 'panel'}} : {})} style={[styles.contentContainer, flat && styles.flatContent, containerStyle]}>
+                <View {...(Platform.OS === 'web' && !flat ? {dataSet: {lmcSurface: 'panel'}} : {})} style={[styles.contentContainer, flat && styles.flatContent, flat && { marginHorizontal: inset }, containerStyle]}>
                     {React.Children.map(children, (child, index) => {
                         if (React.isValidElement<ItemChildProps>(child)) {
                             // Don't add props to React.Fragment
@@ -151,7 +152,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
 
                 {/* Footer */}
                 {footer && (
-                    <View style={[styles.footer, flat && styles.flatFooter, footerStyle]}>
+                    <View style={[styles.footer, flat && styles.flatFooter, flat && { paddingHorizontal: inset + 8 }, footerStyle]}>
                         <Text style={[styles.footerText, flat && styles.flatFooterText, footerTextStyle]}>
                             {footer}
                         </Text>

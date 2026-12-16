@@ -5,8 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => {
-    const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, collapsable: _c, accessibilityRole, onLayout: _ol, ...rest }, ref) =>
-        React.createElement('div', { ref, 'data-testid': testID, role: accessibilityRole, ...rest }, children),
+    const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, collapsable: _c, accessibilityRole, onLayout: _ol, dataSet, ...rest }, ref) =>
+        React.createElement('div', { ref, 'data-testid': testID, role: accessibilityRole, ...(dataSet?.yulorPopover ? { 'data-popover': `${dataSet.state} ${dataSet.origin} ${dataSet.dir}` } : {}), ...rest }, children),
     );
     return {
         Platform: { OS: 'web' },
@@ -78,6 +78,7 @@ describe('SessionStatusFilterBar sort integration', () => {
     let root: Root;
 
     beforeEach(() => {
+        vi.useFakeTimers();
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         container = document.createElement('div');
         document.body.appendChild(container);
@@ -87,9 +88,13 @@ describe('SessionStatusFilterBar sort integration', () => {
     afterEach(() => {
         act(() => root.unmount());
         container.remove();
+        vi.useRealTimers();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
+
+    /** Runs the 135ms exit to its end. */
+    const settle = () => act(() => { vi.advanceTimersByTime(200); });
 
     it('renders sort button next to status filter and selects sort modes via portal popover', () => {
         const onChange = vi.fn();
@@ -116,6 +121,9 @@ describe('SessionStatusFilterBar sort integration', () => {
 
         const sortMenu = document.body.querySelector('[data-testid="session-list-sort-menu"]');
         expect(sortMenu).not.toBeNull();
+        expect(sortMenu!.getAttribute('data-popover')).toBe('entering top-right down');
+        act(() => { vi.advanceTimersByTime(60); });
+        expect(sortMenu!.getAttribute('data-popover')).toBe('open top-right down');
         expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).toBeNull();
 
         const recentOpt = document.body.querySelector<HTMLButtonElement>('[data-testid="session-list-sort-option-recent"]');
@@ -125,6 +133,9 @@ describe('SessionStatusFilterBar sort integration', () => {
         });
 
         expect(onSortChange).toHaveBeenCalledExactlyOnceWith('recent');
+        // Fades out where it was instead of vanishing, and takes no more clicks meanwhile.
+        expect(sortMenu!.getAttribute('data-popover')).toBe('closing top-right down');
+        settle();
         expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
     });
 
@@ -162,6 +173,7 @@ describe('SessionStatusFilterBar sort integration', () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         });
         expect(onSortChange).toHaveBeenCalledExactlyOnceWith('newest');
+        settle();
         expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
 
         // Re-open and close with Escape
@@ -170,7 +182,21 @@ describe('SessionStatusFilterBar sort integration', () => {
         act(() => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         });
+        settle();
         expect(document.body.querySelector('[data-testid="session-list-sort-menu"]')).toBeNull();
+    });
+
+    it('opens and closes at once when motion is off', () => {
+        document.documentElement.setAttribute('data-lmc-motion', 'off');
+        act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, { value: 'all', counts: { all: 1, ready: 1, attention: 0, working: 0 }, onChange: vi.fn() }));
+        });
+        const trigger = container.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-trigger"]')!;
+        act(() => { trigger.click(); });
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')!.getAttribute('data-popover')).toBe('open top-right down');
+        act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).toBeNull();
+        document.documentElement.removeAttribute('data-lmc-motion');
     });
 
     it('omits sort trigger when onSortChange is not provided', () => {

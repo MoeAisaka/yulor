@@ -10,6 +10,9 @@ import { Text } from '@/components/StyledText';
 import { FileIcon } from '@/components/FileIcon';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
+import { SettingsSegmentedControl } from './settings/settingsPrimitives';
+import { useTabPanel } from '@/hooks/useTabPanel';
+import { uiDialog, uiStableGutter, uiFormColumn } from '@/components/ui/tokens';
 import { lmcSurfaceBorder } from './elevation';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import {
@@ -47,6 +50,7 @@ import {
 } from '@/utils/lmc/machineEngineGrants';
 
 export type ResourceFilterKind = 'all' | 'shared' | 'session' | 'machine' | 'file';
+const RESOURCE_FILTER_ORDER: readonly ResourceFilterKind[] = ['all', 'shared', 'session', 'machine', 'file'];
 
 export interface ManagedResourceDescriptor {
     kind: string;
@@ -310,7 +314,7 @@ function renderStatusPill(
                 };
     return (
         <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: palette.bg }}>
-            <Text style={{ fontSize: 11, lineHeight: 15, fontWeight: '600', color: palette.fg }}>{label}</Text>
+            <Text style={{ fontSize: 11, lineHeight: 16, fontWeight: '600', color: palette.fg }}>{label}</Text>
         </View>
     );
 }
@@ -434,8 +438,8 @@ export function ResourceSharingDialog({
               : t('lmc.sharing.kindFile');
 
     return (
-        <UtilityDialog title={t('lmc.sharing.settingsTitle')} onClose={onClose} maxWidth={600} testID="resource-sharing-dialog">
-            <ScrollView contentContainerStyle={{ padding: 20, gap: 18 }}>
+        <UtilityDialog title={t('lmc.sharing.settingsTitle')} onClose={onClose} maxWidth={uiDialog.compactWidth} testID="resource-sharing-dialog">
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 18, ...uiFormColumn }}>
                 <View
                     style={{
                         padding: 14,
@@ -477,10 +481,10 @@ export function ResourceSharingDialog({
                                         : renderStatusPill(t('lmc.sharing.privateOnly'), 'neutral', theme.dark, theme.colors)
                                     : null}
                             </View>
-                            <Text numberOfLines={2} style={{ fontSize: 16, lineHeight: 22, fontWeight: '600', color: theme.colors.text }}>
+                            <Text numberOfLines={2} style={{ fontSize: 16, lineHeight: 24, fontWeight: '600', color: theme.colors.text }}>
                                 {descriptor.title}
                             </Text>
-                            <Text numberOfLines={2} style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary }}>
+                            <Text numberOfLines={2} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                 {[descriptor.contextLine, descriptor.shortId].filter(Boolean).join(' · ')}
                             </Text>
                         </View>
@@ -510,7 +514,7 @@ export function ResourceSharingDialog({
                                 })}
                             >
                                 <Ionicons name="open-outline" size={14} color={theme.colors.textLink} />
-                                <Text style={{ fontSize: 12.5, lineHeight: 18, fontWeight: '600', color: theme.colors.textLink }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, fontWeight: '600', color: theme.colors.textLink }}>
                                     {t('lmc.sharing.openSession')}
                                 </Text>
                             </Pressable>
@@ -525,10 +529,10 @@ export function ResourceSharingDialog({
                 {policy && (
                     <>
                         <View style={{ gap: 6 }}>
-                            <Text style={{ fontSize: 17, fontWeight: '600', color: theme.colors.text }}>
+                            <Text style={{ fontSize: 16, lineHeight: 24, fontWeight: '600', color: theme.colors.text }}>
                                 {policy.grants.length ? t('lmc.sharing.sharedWithAccounts') : t('lmc.sharing.privateOnly')}
                             </Text>
-                            <Text style={{ fontSize: 13, lineHeight: 20, color: theme.colors.textSecondary }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                 {kind === 'machine'
                                     ? t('lmc.sharing.ownerMachineBody', { owner: name(policy.ownerAccountId) })
                                     : kind === 'session'
@@ -536,10 +540,10 @@ export function ResourceSharingDialog({
                                       : t('lmc.sharing.ownerFileBody', { owner: name(policy.ownerAccountId) })}
                             </Text>
                             {policy.adminManaged && (
-                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>{t('lmc.sharing.adminManagedNotice')}</Text>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>{t('lmc.sharing.adminManagedNotice')}</Text>
                             )}
                             {policy.unavailableReason && (
-                                <Text style={{ fontSize: 13, color: theme.colors.textDestructive }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textDestructive }}>
                                     {translateLmcServerMessage(policy.unavailableReason) ?? policy.unavailableReason}
                                 </Text>
                             )}
@@ -580,7 +584,7 @@ export function ResourceSharingDialog({
                                                 >
                                                     <Text
                                                         style={{
-                                                            fontSize: 13,
+                                                            fontSize: 13, lineHeight: 18,
                                                             fontWeight: '700',
                                                             color: isGranted ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.text,
                                                         }}
@@ -588,7 +592,7 @@ export function ResourceSharingDialog({
                                                         {initial}
                                                     </Text>
                                                 </View>
-                                                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500', flex: 1 }}>
+                                                <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20, fontWeight: '500', flex: 1 }}>
                                                     {memberDisplay}
                                                 </Text>
                                                 <Switch
@@ -620,7 +624,7 @@ export function ResourceSharingDialog({
                                                     {(['send', 'stop', 'approve', 'configure'] as const).map(
                                                         (action) => (
                                                             <View key={action} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                                                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                                                     {
                                                                         {
                                                                             send: t('lmc.sharing.actionSend'),
@@ -669,7 +673,7 @@ export function ResourceSharingDialog({
                                                         }}
                                                     >
                                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                                            <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                                                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                                                 {t('lmc.sharing.actionExecute')}
                                                             </Text>
                                                             <Switch
@@ -695,7 +699,7 @@ export function ResourceSharingDialog({
                                                         </View>
                                                         {memberCanExecute && (
                                                             <View style={{ gap: 6 }}>
-                                                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.textSecondary }}>
+                                                                <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '600', color: theme.colors.textSecondary }}>
                                                                     {t('lmc.sharing.allowedClisLabel')}
                                                                 </Text>
                                                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -749,8 +753,8 @@ export function ResourceSharingDialog({
                                                                                 <Text
                                                                                     numberOfLines={1}
                                                                                     style={{
-                                                                                        fontSize: 12.5,
-                                                                                        lineHeight: 17,
+                                                                                        fontSize: 13,
+                                                                                        lineHeight: 18,
                                                                                         fontWeight: selected ? '600' : '500',
                                                                                         color: selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary,
                                                                                     }}
@@ -761,7 +765,7 @@ export function ResourceSharingDialog({
                                                                         );
                                                                     })}
                                                                 </View>
-                                                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                                                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                                     {t('lmc.sharing.allowedClisHint')}
                                                                 </Text>
                                                             </View>
@@ -809,7 +813,7 @@ export function ResourceSharingDialog({
                             </View>
                         )}
 
-                        <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                             {t('lmc.sharing.revokeHint')}
                         </Text>
 
@@ -823,10 +827,10 @@ export function ResourceSharingDialog({
                                     ...lmcSurfaceBorder(theme),
                                 }}
                             >
-                                <Text style={{ fontSize: 14, fontWeight: '600', color: theme.colors.text }}>
+                                <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: theme.colors.text }}>
                                     {t('lmc.sharing.transferTitle')}
                                 </Text>
-                                <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                     {t('lmc.sharing.transferDescription')}
                                 </Text>
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -851,7 +855,7 @@ export function ResourceSharingDialog({
                                                             : theme.colors.surface,
                                                     }}
                                                 >
-                                                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: selected ? theme.colors.textLink : theme.colors.text }}>
+                                                    <Text style={{ fontSize: 13, lineHeight: 18, fontWeight: '600', color: selected ? theme.colors.textLink : theme.colors.text }}>
                                                         {formatMemberUsernameWithNote(member.username, member.adminNote, member.id)}
                                                     </Text>
                                                 </Pressable>
@@ -895,7 +899,7 @@ export function ResourceSharingDialog({
                                             opacity: busy || !transferTargetId ? 0.45 : pressed ? 0.85 : 1,
                                         })}
                                     >
-                                        <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13 }}>
+                                        <Text numberOfLines={1} style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13, lineHeight: 18 }}>
                                             {t('lmc.sharing.transferAction')}
                                         </Text>
                                     </Pressable>
@@ -938,7 +942,7 @@ export function ResourceSharingDialog({
                                     opacity: disabled ? 0.5 : pressed ? 0.84 : 1,
                                 })}
                             >
-                                <Text numberOfLines={1} style={{ color: contrastTextColor(theme.colors.textLink), fontWeight: '600', fontSize: 13.5, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
+                                <Text numberOfLines={1} style={{ color: contrastTextColor(theme.colors.textLink), fontWeight: '600', fontSize: 14, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>{t('common.save')}</Text>
                             </Pressable>
                             <Pressable
                                 accessibilityRole="button"
@@ -957,7 +961,7 @@ export function ResourceSharingDialog({
                                     opacity: busy ? 0.5 : 1,
                                 })}
                             >
-                                <Text numberOfLines={1} style={{ color: theme.colors.text, fontWeight: '500', fontSize: 13.5, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
+                                <Text numberOfLines={1} style={{ color: theme.colors.text, fontWeight: '500', fontSize: 14, lineHeight: 20, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                     {t('lmc.sharing.reload')}
                                 </Text>
                             </Pressable>
@@ -965,11 +969,11 @@ export function ResourceSharingDialog({
 
                         {!!events.length && (
                             <View style={{ gap: 6 }}>
-                                <Text style={{ color: theme.colors.text, fontWeight: '600', fontSize: 14 }}>
+                                <Text style={{ color: theme.colors.text, fontWeight: '600', fontSize: 14, lineHeight: 20 }}>
                                     {t('lmc.sharing.recentChanges')}
                                 </Text>
                                 {events.slice(0, 10).map((event) => (
-                                    <Text key={event.id} style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                    <Text key={event.id} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {name(event.actorId)} · {new Date(event.createdAt).toLocaleString(locale)}
                                     </Text>
                                 ))}
@@ -1009,7 +1013,8 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
     const [grantsByKey, setGrantsByKey] = React.useState<
         Record<string, Array<{ accountId: string; actions: string[] }> | undefined>
     >({});
-    const [filter, setFilter] = React.useState<ResourceFilterKind>('all');
+    const filterPanel = useTabPanel<ResourceFilterKind>('all', RESOURCE_FILTER_ORDER);
+    const filter = filterPanel.tab;
     const [query, setQuery] = React.useState('');
     const [error, setError] = React.useState('');
 
@@ -1188,9 +1193,9 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
     ];
 
     return (
-        <UtilityDialog title={t('lmc.sharing.resourceSharingTitle')} onClose={onClose} maxWidth={680} testID="resource-sharing-list">
-            <ScrollView contentContainerStyle={{ padding: 20, gap: 14 }}>
-                <Text style={{ fontSize: 13, lineHeight: 20, color: theme.colors.textSecondary }}>
+        <UtilityDialog title={t('lmc.sharing.resourceSharingTitle')} onClose={onClose} maxWidth={uiDialog.compactWidth} testID="resource-sharing-list">
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 16, ...uiFormColumn }}>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {t('lmc.sharing.resourceSharingIntro')}
                 </Text>
 
@@ -1207,7 +1212,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                         }}
                     >
                         <Ionicons name="person-circle-outline" size={18} color={theme.dark ? '#7DB5FF' : theme.colors.textLink} />
-                        <Text style={{ flex: 1, fontSize: 13, fontWeight: '500', color: theme.dark ? '#7DB5FF' : theme.colors.textLink }}>
+                        <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '500', color: theme.dark ? '#7DB5FF' : theme.colors.textLink }}>
                             {t('lmc.sharing.managingOwnerBanner', { owner: memberNameOf(ownerId!) })}
                         </Text>
                     </View>
@@ -1247,58 +1252,14 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                             )}
                         </View>
 
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            {filterTabs.map((tab) => {
-                                const selected = filter === tab.key;
-                                return (
-                                    <Pressable
-                                        key={tab.key}
-                                        accessibilityRole="tab"
-                                        accessibilityState={{ selected }}
-                                        onPress={() => setFilter(tab.key)}
-                                        style={({ pressed }) => ({
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 6,
-                                            paddingHorizontal: 12,
-                                            paddingVertical: 5,
-                                            minHeight: 32,
-                                            borderRadius: 999,
-                                            borderWidth: 1,
-                                            borderColor: selected ? theme.colors.textLink : theme.colors.divider,
-                                            backgroundColor: selected
-                                                ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.09)')
-                                                : pressed
-                                                  ? theme.colors.surfacePressed
-                                                  : theme.colors.surface,
-                                        })}
-                                    >
-                                        <Text
-                                            style={{
-                                                fontSize: 13,
-                                                lineHeight: 18,
-                                                fontWeight: selected ? '600' : '500',
-                                                color: selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.text,
-                                            }}
-                                        >
-                                            {tab.label}
-                                        </Text>
-                                        <Text
-                                            style={{
-                                                fontSize: 11,
-                                                lineHeight: 16,
-                                                fontWeight: '600',
-                                                color: selected
-                                                    ? (theme.dark ? '#7DB5FF' : theme.colors.textLink)
-                                                    : theme.colors.textSecondary,
-                                            }}
-                                        >
-                                            {tab.count}
-                                        </Text>
-                                    </Pressable>
-                                );
-                            })}
-                        </View>
+                        <SettingsSegmentedControl<ResourceFilterKind>
+                            role="tab"
+                            scrollable
+                            testIDPrefix="resource-filter"
+                            value={filter}
+                            onChange={filterPanel.select}
+                            options={filterTabs.map((tab) => ({ value: tab.key, label: tab.label, count: tab.count }))}
+                        />
                     </View>
                 )}
 
@@ -1311,7 +1272,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                     <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.sharing.noMatchingResources')}</Text>
                 )}
 
-                <View style={{ gap: 10 }}>
+                <View key={filter} {...filterPanel.panelProps} style={{ gap: 10 }}>
                     {visibleResources.map((item) => {
                         const key = `${item.kind}:${item.id}`;
                         const desc = descriptors.get(key)!;
@@ -1396,8 +1357,8 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                                                 numberOfLines={1}
                                                 style={{
                                                     flexShrink: 1,
-                                                    fontSize: 15,
-                                                    lineHeight: 21,
+                                                    fontSize: 14,
+                                                    lineHeight: 20,
                                                     fontWeight: '600',
                                                     color: theme.colors.text,
                                                 }}
@@ -1426,7 +1387,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                                         {!!desc.contextLine && (
                                             <Text
                                                 numberOfLines={1}
-                                                style={{ fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary }}
+                                                style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}
                                             >
                                                 {desc.contextLine}
                                             </Text>
@@ -1436,7 +1397,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
                                             numberOfLines={2}
                                             style={{
                                                 fontSize: 12,
-                                                lineHeight: 18,
+                                                lineHeight: 16,
                                                 color: isShared
                                                     ? (theme.dark ? '#7DB5FF' : theme.colors.textLink)
                                                     : theme.colors.textSecondary,

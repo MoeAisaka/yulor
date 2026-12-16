@@ -436,7 +436,7 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                                             ? `${selectedPin.element.selector}${selectedPin.element.text ? ` · "${selectedPin.element.text}"` : ''}`
                                             : `(${Math.round(selectedPin.x)}, ${Math.round(selectedPin.y)})`}
                                     </Text>
-                                    <Pressable onPress={() => setSelectedPin(null)}>
+                                    <Pressable style={{ borderRadius: 6 }} onPress={() => setSelectedPin(null)}>
                                         <Ionicons name="close-circle-outline" size={16} color={theme.colors.textSecondary} />
                                     </Pressable>
                                 </View>

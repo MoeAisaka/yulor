@@ -388,7 +388,7 @@ export function InlineWorkerRunCard({
                 ]}
             >
 
-                <Pressable
+                <Pressable dataSet={{ yulorHover: 'inset' }}
                     accessibilityRole="button"
                     accessibilityLabel={isZh ? `${identity.dutyLabel}，${statusMeta.label}` : `${identity.dutyLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
@@ -929,7 +929,7 @@ function CompactEnvelopeCard({
     return (
         <View {...{ dataSet: { lmcMail: envelope.kind } }} style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
             {/* One Pressable covers the whole collapsed card, so hover/press lights it uniformly with no seam. */}
-            <Pressable
+            <Pressable dataSet={{ yulorHover: 'inset' }}
                 testID={expanded ? 'compact-envelope-head' : 'compact-envelope-collapsed'}
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
@@ -1127,7 +1127,7 @@ const styles = StyleSheet.create((theme) => ({
     subBlock: {
         gap: 6,
     },
-    subToggle: {
+    subToggle: { borderRadius: 6,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,

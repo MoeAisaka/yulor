@@ -140,7 +140,7 @@ function parseStandaloneImageLine(trimmed: string, allowHtmlImg: boolean): Markd
  * (outside backtick code spans) into alternating text and image blocks so
  * model-inserted images always render as inline previews instead of plain links.
  */
-function splitParagraphWithEmbeddedImages(trimmed: string, allowHtmlImg: boolean): MarkdownBlock[] {
+function splitParagraphWithEmbeddedImages(trimmed: string, allowHtmlImg: boolean, allowTones: boolean): MarkdownBlock[] {
     const blocks: MarkdownBlock[] = [];
     let textStart = 0;
     let i = 0;
@@ -149,7 +149,7 @@ function splitParagraphWithEmbeddedImages(trimmed: string, allowHtmlImg: boolean
     const pushText = (segment: string) => {
         const cleaned = segment.trim();
         if (cleaned) {
-            blocks.push({ type: 'text', content: parseMarkdownSpans(cleaned, false) });
+            blocks.push({ type: 'text', content: parseMarkdownSpans(cleaned, false, allowTones) });
         }
     };
 
@@ -191,7 +191,7 @@ function splitParagraphWithEmbeddedImages(trimmed: string, allowHtmlImg: boolean
     }
 
     if (!foundImage) {
-        return [{ type: 'text', content: parseMarkdownSpans(trimmed, false) }];
+        return [{ type: 'text', content: parseMarkdownSpans(trimmed, false, allowTones) }];
     }
     pushText(trimmed.slice(textStart));
     return blocks;
@@ -364,7 +364,7 @@ function parseSeparatorAlignments(separatorLine: string): TableColumnAlignment[]
     return alignments;
 }
 
-function parseTable(lines: string[], startIndex: number): { table: MarkdownBlock | null; nextIndex: number } {
+function parseTable(lines: string[], startIndex: number, allowTones: boolean): { table: MarkdownBlock | null; nextIndex: number } {
     let index = startIndex;
     const tableLines: string[] = [];
 
@@ -391,7 +391,7 @@ function parseTable(lines: string[], startIndex: number): { table: MarkdownBlock
     }
 
     const headers = splitTableRow(tableLines[0])
-        .map(cell => parseMarkdownSpans(cell, false));
+        .map(cell => parseMarkdownSpans(cell, false, allowTones));
 
     if (headers.length === 0) {
         return { table: null, nextIndex: startIndex };
@@ -400,7 +400,7 @@ function parseTable(lines: string[], startIndex: number): { table: MarkdownBlock
     const rows: MarkdownSpan[][][] = [];
     for (let i = 2; i < tableLines.length; i++) {
         const rowCells = splitTableRow(tableLines[i])
-            .map(cell => parseMarkdownSpans(cell, false));
+            .map(cell => parseMarkdownSpans(cell, false, allowTones));
         if (rowCells.length > 0) {
             rows.push(rowCells);
         }
@@ -512,6 +512,7 @@ const CALLOUT_HEADER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))
 
 export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptions = {}) {
     const allowHtmlImg = options.allowHtmlImg !== false;
+    const allowTones = options.allowTones !== false;
     const blocks: MarkdownBlock[] = [];
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
     let index = 0;
@@ -527,7 +528,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
             blocks.push({
                 type: 'header',
                 level,
-                content: parseMarkdownSpans(headerMatch[2].trim(), true),
+                content: parseMarkdownSpans(headerMatch[2].trim(), true, allowTones),
             });
             continue outer;
         }
@@ -576,7 +577,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
         }
 
         // 3. HTML `<details>` disclosure block
-        const details = parseMarkdownDetails(lines, index - 1);
+        const details = parseMarkdownDetails(lines, index - 1, allowTones);
         if (details) {
             blocks.push(details.block);
             index = details.nextIndex;
@@ -723,7 +724,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                     const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         depth: depths[idx],
-                        spans: parseMarkdownSpans(extracted.text, false),
+                        spans: parseMarkdownSpans(extracted.text, false, allowTones),
                         ...(entry.checked !== undefined ? { checked: entry.checked } : {}),
                         ...(extracted.images.length > 0 ? { images: extracted.images } : {}),
                     };
@@ -735,7 +736,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                     return {
                         number: entry.number,
                         depth: depths[idx],
-                        spans: parseMarkdownSpans(extracted.text, false),
+                        spans: parseMarkdownSpans(extracted.text, false, allowTones),
                         ...(entry.checked !== undefined ? { checked: entry.checked } : {}),
                         ...(extracted.images.length > 0 ? { images: extracted.images } : {}),
                     };
@@ -748,7 +749,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                     return {
                         number: entry.number,
                         depth: depths[idx],
-                        spans: parseMarkdownSpans(extracted.text, false),
+                        spans: parseMarkdownSpans(extracted.text, false, allowTones),
                         ...(entry.checked !== undefined ? { checked: entry.checked } : {}),
                         ...(entry.kind === 'bullet' ? { bullet: true } : {}),
                         ...(extracted.images.length > 0 ? { images: extracted.images } : {}),
@@ -761,7 +762,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
                     const extracted = extractListItemImages(entry.content, allowHtmlImg);
                     return {
                         depth: depths[idx],
-                        spans: parseMarkdownSpans(extracted.text, false),
+                        spans: parseMarkdownSpans(extracted.text, false, allowTones),
                         ...(entry.checked !== undefined ? { checked: entry.checked } : {}),
                         ...(entry.kind === 'ordered' ? { number: entry.number } : {}),
                         ...(extracted.images.length > 0 ? { images: extracted.images } : {}),
@@ -774,7 +775,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
 
         // 10. Table
         if (trimmed.includes('|') && !trimmed.startsWith('```')) {
-            const { table, nextIndex } = parseTable(lines, index - 1);
+            const { table, nextIndex } = parseTable(lines, index - 1, allowTones);
             if (table) {
                 blocks.push(table);
                 index = nextIndex;
@@ -784,7 +785,7 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
 
         // 11. Paragraph text (splitting any inline `![alt](url)` or `<img ...>` into preview blocks)
         if (trimmed.length > 0) {
-            blocks.push(...splitParagraphWithEmbeddedImages(trimmed, allowHtmlImg));
+            blocks.push(...splitParagraphWithEmbeddedImages(trimmed, allowHtmlImg, allowTones));
         }
     }
     return blocks;

@@ -8,6 +8,7 @@ import {
     type MarkdownSpan,
     type TableColumnAlignment,
 } from './parseMarkdown';
+import { MARKDOWN_TONE_INK } from './markdownTones';
 import { latexToPlainText } from './mathUtils';
 
 function escapeHtml(text: string): string {
@@ -26,7 +27,7 @@ export function spansToRichHtml(spans: readonly MarkdownSpan[]): string {
     return spans.map((span) => {
         let html = escapeHtml(spanText(span));
         if (span.styles.includes('code')) {
-            html = `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.9em;background:#f3f4f6;color:#111827;padding:1px 5px;border-radius:4px;">${html}</code>`;
+            html = `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.9em;background:#f3f4f6;color:${span.tone ? 'inherit' : '#111827'};padding:1px 5px;border-radius:4px;">${html}</code>`;
         } else {
             html = html.replace(/\n/g, '<br />');
         }
@@ -37,7 +38,9 @@ export function spansToRichHtml(spans: readonly MarkdownSpan[]): string {
         if (span.styles.includes('mark')) html = `<mark style="background:#fef08a;color:#111827;padding:0 2px;border-radius:2px;">${html}</mark>`;
         if (span.styles.includes('sup')) html = `<sup>${html}</sup>`;
         if (span.styles.includes('sub')) html = `<sub>${html}</sub>`;
-        if (span.styles.includes('small')) html = `<small style="font-size:0.85em;color:#6b7280;">${html}</small>`;
+        if (span.styles.includes('small')) html = `<small style="font-size:0.85em;color:${span.tone ? 'inherit' : '#6b7280'};">${html}</small>`;
+        // The light inks: a pasted document is read on white.
+        if (span.tone) html = `<span style="color:${MARKDOWN_TONE_INK.light[span.tone]}">${html}</span>`;
         if (span.url && /^https?:\/\//i.test(span.url)) {
             html = `<a href="${escapeHtml(span.url)}" style="color:#2563eb;text-decoration:underline;">${html}</a>`;
         }

@@ -4,9 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
+import { MARKDOWN_TONE_INK } from '../components/markdown/markdownTones';
 import { uiFont, uiHeight, uiRadius, uiSpace, uiTones } from '../components/ui/tokens';
 
 const src = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8');
+const files = (dir: string): string[] => readdirSync(resolve(__dirname, '..', dir), { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+        ? files(join(dir, entry.name))
+        : /\.tsx?$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name) ? [join(dir, entry.name)] : []);
 const stripComments = (code: string) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
 const legacyPageHiddenAttr = ['data-lmc-page', 'hidden'].join('-');
@@ -273,11 +278,24 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
 
     it('turns every status spinner once per 1.2s', () => {
         expect(src('theme.css')).toContain('lmc-ring-spin 1.2s linear infinite');
-        expect(src('interaction.css')).toContain('yulor-checklist-spin 1.2s linear infinite');
+        // The checklist's ring counts steps; it does not spin.
+        expect(src('interaction.css')).not.toContain('checklist-spin');
         expect(src('components/lmc/SessionStatusRing.tsx')).toContain('const SPIN_MS = 1200;');
         for (const file of ['components/TurnTimeline.tsx', 'components/ToolGroupView.tsx']) {
             expect(src(file)).not.toContain('ActivityIndicator');
         }
+    });
+
+    it('holds the scrollbar lane open wherever growing content could start to overflow', () => {
+        for (const file of [
+            'components/ItemList.tsx', 'components/ChatList.tsx', 'components/lmc/AccountMenu.tsx', 'components/lmc/DeviceEngineSessionList.tsx',
+            'components/lmc/MembersDialog.tsx', 'components/lmc/ResourceSharingDialog.tsx', 'components/lmc/settings/LmcSettingsDialog.tsx',
+            'components/lmc/settings/MarketplacePane.tsx',
+        ]) expect(src(file).match(/\buiStableGutter\b/g)?.length ?? 0, file).toBeGreaterThan(1);
+        // One scrollbar rule for the page: prose does not keep an always-visible copy.
+        expect(src('components/markdown/readingStyles.ts')).not.toContain('scrollbar');
+        // Chromium drops its ::-webkit-scrollbar styling wherever these are set.
+        for (const file of files('components')) expect(stripComments(src(file)), file).not.toMatch(/scrollbarColor|scrollbarWidth: '(?:thin|auto)'/);
     });
 
     it('draws the running timeline on one surface', () => {
@@ -304,10 +322,6 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
  * lower the number here in the same change so it cannot creep back.
  */
 describe('design-token guard', () => {
-    const files = (dir: string): string[] => readdirSync(resolve(__dirname, '..', dir), { withFileTypes: true }).flatMap((entry) =>
-        entry.isDirectory()
-            ? files(join(dir, entry.name))
-            : /\.tsx?$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name) ? [join(dir, entry.name)] : []);
     const count = (code: string, pattern: RegExp) => (code.match(pattern) ?? []).length;
     const HALF_PIXEL_FONT = /fontSize:\s*\d+\.\d+/g;
     const TINY_FONT = /fontSize:\s*(?:[0-9]|10)(?:\.\d+)?\b(?!\.)/g;
@@ -385,6 +399,11 @@ describe('design-token guard', () => {
                 expect(contrast(ink, over(tones[tone].bg, surface)), `${tone} on tint, dark=${dark}`).toBeGreaterThanOrEqual(4.5);
             }
         }
+        for (const [mode, surface] of [['light', '#FFFFFF'], ['dark', '#212121']] as const) {
+            for (const [tone, ink] of Object.entries(MARKDOWN_TONE_INK[mode])) {
+                expect(contrast(over(ink, surface), over(surface, surface)), `prose ${tone}, ${mode}`).toBeGreaterThanOrEqual(4.5);
+            }
+        }
         for (const scale of [uiHeight, uiRadius, uiSpace]) expect(Object.values(scale).every(Number.isInteger)).toBe(true);
         for (const { fontSize, lineHeight } of Object.values(uiFont)) expect(Number.isInteger(fontSize) && Number.isInteger(lineHeight)).toBe(true);
     });
@@ -398,7 +417,7 @@ describe('design-token guard', () => {
             halfPixelRadii: count(all, /borderRadius:\s*\d+\.\d+/g),
             distinctHexColors: new Set((all.match(/#[0-9a-f]{6}\b/gi) ?? []).map((hex) => hex.toUpperCase())).size,
         };
-        const CEILING = { halfPixelFonts: 569, fontsUnder11: 64, amberLiterals: 29, halfPixelRadii: 17, distinctHexColors: 301 };
+        const CEILING = { halfPixelFonts: 469, fontsUnder11: 64, amberLiterals: 29, halfPixelRadii: 17, distinctHexColors: 301 };
         for (const key of Object.keys(CEILING) as Array<keyof typeof CEILING>) {
             expect(debt[key], `${key}: use components/ui/tokens instead of adding another`).toBeLessThanOrEqual(CEILING[key]);
         }

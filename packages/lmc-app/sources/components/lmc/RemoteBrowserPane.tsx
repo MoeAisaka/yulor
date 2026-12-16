@@ -687,7 +687,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                     accessibilityLabel={tab.title || tab.url || t('lmc.workspace.browserNewTab')}
                                     {...paneControlTouch}
                                     onPress={() => { void sendInput({ type: 'switchTab', targetId: tab.id }); }}
-                                    style={{ flexShrink: 1 }}
+                                    style={{ borderRadius: 6, flexShrink: 1 }}
                                 >
                                     <Text numberOfLines={1} style={{ ...paneControlText, color: tab.active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>
                                         {tab.title || tab.url || t('lmc.workspace.browserNewTab')}
@@ -700,7 +700,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                         accessibilityLabel={t('lmc.workspace.browserCloseTab', { title: tab.title || tab.url || t('lmc.workspace.browserNewTab') })}
                                         {...CLOSE_TAB_TOUCH}
                                         onPress={() => { void sendInput({ type: 'closeTab', targetId: tab.id }); }}
-                                        style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}
+                                        style={{ borderRadius: 6, width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}
                                     >
                                         <Ionicons name="close" size={12} color={theme.colors.textSecondary} />
                                     </Pressable>
@@ -873,7 +873,7 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             <Pressable
                                 accessibilityRole="button"
                                 onPress={() => setInspectedElement(null)}
-                                style={{ width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}
+                                style={{ borderRadius: 6, width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}
                             >
                                 <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
                             </Pressable>

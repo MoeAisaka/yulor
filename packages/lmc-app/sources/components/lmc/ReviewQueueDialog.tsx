@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { uiTones } from '@/components/ui/tokens';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { uiTones, uiDialog, uiStableGutter } from '@/components/ui/tokens';
+import { Platform, ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -132,7 +132,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
         <UtilityDialog
             title={t('lmc.workspace.reviewQueueTitle')}
             onClose={onClose}
-            maxWidth={740}
+            maxWidth={uiDialog.compactWidth}
             testID="review-queue-dialog"
         >
             <View style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
@@ -269,7 +269,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
                         </Text>
                     </View>
                 ) : (
-                    <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+                    <ScrollView style={[{ flex: 1, minHeight: 0 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
                         {visibleItems.map((item) => {
                             const accent = kindColor(item.kind, colors.brand, uiTones(theme).warning.fg);
                             const linkedSession = item.sessionId ? sessionMap.get(item.sessionId) : undefined;

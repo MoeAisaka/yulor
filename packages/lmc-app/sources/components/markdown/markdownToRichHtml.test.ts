@@ -42,6 +42,15 @@ describe('markdownToRichHtml', () => {
         expect(plain).toContain('const a = 1 < 2;');
     });
 
+    it('keeps a semantic tone as text colour only', () => {
+        const html = markdownToRichHtml('<span style="color:red;background:yellow">**late** and `code`</span>, <font color="#ff00ff">plain</font>');
+        expect(html).toContain('<span style="color:#B91C1C"><strong>late</strong></span>');
+        expect(html).toMatch(/<span style="color:#B91C1C"><code style="[^"]*color:inherit;/);
+        expect(html).not.toContain('yellow');
+        expect(html).not.toContain('ff00ff');
+        expect(html).toContain(', plain');
+    });
+
     it('drops unsafe non-http links while keeping link text', () => {
         const html = markdownToRichHtml('[click](javascript:alert(1)) and [local](/etc/passwd)');
         expect(html).not.toContain('javascript:');

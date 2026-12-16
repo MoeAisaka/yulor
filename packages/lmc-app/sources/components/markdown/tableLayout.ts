@@ -93,6 +93,16 @@ export function computeAdaptiveTableColumnWidths(
     return rawDesired.map((w) => Math.min(wideMax, Math.max(TABLE_MIN_COL_WIDTH, w)));
 }
 
+/**
+ * Whether the columns really are wider than the viewport between the table's
+ * two 1px borders. Only then may the table scroll: an `auto` scroller that fits
+ * to the pixel still shows a bar whenever the real width is fractional.
+ */
+export function tableNeedsHorizontalScroll(columnWidths: readonly number[], containerWidth: number): boolean {
+    if (!Number.isFinite(containerWidth) || containerWidth <= 0) return false;
+    return columnWidths.reduce((acc, w) => acc + w, 0) > Math.floor(containerWidth) - 2;
+}
+
 function expandToFillWidth(baseWidths: readonly number[], targetWidth: number): number[] {
     const colCount = baseWidths.length;
     const sumBase = baseWidths.reduce((acc, w) => acc + w, 0);

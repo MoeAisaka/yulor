@@ -174,7 +174,7 @@ const CodexPatchFileView = React.memo(function CodexPatchFileView(props: {
         <ToolSectionView fullWidth>
             <View style={styles.editedFileGroup}>
                 <View style={styles.patchContainer}>
-                    <Pressable
+                    <Pressable dataSet={{ yulorHover: 'inset' }}
                         onPress={canOpen ? openFullDiff : undefined}
                         disabled={!canOpen}
                         style={({ pressed }) => [styles.fileHeader, pressed && styles.fileHeaderPressed]}

@@ -301,7 +301,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     previewTitle: { fontSize: 11, flexShrink: 1, ...Typography.mono() },
     previewActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    previewLinkBtn: { paddingVertical: 2 },
+    previewLinkBtn: { borderRadius: 6, paddingVertical: 2 },
     previewLinkText: { fontSize: 11, ...Typography.default('semiBold') },
     previewCode: { fontSize: 11.5, lineHeight: 17, ...Typography.mono() },
     section: { gap: 2 },

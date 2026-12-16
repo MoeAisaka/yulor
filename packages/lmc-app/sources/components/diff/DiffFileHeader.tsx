@@ -85,7 +85,7 @@ export const DiffFileHeader = React.memo(function DiffFileHeader({
     );
 
     if (!onToggle) return content;
-    return <Pressable onPress={onToggle}>{content}</Pressable>;
+    return <Pressable dataSet={{ yulorHover: 'inset' }} onPress={onToggle}>{content}</Pressable>;
 });
 
 const Badge = React.memo(function Badge({ text, color }: { text: string; color: string }) {

@@ -73,7 +73,12 @@ describe('LiveStepChecklistBar', () => {
 
         expect(tree.root.findAllByProps({ testID: 'live-step-checklist-bar' })).toHaveLength(1);
         const headerRing = tree.root.findByProps({ testID: 'live-step-header-ring' });
-        expect(headerRing.props.dataSet).toEqual({ yulorChecklistSpin: 'true' });
+        // A still arc that shows the same 1/3 as the counter.
+        expect(headerRing.props.dataSet).toBeUndefined();
+        const arc = headerRing.findAllByType('Circle')[1].props;
+        const length = Number(arc.strokeDasharray.split(' ')[0]);
+        expect(1 - arc.strokeDashoffset / length).toBeCloseTo(1 / 3, 5);
+        expect(tree.root.findAll((node: any) => node.props?.dataSet?.yulorStepPulse === 'true')).toHaveLength(1);
         expect(tree.root.findByProps({ testID: 'live-step-checklist-counter' }).children.join('')).toBe('1/3');
         expect(tree.root.findAllByProps({ testID: 'live-step-row-0' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'live-step-row-1' })).toHaveLength(1);

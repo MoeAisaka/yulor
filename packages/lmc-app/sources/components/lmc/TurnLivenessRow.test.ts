@@ -152,16 +152,40 @@ describe('TurnLivenessRow', () => {
     afterEach(() => { vi.useRealTimers(); });
 
     it('is one fixed-height row that ticks without rendering itself', () => {
-        store.messages = [tool('Bash', NOW - 7_000)];
+        store.messages = [says(NOW - 7_000)];
         const tree = render();
         expect(find(tree, 'turn-liveness-row')).toHaveLength(1);
-        expect(find(tree, 'turn-liveness-text')[0].props.children).toBe('正在运行 Bash');
+        expect(find(tree, 'turn-liveness-text')[0].props.children).toBe('正在思考');
         // Short waits show no digits.
         expect(find(tree, 'turn-liveness-elapsed')).toHaveLength(0);
         const reads = store.messageReads;
         act(() => { vi.advanceTimersByTime(3_000); });
         expect(find(tree, 'turn-liveness-elapsed')[0].props.children).toBe('0:10');
         expect(store.messageReads).toBe(reads);
+        act(() => tree.unmount());
+    });
+
+    it('leaves running tools to the timeline row that already shows them', () => {
+        for (const messages of [
+            [tool('Bash', NOW - 30_000)],
+            [tool('Read', NOW - 20_000), tool('Bash', NOW - 30_000)],
+            [tool('mcp__happy__await_report', NOW - 6 * MIN)],
+        ]) {
+            store.messages = messages;
+            const tree = render();
+            expect(tree.toJSON()).toBeNull();
+            act(() => tree.unmount());
+        }
+        // Still the place that names busy workers, and the reader's own turn.
+        store.workers = [{ startedAt: NOW - 4 * MIN }];
+        let tree = render();
+        expect(find(tree, 'turn-liveness-row')).toHaveLength(1);
+        act(() => tree.unmount());
+        store.workers = [];
+        store.messages = [tool('AskUserQuestion', NOW - MIN)];
+        store.communications = [{}];
+        tree = render();
+        expect(find(tree, 'turn-liveness-row')).toHaveLength(1);
         act(() => tree.unmount());
     });
 

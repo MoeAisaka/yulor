@@ -32,7 +32,7 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
             style={[styles.card, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
             testID="pinned-mini-apps-shelf"
         >
-            <Pressable
+            <Pressable dataSet={{ yulorHover: 'inset' }}
                 accessibilityRole="button"
                 accessibilityState={{ expanded: open }}
                 accessibilityLabel={copy.shelfTitle}
@@ -78,7 +78,7 @@ const styles = StyleSheet.create((theme) => ({
     headerText: { flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
     count: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
     row: { flexDirection: 'row', alignItems: 'center', minHeight: 32, paddingLeft: 12, paddingRight: 6 },
-    openArea: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
+    openArea: { borderRadius: 6, flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
     dot: { width: 6, height: 6, borderRadius: 3 },
     title: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: theme.colors.text, ...Typography.default() },
     remove: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 6 },

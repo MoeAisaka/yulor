@@ -15,6 +15,7 @@ import {
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 
 export interface AgyStorageMaintenanceDialogProps {
     machineId: string;
@@ -363,6 +364,7 @@ export function AgyStorageMaintenanceDialog({
                 ? (zh ? `Antigravity 存储 · ${machineName}` : `Antigravity Storage · ${machineName}`)
                 : (zh ? 'Antigravity 会话存储' : 'Antigravity Storage')}
             onClose={onClose}
+            maxWidth={uiDialog.compactWidth}
             testID="agy-storage-maintenance-dialog"
         >
             <ScrollView
@@ -593,7 +595,7 @@ export function AgyStorageMaintenanceDialog({
                                     >
                                         {feedback.title}
                                     </Text>
-                                    <Pressable onPress={() => setFeedback(null)} hitSlop={8}>
+                                    <Pressable style={{ borderRadius: 6 }} onPress={() => setFeedback(null)} hitSlop={8}>
                                         <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
                                     </Pressable>
                                 </View>

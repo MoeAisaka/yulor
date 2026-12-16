@@ -76,7 +76,7 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 999,
         borderWidth: 1,
     },
-    tabPress: {
+    tabPress: { borderRadius: 6,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,

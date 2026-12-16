@@ -768,7 +768,7 @@ export function DownloadToMachineDialog({
                                             accessibilityLabel={zh ? '设为该电脑的默认下载路径' : 'Set as default folder for this PC'}
                                             accessibilityState={{ checked: saveAsDefault }}
                                             onPress={() => setSaveAsDefault((v) => !v)}
-                                            style={({ pressed }) => ({
+                                            style={({ pressed }) => ({ borderRadius: 6,
                                                 flexDirection: 'row',
                                                 alignItems: 'center',
                                                 gap: 8,

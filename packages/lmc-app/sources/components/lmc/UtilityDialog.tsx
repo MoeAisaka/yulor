@@ -1,16 +1,16 @@
 import React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/StyledText';
-import { lmcElevation } from './elevation';
+import { lmcElevation, uiDialog } from '@/components/ui/tokens';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import { t } from '@/text';
 
 /** Auxiliary tasks keep the underlying workspace mounted and its scroll position intact. */
-export function UtilityDialog({ title, onClose, children, maxWidth = 900, fitContent = false, testID }: {
+export function UtilityDialog({ title, onClose, children, maxWidth = uiDialog.workspaceWidth, fitContent = false, testID }: {
     title: string; onClose?: () => void; children: React.ReactNode; maxWidth?: number; fitContent?: boolean; testID?: string;
 }) {
     const settingsNav = useSettingsNavigation();
@@ -21,7 +21,7 @@ export function UtilityDialog({ title, onClose, children, maxWidth = 900, fitCon
         return <View testID={testID} style={{ flex: 1, minHeight: 0 }}>{children}</View>;
     }
     const maxDialogHeight = Math.min(860, (height - insets.top - insets.bottom) * 0.9);
-    return <View testID={testID} style={{ width: Math.min(maxWidth, Math.max(0, width - insets.left - insets.right - 24)),
+    return <View testID={testID} {...(Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {})} style={{ width: Math.min(maxWidth, Math.max(0, width - insets.left - insets.right - 24)),
         ...(fitContent ? { maxHeight: maxDialogHeight } : { height: maxDialogHeight }), borderRadius: 16,
         overflow: 'hidden', backgroundColor: theme.colors.surface, borderWidth: 1,
         borderColor: theme.colors.divider, ...lmcElevation(theme, 3) }}>

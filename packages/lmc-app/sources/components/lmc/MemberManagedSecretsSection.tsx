@@ -563,7 +563,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     {zh ? `预配 · ${selectedItem.name}` : `Provision · ${selectedItem.nameEn}`}
                                 </Text>
                                 {managedSet.has(selectedItem.id) ? (
-                                    <Pressable onPress={() => void handleRevokeManagedItem(selectedItem.id)}>
+                                    <Pressable style={{ borderRadius: 6 }} onPress={() => void handleRevokeManagedItem(selectedItem.id)}>
                                         <Text style={{ fontSize: 11.5, color: '#DC2626', ...Typography.default('semiBold') }}>
                                             {zh ? '吊销此项托管' : 'Revoke'}
                                         </Text>
@@ -702,12 +702,12 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                             </Text>
                                         </View>
                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 2 }}>
-                                            <Pressable onPress={() => handleStartRotate(slot)}>
+                                            <Pressable style={{ borderRadius: 6 }} onPress={() => handleStartRotate(slot)}>
                                                 <Text style={{ fontSize: 11.5, color: colors.brand, ...Typography.default('semiBold') }}>
                                                     {zh ? '轮换' : 'Rotate'}
                                                 </Text>
                                             </Pressable>
-                                            <Pressable onPress={() => void handleRevokeSecretSlot(slot.key)}>
+                                            <Pressable style={{ borderRadius: 6 }} onPress={() => void handleRevokeSecretSlot(slot.key)}>
                                                 <Text style={{ fontSize: 11.5, color: '#DC2626', ...Typography.default('semiBold') }}>
                                                     {zh ? '吊销' : 'Revoke'}
                                                 </Text>
@@ -736,7 +736,7 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     : (zh ? '新增成员托管凭据（支持 ${secret:KEY.字段} 引用）' : 'Provision Managed Credential')}
                             </Text>
                             {isRotatingKey ? (
-                                <Pressable onPress={() => resetSecretForm('api_key')}>
+                                <Pressable style={{ borderRadius: 6 }} onPress={() => resetSecretForm('api_key')}>
                                     <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>{zh ? '取消轮换' : 'Cancel'}</Text>
                                 </Pressable>
                             ) : null}

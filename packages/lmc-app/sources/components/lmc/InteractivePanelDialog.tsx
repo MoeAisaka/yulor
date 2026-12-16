@@ -12,6 +12,7 @@ import { downloadStandaloneHtml } from '@/utils/lmc/artifactExport';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 
 export interface InteractivePanelDialogProps {
     sessionId: string;
@@ -243,7 +244,7 @@ export function InteractivePanelDialog(props: InteractivePanelDialogProps) {
         <UtilityDialog
             title={title || t('lmc.workspace.artifactPinnedTitle')}
             onClose={onClose}
-            maxWidth={760}
+            maxWidth={uiDialog.compactWidth}
             testID="interactive-panel-dialog"
         >
             <View style={styles.root}>

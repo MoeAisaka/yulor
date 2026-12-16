@@ -103,18 +103,18 @@ function FloatingBlurShell({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 10,
-                    paddingHorizontal: 18,
-                    paddingVertical: 14,
+                    paddingHorizontal: 16,
+                    paddingVertical: 12,
                     borderBottomWidth: 1,
                     borderBottomColor: theme.colors.divider,
                 }}
             >
                 <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text numberOfLines={1} style={{ fontSize: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                    <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') }}>
                         {title}
                     </Text>
                     {subtitle ? (
-                        <Text numberOfLines={2} style={{ fontSize: 12.5, color: theme.colors.textSecondary, marginTop: 2, ...Typography.default() }}>
+                        <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 2, ...Typography.default() }}>
                             {subtitle}
                         </Text>
                     ) : null}
@@ -137,7 +137,7 @@ function FloatingBlurShell({
             </View>
             <ScrollView
                 style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
-                contentContainerStyle={{ padding: 18, gap: 14 }}
+                contentContainerStyle={{ padding: 16, gap: 12 }}
                 keyboardShouldPersistTaps="handled"
             >
                 {children}
@@ -332,7 +332,7 @@ export function ItemConfigOverlay({
                     }}
                 >
                     <Ionicons name="shield-checkmark" size={16} color="#16A34A" />
-                    <Text style={{ flex: 1, fontSize: 12.5, color: theme.colors.text, ...Typography.default() }}>
+                    <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default() }}>
                         {zh
                             ? '管理员已为你的账号托管部分或全部密钥，托管项安全隐藏且开箱即用。'
                             : 'Admin has provisioned managed credentials for your account; secret values stay hidden.'}
@@ -348,32 +348,32 @@ export function ItemConfigOverlay({
                 const disabled = Boolean(st?.locked || isManagedSecret || saving);
                 const isRevealed = Boolean(revealedSecrets[spec.key]);
                 return (
-                    <View key={spec.key} style={{ gap: 5 }}>
+                    <View key={spec.key} style={{ gap: 4 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {(zh ? spec.label : (spec.labelEn || spec.label))}{spec.required ? ' *' : ''}
                             </Text>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 {spec.secret && !isManagedSecret ? (
                                     <Pressable
                                         onPress={() => setRevealedSecrets((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
-                                        style={{ paddingHorizontal: 4, paddingVertical: 2 }}
+                                        style={{ borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
                                     >
-                                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
                                             {isRevealed ? (zh ? '隐藏' : 'Hide') : (zh ? '显示' : 'Show')}
                                         </Text>
                                     </Pressable>
                                 ) : null}
                                 {isManagedSecret ? (
-                                    <Text style={{ fontSize: 11.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: '#16A34A', ...Typography.default('semiBold') }}>
                                         {zh ? '管理员托管 · 已隐藏' : 'Admin Managed'}
                                     </Text>
                                 ) : isMemberSecret ? (
                                     <Pressable
                                         onPress={() => setClearSecretKeys((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))}
-                                        style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                                        style={{ borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 }}
                                     >
-                                        <Text style={{ fontSize: 11.5, color: clearSecretKeys[spec.key] ? '#DC2626' : (isInvalidStored ? '#DC2626' : colors.brand), ...Typography.default() }}>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: clearSecretKeys[spec.key] ? '#DC2626' : (isInvalidStored ? '#DC2626' : colors.brand), ...Typography.default() }}>
                                             {clearSecretKeys[spec.key]
                                                 ? (zh ? '保存时将清除' : 'Will clear on save')
                                                 : isInvalidStored
@@ -385,7 +385,7 @@ export function ItemConfigOverlay({
                             </View>
                         </View>
                         {isInvalidStored ? (
-                            <Text style={{ fontSize: 11.5, color: '#DC2626', ...Typography.default() }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: '#DC2626', ...Typography.default() }}>
                                 {zh
                                     ? '检测到此前保存的值格式无效（常见原因：浏览器自动填充了账号密码），请重新粘贴正确的 MCP 地址后保存。'
                                     : 'Previously saved value is invalid (often caused by browser password autofill). Please paste the valid MCP URL and save.'}
@@ -402,7 +402,7 @@ export function ItemConfigOverlay({
                                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
                                 }}
                             >
-                                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.mono() }}>
                                     ••••••••••••••••  ({zh ? '密钥由管理员盲注托管' : 'Blind-injected by admin'})
                                 </Text>
                             </View>
@@ -442,13 +442,13 @@ export function ItemConfigOverlay({
                                 placeholderTextColor={colors.tertiary}
                                 style={{
                                     paddingHorizontal: 12,
-                                    paddingVertical: 9,
+                                    paddingVertical: 8,
                                     borderRadius: 10,
                                     borderWidth: 1,
                                     borderColor: isInvalidStored ? '#DC2626' : theme.colors.divider,
                                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh,
                                     color: theme.colors.text,
-                                    fontSize: 13.5,
+                                    fontSize: 14,
                                     ...Typography.default(),
                                     ...(Platform.OS === 'web'
                                         ? ({
@@ -460,7 +460,7 @@ export function ItemConfigOverlay({
                             />
                         )}
                         {(spec.helpText || spec.helpTextEn) ? (
-                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
                                 {zh ? spec.helpText : (spec.helpTextEn || spec.helpText)}
                             </Text>
                         ) : null}
@@ -470,7 +470,7 @@ export function ItemConfigOverlay({
 
             {managedSecrets.length > 0 ? (
                 <View style={{ gap: 6 }}>
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '可用托管密钥占位符（支持填入任意字段）：' : 'Available Managed Secret Slots:'}
                     </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -486,7 +486,7 @@ export function ItemConfigOverlay({
                                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.03)',
                                 }}
                             >
-                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.mono() }}>
                                     {`\${secret:${s.key}}`}
                                 </Text>
                             </View>
@@ -496,7 +496,7 @@ export function ItemConfigOverlay({
             ) : null}
 
             {error ? (
-                <Text style={{ fontSize: 12.5, color: '#DC2626', ...Typography.default() }}>{error}</Text>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: '#DC2626', ...Typography.default() }}>{error}</Text>
             ) : null}
 
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10, paddingTop: 4 }}>
@@ -504,14 +504,14 @@ export function ItemConfigOverlay({
                     onPress={onClose}
                     disabled={saving}
                     style={{
-                        paddingHorizontal: 14,
+                        paddingHorizontal: 16,
                         paddingVertical: 8,
                         borderRadius: 10,
                         borderWidth: 1,
                         borderColor: theme.colors.divider,
                     }}
                 >
-                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '取消' : 'Cancel'}
                     </Text>
                 </Pressable>
@@ -531,7 +531,7 @@ export function ItemConfigOverlay({
                     }}
                 >
                     {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                    <Text style={{ fontSize: 13, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {zh ? '保存并启用' : 'Save & Enable'}
                     </Text>
                 </Pressable>
@@ -897,7 +897,7 @@ export function CustomExtensionOverlay({
     };
 
     const inputStyle = {
-        paddingHorizontal: 11,
+        paddingHorizontal: 12,
         paddingVertical: 8,
         borderRadius: 9,
         borderWidth: 1,
@@ -910,7 +910,7 @@ export function CustomExtensionOverlay({
     };
 
     const pillBtn = (active: boolean) => ({
-        paddingHorizontal: 11,
+        paddingHorizontal: 12,
         paddingVertical: 6,
         borderRadius: 999,
         borderWidth: 1,
@@ -934,7 +934,7 @@ export function CustomExtensionOverlay({
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {(['mcp', 'skill', 'workflow', 'context'] as MarketplaceKind[]).map((k) => (
                     <Pressable key={k} onPress={() => handleSwitchKind(k)} style={pillBtn(kind === k)}>
-                        <Text style={{ fontSize: 12.5, color: kind === k ? colors.brand : theme.colors.text, ...Typography.default(kind === k ? 'semiBold' : undefined) }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: kind === k ? colors.brand : theme.colors.text, ...Typography.default(kind === k ? 'semiBold' : undefined) }}>
                             {k === 'mcp' ? 'MCP' : k === 'skill' ? 'Skill' : k === 'workflow' ? 'Workflow' : (zh ? '固定上下文' : 'Context')}
                         </Text>
                     </Pressable>
@@ -942,12 +942,12 @@ export function CustomExtensionOverlay({
                 {isAdmin ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginLeft: 'auto' as any }}>
                         <Pressable onPress={() => setPublishScope('personal')} style={pillBtn(publishScope === 'personal')}>
-                            <Text style={{ fontSize: 12, color: publishScope === 'personal' ? colors.brand : theme.colors.textSecondary }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: publishScope === 'personal' ? colors.brand : theme.colors.textSecondary }}>
                                 {zh ? '仅我可见' : 'Personal'}
                             </Text>
                         </Pressable>
                         <Pressable onPress={() => setPublishScope('team')} style={pillBtn(publishScope === 'team')}>
-                            <Text style={{ fontSize: 12, color: publishScope === 'team' ? colors.brand : theme.colors.textSecondary }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: publishScope === 'team' ? colors.brand : theme.colors.textSecondary }}>
                                 {zh ? '发布到全员市场' : 'Team Catalog'}
                             </Text>
                         </Pressable>
@@ -957,10 +957,10 @@ export function CustomExtensionOverlay({
 
             {isAdmin && publishScope === 'team' ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>{zh ? '全员默认策略：' : 'Default Policy:'}</Text>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>{zh ? '全员默认策略：' : 'Default Policy:'}</Text>
                     {(['optional', 'default_on', 'required'] as MarketplacePolicy[]).map((p) => (
                         <Pressable key={p} onPress={() => setTeamPolicy(p)} style={pillBtn(teamPolicy === p)}>
-                            <Text style={{ fontSize: 12, color: teamPolicy === p ? colors.brand : theme.colors.text }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: teamPolicy === p ? colors.brand : theme.colors.text }}>
                                 {p === 'required'
                                     ? (zh ? '全员强制' : 'Required')
                                     : p === 'default_on'
@@ -981,13 +981,13 @@ export function CustomExtensionOverlay({
                     borderColor: theme.colors.divider,
                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
                     padding: 12,
-                    gap: 9,
+                    gap: 8,
                 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="sparkles-outline" size={14} color={colors.brand} />
-                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                             {zh ? '开箱模板（点一下自动填好）' : 'Starter Templates (1-click fill)'}
                         </Text>
                     </View>
@@ -1010,9 +1010,9 @@ export function CustomExtensionOverlay({
                                 style={{
                                     flexDirection: 'row',
                                     alignItems: 'center',
-                                    gap: 5,
+                                    gap: 4,
                                     paddingHorizontal: 10,
-                                    paddingVertical: 5,
+                                    paddingVertical: 4,
                                     borderRadius: 8,
                                     borderWidth: 1,
                                     borderColor: `${colors.brand}55`,
@@ -1020,7 +1020,7 @@ export function CustomExtensionOverlay({
                                 }}
                             >
                                 <Ionicons name="cloud-upload-outline" size={13} color={colors.brand} />
-                                <Text style={{ fontSize: 12, color: colors.brand, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: colors.brand, ...Typography.default('semiBold') }}>
                                     {kind === 'mcp'
                                         ? (zh ? '导入 .json' : 'Import .json')
                                         : (zh ? '导入 .md 文件' : 'Import .md')}
@@ -1040,14 +1040,14 @@ export function CustomExtensionOverlay({
                                 onPress={() => handleApplyStarterTemplate(tpl)}
                                 style={{
                                     paddingHorizontal: 10,
-                                    paddingVertical: 5,
+                                    paddingVertical: 4,
                                     borderRadius: 8,
                                     borderWidth: 1,
                                     borderColor: active ? colors.brand : theme.colors.divider,
                                     backgroundColor: active ? `${colors.brand}1A` : theme.colors.surface,
                                 }}
                             >
-                                <Text style={{ fontSize: 12, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
                                     {zh ? tpl.chipLabel : tpl.chipLabelEn}
                                 </Text>
                             </Pressable>
@@ -1057,7 +1057,7 @@ export function CustomExtensionOverlay({
 
                 {kind === 'mcp' ? (
                     <View style={{ gap: 6, paddingTop: 2 }}>
-                        <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                             {zh
                                 ? '或直接粘贴 Cursor / Claude / Codex 的 mcpServers JSON、npx/uvx 命令、https:// 地址：'
                                 : 'Or paste mcpServers JSON, an npx/uvx/claude mcp add command, or an https:// URL:'}
@@ -1079,7 +1079,7 @@ export function CustomExtensionOverlay({
                                 testID="marketplace-custom-mcp-parse"
                                 onPress={() => handleParseMcpInput()}
                                 style={{
-                                    paddingHorizontal: 11,
+                                    paddingHorizontal: 12,
                                     paddingVertical: 10,
                                     borderRadius: 9,
                                     backgroundColor: colors.brand,
@@ -1087,14 +1087,14 @@ export function CustomExtensionOverlay({
                                 }}
                                 disabled={!smartPasteText.trim()}
                             >
-                                <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                     {zh ? '智能填入' : 'Auto-fill'}
                                 </Text>
                             </Pressable>
                         </View>
                         {importCandidates.length > 1 ? (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                     {zh ? '选择服务：' : 'Select server:'}
                                 </Text>
                                 {importCandidates.map((cand, idx) => (
@@ -1103,7 +1103,7 @@ export function CustomExtensionOverlay({
                                         onPress={() => applyMcpCandidate(cand, idx, zh ? `已切换至「${cand.name}」` : `Switched to "${cand.name}"`)}
                                         style={pillBtn(selectedCandidateIdx === idx)}
                                     >
-                                        <Text style={{ fontSize: 11.5, color: selectedCandidateIdx === idx ? colors.brand : theme.colors.text }}>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: selectedCandidateIdx === idx ? colors.brand : theme.colors.text }}>
                                             {cand.name}
                                         </Text>
                                     </Pressable>
@@ -1114,9 +1114,9 @@ export function CustomExtensionOverlay({
                 ) : null}
 
                 {importNotice ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                         <Ionicons name="checkmark-circle" size={14} color="#16A34A" />
-                        <Text style={{ flex: 1, fontSize: 11.5, color: '#15803D', ...Typography.default() }}>
+                        <Text style={{ flex: 1, fontSize: 12, lineHeight: 16, color: '#15803D', ...Typography.default() }}>
                             {importNotice}
                         </Text>
                     </View>
@@ -1124,22 +1124,22 @@ export function CustomExtensionOverlay({
             </View>
 
             <View style={{ gap: 6 }}>
-                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '名称 *' : 'Name *'}</Text>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '名称 *' : 'Name *'}</Text>
                 <TextInput value={name} onChangeText={setName} placeholder={zh ? '例如：周报整理助手 / 内部工单 MCP' : 'Display name'} placeholderTextColor={colors.tertiary} style={inputStyle} />
             </View>
 
             <View style={{ gap: 6 }}>
-                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '简介（可选）' : 'Description (optional)'}</Text>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '简介（可选）' : 'Description (optional)'}</Text>
                 <TextInput value={description} onChangeText={setDescription} placeholder={zh ? '一句话说明什么时候用到它' : 'Short one-line summary'} placeholderTextColor={colors.tertiary} style={inputStyle} />
             </View>
 
             {kind === 'mcp' ? (
                 <>
                     <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '传输方式：' : 'Transport:'}</Text>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '传输方式：' : 'Transport:'}</Text>
                         {(['http', 'sse', 'stdio'] as const).map((tr) => (
                             <Pressable key={tr} onPress={() => setTransport(tr)} style={pillBtn(transport === tr)}>
-                                <Text style={{ fontSize: 12, color: transport === tr ? colors.brand : theme.colors.text }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: transport === tr ? colors.brand : theme.colors.text }}>
                                     {tr === 'http' ? 'Remote HTTP' : tr === 'sse' ? 'Remote SSE' : 'Local Stdio'}
                                 </Text>
                             </Pressable>
@@ -1148,17 +1148,17 @@ export function CustomExtensionOverlay({
                     {transport === 'stdio' ? (
                         <>
                             <View style={{ gap: 6 }}>
-                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '启动命令 (Command) *' : 'Command *'}</Text>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '启动命令 (Command) *' : 'Command *'}</Text>
                                 <TextInput value={command} onChangeText={setCommand} autoCapitalize="none" autoCorrect={false} placeholder="npx / uvx / node / python3" placeholderTextColor={colors.tertiary} style={inputStyle} />
                             </View>
                             <View style={{ gap: 6 }}>
-                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '命令参数 (Args)' : 'Args'}</Text>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '命令参数 (Args)' : 'Args'}</Text>
                                 <TextInput value={argsText} onChangeText={setArgsText} autoCapitalize="none" autoCorrect={false} placeholder="-y @modelcontextprotocol/server-memory" placeholderTextColor={colors.tertiary} style={inputStyle} />
                             </View>
                         </>
                     ) : (
                         <View style={{ gap: 6 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL / 数据库连接串) *' : 'URL / Database DSN *'}</Text>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL / 数据库连接串) *' : 'URL / Database DSN *'}</Text>
                             <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder={transport === 'http' ? 'https://example.com/mcp 或 mysql:// / postgresql://' : 'https://example.com/sse'} placeholderTextColor={colors.tertiary} style={inputStyle} />
                         </View>
                     )}
@@ -1177,7 +1177,7 @@ export function CustomExtensionOverlay({
                             backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
                         }}
                     >
-                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                             {zh
                                 ? `高级设置（标识：${effectiveSlug}${hasMcpAdvancedContent ? ' · 已填鉴权/环境变量' : ' · 鉴权头与环境变量可选'}）`
                                 : `Advanced (server: ${effectiveSlug}${hasMcpAdvancedContent ? ' · configured' : ' · optional auth/env'})`}
@@ -1188,19 +1188,19 @@ export function CustomExtensionOverlay({
                     {showAdvanced ? (
                         <View style={{ gap: 10 }}>
                             <View style={{ gap: 6 }}>
-                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {zh ? 'Server 标识（留空自动生成）' : 'Server Name (auto-generated if empty)'}
                                 </Text>
                                 <TextInput value={serverName} onChangeText={setServerName} autoCapitalize="none" autoCorrect={false} placeholder={effectiveSlug} placeholderTextColor={colors.tertiary} style={inputStyle} />
                             </View>
                             {transport === 'stdio' ? (
                                 <View style={{ gap: 6 }}>
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Env ({zh ? '每行 KEY=VALUE，支持 ${secret:KEY}，提交后加密隐藏' : 'KEY=VALUE per line, encrypted at rest'})</Text>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>Env ({zh ? '每行 KEY=VALUE，支持 ${secret:KEY}，提交后加密隐藏' : 'KEY=VALUE per line, encrypted at rest'})</Text>
                                     <TextInput value={envText} onChangeText={setEnvText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder={'API_KEY=${secret:MY_KEY}'} placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
                                 </View>
                             ) : (
                                 <View style={{ gap: 6 }}>
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>Headers ({zh ? '每行 Header: Value，支持 ${secret:KEY}，提交后加密隐藏' : 'Header: Value per line, encrypted at rest'})</Text>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>Headers ({zh ? '每行 Header: Value，支持 ${secret:KEY}，提交后加密隐藏' : 'Header: Value per line, encrypted at rest'})</Text>
                                     <TextInput value={headersText} onChangeText={setHeadersText} multiline numberOfLines={3} autoCapitalize="none" autoCorrect={false} placeholder={'Authorization: Bearer ${secret:API_TOKEN}'} placeholderTextColor={colors.tertiary} style={[inputStyle, { minHeight: 68, textAlignVertical: 'top' }]} />
                                 </View>
                             )}
@@ -1211,7 +1211,7 @@ export function CustomExtensionOverlay({
                 <>
                     <View style={{ gap: 6 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {kind === 'workflow'
                                     ? (zh ? 'Workflow 指令模板 (Markdown) *' : 'Workflow Prompt Template *')
                                     : kind === 'context'
@@ -1221,7 +1221,7 @@ export function CustomExtensionOverlay({
                             {kind === 'context' ? (
                                 <Text
                                     testID="marketplace-custom-context-tokens"
-                                    style={{ fontSize: 11.5, color: colors.brand, ...Typography.mono('semiBold') }}
+                                    style={{ fontSize: 12, lineHeight: 16, color: colors.brand, ...Typography.mono('semiBold') }}
                                 >
                                     {zh
                                         ? `预计 ~${estimateContextTokens(content).toLocaleString()} tokens · ${content.trim().length} 字`
@@ -1245,8 +1245,8 @@ export function CustomExtensionOverlay({
                         {kind === 'workflow' ? (
                             <View testID="marketplace-custom-workflow-vars" style={{ gap: 4 }}>
                                 {workflowScan.inputs.length > 0 ? (
-                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
-                                        <Text style={{ fontSize: 11.5, color: '#15803D' }}>
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: '#15803D' }}>
                                             {zh ? `✓ 已自动识别 ${workflowScan.inputs.length} 个运行参数：` : `✓ Auto-detected ${workflowScan.inputs.length} inputs:`}
                                         </Text>
                                         {workflowScan.inputs.map((inp) => (
@@ -1259,19 +1259,19 @@ export function CustomExtensionOverlay({
                                                     backgroundColor: `${colors.brand}16`,
                                                 }}
                                             >
-                                                <Text style={{ fontSize: 11, color: colors.brand, ...Typography.mono('semiBold') }}>
+                                                <Text style={{ fontSize: 11, lineHeight: 16, color: colors.brand, ...Typography.mono('semiBold') }}>
                                                     {`{{${inp.key}}}`}
                                                 </Text>
                                             </View>
                                         ))}
                                     </View>
                                 ) : (
-                                    <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                         {zh ? '提示：在正文里使用 {{topic}} 等英文占位符，运行工作流时会自动生成输入框。' : 'Tip: use {{topic}} placeholders to auto-generate runtime form inputs.'}
                                     </Text>
                                 )}
                                 {workflowScan.unsupportedPlaceholders.length > 0 ? (
-                                    <Text style={{ fontSize: 11.5, color: '#B45309' }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: '#B45309' }}>
                                         {zh
                                             ? `检测到非英文占位符 {{${workflowScan.unsupportedPlaceholders.join('}} / {{')}}}，如需生成输入框请改用英文变量名（如 {{topic}}）。`
                                             : `Non-ASCII placeholders (${workflowScan.unsupportedPlaceholders.join(', ')}) require ASCII keys like {{topic}} to generate form inputs.`}
@@ -1284,7 +1284,7 @@ export function CustomExtensionOverlay({
                     {/* Clean auto-generated slug preview with optional inline edit */}
                     <View style={{ gap: 6 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: theme.colors.textSecondary }}>
+                            <Text style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                 {kind === 'workflow'
                                     ? (zh ? `斜杠命令：/${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Slash command: /${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)
                                     : (zh ? `能力标识：${effectiveSlug}${slug.trim() ? '' : '（自动生成）'}` : `Identifier: ${effectiveSlug}${slug.trim() ? '' : ' (auto)'}`)}
@@ -1292,9 +1292,9 @@ export function CustomExtensionOverlay({
                             <Pressable
                                 testID="marketplace-custom-advanced-toggle"
                                 onPress={() => setShowAdvanced((v) => !v)}
-                                style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                                style={{ borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 }}
                             >
-                                <Text style={{ fontSize: 12, color: colors.brand, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: colors.brand, ...Typography.default('semiBold') }}>
                                     {showAdvanced
                                         ? (zh ? '收起' : 'Hide')
                                         : kind === 'workflow'
@@ -1318,11 +1318,11 @@ export function CustomExtensionOverlay({
                 </>
             )}
 
-            {error ? <Text style={{ fontSize: 12.5, color: '#DC2626' }}>{error}</Text> : null}
+            {error ? <Text style={{ fontSize: 13, lineHeight: 18, color: '#DC2626' }}>{error}</Text> : null}
 
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-                <Pressable onPress={onClose} disabled={saving} style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
-                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
+                <Pressable onPress={onClose} disabled={saving} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
                 </Pressable>
                 <Pressable
                     testID="marketplace-custom-submit"
@@ -1331,7 +1331,7 @@ export function CustomExtensionOverlay({
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: saving ? 0.55 : 1 }}
                 >
                     {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                    <Text style={{ fontSize: 13, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {publishScope === 'team' && isAdmin
                             ? (zh ? '发布到市场' : 'Publish to Team')
                             : (zh ? '创建并启用' : 'Create & Enable')}
@@ -1393,8 +1393,8 @@ export function WorkflowRunOverlay({
             testID="marketplace-workflow-run-overlay"
         >
             {item.workflow.inputs.map((inp) => (
-                <View key={inp.key} style={{ gap: 5 }}>
-                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                <View key={inp.key} style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                         {(zh ? inp.label : (inp.labelEn || inp.label))}{inp.required ? ' *' : ''}
                     </Text>
                     <TextInput
@@ -1403,7 +1403,7 @@ export function WorkflowRunOverlay({
                         placeholder={inp.placeholder ?? ''}
                         placeholderTextColor={colors.tertiary}
                         style={{
-                            paddingHorizontal: 11,
+                            paddingHorizontal: 12,
                             paddingVertical: 8,
                             borderRadius: 9,
                             borderWidth: 1,
@@ -1419,26 +1419,26 @@ export function WorkflowRunOverlay({
 
             <View
                 style={{
-                    padding: 11,
+                    padding: 12,
                     borderRadius: 10,
                     backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
                     borderWidth: 1,
                     borderColor: theme.colors.divider,
                 }}
             >
-                <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, marginBottom: 4, ...Typography.default('semiBold') }}>
+                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, marginBottom: 4, ...Typography.default('semiBold') }}>
                     {zh ? '工作流模板预览' : 'Playbook Preview'}
                 </Text>
-                <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.text, ...Typography.mono() }}>
+                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.mono() }}>
                     {item.workflow.content}
                 </Text>
             </View>
 
-            {error ? <Text style={{ fontSize: 12.5, color: '#DC2626' }}>{error}</Text> : null}
+            {error ? <Text style={{ fontSize: 13, lineHeight: 18, color: '#DC2626' }}>{error}</Text> : null}
 
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-                <Pressable onPress={onClose} style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
-                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
+                <Pressable onPress={onClose} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '取消' : 'Cancel'}</Text>
                 </Pressable>
                 <Pressable
                     onPress={() => void handleRun()}
@@ -1446,7 +1446,7 @@ export function WorkflowRunOverlay({
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: running ? 0.6 : 1 }}
                 >
                     {running ? <ActivityIndicator size="small" color={colors.onBrand} /> : <Ionicons name="play" size={14} color={colors.onBrand} />}
-                    <Text style={{ fontSize: 13, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {zh ? '填入输入框执行' : 'Insert Into Composer'}
                     </Text>
                 </Pressable>
@@ -1491,7 +1491,7 @@ export function ItemPreviewOverlay({
                     borderColor: theme.colors.divider,
                 }}
             >
-                <Text selectable style={{ fontSize: 12.5, lineHeight: 19, color: theme.colors.text, ...Typography.mono() }}>
+                <Text selectable style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.mono() }}>
                     {body}
                 </Text>
             </View>
@@ -1653,10 +1653,10 @@ export function ItemDetailOverlay({
             maxWidth={540}
             testID="marketplace-detail-overlay"
         >
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
                 <MarketplaceSquircleIcon item={item} size={52} />
                 <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
-                    <Text style={{ fontSize: 13.5, lineHeight: 20.5, color: theme.colors.text, ...Typography.default() }}>
+                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() }}>
                         {displayDesc}
                     </Text>
                 </View>
@@ -1666,18 +1666,18 @@ export function ItemDetailOverlay({
                 <View
                     style={{
                         borderRadius: 12,
-                        paddingHorizontal: 13,
-                        paddingVertical: 11,
+                        paddingHorizontal: 12,
+                        paddingVertical: 12,
                         backgroundColor: subtleCardBg,
                         borderWidth: 1,
                         borderColor: theme.colors.divider,
-                        gap: 7,
+                        gap: 8,
                     }}
                 >
                     {statusRows.map((row, idx) => (
                         <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             <View style={{ width: 6.5, height: 6.5, borderRadius: 4, backgroundColor: row.color }} />
-                            <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
                                 {row.text}
                             </Text>
                         </View>
@@ -1686,8 +1686,8 @@ export function ItemDetailOverlay({
             ) : null}
 
             {canManagePolicy ? (
-                <View style={{ gap: 7 }}>
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                <View style={{ gap: 8 }}>
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '全员策略（管理员）' : 'Team Policy (Admin)'}
                     </Text>
                     <View
@@ -1721,7 +1721,7 @@ export function ItemDetailOverlay({
                                     <Text
                                         numberOfLines={1}
                                         style={{
-                                            fontSize: 12,
+                                            fontSize: 12, lineHeight: 16,
                                             color: active ? theme.colors.text : theme.colors.textSecondary,
                                             ...Typography.default(active ? 'semiBold' : 'regular'),
                                         }}
@@ -1765,14 +1765,14 @@ export function ItemDetailOverlay({
                                 alignItems: 'center',
                                 gap: 4,
                                 paddingHorizontal: 10,
-                                paddingVertical: 7,
+                                paddingVertical: 8,
                                 borderRadius: 9,
                                 borderWidth: 1,
                                 borderColor: 'rgba(220,38,38,0.28)',
                             }}
                         >
                             <Ionicons name="trash-outline" size={13.5} color="#DC2626" />
-                            <Text style={{ fontSize: 12.5, color: '#DC2626', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: '#DC2626', ...Typography.default('semiBold') }}>
                                 {zh ? '删除' : 'Delete'}
                             </Text>
                         </Pressable>
@@ -1786,16 +1786,16 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
-                                paddingHorizontal: 11,
-                                paddingVertical: 7,
+                                gap: 4,
+                                paddingHorizontal: 12,
+                                paddingVertical: 8,
                                 borderRadius: 9,
                                 borderWidth: 1,
                                 borderColor: theme.colors.divider,
                             }}
                         >
                             <Ionicons name="document-text-outline" size={13.5} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {zh ? '查看全文' : 'Inspect'}
                             </Text>
                         </Pressable>
@@ -1810,16 +1810,16 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
-                                paddingHorizontal: 11,
-                                paddingVertical: 7,
+                                gap: 4,
+                                paddingHorizontal: 12,
+                                paddingVertical: 8,
                                 borderRadius: 9,
                                 borderWidth: 1,
                                 borderColor: theme.colors.divider,
                             }}
                         >
                             <Ionicons name="key-outline" size={13.5} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {item.installedLocally
                                     ? (zh ? '云端覆盖' : 'Cloud Override')
                                     : (zh ? '配置凭据' : 'Configure')}
@@ -1838,8 +1838,8 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
-                                paddingHorizontal: 13,
+                                gap: 4,
+                                paddingHorizontal: 12,
                                 paddingVertical: 7.5,
                                 borderRadius: 9,
                                 borderWidth: 1,
@@ -1847,7 +1847,7 @@ export function ItemDetailOverlay({
                             }}
                         >
                             <Ionicons name="play" size={12} color={theme.colors.text} />
-                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {zh ? '运行' : 'Run'}
                             </Text>
                         </Pressable>
@@ -1860,7 +1860,7 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
+                                gap: 4,
                                 paddingHorizontal: 12,
                                 paddingVertical: 7.5,
                                 borderRadius: 9,
@@ -1868,7 +1868,7 @@ export function ItemDetailOverlay({
                             }}
                         >
                             <Ionicons name="shield-half-outline" size={13.5} color="#D97706" />
-                            <Text style={{ fontSize: 13, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
                                 {zh ? '需管理员授权' : 'Admin Grant'}
                             </Text>
                         </View>
@@ -1877,7 +1877,7 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
+                                gap: 4,
                                 paddingHorizontal: 12,
                                 paddingVertical: 7.5,
                                 borderRadius: 9,
@@ -1885,7 +1885,7 @@ export function ItemDetailOverlay({
                             }}
                         >
                             <Ionicons name="lock-closed" size={12.5} color="#16A34A" />
-                            <Text style={{ fontSize: 12.5, color: '#16A34A', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: '#16A34A', ...Typography.default('semiBold') }}>
                                 {zh ? '已锁定开启' : 'Locked On'}
                             </Text>
                         </View>
@@ -1894,7 +1894,7 @@ export function ItemDetailOverlay({
                             style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
-                                gap: 5,
+                                gap: 4,
                                 paddingHorizontal: 12,
                                 paddingVertical: 7.5,
                                 borderRadius: 9,
@@ -1902,7 +1902,7 @@ export function ItemDetailOverlay({
                             }}
                         >
                             <Ionicons name="checkmark-circle" size={13.5} color={theme.dark ? '#38BDF8' : '#0284C7'} />
-                            <Text style={{ fontSize: 12.5, color: theme.dark ? '#38BDF8' : '#0284C7', ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.dark ? '#38BDF8' : '#0284C7', ...Typography.default('semiBold') }}>
                                 {zh ? '本机已安装' : 'Installed Locally'}
                             </Text>
                         </View>
@@ -1912,7 +1912,7 @@ export function ItemDetailOverlay({
                             disabled={busy || item.policy === 'disabled'}
                             onPress={() => void onToggle(item, !item.enabled)}
                             style={{
-                                paddingHorizontal: 15,
+                                paddingHorizontal: 16,
                                 paddingVertical: 7.5,
                                 borderRadius: 9,
                                 backgroundColor: item.enabled
@@ -1923,7 +1923,7 @@ export function ItemDetailOverlay({
                         >
                             <Text
                                 style={{
-                                    fontSize: 12.5,
+                                    fontSize: 13, lineHeight: 18,
                                     color: item.enabled ? theme.colors.text : primaryBtnText,
                                     ...Typography.default('semiBold'),
                                 }}
@@ -1961,7 +1961,7 @@ export function ManagedSecretsOverlay({
             testID="marketplace-managed-secrets-overlay"
         >
             {managedSecrets.length === 0 ? (
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh ? '当前账号暂无管理员托管凭据。' : 'No admin-managed credentials configured.'}
                 </Text>
             ) : (
@@ -1976,8 +1976,8 @@ export function ManagedSecretsOverlay({
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
                                     gap: 10,
-                                    paddingHorizontal: 13,
-                                    paddingVertical: 11,
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 12,
                                     borderRadius: 11,
                                     borderWidth: 1,
                                     borderColor: theme.colors.divider,
@@ -1985,16 +1985,16 @@ export function ManagedSecretsOverlay({
                                 }}
                             >
                                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                                        <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.mono('semiBold') }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                        <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.mono('semiBold') }}>
                                             {slot.key}
                                         </Text>
-                                        <Text style={{ fontSize: 11, color: '#16A34A', ...Typography.default('semiBold') }}>
+                                        <Text style={{ fontSize: 11, lineHeight: 16, color: '#16A34A', ...Typography.default('semiBold') }}>
                                             {formatOverlaySecretType(slot.secretType, zh)}
                                         </Text>
                                     </View>
                                     {detail ? (
-                                        <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
                                             {detail}
                                         </Text>
                                     ) : null}
@@ -2044,14 +2044,14 @@ export function InstalledOverviewOverlay({
             testID="marketplace-installed-overlay"
         >
             {groups.length === 0 ? (
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh ? '当前尚未启用任何能力。' : 'No capabilities enabled yet.'}
                 </Text>
             ) : (
                 <View style={{ gap: 16 }}>
                     {groups.map((g) => (
                         <View key={g.kind} style={{ gap: 6 }}>
-                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                 {`${g.label} · ${g.rows.length}`}
                             </Text>
                             <View>
@@ -2076,10 +2076,10 @@ export function InstalledOverviewOverlay({
                                     >
                                         <MarketplaceSquircleIcon item={it} size={36} />
                                         <View style={{ flex: 1, minWidth: 0 }}>
-                                            <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                            <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                                 {zh ? it.name : it.nameEn}
                                             </Text>
-                                            <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
                                                 {zh ? it.description : it.descriptionEn}
                                             </Text>
                                         </View>

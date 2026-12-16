@@ -59,6 +59,7 @@ import {
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter, uiFormColumn } from '@/components/ui/tokens';
 
 interface HostOption {
     id: string;
@@ -1150,12 +1151,12 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         <UtilityDialog
             title={zh ? '我的个人电脑' : 'Personal PCs'}
             onClose={onClose}
-            maxWidth={740}
+            maxWidth={uiDialog.compactWidth}
         >
             <ScrollView
                 ref={scrollRef}
-                style={{ flex: 1 }}
-                contentContainerStyle={{ padding: 18, gap: 16 }}
+                style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]}
+                contentContainerStyle={{ padding: 18, gap: 16, ...uiFormColumn }}
                 showsVerticalScrollIndicator
             >
                 <YulorTierSteps summary={tierSummary} />
@@ -1968,7 +1969,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                                     onPress={() => handleRemoveDraftRow(row.id)}
                                                                     disabled={testing}
                                                                     accessibilityLabel={zh ? `移除设备 #${idx + 1}` : `Remove PC #${idx + 1}`}
-                                                                    style={{ padding: 4, opacity: testing ? 0.5 : 1 }}
+                                                                    style={{ borderRadius: 6, padding: 4, opacity: testing ? 0.5 : 1 }}
                                                                 >
                                                                     <Ionicons name="close-outline" size={16} color={theme.colors.textSecondary} />
                                                                 </Pressable>
@@ -2054,7 +2055,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             accessibilityState={{ checked: autoInstallCompanion }}
                                             onPress={() => setAutoInstallCompanion((prev) => !prev)}
                                             disabled={testing}
-                                            style={{
+                                            style={{ borderRadius: 6,
                                                 flexDirection: 'row',
                                                 alignItems: 'flex-start',
                                                 gap: 8,

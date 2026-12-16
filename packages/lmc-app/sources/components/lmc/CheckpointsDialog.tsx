@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { Platform, ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -18,6 +18,7 @@ import {
 import { storage } from '@/sync/storage';
 import { getGitStatusFiles } from '@/sync/gitStatusFiles';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 
 function formatStamp(ms: number): string {
@@ -141,7 +142,7 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
         <UtilityDialog
             title={t('lmc.workspace.checkpointsTitle')}
             onClose={onClose}
-            maxWidth={720}
+            maxWidth={uiDialog.compactWidth}
             testID="checkpoints-dialog"
         >
             <View style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
@@ -216,7 +217,7 @@ export const CheckpointsDialog = React.memo(function CheckpointsDialog({
                         </Text>
                     </View>
                 ) : (
-                    <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+                    <ScrollView style={[{ flex: 1, minHeight: 0 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
                         {checkpoints.map((cp) => {
                             const isExpanded = expandedDiffId === cp.id;
                             const diffEntry = diffCache[cp.id];

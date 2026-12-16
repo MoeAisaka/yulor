@@ -23,6 +23,7 @@ import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 import {
     buildAgentSchedulePrompt,
@@ -290,7 +291,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     };
 
     return (
-        <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={820} testID="scheduled-routines-dialog">
+        <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
             <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 {canViewTeam ? (
                     <View
@@ -384,7 +385,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 )}
             </View>
 
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+            <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, gap: 14 }}>
                 {canViewTeam && viewMode === 'team' ? (
                     <View testID="routines-team-summary-list" style={{ gap: 12 }}>
                         {teamLoading && !teamSummary ? (

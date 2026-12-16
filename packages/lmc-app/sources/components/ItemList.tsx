@@ -8,7 +8,8 @@ import {
     ScrollViewProps
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { FlatSettingsContext, useFlatSettings } from './lmc/settings/flatSettings';
+import { FlatSettingsContext, useFlatSettings, useFormColumn } from './lmc/settings/flatSettings';
+import { uiFormColumn, uiStableGutter } from './ui/tokens';
 
 export interface ItemListProps extends ScrollViewProps {
     children: React.ReactNode;
@@ -44,6 +45,7 @@ export const ItemList = React.memo<ItemListProps>((props) => {
     const isWeb = Platform.OS === 'web';
     
     const flat = useFlatSettings() || isWeb;
+    const formColumn = useFormColumn();
     const backgroundColor = flat ? theme.colors.surface : theme.colors.groupped.background;
 
     return (
@@ -52,11 +54,13 @@ export const ItemList = React.memo<ItemListProps>((props) => {
             style={[
                 styles.container,
                 { backgroundColor },
+                isWeb && uiStableGutter,
                 style
             ]}
             contentContainerStyle={[
                 styles.contentContainer,
-                flat && { paddingBottom: 14 },
+                flat && { paddingBottom: 16 },
+                formColumn && uiFormColumn,
                 containerStyle
             ]}
             showsVerticalScrollIndicator={scrollViewProps.showsVerticalScrollIndicator !== undefined 

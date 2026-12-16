@@ -7,3 +7,11 @@ import * as React from 'react';
  */
 export const FlatSettingsContext = React.createContext(false);
 export const useFlatSettings = () => React.useContext(FlatSettingsContext);
+
+/** True inside the wide settings window: lists keep a readable column instead of filling the pane. */
+export const FormColumnContext = React.createContext(false);
+export const useFormColumn = () => React.useContext(FormColumnContext);
+
+/** Side margin shared by every card and group in the open settings window: 20px on desktop, 16px on phones. */
+export const PaneInsetContext = React.createContext(16);
+export const usePaneInset = () => React.useContext(PaneInsetContext);

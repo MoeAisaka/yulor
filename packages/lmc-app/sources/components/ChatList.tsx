@@ -30,7 +30,7 @@ import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
 import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts, isNavigableChatPromptMessage } from './ChatPromptNavigation';
 import { useChatPromptJump } from './useChatPromptJump';
 import { ChatSearchBar } from './lmc/ChatSearchBar';
-import { touchTarget } from './ui/tokens';
+import { touchTarget, uiStableGutter } from './ui/tokens';
 import { t } from '@/text';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
@@ -616,7 +616,7 @@ const ChatListInternal = React.memo((props: {
             } : undefined}
         >
             <FlatList
-                style={listMargin ? { marginHorizontal: listMargin } : undefined}
+                style={[listMargin ? { marginHorizontal: listMargin } : null, Platform.OS === 'web' && uiStableGutter]}
                 key={`${props.sessionId}:${handoffListRevision}`}
                 ref={flatListRef}
                 data={displayItems}

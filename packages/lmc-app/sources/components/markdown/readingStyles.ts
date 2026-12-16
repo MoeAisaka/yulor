@@ -96,35 +96,6 @@ export const readingStyles = `
   box-sizing: border-box;
   color: var(--lmc-prose-text, inherit);
 }
-.lmc-math-block::-webkit-scrollbar,
-.lmc-math-inline-display::-webkit-scrollbar,
-[data-lmc-block="table"] *::-webkit-scrollbar {
-  height: 6px;
-  width: 6px;
-}
-.lmc-math-block::-webkit-scrollbar-track,
-.lmc-math-inline-display::-webkit-scrollbar-track,
-[data-lmc-block="table"] *::-webkit-scrollbar-track {
-  background: transparent;
-}
-.lmc-math-block::-webkit-scrollbar-thumb,
-.lmc-math-inline-display::-webkit-scrollbar-thumb,
-[data-lmc-block="table"] *::-webkit-scrollbar-thumb {
-  background: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3));
-  border-radius: 999px;
-}
-.lmc-math-block::-webkit-scrollbar-thumb:hover,
-.lmc-math-inline-display::-webkit-scrollbar-thumb:hover,
-[data-lmc-block="table"] *::-webkit-scrollbar-thumb:hover {
-  background: var(--lmc-scrollbar-thumb-hover, rgba(127, 127, 127, 0.45));
-}
-@supports not selector(::-webkit-scrollbar) {
-  .lmc-math-block,
-  [data-lmc-block="table"] * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--lmc-scrollbar-thumb, rgba(127, 127, 127, 0.3)) transparent;
-  }
-}
 .lmc-math-block .katex-display {
   margin: 0 auto;
   width: max-content;

@@ -158,7 +158,10 @@ vi.mock('react-native-unistyles', () => {
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/Item', () => ({ Item: 'Item' }));
 vi.mock('@/components/ItemGroup', () => ({ ItemGroup: 'ItemGroup' }));
-vi.mock('@/components/ItemList', () => ({ ItemList: 'ItemList' }));
+vi.mock('@/components/ItemList', async () => {
+    const { useFormColumn } = await import('./flatSettings');
+    return { ItemList: (props: any) => React.createElement('ItemList', { ...props, formColumn: useFormColumn() }, props.children) };
+});
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/FileIcon', () => ({ FileIcon: 'FileIcon' }));
 vi.mock('@/components/MobileGlass', () => ({ MobileGlassSurface: 'MobileGlassSurface' }));
@@ -183,16 +186,16 @@ vi.mock('@/components/lmc/settings/MarketplacePane', () => ({
     MarketplacePane: () => React.createElement('View', { testID: 'marketplace-pane' }),
 }));
 vi.mock('@/app/(app)/settings/general', () => ({
-    default: () => React.createElement('View', { testID: 'general-pane' }),
+    default: () => React.createElement('View', { testID: 'general-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/settings/conversation', () => ({
-    default: () => React.createElement('View', { testID: 'conversation-pane' }),
+    default: () => React.createElement('View', { testID: 'conversation-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/settings/appearance', () => ({
-    default: () => React.createElement('View', { testID: 'appearance-pane' }),
+    default: () => React.createElement('View', { testID: 'appearance-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/settings/agents', () => ({
-    default: () => React.createElement('View', { testID: 'agents-pane' }),
+    default: () => React.createElement('View', { testID: 'agents-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/changelog', () => ({
     default: () => React.createElement('View', { testID: 'changelog-screen-body' }),
@@ -399,6 +402,7 @@ vi.mock('@/text', () => ({
 import { LmcSettingsDialog } from './LmcSettingsDialog';
 import { preloadSettingsPanes } from './lazySettingsPanes';
 import { UtilityDialog } from '../UtilityDialog';
+import { ItemList } from '@/components/ItemList';
 
 // Hover prefetch has the same effect in the app; the un-prefetched path is covered in lazySettingsPanes.test.ts.
 beforeAll(() => preloadSettingsPanes());
@@ -484,7 +488,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
         const aboutScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
-        expect(aboutScroll.props.contentContainerStyle).toMatchObject({ paddingBottom: 14 });
+        expect(Object.assign({}, ...aboutScroll.props.contentContainerStyle)).toMatchObject({ paddingBottom: 16, maxWidth: 720, alignSelf: 'center' });
         const changelogRow = tree.root.findAllByType('Item').find((n: any) => n.props.title === '更新日志');
         expect(changelogRow).toBeDefined();
 
@@ -522,7 +526,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         });
 
         const devicesScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
-        expect(devicesScroll.props.contentContainerStyle).toMatchObject({ paddingBottom: 14 });
+        expect(devicesScroll.props.contentContainerStyle).toMatchObject({ paddingBottom: 16 });
 
         const deviceCardHeader = tree.root.findAllByType('Item').find((n: any) => n.props.title === 'MacMini');
         await act(async () => {
@@ -704,6 +708,43 @@ describe('LmcSettingsDialog single-window navigation', () => {
         } finally {
             mockCurrentAccount.current = original;
         }
+    });
+
+    it('opens as a wide workspace, with form sections in one centred column and catalogs full width', async () => {
+        mockWindow.width = 1440;
+        mockWindow.height = 1000;
+        const open = async (section: any) => {
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section, onClose: vi.fn() })); });
+            const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+            const size = flat(tree.root.findByProps({ testID: 'lmc-settings-dialog' }).props.style);
+            const root = tree.root.findByProps({ testID: 'settings-root-pane' });
+            const scrollers = root.findAll((n: any) => n.type === 'ScrollView' && !n.props.horizontal);
+            // ItemList carries its own column and gutter (ItemList.test.ts).
+            const columns = [...root.findAllByType('ItemList').map((n: any) => n.props.formColumn), ...scrollers.map((n: any) => flat(n.props.contentContainerStyle).maxWidth === 720)];
+            const gutters = scrollers.map((n: any) => flat(n.props.style).scrollbarGutter);
+            await act(async () => tree.unmount());
+            return { size, columns, gutters };
+        };
+        for (const section of ['general', 'appearance', 'conversation', 'agents', 'account', 'about']) {
+            const { size, columns } = await open(section);
+            expect(size).toMatchObject({ width: 1100, height: 840 });
+            expect(columns[0], section).toBe(true);
+        }
+        for (const section of ['marketplace', 'members', 'devices']) {
+            const { columns, gutters } = await open(section);
+            expect(columns, section).not.toContain(true);
+            // The catalog is a stub here; webPerformanceGuards checks its own scroller.
+            if (section !== 'marketplace') expect(gutters, section).toContain('stable');
+        }
+        // Below the cap the window keeps its margin; on a phone the column is the window.
+        mockWindow.width = 1000;
+        expect((await open('general')).size.width).toBe(976);
+        mockWindow.width = 390;
+        expect((await open('general')).columns[0]).toBe(false);
+        mockWindow.width = 1280;
+        mockWindow.height = 900;
+        vi.unstubAllGlobals();
     });
 
     it('keeps standalone UtilityDialog chrome intact when rendered outside LmcSettingsDialog', async () => {

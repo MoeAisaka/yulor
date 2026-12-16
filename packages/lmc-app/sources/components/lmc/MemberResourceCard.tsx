@@ -135,7 +135,7 @@ export const MemberResourceCard = React.memo(function MemberResourceCard({
                     accessibilityRole="button"
                     disabled={!onOpenUsage}
                     onPress={onOpenUsage}
-                    style={({ pressed }) => ({
+                    style={({ pressed }) => ({ borderRadius: 6,
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 5,
@@ -180,7 +180,7 @@ export const MemberResourceCard = React.memo(function MemberResourceCard({
                     <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
                         {zh ? '暂无法获取资源数据' : 'Unable to load usage data'}
                     </Text>
-                    <Pressable onPress={() => void load(true)} accessibilityRole="button">
+                    <Pressable style={{ borderRadius: 6 }} onPress={() => void load(true)} accessibilityRole="button">
                         <Text style={{ fontSize: 11.5, color: colors.brandInk, ...Typography.default('semiBold') }}>
                             {zh ? '重试' : 'Retry'}
                         </Text>

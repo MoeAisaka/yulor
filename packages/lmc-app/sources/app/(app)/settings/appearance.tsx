@@ -20,10 +20,13 @@ import {
     USER_MESSAGE_BUBBLE_COLORS,
     type UserMessageBubbleColor,
 } from '@/utils/userMessageBubbleColor';
+import { useTabPanel } from '@/hooks/useTabPanel';
+import { usePaneInset } from '@/components/lmc/settings/flatSettings';
 import * as React from 'react';
 
 type ThemePreference = 'adaptive' | 'light' | 'dark';
 type PersonalizationTab = 'assistant' | 'visual';
+const PERSONALIZATION_TABS = ['assistant', 'visual'] as const;
 
 const getUserMessageBubbleColorLabel = (color: UserMessageBubbleColor): string => {
     switch (color) {
@@ -62,7 +65,8 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     const onCloseSettings = props?.onCloseSettings;
     const { theme } = useUnistyles();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const [activeTab, setActiveTab] = React.useState<PersonalizationTab>('assistant');
+    const tabs = useTabPanel<PersonalizationTab>('assistant', PERSONALIZATION_TABS);
+    const inset = usePaneInset();
     const [userMessageBubbleColor, setUserMessageBubbleColor] = useSettingMutable('userMessageBubbleColor');
     const [themePreference, setThemePreference] = useSettingMutable('themePreference');
 
@@ -115,11 +119,12 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     return (
         <SettingsMenuHost>
             <ItemList style={{ paddingTop: 0 }}>
-                <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
+                <View style={{ paddingHorizontal: inset, paddingTop: 12, paddingBottom: 4 }}>
                     <SettingsSegmentedControl<PersonalizationTab>
                         testIDPrefix="personalization-tab"
-                        value={activeTab}
-                        onChange={setActiveTab}
+                        role="tab"
+                        value={tabs.tab}
+                        onChange={tabs.select}
                         options={[
                             { value: 'assistant', label: zh ? 'AI 助手' : 'AI Assistant', icon: 'sparkles-outline' },
                             { value: 'visual', label: zh ? '界面外观' : 'Interface', icon: 'contrast-outline' },
@@ -127,7 +132,8 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                     />
                 </View>
 
-                {activeTab === 'assistant' ? (
+                <View key={tabs.tab} testID={`personalization-panel-${tabs.tab}`} {...tabs.panelProps}>
+                {tabs.tab === 'assistant' ? (
                     <AiPersonalizationPane onCloseSettings={onCloseSettings} />
                 ) : (
                     <>
@@ -164,7 +170,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                         )}
                     </>
                 )}
-
+                </View>
             </ItemList>
         </SettingsMenuHost>
     );

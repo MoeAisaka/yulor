@@ -199,7 +199,7 @@ export const InteractiveBlock = React.memo((props: { block: Block; sessionId?: s
                         </Pressable>
                     </View>
                 )}
-                {cut && <Pressable accessibilityRole="button" testID="interactive-expand" onPress={() => setExpanded(v => !v)} style={styles.expand}><Text style={styles.buttonText}>{expanded ? t('lmc.interactive.collapse') : t('lmc.interactive.expand')}</Text></Pressable>}
+                {cut && <Pressable dataSet={{ yulorHover: 'inset' }} accessibilityRole="button" testID="interactive-expand" onPress={() => setExpanded(v => !v)} style={styles.expand}><Text style={styles.buttonText}>{expanded ? t('lmc.interactive.collapse') : t('lmc.interactive.expand')}</Text></Pressable>}
             </>}
     </View>;
 });

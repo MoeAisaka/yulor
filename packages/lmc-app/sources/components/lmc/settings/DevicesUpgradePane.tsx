@@ -17,6 +17,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { usePaneInset } from './flatSettings';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
@@ -92,6 +93,7 @@ const DEVICE_ROLE_OPTIONS = (zh: boolean): ReadonlyArray<{
  * reveals role switching, workspace, concurrency, managed upgrades, and tools.
  */
 export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) {
+    const inset = usePaneInset();
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
     const settingsNav = useSettingsNavigation();
@@ -290,11 +292,11 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                     <SettingsCard
                         testID="devices-management-header"
                         style={{
-                            marginHorizontal: Platform.select({ ios: 16, default: 14 }),
+                            marginHorizontal: inset,
                             marginTop: 10,
                             marginBottom: 4,
                             paddingVertical: 12,
-                            paddingHorizontal: 14,
+                            paddingHorizontal: 16,
                             gap: 10,
                         }}
                     >
@@ -424,7 +426,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                     <SettingsRowIcon name="git-network-outline" tone="accent" size={15} />
-                                    <Text style={{ fontSize: 13, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {trafficEgresses.length > 0
                                             ? (zh ? `已配置 ${trafficEgresses.length} 个流量出口` : `${trafficEgresses.length} configured egresses`)
                                             : (zh ? '尚未配置自定义流量出口' : 'No custom traffic egresses yet')}
@@ -467,7 +469,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                                     alignItems: 'center',
                                                     gap: 6,
                                                     paddingHorizontal: 10,
-                                                    paddingVertical: 7,
+                                                    paddingVertical: 8,
                                                     borderRadius: 10,
                                                     borderWidth: 1,
                                                     borderColor: tokens.divider,
@@ -477,11 +479,11 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                             >
                                                 <Ionicons name={modeIcon} size={13} color={tokens.tones.accent.fg} />
                                                 <View style={{ gap: 1, minWidth: 0, flexShrink: 1 }}>
-                                                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                                         {eg.name}
                                                         {count > 0 ? ` · ${count}${zh ? '台' : ''}` : ''}
                                                     </Text>
-                                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 14, color: theme.colors.textSecondary }}>
+                                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                         {eg.note ? `${modeText} · ${eg.note}` : modeText}
                                                     </Text>
                                                 </View>
@@ -497,7 +499,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
             )}
 
             {/* Inset to line up with the grouped cards of the settings sheet. */}
-            <YulorTierCard style={{ marginHorizontal: 14, marginTop: 12 }} />
+            <YulorTierCard style={{ marginHorizontal: inset, marginTop: 12 }} />
 
             <View testID="devices-lan-ssh-section" {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
                 <ItemGroup title={zh ? '连接与网络' : 'Connectivity & Network'}>
@@ -701,13 +703,13 @@ function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
             />
             <View
                 style={{
-                    paddingHorizontal: 14,
+                    paddingHorizontal: 16,
                     paddingVertical: 12,
                     gap: 10,
                 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '执行窗口（北京时间 · 5 分钟窗）' : 'Daily window (Asia/Shanghai · 5m)'}
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -759,7 +761,7 @@ function StaleRefreshMaintenanceSection({ zh }: { zh: boolean }) {
                 </View>
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                         {zh ? '刷新范围' : 'Scope'}
                     </Text>
                     <SettingsSegmentedControl
@@ -1005,7 +1007,7 @@ function DeviceCard({
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <SettingsRowIcon name={machineRoleIcon(role)} tone={machineRoleTone(role)} size={15} />
-                                <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                     {zh ? '设备用途' : 'Device Role'}
                                 </Text>
                             </View>
@@ -1018,7 +1020,7 @@ function DeviceCard({
                                 testIDPrefix={`machine-role-${machine.id}`}
                             />
                         </View>
-                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, paddingLeft: 36 }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, paddingLeft: 36 }}>
                             {portable
                                 ? (zh
                                     ? '可分配给团队成员使用；成员的个人电脑 SSH 密钥与增强组件配置会自动跨所有工作机/共用机同步，换机无需重新绑定。'
@@ -1043,7 +1045,7 @@ function DeviceCard({
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                     <SettingsRowIcon name="git-merge-outline" tone={clusterMode === 'cluster' ? 'accent' : 'neutral'} size={15} />
-                                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                         {modeCopy.title}
                                     </Text>
                                 </View>
@@ -1059,7 +1061,7 @@ function DeviceCard({
                                     testIDPrefix={`machine-cluster-mode-${machine.id}`}
                                 />
                             </View>
-                            <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, paddingLeft: 36 }}>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, paddingLeft: 36 }}>
                                 {clusterMode === 'cluster' ? modeCopy.clusterHint : modeCopy.pinnedHint}
                             </Text>
                         </View>
@@ -1089,7 +1091,7 @@ function DeviceCard({
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <SettingsRowIcon name="git-network-outline" tone={boundEgress ? 'accent' : 'neutral'} size={15} />
-                                <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                     {zh ? '流量出口' : 'Traffic Egress'}
                                 </Text>
                                 {savingEgress && <ActivityIndicator size="small" color={tokens.tones.accent.fg} />}
@@ -1135,9 +1137,9 @@ function DeviceCard({
                                         style={({ pressed }) => [{
                                             flexDirection: 'row',
                                             alignItems: 'center',
-                                            gap: 5,
+                                            gap: 4,
                                             paddingHorizontal: 10,
-                                            paddingVertical: 5,
+                                            paddingVertical: 4,
                                             borderRadius: 999,
                                             borderWidth: 1,
                                             borderColor: selected ? tokens.tones.accent.fg : tokens.divider,
@@ -1168,7 +1170,7 @@ function DeviceCard({
                                 );
                             })}
                         </View>
-                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, paddingLeft: 36 }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, paddingLeft: 36 }}>
                             {boundEgress
                                 ? (egressBinding?.lastApplyDetail
                                     || (boundEgress.mode === 'clash'

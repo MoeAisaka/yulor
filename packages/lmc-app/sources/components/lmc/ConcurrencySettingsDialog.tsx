@@ -508,7 +508,7 @@ export const ConcurrencySettingsDialog = React.memo(function ConcurrencySettings
                         owner: DEFAULT_OWNER_CONCURRENCY_LIMIT,
                         machineTotal: DEFAULT_MACHINE_TOTAL_CONCURRENCY_LIMIT,
                     })}
-                    style={({ pressed }) => ({
+                    style={({ pressed }) => ({ borderRadius: 6,
                         paddingHorizontal: 8,
                         paddingVertical: 6,
                         opacity: saving ? 0.4 : pressed ? 0.7 : 1,

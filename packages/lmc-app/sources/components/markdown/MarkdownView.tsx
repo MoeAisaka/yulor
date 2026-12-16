@@ -9,7 +9,8 @@ import {
     parseMarkdown,
 } from './parseMarkdown';
 import { spansLength } from './parseMarkdownSpans';
-import { computeAdaptiveTableColumnWidths } from './tableLayout';
+import { MARKDOWN_TONE_INK } from './markdownTones';
+import { computeAdaptiveTableColumnWidths, tableNeedsHorizontalScroll } from './tableLayout';
 import * as React from 'react';
 import { ActivityIndicator, Image, View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -70,6 +71,7 @@ export const MarkdownView = React.memo((props: {
         const parsed = parseMarkdown(props.markdown, {
             followups: props.inferOptions,
             allowHtmlImg: props.presentation !== 'plain',
+            allowTones: props.presentation !== 'plain',
         });
         return props.inferOptions ? inferQuestionOptions(parsed) : parsed;
     }, [props.markdown, props.inferOptions, props.presentation]);
@@ -280,7 +282,7 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
     const label = block.summary.map(span => span.text).join('') || t('profile.details');
     return (
         <View style={[style.details, first && style.first, last && style.last]}>
-            <Pressable
+            <Pressable dataSet={{ yulorHover: 'inset' }}
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityState={{ expanded }}
@@ -642,6 +644,8 @@ function RenderOptionsBlock(props: {
     );
 }
 
+const TONE_STYLE = { accent: 'toneAccent', success: 'toneSuccess', warning: 'toneWarning', danger: 'toneDanger', muted: 'toneMuted' } as const;
+
 function RenderSpans(props: RenderSpanProps) {
     return (<>
         {props.spans.map((span, index) => {
@@ -657,6 +661,8 @@ function RenderSpans(props: RenderSpanProps) {
             const resolvedSpanStyles = [
                 ...span.styles.map(s => style[s]),
                 ...(isSmall && isCode ? [style.smallCode] : []),
+                // Last, so a tone also colours bold, small and code inside it.
+                ...(span.tone ? [style[TONE_STYLE[span.tone]]] : []),
             ];
             const baseWebDataSet = {
                 ...(isCode ? { lmcInlineCode: 'true' } : {}),
@@ -772,11 +778,13 @@ function RenderTableBlock(props: {
         () => computeAdaptiveTableColumnWidths(charLengths, containerWidth),
         [charLengths, containerWidth],
     );
+    const needsHorizontalScroll = tableNeedsHorizontalScroll(columnWidths, containerWidth);
 
     const handleWrapLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
-        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        // Never round up: a column set half a pixel too wide is a scrollbar.
+        const nextWidth = Math.floor(event.nativeEvent.layout.width);
         if (nextWidth > 0) {
-            setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 2 ? nextWidth : prev));
+            setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 1 ? nextWidth : prev));
         }
     }, []);
 
@@ -790,7 +798,10 @@ function RenderTableBlock(props: {
             {...actions.wrapProps}
         >
         <View {...{ dataSet: { lmcBlock: 'table' } }} style={style.tableContainer}>
-            <HorizontalScrollView style={{ flexGrow: 0 }}>
+            <HorizontalScrollView
+                showsHorizontalScrollIndicator={needsHorizontalScroll}
+                style={[{ flexGrow: 0 }, Platform.OS === 'web' && ({ overflowX: needsHorizontalScroll ? 'auto' : 'hidden' } as any)]}
+            >
                 <View>
                     <View {...{ dataSet: { lmcTableRow: 'header' } }} style={[style.tableRow, style.tableHeaderRow]}>
                         {props.headers.map((header, colIndex) => {
@@ -965,6 +976,11 @@ const style = StyleSheet.create((theme) => ({
     underline: {
         textDecorationLine: 'underline',
     },
+    toneAccent: { color: MARKDOWN_TONE_INK[theme.dark ? 'dark' : 'light'].accent },
+    toneSuccess: { color: MARKDOWN_TONE_INK[theme.dark ? 'dark' : 'light'].success },
+    toneWarning: { color: MARKDOWN_TONE_INK[theme.dark ? 'dark' : 'light'].warning },
+    toneDanger: { color: MARKDOWN_TONE_INK[theme.dark ? 'dark' : 'light'].danger },
+    toneMuted: { color: MARKDOWN_TONE_INK[theme.dark ? 'dark' : 'light'].muted },
     small: {
         fontSize: conversationFontSize(13),
         lineHeight: conversationLineHeight(21),

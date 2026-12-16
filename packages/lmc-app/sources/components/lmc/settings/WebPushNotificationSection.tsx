@@ -200,7 +200,7 @@ function TouchActionButton({
                 gap: 6,
                 minHeight: 44,
                 minWidth: 44,
-                paddingHorizontal: 14,
+                paddingHorizontal: 16,
                 paddingVertical: 10,
                 borderRadius: tokens.radius.control,
                 borderWidth: 1,
@@ -411,7 +411,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         >
             <View
                 testID="web-push-section"
-                style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 12 }}
+                style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 12 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
                     <SettingsRowIcon name={meta.icon} tone={meta.tone} />
@@ -419,10 +419,10 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                             <Text
                                 style={{
-                                    fontSize: 15,
-                                    lineHeight: 21,
+                                    fontSize: 14,
+                                    lineHeight: 20,
                                     color: tokens.theme.colors.text,
-                                    ...Typography.default('semiBold'),
+                                    ...Typography.default('semiBold'), fontWeight: '500',
                                 }}
                             >
                                 {t('localFeatures.webPushRowTitle')}
@@ -433,7 +433,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                             testID="web-push-state-sentence"
                             style={{
                                 fontSize: 13,
-                                lineHeight: 19,
+                                lineHeight: 18,
                                 minHeight: 38,
                                 color: tokens.theme.colors.textSecondary,
                                 ...Typography.default(),
@@ -520,16 +520,16 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                             backgroundColor: tokens.tones.warning.bg,
                             paddingHorizontal: 12,
                             paddingVertical: 10,
-                            gap: 5,
+                            gap: 4,
                         }}
                     >
-                        <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
                             {t('localFeatures.webPushInstallStep1')}
                         </Text>
-                        <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
                             {t('localFeatures.webPushInstallStep2')}
                         </Text>
-                        <Text style={{ fontSize: 12.5, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: tokens.theme.colors.text, ...Typography.default() }}>
                             {t('localFeatures.webPushInstallStep3')}
                         </Text>
                     </View>
@@ -579,7 +579,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                             fontSize: 12,
                             lineHeight: 16,
                             color: tokens.theme.colors.textSecondary,
-                            paddingHorizontal: 14,
+                            paddingHorizontal: 16,
                             paddingBottom: 6,
                             ...Typography.default('semiBold'),
                         }}
@@ -602,7 +602,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     gap: 10,
-                                    paddingHorizontal: 14,
+                                    paddingHorizontal: 16,
                                     paddingVertical: 8,
                                     minHeight: 56,
                                     borderTopWidth: idx > 0 ? 1 : 0,
@@ -622,7 +622,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                                 lineHeight: 20,
                                                 color: tokens.theme.colors.text,
                                                 flexShrink: 1,
-                                                ...Typography.default('semiBold'),
+                                                ...Typography.default('semiBold'), fontWeight: '500',
                                             }}
                                         >
                                             {label}
@@ -636,7 +636,7 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                                             numberOfLines={1}
                                             style={{
                                                 fontSize: 12,
-                                                lineHeight: 17,
+                                                lineHeight: 16,
                                                 color: tokens.theme.colors.textSecondary,
                                                 ...Typography.default(),
                                             }}

@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { usePaneInset } from './flatSettings';
 import { Typography } from '@/constants/Typography';
 import { Switch } from '@/components/Switch';
 import { clearWebInputProbeQuery, setWebInputProbeEnabled, webInputProbeQueryEnabled } from '@/utils/webInputProbeBootstrap';
@@ -32,10 +33,9 @@ export function readLmcReleaseMarker(): string | null {
 
 const styles = StyleSheet.create((theme) => ({
     heroCard: {
-        marginHorizontal: 14,
         marginTop: 10,
         marginBottom: 8,
-        padding: 14,
+        padding: 16,
         borderRadius: 14,
         borderWidth: 1,
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)',
@@ -53,16 +53,16 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         flexWrap: 'wrap',
-        gap: 7,
+        gap: 8,
     },
     heroName: {
-        fontSize: 16.5,
-        lineHeight: 22,
+        fontSize: 16,
+        lineHeight: 24,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
     versionPill: {
-        paddingHorizontal: 7,
+        paddingHorizontal: 8,
         paddingVertical: 1.5,
         borderRadius: 999,
         borderWidth: 1,
@@ -71,22 +71,22 @@ const styles = StyleSheet.create((theme) => ({
     },
     versionPillText: {
         fontSize: 11,
-        lineHeight: 15,
+        lineHeight: 16,
         color: theme.colors.textSecondary,
         ...Typography.mono('semiBold'),
     },
     heroSubtitle: {
-        fontSize: 12.5,
-        lineHeight: 17,
+        fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },
     githubBtn: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 5,
-        paddingHorizontal: 11,
-        paddingVertical: 7,
+        gap: 4,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
         borderRadius: 999,
         borderWidth: 1,
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.12)',
@@ -94,14 +94,15 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
     },
     githubBtnText: {
-        fontSize: 12.5,
-        lineHeight: 16,
+        fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
 }));
 
 export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
+    const inset = usePaneInset();
     const { theme } = useUnistyles();
     const router = useRouter();
     const settingsNav = useSettingsNavigation();
@@ -143,7 +144,7 @@ export function AboutPane({ onNavigate }: { onNavigate?: () => void }) {
 
     return (
         <View>
-            <View style={styles.heroCard} testID="about-brand-hero">
+            <View style={[styles.heroCard, { marginHorizontal: inset }]} testID="about-brand-hero">
                 <YulorLogo
                     size={42}
                     borderRadius={11}

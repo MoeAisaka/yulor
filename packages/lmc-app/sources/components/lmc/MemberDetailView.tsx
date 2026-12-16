@@ -178,7 +178,7 @@ export function MemberDetailView({
                     })}
                 >
                     <Ionicons name="chevron-back" size={16} color={theme.colors.textSecondary} />
-                    <Text style={{ fontSize: 13.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default('semiBold'), fontWeight: '500' }}>
                         {copy.backToList}
                     </Text>
                 </Pressable>
@@ -203,13 +203,13 @@ export function MemberDetailView({
                     <MemberAvatar member={member} size={42} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 16, lineHeight: 22, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                 {displayName}
                             </Text>
                             {isSelf ? <SettingsBadge label={t('lmc.sharing.meBadge')} tone="neutral" /> : null}
                             {!member.enabled ? <SettingsBadge label={t('lmc.sharing.disabledBadge')} tone="danger" /> : null}
                         </View>
-                        <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.textSecondary }}>
+                        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                             {[member.username ? `@${member.username}` : null, memberRoleLabel(member.role)].filter(Boolean).join(' · ')}
                         </Text>
                     </View>
@@ -307,7 +307,7 @@ export function MemberDetailView({
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                                     <Text
                                         numberOfLines={2}
-                                        style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: member.adminNote ? theme.colors.text : theme.colors.textSecondary }}
+                                        style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: member.adminNote ? theme.colors.text : theme.colors.textSecondary }}
                                     >
                                         {member.adminNote || '—'}
                                     </Text>
@@ -363,7 +363,7 @@ export function MemberDetailView({
                                         >
                                             <Text
                                                 style={{
-                                                    fontSize: 12.5,
+                                                    fontSize: 13, lineHeight: 18,
                                                     color: activeRole ? theme.colors.text : theme.colors.textSecondary,
                                                     ...Typography.default(activeRole ? 'semiBold' : 'regular'),
                                                 }}
@@ -433,7 +433,7 @@ export function MemberDetailView({
                     >
                         <Ionicons name="share-social-outline" size={18} color={theme.colors.textSecondary} />
                         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                            <Text numberOfLines={1} style={{ fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                 {t('lmc.sharing.sharedResources')}
                             </Text>
                             <Text numberOfLines={2} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
@@ -450,7 +450,7 @@ export function MemberDetailView({
                         <SectionTitle>{copy.sectionDanger}</SectionTitle>
                         <SettingsCard testID="member-detail-danger" style={{ borderColor: tokens.tones.danger.border }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                                <Text style={{ flex: 1, minWidth: 200, fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
+                                <Text style={{ flex: 1, minWidth: 200, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                                     {member.enabled ? copy.disableCaption : copy.enableCaption}
                                 </Text>
                                 <SettingsButton

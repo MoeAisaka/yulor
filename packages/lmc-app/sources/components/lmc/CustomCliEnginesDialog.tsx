@@ -230,7 +230,7 @@ export const CustomCliEnginesDialog = React.memo(function CustomCliEnginesDialog
                                             {eng.resolvedPath ? ` · ${eng.resolvedPath}` : ''}
                                         </Text>
                                     </View>
-                                    <Pressable onPress={() => { void handleDelete(eng.id); }} style={{ padding: 6 }}>
+                                    <Pressable onPress={() => { void handleDelete(eng.id); }} style={{ borderRadius: 6, padding: 6 }}>
                                         <Ionicons name="trash-outline" size={16} color={theme.colors.textDestructive} />
                                     </Pressable>
                                 </View>

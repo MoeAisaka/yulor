@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeAdaptiveTableColumnWidths } from './tableLayout';
+import { computeAdaptiveTableColumnWidths, tableNeedsHorizontalScroll } from './tableLayout';
 
 describe('computeAdaptiveTableColumnWidths', () => {
     it('expands a 2-column key-value spec table to fill desktop container width without bloating the short label column', () => {
@@ -30,6 +30,21 @@ describe('computeAdaptiveTableColumnWidths', () => {
     it('keeps tiny compact tables close to natural width instead of over-stretching', () => {
         const widths = computeAdaptiveTableColumnWidths([6, 8], 820);
         expect(widths[0] + widths[1]).toBeLessThan(300);
+    });
+
+    it('never scrolls a table whose columns fit, at any width, and still scrolls a wide one', () => {
+        for (const lengths of [[8, 120], [14, 24, 30], [6, 8], [10, 40, 60, 22]]) {
+            for (let width = 420; width <= 1100; width += 1) {
+                // A fractional container is floored before it gets here.
+                expect(tableNeedsHorizontalScroll(computeAdaptiveTableColumnWidths(lengths, width), width), `${lengths} at ${width}`).toBe(false);
+            }
+        }
+        const wide = [14, 16, 18, 20, 18, 16, 22, 18, 20];
+        expect(tableNeedsHorizontalScroll(computeAdaptiveTableColumnWidths(wide, 600), 600)).toBe(true);
+        // Not measured yet: no bar may flash.
+        expect(tableNeedsHorizontalScroll(computeAdaptiveTableColumnWidths(wide, 0), 0)).toBe(false);
+        // Narrower than the 240px floor the columns are laid out for: cut off unless it scrolls.
+        expect(tableNeedsHorizontalScroll(computeAdaptiveTableColumnWidths([8, 120], 200), 200)).toBe(true);
     });
 
     it('falls back to smooth horizontal scrolling when a wide 9-column table exceeds container width', () => {

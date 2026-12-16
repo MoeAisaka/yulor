@@ -26,8 +26,8 @@ import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
-import { lmcElevation, lmcSurfaceBorder, touchSlop, uiFont, uiHeight, uiMotion, uiRadius, uiSpace } from '@/components/ui/tokens';
-import { FlatSettingsContext } from './flatSettings';
+import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiFormColumn, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
+import { FlatSettingsContext, FormColumnContext, PaneInsetContext } from './flatSettings';
 import {
     SettingsNavigationContext,
     type SettingsNavigationController,
@@ -58,6 +58,12 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
 
+/** Catalogs and tables that use the whole pane; every other section is one column of rows. */
+const WIDE_SECTIONS: ReadonlySet<LmcSettingsSection> = new Set(['marketplace', 'members', 'devices']);
+
+const webDialog = Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {};
+const webGutter = Platform.OS === 'web' ? uiStableGutter : undefined;
+
 const HEADER_ICON_SIZE = 34;
 const NAV_PADDING_Y = uiSpace.sm;
 const NAV_ITEM_HEIGHT = uiHeight.md;
@@ -66,19 +72,19 @@ const styles = StyleSheet.create((theme) => ({
     dialog: { borderRadius: 20, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcElevation(theme, 3), ...lmcSurfaceBorder(theme) },
     splitShell: { flex: 1, flexDirection: 'row', minHeight: 0 },
     sidebar: {
-        width: 214,
+        width: 220,
         flexShrink: 0,
         borderRightWidth: StyleSheet.hairlineWidth,
         borderRightColor: theme.colors.divider,
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.022)' : 'rgba(15, 23, 42, 0.018)',
-        paddingTop: 14,
+        paddingTop: 16,
         paddingBottom: 12,
     },
-    sidebarTitle: { fontSize: 17, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 16, paddingBottom: 10, ...Typography.default('semiBold') },
+    sidebarTitle: { fontSize: 16, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 16, paddingBottom: 10, ...Typography.default('semiBold') },
     sidebarSearch: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 7,
+        gap: 8,
         paddingHorizontal: 10,
         height: 32,
         borderRadius: 9,
@@ -91,7 +97,7 @@ const styles = StyleSheet.create((theme) => ({
     sidebarSearchInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 13, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
     sidebarNav: { flex: 1, paddingHorizontal: 10 },
     sidebarGroupDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 8, marginHorizontal: 6, opacity: 0.7 },
-    sidebarItem: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, paddingVertical: 8, minHeight: 36, borderRadius: 9, marginVertical: 1 },
+    sidebarItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8, minHeight: 36, borderRadius: 9, marginVertical: 1 },
     sidebarItemLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
     sidebarItemLabelActive: { color: theme.colors.text, ...Typography.default('semiBold') },
     contentCol: { flex: 1, minWidth: 0, minHeight: 0 },
@@ -100,7 +106,7 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
-        paddingLeft: 18,
+        paddingLeft: 16,
         paddingRight: 10,
         minHeight: 52,
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -109,8 +115,8 @@ const styles = StyleSheet.create((theme) => ({
     contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 10, minHeight: 50 },
     headerScrolled: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
-    title: { fontSize: 17, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
-    paneLargeTitle: { ...uiFont.display, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
+    title: { fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
+    paneLargeTitle: { ...uiSettingsFont.pageLarge, color: theme.colors.text, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
     close: { width: HEADER_ICON_SIZE, height: HEADER_ICON_SIZE, borderRadius: uiRadius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     // 16px text keeps iOS Safari from zooming the whole dialog on focus.
     mobileSearchInput: { flex: 1, minWidth: 0, height: HEADER_ICON_SIZE, fontSize: uiFont.title.fontSize, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
@@ -119,9 +125,9 @@ const styles = StyleSheet.create((theme) => ({
     navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: uiSpace.md, height: NAV_ITEM_HEIGHT, borderRadius: uiRadius.control },
     navLabel: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
     pane: { flex: 1, minWidth: 0, minHeight: 0 },
-    scrollPaneContent: { paddingBottom: 14 },
-    paneTitle: { fontSize: 17, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8, ...Typography.default('semiBold') },
-    subpageHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 8, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
+    scrollPaneContent: { paddingBottom: 16 },
+    paneTitle: { fontSize: 16, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8, ...Typography.default('semiBold') },
+    subpageHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 8, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
     subpageHeaderInline: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
     backButton: {
         flexDirection: 'row',
@@ -129,17 +135,17 @@ const styles = StyleSheet.create((theme) => ({
         gap: 4,
         paddingLeft: 8,
         paddingRight: 12,
-        paddingVertical: 5,
+        paddingVertical: 4,
         minHeight: 32,
         borderRadius: 9,
         borderWidth: 1,
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)',
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.028)',
     },
-    backLabel: { fontSize: 13, lineHeight: 19, ...Typography.default('semiBold') },
+    backLabel: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
     breadcrumbs: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
     breadcrumbButton: { flexShrink: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 7 },
-    breadcrumbLink: { fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary, ...Typography.default() },
+    breadcrumbLink: { fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
     subpageTitle: { flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
     results: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 20 },
     result: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 12, marginVertical: 2, borderRadius: 10 },
@@ -407,8 +413,8 @@ export function LmcSettingsDialog({
         : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
         : section === 'members' ? <LazyMembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />
-        : section === 'devices' ? <ScrollView contentContainerStyle={styles.scrollPaneContent}><LazyDevicesUpgradePane onNavigate={close} /></ScrollView>
-        : <ScrollView contentContainerStyle={styles.scrollPaneContent}><AboutPane onNavigate={close} /></ScrollView>;
+        : section === 'devices' ? <ScrollView style={webGutter} contentContainerStyle={styles.scrollPaneContent}><LazyDevicesUpgradePane onNavigate={close} /></ScrollView>
+        : <ScrollView style={webGutter} contentContainerStyle={[styles.scrollPaneContent, isWide && uiFormColumn]}><AboutPane onNavigate={close} /></ScrollView>;
 
     const subpageHeaderInner = activeSubpage ? (
         <>
@@ -449,7 +455,7 @@ export function LmcSettingsDialog({
     ) : null;
 
     const searchResultsNode = (
-        <ScrollView contentContainerStyle={styles.results} keyboardShouldPersistTaps="handled">
+        <ScrollView style={webGutter} contentContainerStyle={[styles.results, isWide && uiFormColumn]} keyboardShouldPersistTaps="handled">
             {visible.map((item, idx) => <React.Fragment key={item.key}>
                 <Pressable accessibilityRole="button" onPress={() => select(item.key)} style={({ pressed }) => [styles.result, Platform.OS !== 'web' && pressed && { opacity: 0.6 }]}>
                     <YulorIcon name={item.icon} size={18} color={theme.colors.text} />
@@ -468,6 +474,7 @@ export function LmcSettingsDialog({
     const mountedPaneNode = (
         <SettingsNavigationContext.Provider value={settingsNav}>
             <FlatSettingsContext.Provider value={true}>
+            <PaneInsetContext.Provider value={isWide ? 20 : 16}>
                 <View
                     key={section}
                     testID="settings-root-pane"
@@ -477,7 +484,7 @@ export function LmcSettingsDialog({
                     pointerEvents={subpages.length === 0 ? 'auto' : 'none'}
                     style={[styles.pane, subpages.length > 0 && { display: 'none' }]}
                 >
-                    {pane}
+                    <FormColumnContext.Provider value={isWide && !WIDE_SECTIONS.has(section)}>{pane}</FormColumnContext.Provider>
                 </View>
                 {subpages.map((entry, idx) => {
                     const isTop = idx === subpages.length - 1;
@@ -491,10 +498,11 @@ export function LmcSettingsDialog({
                             pointerEvents={isTop ? 'auto' : 'none'}
                             style={[styles.pane, !isTop && { display: 'none' }]}
                         >
-                            {entry.render()}
+                            <FormColumnContext.Provider value={isWide}>{entry.render()}</FormColumnContext.Provider>
                         </View>
                     );
                 })}
+            </PaneInsetContext.Provider>
             </FlatSettingsContext.Provider>
         </SettingsNavigationContext.Provider>
     );
@@ -527,7 +535,7 @@ export function LmcSettingsDialog({
 
     if (isWide) {
         return (
-            <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(880, width - insets.left - insets.right - 24), height: Math.min(720, availableHeight * 0.86) }]}>
+            <View testID="lmc-settings-dialog" {...webDialog} style={[styles.dialog, { width: Math.min(uiDialog.workspaceWidth, width - insets.left - insets.right - 24), height: Math.min(uiDialog.workspaceHeight, availableHeight * 0.88) }]}>
                 <View style={styles.splitShell}>
                     <View style={styles.sidebar}>
                         <Text accessibilityRole="header" style={styles.sidebarTitle}>{t('settings.title')}</Text>
@@ -544,7 +552,7 @@ export function LmcSettingsDialog({
                                 style={styles.sidebarSearchInput}
                             />
                         </View>
-                        <ScrollView style={styles.sidebarNav} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                        <ScrollView style={[styles.sidebarNav, webGutter]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                             <View style={{ position: 'relative' }}>
                                 {Platform.OS === 'web' && !q && activeSidebarRect && (
                                     <div
@@ -642,7 +650,7 @@ export function LmcSettingsDialog({
     }
 
     return (
-        <View testID="lmc-settings-dialog" style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92), borderRadius: 22 }]}>
+        <View testID="lmc-settings-dialog" {...webDialog} style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92), borderRadius: 22 }]}>
             <View style={[styles.header, paneScrolled && styles.headerScrolled]}>
                 {mobileSearchOpen ? (
                     // Takes the title's place, so opening search never moves the tabs or the pane.

@@ -165,7 +165,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 4,
         gap: 4,
     },
-    chipMain: {
+    chipMain: { borderRadius: 6,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,

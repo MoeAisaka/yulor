@@ -270,7 +270,7 @@ export function TeamUserAnalyticsSection({
                             overflow: 'hidden',
                         }}
                     >
-                        <Pressable
+                        <Pressable dataSet={{ yulorHover: 'inset' }}
                             accessibilityRole="button"
                             accessibilityState={{ expanded }}
                             onPress={() => setExpandedAccountId(expanded ? null : user.accountId)}

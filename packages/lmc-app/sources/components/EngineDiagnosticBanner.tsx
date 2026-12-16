@@ -72,7 +72,7 @@ export function EngineDiagnosticBanner({ sessionId, maxWidth, visible = true }: 
             {promptLine && <Text style={[secondary, prompt?.status === 'detected' ? { color: uiTones(theme).warning.fg } : null]}>{promptLine}</Text>}
             {nativeSupported && <Pressable accessibilityRole="button" disabled={approval.unavailable} onPress={() => openClaudeNative(sessionId)}
                 accessibilityLabel={quiet ? t('lmc.diagnostics.quietApprovalOpen') : t('localFeatures.nativeApprovalOpen')}
-                style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 12, opacity: approval.unavailable ? 0.45 : 1 }}>
+                style={{ borderRadius: 6, alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 12, opacity: approval.unavailable ? 0.45 : 1 }}>
                 <Text style={[color, { fontSize: 13, lineHeight: 19, fontWeight: '600' }]}>{quiet ? t('lmc.diagnostics.quietApprovalOpen') : t('localFeatures.nativeApprovalOpen')}</Text>
             </Pressable>}
             {!nativeSupported && session?.metadata?.flavor === 'claude' && session.metadata.claudeNativeActive &&

@@ -267,6 +267,11 @@ describe('AccountMenu and Settings consolidation', () => {
                 : scroll.props.contentContainerStyle;
             expect(flatScrollStyle.direction).toBe('rtl');
             expect(flatContentStyle.direction).toBe('ltr');
+            // The lane stays open and is taken out of the left padding, so a quota
+            // card that starts to overflow moves nothing sideways.
+            expect(flatScrollStyle.scrollbarGutter).toBe('stable');
+            expect(flatContentStyle.paddingLeft).toBe('max(0px, calc(6px - var(--lmc-scrollbar-lane, 0px)))');
+            expect(flatContentStyle.paddingRight).toBe(6);
             const row = tree.root.findAllByType('Pressable').find((b: any) =>
                 b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
             );

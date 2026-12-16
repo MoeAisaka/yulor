@@ -12,6 +12,7 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { personalizationPalette, terminalChromeStyles } from '@/sync/personalizationPalette';
 import { applyPersonalizationToTheme } from '@/sync/personalizationTheme';
 import { setFaviconAccent } from '@/utils/web/faviconGenerator';
+import { measureScrollbarLane, trackScrollActivity } from '@/utils/scrollActivity';
 
 export function ensureReadingStylesSheet(): void {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -170,6 +171,11 @@ export function PersonalizationRuntime() {
     }, [themePreference, value]);
     React.useLayoutEffect(() => {
         ensureReadingStylesSheet();
+    }, []);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        document.documentElement.style.setProperty('--lmc-scrollbar-lane', `${measureScrollbarLane()}px`);
+        return trackScrollActivity();
     }, []);
     React.useLayoutEffect(() => {
         applyWebPersonalizationCssVars(value, theme.dark, motion);

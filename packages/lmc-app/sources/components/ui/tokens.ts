@@ -24,11 +24,31 @@ export const uiFont = {
     display: { fontSize: 22, lineHeight: 30 },
 } as const;
 
+/** The five levels every Settings screen is set in: page, section, item, body, meta (with micro for badges). */
+export const uiSettingsFont = {
+    pageLarge: uiFont.display,
+    page: uiFont.title,
+    section: { fontSize: 12, lineHeight: 16 },
+    item: { fontSize: 14, lineHeight: 20 },
+    body: { fontSize: 13, lineHeight: 18 },
+    meta: { fontSize: 12, lineHeight: 16 },
+    micro: uiFont.micro,
+} as const;
+
 /** Visual heights. `touch` is the minimum hit area, not necessarily the drawn size. */
 export const uiHeight = { xs: 24, sm: 28, md: 32, lg: 40, touch: 44 } as const;
 
 /** Nested corners: inner = outer minus the padding between them. */
 export const uiRadius = { tag: 6, control: 8, card: 12, dialog: 16, pill: 999 } as const;
+
+/** Window sizes: a wide workspace, a compact form, and a workspace split in two. */
+export const uiDialog = { workspaceWidth: 1100, workspaceHeight: 840, compactWidth: 640, splitWidth: 1420 } as const;
+
+/** Measure for a single column of settings, so a switch stays near its label in a wide window. */
+export const uiFormColumn = { width: '100%', maxWidth: 720, alignSelf: 'center' } as const;
+
+/** Web only. Holds the scrollbar's lane open so content keeps its width when it starts to overflow. */
+export const uiStableGutter = { scrollbarGutter: 'stable' } as object;
 
 export const uiSpace = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
 
@@ -131,7 +151,7 @@ export const uiSegmented = {
     trackRadius: uiRadius.control,
     thumbRadius: uiRadius.control - 3,
     text: { fontSize: uiFont.bodySm.fontSize, lineHeight: 18 },
-    textSm: { fontSize: uiFont.caption.fontSize, lineHeight: 18 },
+    textSm: { fontSize: uiFont.caption.fontSize, lineHeight: 16 },
     motion: uiMotion.base,
 } as const;
 

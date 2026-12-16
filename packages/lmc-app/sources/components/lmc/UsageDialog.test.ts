@@ -9,6 +9,8 @@ const { replaceMock, modalShowMock, modalHideMock } = vi.hoisted(() => ({
     modalHideMock: vi.fn(),
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+vi.mock('@/sync/adminSharingOverview', () => ({ getAdminSharingOverviewSnapshot: () => ({ accountRole: 'admin' }) }));
 vi.mock('expo-router', () => ({
     useRouter: () => ({ replace: replaceMock }),
 }));
@@ -55,6 +57,7 @@ describe('UsageDialog and retired /settings/usage route', () => {
         act(() => {
             tree = create(React.createElement(UsageDialog, { onClose }));
         });
+        expect(tree.root.findByType('UtilityDialog' as any).props.maxWidth).toBe(1100);
         const panel = tree.root.findByType('UsageAnalyticsPanel' as any);
         act(() => {
             panel.props.onClose();

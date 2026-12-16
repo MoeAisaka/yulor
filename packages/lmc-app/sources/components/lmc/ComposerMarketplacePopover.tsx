@@ -432,7 +432,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                 </ScrollView>
 
                 {/* Footer CTA */}
-                <Pressable
+                <Pressable dataSet={{ yulorHover: 'inset' }}
                     testID="composer-marketplace-open-settings"
                     onPress={() => {
                         setOpen(false);

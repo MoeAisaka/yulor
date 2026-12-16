@@ -5,13 +5,14 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
+import { uiDialog } from '@/components/ui/tokens';
 import { SavedFilesList } from './SavedFilesList';
 import { SavedFileDetails } from './SavedFileDetails';
 import { t } from '@/text';
 export function SavedFilesDialog({ onClose }: { onClose?: () => void }) {
     const [selected, setSelected] = React.useState<string | null>(null);
     const { theme } = useUnistyles();
-    return <UtilityDialog title={t('lmc.dialogs.savedFiles')} onClose={onClose} maxWidth={1100} testID="saved-files-dialog">
+    return <UtilityDialog title={t('lmc.dialogs.savedFiles')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="saved-files-dialog">
         <View style={{ flex: 1, minHeight: 0, display: selected ? 'none' : 'flex' }}><SavedFilesList onOpen={setSelected} /></View>
         {selected && <View style={{ flex: 1, minHeight: 0 }}>
             <Pressable accessibilityRole="button" onPress={() => setSelected(null)} style={{ borderRadius: 8, minHeight: 44, justifyContent: 'center', paddingHorizontal: 20 }}>

@@ -22,7 +22,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 8,
         paddingBottom: 40, // Space for labels
     },
-    barWrapper: {
+    barWrapper: { borderRadius: 6,
         flex: 1,
         alignItems: 'center',
         marginHorizontal: 2,

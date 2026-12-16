@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { Platform, ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
@@ -24,6 +24,7 @@ import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 
 const PROVIDERS: Array<{ id: BotTriggerProvider; labelZh: string; labelEn: string }> = [
     { id: 'dingtalk', labelZh: '钉钉机器人', labelEn: 'DingTalk' },
@@ -157,8 +158,8 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
     } as const;
 
     return (
-        <UtilityDialog title={zh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'} onClose={onClose} maxWidth={760}>
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
+        <UtilityDialog title={zh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'} onClose={onClose} maxWidth={uiDialog.compactWidth}>
+            <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 14, gap: 14 }}>
                 <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {zh
                         ? '接收钉钉机器人、云效或 GitHub Webhook 签名事件，自动在指定宿主机拉起隔离 Worktree（自动执行 yulor.yaml）与 Agent 会话，实时同步执行进度与结果。'
@@ -341,7 +342,7 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
                                     </Text>
                                 </Pressable>
                                 <View style={{ flex: 1 }} />
-                                <Pressable onPress={() => { void handleDelete(tr); }} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+                                <Pressable onPress={() => { void handleDelete(tr); }} style={{ borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 }}>
                                     <Ionicons name="trash-outline" size={15} color={theme.colors.textDestructive} />
                                 </Pressable>
                             </View>

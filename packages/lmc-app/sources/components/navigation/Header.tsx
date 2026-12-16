@@ -271,7 +271,7 @@ const DefaultBackButton: React.FC<{ tintColor?: string; onPress: () => void }> =
     const styles = stylesheet;
     if (Platform.OS === 'web' || isRunningOnMac()) {
         return (
-            <Pressable onPress={onPress} hitSlop={15}>
+            <Pressable style={{ borderRadius: 6 }} onPress={onPress} hitSlop={15}>
                 <Ionicons name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'} size={24} color={tintColor} />
             </Pressable>
         );
@@ -627,7 +627,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         height: Platform.select({ web: 36, default: MOBILE_GLASS_CONTROL_SIZE }),
         borderRadius: MOBILE_GLASS_CONTROL_RADIUS,
     },
-    androidBackButton: {
+    androidBackButton: { borderRadius: 6,
         width: 48,
         height: 48,
         alignItems: 'center',

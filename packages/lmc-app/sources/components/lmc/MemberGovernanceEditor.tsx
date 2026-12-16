@@ -472,7 +472,7 @@ export function MemberGovernanceEditor({
                                             accessibilityState={{ checked }}
                                             disabled={saving}
                                             onPress={() => toggleMachine(machine.id)}
-                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}
+                                            style={{ borderRadius: 6, flexDirection: 'row', alignItems: 'center', gap: 7 }}
                                         >
                                             <Ionicons
                                                 name={checked ? 'checkbox' : 'square-outline'}
@@ -542,7 +542,7 @@ export function MemberGovernanceEditor({
                     <Pressable
                         accessibilityRole="button"
                         onPress={() => setMigrateOpen((v) => !v)}
-                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                        style={{ borderRadius: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
                     >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                             <Ionicons name="swap-horizontal-outline" size={15} color={tokens.accentInk} />

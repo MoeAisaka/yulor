@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -8,18 +8,15 @@ import { Modal } from '@/modal';
 import { Text } from '@/components/StyledText';
 import { SavedFileDetails } from '@/components/SavedFileDetails';
 import { lmcElevation } from '@/components/lmc/elevation';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
-
-// Match SessionToolOverlay / SessionFilesDialog / SessionPreviewDialog / SessionChangesDialog
-// single-pane width so saved-file preview shares one consistent desktop footprint.
-const SAVED_FILE_DIALOG_MAX_WIDTH = 1100;
 
 export function SavedFileDialog({ id, onClose }: { id: string; onClose?: () => void }) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
     const insets = useSafeAreaInsets();
-    return <View testID="saved-file-dialog" style={{
-        width: Math.min(SAVED_FILE_DIALOG_MAX_WIDTH, Math.max(0, width - insets.left - insets.right - 24)),
+    return <View testID="saved-file-dialog" {...(Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {})} style={{
+        width: Math.min(uiDialog.workspaceWidth, Math.max(0, width - insets.left - insets.right - 24)),
         height: Math.min(860, (height - insets.top - insets.bottom) * 0.9),
         borderRadius: 16, overflow: 'hidden', backgroundColor: theme.colors.surface,
         borderWidth: 1, borderColor: theme.colors.divider, ...lmcElevation(theme, 3),

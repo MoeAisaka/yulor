@@ -312,7 +312,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                                 <View key={a.id} style={[styles.annotationItem, { borderColor: colors.brandInk, backgroundColor: colors.brandSoft }]}>
                                     <Ionicons name="chatbubble-ellipses-outline" size={13} color={colors.brandInk} style={{ marginTop: 2 }} />
                                     <Text style={styles.annotationText}>{a.comment}</Text>
-                                    <Pressable accessibilityRole="button" onPress={() => removeAnnotation(a.id)}>
+                                    <Pressable style={{ borderRadius: 6 }} accessibilityRole="button" onPress={() => removeAnnotation(a.id)}>
                                         <Ionicons name="close" size={15} color={theme.colors.textSecondary} />
                                     </Pressable>
                                 </View>

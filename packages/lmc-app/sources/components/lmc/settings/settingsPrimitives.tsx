@@ -1,12 +1,12 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { MachineDeviceRole } from '@/sync/apiAccounts';
-import { touchSlop, uiFont, uiHeight, uiRadius, uiSegmented, uiSegmentedColors, uiTones, type UiTone } from '@/components/ui/tokens';
+import { touchSlop, uiFont, uiHeight, uiRadius, uiSegmented, uiSegmentedColors, uiTones, type UiTone, uiSettingsFont } from '@/components/ui/tokens';
 import { lmcColors } from '../lmcColors';
 
 export type SettingsTone = UiTone;
@@ -101,7 +101,7 @@ export const SettingsBadge = React.memo(function SettingsBadge({
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 4,
-                paddingHorizontal: 7,
+                paddingHorizontal: 8,
                 paddingVertical: 2,
                 borderRadius: tokens.radius.pill,
                 backgroundColor: palette.bg,
@@ -126,37 +126,119 @@ export const SettingsBadge = React.memo(function SettingsBadge({
     );
 });
 
+export interface SettingsSegment<T extends string> {
+    value: T;
+    label: string;
+    icon?: keyof typeof Ionicons.glyphMap;
+    /** Muted figure beside the label. */
+    count?: string | number;
+}
+
+type SegmentNode = { offsetLeft: number; offsetWidth: number };
+const isSegmentNode = (node: unknown): node is SegmentNode => typeof (node as SegmentNode | null)?.offsetLeft === 'number';
+
+/**
+ * The one sliding tab strip. On Web the thumb is placed from the DOM inside the
+ * layout phase, so it is right in the first painted frame and starts moving in
+ * the frame of the press; `onLayout` widths cover native and tests.
+ */
 export function SettingsSegmentedControl<T extends string>({
     value,
     options,
     onChange,
     disabled = false,
     size = 'md',
+    testID,
     testIDPrefix,
+    role = 'radio',
+    scrollable = false,
 }: {
     value: T;
-    options: ReadonlyArray<{ value: T; label: string; icon?: keyof typeof Ionicons.glyphMap }>;
+    options: ReadonlyArray<SettingsSegment<T>>;
     onChange: (next: T) => void;
     disabled?: boolean;
     size?: 'sm' | 'md';
+    testID?: string;
     testIDPrefix?: string;
+    /** `tab` when the choice switches a pane, `radio` when it is a setting. */
+    role?: 'radio' | 'tab';
+    /** Keeps every label whole and scrolls sideways when the strip outgrows its row. */
+    scrollable?: boolean;
 }) {
     const tokens = useSettingsTokens();
     const text = size === 'sm' ? uiSegmented.textSm : uiSegmented.text;
-    // Segments size to their own labels, so the sliding thumb needs measured
-    // widths. Offsets are summed rather than read from `x`: a relabelled sibling
-    // reports its new width, but the ones it pushes along report nothing.
+    const web = Platform.OS === 'web';
+    const nodes = React.useRef(new Map<string, unknown>());
+    const scrollRef = React.useRef<ScrollView>(null);
+    const [placed, setPlaced] = React.useState<{ x: number; width: number } | null>(null);
+    // Off for the first placement, so the thumb never flies in from the corner.
+    const [armed, setArmed] = React.useState(false);
+
+    // A tab's pane can be heavy, so its switch runs as a transition and only this
+    // strip shows the new choice right away. Equal to `value` once the pane is up.
+    const [shown, showNow] = React.useOptimistic(value);
+    const choose = (next: T) => {
+        if (role !== 'tab') { onChange(next); return; }
+        React.startTransition(() => { showNow(next); onChange(next); });
+    };
+
+    const place = React.useCallback(() => {
+        const node = web ? nodes.current.get(shown) : null;
+        if (!isSegmentNode(node) || node.offsetWidth <= 0) { setPlaced(null); return; }
+        const next = { x: node.offsetLeft, width: node.offsetWidth };
+        setPlaced((prev) => prev && prev.x === next.x && prev.width === next.width ? prev : next);
+    }, [shown, web]);
+    // After every commit: a relabelled or recounted sibling moves the thumb too.
+    React.useLayoutEffect(() => { if (web) place(); });
+    const layoutKey = options.map((opt) => opt.value).join('|');
+    React.useEffect(() => {
+        if (!web || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(place);
+        // Fonts that load late resize the segments without a render.
+        nodes.current.forEach((node) => { if (node instanceof Element) observer.observe(node); });
+        return () => observer.disconnect();
+    }, [place, web, layoutKey]);
+    const isPlaced = placed !== null;
+    React.useEffect(() => {
+        if (!isPlaced) { setArmed(false); return; }
+        if (typeof requestAnimationFrame !== 'function') { setArmed(true); return; }
+        const frame = requestAnimationFrame(() => setArmed(true));
+        return () => cancelAnimationFrame(frame);
+    }, [isPlaced]);
+
+    // Bring the chosen tab into view without moving the page around the strip.
+    React.useEffect(() => {
+        if (!scrollable || !placed) return;
+        if (!web) return;
+        const scroller = (scrollRef.current as unknown as { getScrollableNode?: () => HTMLElement } | null)?.getScrollableNode?.();
+        if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+        const margin = uiHeight.xs;
+        const left = placed.x < scroller.scrollLeft + margin ? placed.x - margin
+            : placed.x + placed.width > scroller.scrollLeft + scroller.clientWidth - margin ? placed.x + placed.width - scroller.clientWidth + margin
+                : null;
+        // react-native-web puts its own scrollTo on the node; only the x/animated form works.
+        if (left !== null) scrollRef.current?.scrollTo({ x: Math.max(0, left), y: 0, animated: armed && document.documentElement.dataset.lmcMotion !== 'off' });
+    }, [scrollable, placed, armed, web]);
+
+    // Segments size to their own labels, so the fallback sums widths rather than
+    // reading `x`: a relabelled sibling reports its new width, but the ones it
+    // pushes along report nothing.
     const [widths, setWidths] = React.useState<Partial<Record<string, number>>>({});
-    const activeIndex = options.findIndex((opt) => opt.value === value);
+    const activeIndex = options.findIndex((opt) => opt.value === shown);
     const before = options.slice(0, Math.max(0, activeIndex)).map((opt) => widths[opt.value]);
-    const thumbWidth = activeIndex >= 0 ? widths[value] : undefined;
-    const thumb = thumbWidth && before.every(Boolean)
-        ? { width: thumbWidth, x: before.reduce<number>((sum, w) => sum + (w ?? 0) + uiSegmented.gap, 0) }
+    const thumbWidth = activeIndex >= 0 ? widths[shown] : undefined;
+    const summed = thumbWidth && before.every(Boolean)
+        ? { width: thumbWidth, x: uiSegmented.trackPadding + before.reduce<number>((sum, w) => sum + (w ?? 0) + uiSegmented.gap, 0) }
         : null;
+    const thumb = placed ?? summed;
     const slop = touchSlop(uiSegmented.thumbHeight);
-    return (
+
+    const track = (
         <View
+            testID={testID}
+            accessibilityRole={role === 'tab' ? 'tablist' : undefined}
             style={{
+                position: 'relative',
                 flexDirection: 'row',
                 alignItems: 'center',
                 height: uiSegmented.trackHeight,
@@ -164,7 +246,7 @@ export function SettingsSegmentedControl<T extends string>({
                 borderRadius: uiSegmented.trackRadius,
                 backgroundColor: tokens.trackBg,
                 alignSelf: 'flex-start',
-                maxWidth: '100%',
+                maxWidth: scrollable ? undefined : '100%',
                 gap: uiSegmented.gap,
                 opacity: disabled ? 0.55 : 1,
             }}
@@ -172,28 +254,29 @@ export function SettingsSegmentedControl<T extends string>({
             {thumb ? (
                 <View
                     pointerEvents="none"
-                    {...(Platform.OS === 'web' ? ({ dataSet: { yulorSegmentThumb: 'true' } } as any) : {})}
+                    {...(web ? ({ dataSet: { yulorSegmentThumb: 'true', armed: !placed || armed ? 'true' : 'false' } } as any) : {})}
                     style={{
                         position: 'absolute',
-                        left: uiSegmented.trackPadding,
+                        left: 0,
                         top: uiSegmented.trackPadding,
                         height: uiSegmented.thumbHeight,
                         width: thumb.width,
                         borderRadius: uiSegmented.thumbRadius,
                         backgroundColor: tokens.thumbBg,
-                        transform: [{ translateX: thumb.x }],
-                        ...(Platform.OS === 'web' ? ({ boxShadow: tokens.thumbShadow } as any) : {}),
+                        transform: web ? `translate3d(${thumb.x}px, 0, 0)` as any : [{ translateX: thumb.x }],
+                        ...(web ? ({ boxShadow: tokens.thumbShadow } as any) : {}),
                     }}
                 />
             ) : null}
             {options.map((opt) => {
-                const active = opt.value === value;
+                const active = opt.value === shown;
                 return (
                     <Pressable
                         key={opt.value}
+                        ref={(node) => { if (node) nodes.current.set(opt.value, node); else nodes.current.delete(opt.value); }}
                         testID={testIDPrefix ? `${testIDPrefix}-${opt.value}` : undefined}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: active, disabled }}
+                        accessibilityRole={role}
+                        accessibilityState={role === 'tab' ? { selected: active, disabled } : { checked: active, disabled }}
                         disabled={disabled}
                         hitSlop={{ top: slop, bottom: slop }}
                         dataSet={{ yulorHit: 'row' }}
@@ -202,14 +285,14 @@ export function SettingsSegmentedControl<T extends string>({
                             setWidths((prev) => (prev[opt.value] === next ? prev : { ...prev, [opt.value]: next }));
                         }}
                         onPress={() => {
-                            if (!active) onChange(opt.value);
+                            if (!active) choose(opt.value);
                         }}
                         style={({ pressed }) => ({
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            gap: 5,
-                            flexShrink: 1,
+                            gap: 4,
+                            flexShrink: scrollable ? 0 : 1,
                             minWidth: 0,
                             height: uiSegmented.thumbHeight,
                             paddingHorizontal: size === 'sm' ? 8 : 12,
@@ -232,15 +315,36 @@ export function SettingsSegmentedControl<T extends string>({
                                 color: active ? tokens.theme.colors.text : tokens.theme.colors.textSecondary,
                                 // One weight for every state: a bolder active label would resize the segment.
                                 ...Typography.default('semiBold'),
-                                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+                                ...(web ? ({ whiteSpace: 'nowrap' } as any) : {}),
                             }}
                         >
                             {opt.label}
                         </Text>
+                        {opt.count !== undefined ? (
+                            <Text
+                                testID={testIDPrefix ? `${testIDPrefix}-count-${opt.value}` : undefined}
+                                numberOfLines={1}
+                                style={{
+                                    ...uiSegmented.textSm,
+                                    color: tokens.theme.colors.textSecondary,
+                                    fontVariant: ['tabular-nums'],
+                                    ...Typography.default(),
+                                    ...(web ? ({ whiteSpace: 'nowrap' } as any) : {}),
+                                }}
+                            >
+                                {opt.count}
+                            </Text>
+                        ) : null}
                     </Pressable>
                 );
             })}
         </View>
+    );
+    if (!scrollable) return track;
+    return (
+        <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1, minWidth: 0, maxWidth: '100%' }}>
+            {track}
+        </ScrollView>
     );
 }
 
@@ -305,7 +409,7 @@ export const SettingsButton = React.memo(function SettingsButton({
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 5,
+                gap: 4,
                 minHeight: size === 'sm' ? uiHeight.sm : uiHeight.md,
                 paddingHorizontal: size === 'sm' ? 10 : 12,
                 paddingVertical: size === 'sm' ? 4 : 6,
@@ -325,8 +429,7 @@ export const SettingsButton = React.memo(function SettingsButton({
             <Text
                 numberOfLines={1}
                 style={{
-                    fontSize: size === 'sm' ? uiFont.caption.fontSize : uiFont.bodySm.fontSize,
-                    lineHeight: 18,
+                    ...(size === 'sm' ? uiSettingsFont.meta : uiSettingsFont.body),
                     color: textColor,
                     ...Typography.default('semiBold'),
                     ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
@@ -359,7 +462,7 @@ export const SettingsCard = React.memo(function SettingsCard({
                     borderWidth: 1,
                     borderColor: tokens.border,
                     backgroundColor: tokens.cardBg,
-                    ...(padded ? { padding: 14, gap: 10 } : {}),
+                    ...(padded ? { padding: 16, gap: 10 } : {}),
                     overflow: 'hidden',
                 },
                 style,
@@ -405,11 +508,11 @@ export const SettingsBanner = React.memo(function SettingsBanner({
             {icon ? <Ionicons name={icon} size={16} color={palette.fg} style={{ flexShrink: 0 }} /> : null}
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 {title ? (
-                    <Text style={{ ...uiFont.bodySm, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>
+                    <Text style={{ ...uiSettingsFont.body, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>
                         {title}
                     </Text>
                 ) : null}
-                <Text style={{ ...uiFont.caption, color: tone === 'danger' ? palette.fg : tokens.theme.colors.textSecondary }}>
+                <Text style={{ ...uiSettingsFont.meta, color: tone === 'danger' ? palette.fg : tokens.theme.colors.textSecondary }}>
                     {message}
                 </Text>
             </View>

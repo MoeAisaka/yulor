@@ -840,7 +840,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         <Pressable
                                             accessibilityRole="button"
                                             onPress={() => setShowNotes((v) => !v)}
-                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}
+                                            style={{ borderRadius: 6, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}
                                         >
                                             <SmoothChevron expanded={showNotes} mode="forward-down" size={13} color={colors.tertiary} />
                                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>

@@ -365,7 +365,7 @@ const styles = StyleSheet.create(() => ({
         textAlignVertical: 'top',
         ...Typography.default(),
     },
-    textButton: {
+    textButton: { borderRadius: 6,
         minHeight: 30,
         paddingHorizontal: 8,
         justifyContent: 'center',

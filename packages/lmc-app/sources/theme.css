@@ -112,31 +112,71 @@ html.lmc-app-shell body {
     }
 }
 
-/* Scrollbars: a slim rounded thumb in the theme's own tint. */
+/* Scrollbars: a slim rounded thumb in the theme's own tint, drawn only while
+   its scroller is hovered or moving (data-lmc-scrolling, set by
+   utils/scrollActivity). The bar keeps its 6px lane either way, so revealing it
+   never moves content, and the track ends 8px short of both ends so a 16-24px
+   dialog corner never cuts the thumb. */
 ::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
 }
 
-::-webkit-scrollbar-track,
+::-webkit-scrollbar-track {
+    background: transparent;
+    margin-block: 8px;
+    margin-inline: 8px;
+}
+
+/* A dialog's own corner cuts deeper than 8px into a bar that reaches its floor. */
+[data-lmc-dialog="true"] ::-webkit-scrollbar-track {
+    margin-block-end: 14px;
+}
+
 ::-webkit-scrollbar-corner {
     background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-    background: var(--lmc-scrollbar-thumb, rgba(150, 150, 150, 0.4));
+    background: transparent;
     border-radius: 999px;
 }
 
+/* Chromium repaints a scrollbar on hover only when the scroller's own style
+   changed too. This property is that change; it is registered as not inherited,
+   so moving the pointer never restyles the subtree. */
+@property --lmc-scrollbar-live {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 0;
+}
+
+:hover,
+[data-lmc-scrolling="true"] {
+    --lmc-scrollbar-live: 1;
+}
+
+:hover::-webkit-scrollbar-thumb,
+[data-lmc-scrolling="true"]::-webkit-scrollbar-thumb {
+    background: var(--lmc-scrollbar-thumb, rgba(150, 150, 150, 0.4));
+}
+
+/* Same specificity as the reveal above, so it has to stay below it. */
 ::-webkit-scrollbar-thumb:hover {
     background: var(--lmc-scrollbar-thumb-hover, rgba(150, 150, 150, 0.64));
 }
 
 /* Firefox only. Chromium 121+ drops the rules above as soon as either standard
-   property applies, which gave Windows its square, space-taking system bars. */
+   property applies, which gave Windows its square, space-taking system bars.
+   (scrollbar-gutter is safe: it only reserves the lane.) */
 @supports not selector(::-webkit-scrollbar) {
     * {
         scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+    }
+
+    :hover,
+    [data-lmc-scrolling="true"] {
         scrollbar-color: var(--lmc-scrollbar-thumb, rgba(150, 150, 150, 0.4)) transparent;
     }
 }

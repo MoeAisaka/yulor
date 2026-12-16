@@ -28,7 +28,6 @@ function ChecklistHeaderRing({
     ratio,
     isAllDone,
     hasFailed,
-    isRunning,
     isStopped,
     dark,
     accentColor,
@@ -40,7 +39,6 @@ function ChecklistHeaderRing({
     ratio: number;
     isAllDone: boolean;
     hasFailed: boolean;
-    isRunning: boolean;
     isStopped: boolean;
     dark: boolean;
     accentColor: string;
@@ -104,17 +102,13 @@ function ChecklistHeaderRing({
         );
     }
 
-    const showSpinningArc = isRunning;
-    const effectiveRatio = showSpinningArc
-        ? (ratio <= 0 ? 0.28 : Math.max(0.24, Math.min(0.82, ratio)))
-        : Math.max(0.08, Math.min(1, ratio));
-    const dashOffset = RING_CIRCUMFERENCE * (1 - effectiveRatio);
+    // A still arc that reads as the count beside it: motion belongs to the running tool row.
+    const dashOffset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ratio)));
     const arcStroke = isStopped ? stoppedColor : accentColor;
 
     return (
         <View
             testID="live-step-header-ring"
-            {...(Platform.OS === 'web' && showSpinningArc ? { dataSet: { yulorChecklistSpin: 'true' } } : {})}
             style={{
                 width: RING_SIZE,
                 height: RING_SIZE,
@@ -131,7 +125,8 @@ function ChecklistHeaderRing({
                     stroke={trackColor}
                     strokeWidth={RING_STROKE}
                 />
-                <Circle
+                {/* A zero-length arc still paints its round cap, so nothing done draws nothing. */}
+                {ratio > 0 && <Circle
                     cx={RING_SIZE / 2}
                     cy={RING_SIZE / 2}
                     r={RING_RADIUS}
@@ -142,7 +137,7 @@ function ChecklistHeaderRing({
                     strokeDashoffset={dashOffset}
                     transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
                     {...(Platform.OS === 'web' ? ({ 'data-yulor-checklist-arc': 'true' } as any) : {})}
-                />
+                />}
             </Svg>
         </View>
     );
@@ -163,7 +158,6 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
     const isStopped = !active && superseded && !isAllDone && !checklist.hasFailed;
     const isPaused = !active && !superseded && !isAllDone && !checklist.hasFailed;
     const isSettledIncomplete = isStopped || isPaused;
-    const isRunning = active && Boolean(checklist.inProgressStep) && !checklist.allTerminal;
     const progressRatio = checklist.totalCount > 0
         ? Math.min(1, Math.max(0, checklist.completedCount / checklist.totalCount))
         : 0;
@@ -206,7 +200,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
         ? ({
             backgroundImage: theme.dark
                 ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.018) 100%)'
-                : 'linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%)',
+                : 'linear-gradient(180deg, #FFFFFF 0%, #FAFBFC 100%)',
             boxShadow: theme.dark
                 ? '0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06)'
                 : '0 1px 2px rgba(15, 23, 42, 0.032), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
@@ -507,7 +501,6 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                     ratio={progressRatio}
                     isAllDone={isAllDone}
                     hasFailed={checklist.hasFailed}
-                    isRunning={isRunning}
                     isStopped={isStopped}
                     dark={theme.dark}
                     accentColor={accentColor}
