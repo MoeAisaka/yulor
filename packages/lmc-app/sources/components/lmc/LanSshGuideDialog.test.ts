@@ -83,7 +83,11 @@ vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
     SettingsCard: ({ children, testID }: any) => React.createElement('Card', { testID }, children),
     SettingsRowIcon: ({ name }: any) => React.createElement('RowIcon', { name }),
     SettingsSegmentedControl: () => React.createElement('Segmented'),
-    formatMachineRoleLabel: (role: string) => (role === 'shared' ? '共用' : role === 'work' ? '工作机' : '个人机'),
+    formatMachineRoleLabel: (role: string, zh?: boolean) => (
+        zh === false
+            ? (role === 'shared' ? 'Shared' : role === 'work' ? 'Work' : 'Personal')
+            : (role === 'shared' ? '共用' : role === 'work' ? '工作机' : '个人机')
+    ),
     isPortableRole: (role: string) => role === 'shared' || role === 'work',
     machineRoleTone: () => 'success',
     useSettingsTokens: () => ({
@@ -265,8 +269,8 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         expect(findHostNodesByTestId(tree.root, 'lan-ssh-member-ready-badge')).toHaveLength(1);
 
         const text = collectText(tree.toJSON());
-        expect(text).toContain('全会话自动通用');
-        expect(text).not.toContain('验证与同步宿主机');
+        expect(text).toContain('全会话通用');
+        expect(text).not.toContain('测试宿主机');
         expect(text).not.toContain('Node-Alpha');
         expect(text).not.toContain('Node-Beta');
 
@@ -361,7 +365,7 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-host-a')).toHaveLength(1);
         expect(findHostNodesByTestId(tree.root, 'lan-ssh-host-host-b')).toHaveLength(1);
         const text = collectText(tree.toJSON());
-        expect(text).toContain('验证与同步宿主机');
+        expect(text).toContain('测试宿主机');
         expect(text).toContain('Node-Alpha');
         expect(text).toContain('Node-Beta');
 
@@ -423,9 +427,9 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
                 await Promise.resolve();
             });
 
-            expect(findHostNodesByTestId(tree.root, 'lan-ssh-local-msi-badge')).toHaveLength(1);
+            expect(findHostNodesByTestId(tree.root, 'lan-ssh-lan-accel-badge')).toHaveLength(1);
             expect(findHostNodesByTestId(tree.root, 'lan-ssh-short-oneliner')).toHaveLength(1);
-            expect(collectText(tree.toJSON())).toContain('内网直连加速 · 约 3 秒安装');
+            expect(collectText(tree.toJSON())).toContain('内网加速');
             expect(collectText(tree.toJSON())).toContain('irm \'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1\' | iex');
 
             // Advance 2.5s polling tick -> report auto-fills draft row and shows confirmation banner.
@@ -442,7 +446,7 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
             const toggleBtn = tree.root.find((n: any) => n.props?.testID === 'lan-ssh-toggle-full-script' && typeof n.props?.onPress === 'function');
             await act(async () => { toggleBtn.props.onPress(); });
             expect(collectText(tree.toJSON())).toContain('setup-script');
-            expect(collectText(tree.toJSON())).toContain('复制完整离线脚本');
+            expect(collectText(tree.toJSON())).toContain('复制脚本');
 
             await act(async () => tree.unmount());
         } finally {
@@ -479,20 +483,28 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         const withNode = await mount({
             localWinNodeZip: { available: true, path: '/v1/lmc/ssh/assets/node-win-x64.zip', sha256: 'b'.repeat(64), size: 1234 },
         });
-        expect(findHostNodesByTestId(withNode.root, 'lan-ssh-local-node-badge')).toHaveLength(1);
-        expect(collectText(withNode.toJSON())).toContain('Node.js 运行时内网加速');
+        expect(findHostNodesByTestId(withNode.root, 'lan-ssh-lan-accel-badge')).toHaveLength(1);
+        expect(findHostNodesByTestId(withNode.root, 'lan-ssh-local-node-hint')).toHaveLength(1);
+        expect(collectText(withNode.toJSON())).toContain('内网 Node.js 加速');
         await act(async () => withNode.unmount());
 
         const unavailable = await mount({
             localWinNodeZip: { available: false, path: '', sha256: '', size: 0 },
         });
-        expect(findHostNodesByTestId(unavailable.root, 'lan-ssh-local-node-badge')).toHaveLength(0);
+        expect(findHostNodesByTestId(unavailable.root, 'lan-ssh-local-node-hint')).toHaveLength(0);
         await act(async () => unavailable.unmount());
 
         const absent = await mount({});
-        expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-node-badge')).toHaveLength(0);
-        expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-msi-badge')).toHaveLength(1);
+        expect(findHostNodesByTestId(absent.root, 'lan-ssh-local-node-hint')).toHaveLength(0);
+        expect(findHostNodesByTestId(absent.root, 'lan-ssh-lan-accel-badge')).toHaveLength(1);
         await act(async () => absent.unmount());
+
+        // Concise buttons & zero-device redundant header button hidden while Add PC form is open.
+        const emptyTree = await mount({});
+        expect(findHostNodesByTestId(emptyTree.root, 'lan-ssh-saved-add-button')).toHaveLength(0);
+        expect(collectText(emptyTree.root.find((n: any) => n.props?.testID === 'lan-ssh-copy-oneliner'))).toBe('复制命令');
+        expect(collectText(emptyTree.root.find((n: any) => n.props?.testID === 'lan-ssh-test-save-button'))).toBe('测试并保存');
+        await act(async () => emptyTree.unmount());
     });
 });
 
@@ -542,6 +554,15 @@ describe('LanSshGuideDialog bound PC card', () => {
         vi.clearAllMocks();
         mocks.zh = true;
         mocks.ownedMachines = [];
+        mocks.account = {
+            loaded: true,
+            accountId: 'member-1',
+            username: 'alice',
+            role: 'member',
+            isAdmin: false,
+            isCoAdmin: false,
+            canManageDevices: false,
+        };
         mocks.createLanSshSetupTicket.mockResolvedValue(null);
         mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'pending' });
         mocks.fetchSharedMachines.mockResolvedValue({ machines: [] });
@@ -559,10 +580,10 @@ describe('LanSshGuideDialog bound PC card', () => {
         expect(text).toContain('Windows');
 
         const update = one(tree, 'lan-ssh-reinstall-companion-my-pc');
-        expect(collectText(update)).toBe('更新到 v1.6.0');
+        expect(collectText(update)).toBe('更新');
         expect(update.props.variant).toBe('primary');
         expect(one(tree, 'lan-ssh-check-companion-my-pc').props.variant).toBe('secondary');
-        expect(collectText(one(tree, 'lan-ssh-security-companion-my-pc'))).toBe('安全管控 · 严格防护');
+        expect(collectText(one(tree, 'lan-ssh-security-companion-my-pc'))).toBe('安全 · 严格防护');
         expect(count(tree, 'lan-ssh-audit-companion-my-pc')).toBe(1);
 
         await act(async () => tree.unmount());
@@ -612,7 +633,7 @@ describe('LanSshGuideDialog bound PC card', () => {
         expect(count(tree, 'lan-ssh-security-companion-my-pc')).toBe(0);
 
         await press(tree, 'lan-ssh-install-companion-my-pc');
-        expect(collectText(tree.toJSON())).toContain('增强组件 v1.6.0 已通过 SSH 一键安装并连通（my-pc:18790，31ms）');
+        expect(collectText(tree.toJSON())).toContain('增强组件 v1.6.0 已安装并连通（my-pc:18790，31ms）');
 
         await act(async () => tree.unmount());
     });
@@ -621,7 +642,7 @@ describe('LanSshGuideDialog bound PC card', () => {
         mocks.installMachineLanCompanion.mockResolvedValue({ ok: true, latencyMs: 31 });
         const tree = await mountWith(companionDevice(null));
         await press(tree, 'lan-ssh-install-companion-my-pc');
-        expect(collectText(tree.toJSON())).toContain('增强组件已通过 SSH 一键安装并连通（my-pc，31ms）');
+        expect(collectText(tree.toJSON())).toContain('增强组件已安装并连通（my-pc，31ms）');
         await act(async () => tree.unmount());
     });
 
@@ -651,12 +672,53 @@ describe('LanSshGuideDialog bound PC card', () => {
         await act(async () => tree.unmount());
     });
 
-    it('keeps the English card free of CJK text', async () => {
+    it('keeps the English dialog free of CJK text across bound cards and open add form', async () => {
         mocks.zh = false;
-        const tree = await mountWith(companionDevice({ version: undefined }));
+        mocks.account = {
+            loaded: true,
+            accountId: 'admin-1',
+            username: 'owner',
+            role: 'admin',
+            isAdmin: true,
+            isCoAdmin: false,
+            canManageDevices: true,
+        };
+        mocks.createLanSshSetupTicket.mockResolvedValue({
+            token: 'test-token-123456789012345678901234',
+            expiresAt: Date.now() + 15 * 60_000,
+            scriptUrl: 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1',
+            oneLiner: "irm 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1' | iex",
+            cmdOneLiner: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1' | iex"`,
+            localMsiAvailable: true,
+            localMsiSha256: 'a'.repeat(64),
+            localMsiUrl: 'https://yulor.example.com/v1/lmc/ssh/assets/openssh-win64.msi',
+        });
+        mocks.fetchPortableSshProfile.mockResolvedValue({
+            profile: { ...sampleProfile, devices: [companionDevice({ version: undefined })] },
+            hosts: samplePortableHosts,
+            localWinOpenSshMsi: { available: true, path: '/v1/lmc/ssh/assets/openssh-win64.msi', sha256: 'a'.repeat(64) },
+            localWinNodeZip: { available: true, path: '/v1/lmc/ssh/assets/node-win-x64.zip', sha256: 'b'.repeat(64), size: 1234 },
+        });
+        mocks.fetchMachineLanSshStatus.mockResolvedValue({
+            publicKey: sampleProfile.publicKey,
+            fingerprint: sampleProfile.fingerprint,
+            devices: [companionDevice({ version: undefined })],
+        });
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'devices' }));
+            for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
         expect(collectText(one(tree, 'lan-ssh-companion-status-my-pc'))).toBe('Legacy → v1.6.0');
+        expect(collectText(one(tree, 'lan-ssh-saved-add-button'))).toBe('Add');
+        await press(tree, 'lan-ssh-saved-add-button');
+        expect(collectText(one(tree, 'lan-ssh-saved-add-button'))).toBe('Hide');
+        expect(collectText(one(tree, 'lan-ssh-lan-accel-badge'))).toBe('LAN accelerated');
+        expect(collectText(one(tree, 'lan-ssh-local-node-hint'))).toContain('LAN Node.js runtime');
         await press(tree, 'lan-ssh-more-my-pc');
         expect(collectText(tree.toJSON())).not.toMatch(/[\u3400-\u9fff]/);
+        await press(tree, 'lan-ssh-saved-add-button');
+        expect(collectText(one(tree, 'lan-ssh-saved-add-button'))).toBe('Add');
         await act(async () => tree.unmount());
     });
 });

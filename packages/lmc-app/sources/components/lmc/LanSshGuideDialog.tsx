@@ -469,6 +469,10 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
     // Portable Node.js (needed by Companion) is also served from the LAN host on Windows.
     const hasLocalNodeAcceleration = Boolean(targetOs === 'windows' && profileLocalNode?.available);
+    const hasLanAcceleration = hasLocalMsiAcceleration || hasLocalNodeAcceleration;
+    const showLocalNodeHint = Boolean(
+        profileLocalNode?.available && (targetOs === 'windows' || drafts.some((row) => row.os === 'windows')),
+    );
 
     // Mint a short-lived 1-line setup ticket whenever Add PC is open with a valid public key.
     React.useEffect(() => {
@@ -879,14 +883,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件${versionStr ? `${versionStr} ` : ''}已通过 SSH 一键安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。`
-                        : `Yulor Companion${versionStr} installed & verified (${device.alias}${portStr}, ${res.latencyMs}ms).`,
+                        ? `增强组件${versionStr ? `${versionStr} ` : ''}已安装并连通（${device.alias}${portStr}，${res.latencyMs}ms）。`
+                        : `Companion${versionStr} installed & verified (${device.alias}${portStr}, ${res.latencyMs}ms).`,
                 });
             } else {
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: false,
-                    message: res.error || (zh ? '一键安装增强组件失败' : 'Companion installation failed'),
+                    message: res.error || (zh ? '组件安装失败' : 'Companion install failed'),
                     detail: res.detail,
                 });
             }
@@ -897,7 +901,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
-                message: err instanceof Error ? err.message : (zh ? '一键安装增强组件失败' : 'Companion installation failed'),
+                message: err instanceof Error ? err.message : (zh ? '组件安装失败' : 'Companion install failed'),
             });
         } finally {
             setCompanionBusy(null);
@@ -923,20 +927,20 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     alias: device.alias,
                     ok: true,
                     message: zh
-                        ? `增强组件在线（v${verStr} · ${transportHint}，${res.latencyMs}ms，桌面协作：${res.device?.companion?.desktopAvailable ? '可用' : '受限'}）`
-                        : `Companion online (v${verStr} · ${transportHint}, ${res.latencyMs}ms)`,
+                        ? `组件在线（v${verStr} · ${transportHint} · ${res.latencyMs}ms）`
+                        : `Companion online (v${verStr} · ${transportHint} · ${res.latencyMs}ms)`,
                 });
             } else if (res.paused) {
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: false,
-                    message: zh ? '增强组件已被本机用户暂停（删除 ~/.yulor-companion/paused 可恢复）' : 'Companion is paused by the device owner.',
+                    message: zh ? '组件已暂停（删除 ~/.yulor-companion/paused 可恢复）' : 'Companion is paused by the device owner.',
                 });
             } else {
                 setCompanionFeedback({
                     alias: device.alias,
                     ok: false,
-                    message: res.error || (zh ? '未能连通客户机增强组件，可更新或重新安装组件后再试。' : 'Companion is unreachable.'),
+                    message: res.error || (zh ? '组件未连通，可更新或重装后再试。' : 'Companion is unreachable.'),
                 });
             }
         } catch (err) {
@@ -946,7 +950,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
-                message: err instanceof Error ? err.message : (zh ? '检测增强组件状态失败' : 'Failed to check companion status'),
+                message: err instanceof Error ? err.message : (zh ? '检测失败' : 'Status check failed'),
             });
         } finally {
             setCompanionBusy(null);
@@ -956,13 +960,13 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const handleUninstallCompanion = async (device: LanSshDeviceEntry) => {
         if (!selectedHostId || companionBusy) return;
         const confirmed = await Modal.confirm(
-            zh ? '卸载客户机增强组件' : 'Uninstall Yulor Companion',
+            zh ? '卸载增强组件' : 'Uninstall Companion',
             zh
-                ? `确认通过 SSH 停止并移除「${device.alias}」上的 Yulor Companion？卸载后仍可继续使用纯 SSH 连接。`
-                : `Stop and remove Yulor Companion from "${device.alias}" over SSH? Passwordless SSH will remain configured.`,
+                ? `停止并移除「${device.alias}」上的增强组件？免密 SSH 仍会保留。`
+                : `Stop and remove Companion from "${device.alias}"? Passwordless SSH stays configured.`,
             {
                 cancelText: t('common.cancel'),
-                confirmText: zh ? '确认卸载' : 'Uninstall',
+                confirmText: zh ? '卸载' : 'Uninstall',
                 destructive: true,
             },
         );
@@ -978,7 +982,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 alias: device.alias,
                 ok: res.ok,
                 message: res.ok
-                    ? (zh ? `已卸载「${device.alias}」上的增强组件，恢复为纯 SSH 模式。` : `Uninstalled Companion on "${device.alias}".`)
+                    ? (zh ? `已卸载「${device.alias}」增强组件，当前为纯 SSH。` : `Uninstalled Companion on "${device.alias}".`)
                     : (res.error || (zh ? '卸载失败' : 'Uninstall failed')),
                 detail: res.detail,
             });
@@ -989,7 +993,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             setCompanionFeedback({
                 alias: device.alias,
                 ok: false,
-                message: err instanceof Error ? err.message : (zh ? '卸载增强组件失败' : 'Failed to uninstall companion'),
+                message: err instanceof Error ? err.message : (zh ? '卸载失败' : 'Uninstall failed'),
             });
         } finally {
             setCompanionBusy(null);
@@ -1077,7 +1081,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
     return (
         <UtilityDialog
-            title={t('lmc.lanSsh.title')}
+            title={zh ? '我的个人电脑' : 'Personal PCs'}
             onClose={onClose}
             maxWidth={740}
         >
@@ -1097,23 +1101,21 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                     <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                        {showUniversalIdentityCopy
-                                            ? (zh ? '账号通用免密身份' : 'Universal Account SSH Identity')
-                                            : (zh ? '当前宿主机免密身份' : 'Host SSH Identity')}
+                                        {zh ? '免密身份' : 'SSH Identity'}
                                     </Text>
                                     {isUnifiedMemberView ? (
                                         hostOptions.length > 0 ? (
                                             hasOnlineHost ? (
                                                 <SettingsBadge
                                                     testID="lan-ssh-member-ready-badge"
-                                                    label={zh ? '全会话自动通用' : 'Synced across sessions'}
+                                                    label={zh ? '全会话通用' : 'All sessions'}
                                                     tone="success"
                                                     icon="sync-outline"
                                                 />
                                             ) : (
                                                 <SettingsBadge
                                                     testID="lan-ssh-member-offline-badge"
-                                                    label={zh ? '算力节点离线' : 'Compute offline'}
+                                                    label={zh ? '节点离线' : 'Offline'}
                                                     tone="warning"
                                                     icon="cloud-offline-outline"
                                                 />
@@ -1121,27 +1123,25 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                         ) : null
                                     ) : isPortableView ? (
                                         <SettingsBadge
-                                            label={zh ? '工作/共用机自动通用' : 'Auto-synced across Work/Shared'}
+                                            label={zh ? '多机通用' : 'Auto-synced'}
                                             tone="success"
                                             icon="sync-outline"
                                         />
                                     ) : (
                                         <SettingsBadge
-                                            label={zh ? '个人机 · 仅本机' : 'Personal · local only'}
+                                            label={zh ? '仅本机' : 'Local only'}
                                             tone="neutral"
                                         />
                                     )}
                                 </View>
                                 <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
-                                    {isUnifiedMemberView
+                                    {showUniversalIdentityCopy
                                         ? (zh
-                                            ? '一次绑定后在你的所有会话中自动通用，动态调度无需重复配置；个人电脑不保存任何 AI 凭证。'
-                                            : 'Bind once and reuse automatically across all your sessions regardless of scheduling. Zero AI credentials on your PC.')
-                                        : isPortableView
-                                            ? (zh
-                                                ? '一次绑定即可在所有工作机 / 共用机间自动复用，切换分配宿主机无需重新配置；客户机零 AI 凭证。'
-                                                : 'Bind once and reuse across every Work & Shared host automatically. Zero AI credentials on your PC.')
-                                            : t('lmc.lanSsh.securityNote')}
+                                            ? '一次绑定全会话通用，电脑端不存 AI 凭证。'
+                                            : 'Bind once for all sessions. Zero AI credentials on your PC.')
+                                        : (zh
+                                            ? '私钥仅存宿主机隔离目录，电脑端不存 AI 凭证。'
+                                            : 'Private key stays isolated on this host. Zero AI credentials on your PC.')}
                                 </Text>
                             </View>
                         </View>
@@ -1151,7 +1151,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     size="sm"
                                     variant="secondary"
                                     icon={copiedKey ? 'checkmark-outline' : 'copy-outline'}
-                                    label={copiedKey ? t('common.copied') : t('lmc.lanSsh.copyPublicKey')}
+                                    label={copiedKey ? t('common.copied') : (zh ? '复制公钥' : 'Copy key')}
                                     onPress={() => void handleCopy(activePublicKey, 'key')}
                                 />
                             </View>
@@ -1170,14 +1170,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             icon="desktop-outline"
                             message={
                                 isUnifiedMemberView
-                                    ? (zh ? '当前账号暂未分配可用算力，请联系管理员开启后即可绑定个人电脑。' : 'No compute capacity is assigned to your account yet. Contact your admin to enable access.')
-                                    : t('lmc.lanSsh.noHosts')
+                                    ? (zh ? '暂未分配可用算力，请联系管理员开启。' : 'No compute assigned yet. Contact your admin.')
+                                    : (zh ? '暂无可用宿主机。' : 'No host machines available.')
                             }
                         />
                     ) : showHostSelector ? (
                         <View testID="lan-ssh-host-selector" style={{ gap: 6 }}>
                             <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                {zh ? '验证与同步宿主机（点选切换测试出口）' : 'Synced & Verification Hosts'}
+                                {zh ? '测试宿主机' : 'Test host'}
                             </Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                 {hostOptions.map((host) => {
@@ -1186,13 +1186,17 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                         <Pressable
                                             key={host.id}
                                             testID={`lan-ssh-host-${host.id}`}
+                                            accessibilityRole="radio"
+                                            accessibilityState={{ selected }}
                                             onPress={() => setSelectedHostId(host.id)}
                                             style={{
                                                 flexDirection: 'row',
                                                 alignItems: 'center',
+                                                justifyContent: 'center',
+                                                minHeight: 30,
                                                 gap: 6,
                                                 paddingHorizontal: 10,
-                                                paddingVertical: 5,
+                                                paddingVertical: 4,
                                                 borderRadius: tokens.radius.control,
                                                 borderWidth: 1,
                                                 borderColor: selected ? tokens.tones.accent.border : tokens.border,
@@ -1208,8 +1212,10 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 }}
                                             />
                                             <Text
+                                                numberOfLines={1}
                                                 style={{
                                                     fontSize: 12.5,
+                                                    lineHeight: 17,
                                                     color: selected ? tokens.accentInk : theme.colors.text,
                                                     ...Typography.default(selected ? 'semiBold' : 'regular'),
                                                 }}
@@ -1235,8 +1241,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             icon="cloud-offline-outline"
                             message={
                                 zh
-                                    ? '当前暂无在线算力节点，暂无法发起连通测试或管理增强组件；节点恢复后会自动就绪，已绑定的电脑记录不受影响。'
-                                    : 'No compute node is currently online for verification. Your bound PCs remain saved and will work automatically once service resumes.'
+                                    ? '算力节点离线，暂无法测试连接；恢复后自动就绪。'
+                                    : 'Compute nodes are offline. Bound PCs stay saved and will reconnect automatically.'
                             }
                         />
                     ) : null}
@@ -1246,9 +1252,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}>
                             <ActivityIndicator size="small" color={tokens.accentInk} />
                             <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                                {isUnifiedMemberView
-                                    ? (zh ? '正在准备你的专属免密公钥…' : 'Preparing your account SSH public key...')
-                                    : t('lmc.lanSsh.loadingKey')}
+                                {zh ? '加载公钥中…' : 'Loading key...'}
                             </Text>
                         </View>
                     ) : statusError && !hasIdentity ? (
@@ -1304,7 +1308,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     }}
                                 >
                                     <Text style={{ fontSize: 11.5, color: tokens.accentInk, ...Typography.default('semiBold') }}>
-                                        {showKeyText ? (zh ? '隐藏公钥全文' : 'Hide key') : (zh ? '查看公钥全文' : 'Show key')}
+                                        {showKeyText ? (zh ? '收起' : 'Hide') : (zh ? '查看公钥' : 'Show key')}
                                     </Text>
                                     <SmoothChevron expanded={showKeyText} mode="down-up" size={13} color={tokens.accentInk} />
                                 </Pressable>
@@ -1329,36 +1333,34 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {zh ? '已绑定的个人电脑' : 'Bound Personal PCs'}
+                                    {zh ? '已绑定设备' : 'Bound PCs'}
                                 </Text>
                                 <SettingsBadge label={String(activeDevices.length)} tone="neutral" />
                             </View>
-                            <SettingsButton
-                                testID="lan-ssh-saved-add-button"
-                                size="sm"
-                                variant={addSectionOpen ? 'secondary' : 'primary'}
-                                icon={addSectionOpen ? 'chevron-up-outline' : 'add-outline'}
-                                label={addSectionOpen ? (zh ? '收起添加' : 'Hide Form') : (zh ? '添加电脑' : 'Add PC')}
-                                disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
-                                onPress={() => {
-                                    if (addSectionOpen && activeDevices.length > 0) {
-                                        setAddSectionOpen(false);
-                                    } else {
-                                        handleAddDraftRow(true);
-                                    }
-                                }}
-                            />
+                            {(activeDevices.length > 0 || !addSectionOpen) && (
+                                <SettingsButton
+                                    testID="lan-ssh-saved-add-button"
+                                    size="sm"
+                                    variant={addSectionOpen ? 'secondary' : 'primary'}
+                                    icon={addSectionOpen ? 'chevron-up-outline' : 'add-outline'}
+                                    label={addSectionOpen ? (zh ? '收起' : 'Hide') : (zh ? '添加' : 'Add')}
+                                    disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
+                                    onPress={() => {
+                                        if (addSectionOpen) {
+                                            setAddSectionOpen(false);
+                                        } else {
+                                            handleAddDraftRow(true);
+                                        }
+                                    }}
+                                />
+                            )}
                         </View>
 
                         {activeDevices.length === 0 ? (
                             <SettingsBanner
                                 tone="neutral"
                                 icon="laptop-outline"
-                                message={
-                                    isUnifiedMemberView
-                                        ? (zh ? '暂未绑定个人电脑，在下方完成一次免密配置即可在所有会话中通用。' : 'No personal PCs bound yet. Complete the setup below once to use them across all your sessions.')
-                                        : t('lmc.lanSsh.noSavedDevices')
-                                }
+                                message={zh ? '暂未绑定设备' : 'No bound PCs yet'}
                             />
                         ) : (
                             <SettingsCard padded={false}>
@@ -1418,8 +1420,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             loading={isCompBusy && companionBusy?.action === 'install'}
                                             disabled={actionsDisabled}
                                             label={compUpdateAvailable
-                                                ? (zh ? `更新到 v${LATEST_COMPANION_VERSION}` : `Update to v${LATEST_COMPANION_VERSION}`)
-                                                : (zh ? '重新安装' : 'Reinstall')}
+                                                ? (zh ? '更新' : 'Update')
+                                                : (zh ? '重装' : 'Reinstall')}
                                             onPress={() => void handleInstallCompanion(dev)}
                                         />
                                     );
@@ -1488,7 +1490,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         icon="sparkles-outline"
                                                         loading={isCompBusy && companionBusy?.action === 'install'}
                                                         disabled={actionsDisabled}
-                                                        label={zh ? '安装增强组件' : 'Install Companion'}
+                                                        label={zh ? '安装组件' : 'Install'}
                                                         onPress={() => void handleInstallCompanion(dev)}
                                                     />
                                                 ) : compUpdateAvailable ? reinstallButton : checkButton}
@@ -1547,7 +1549,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             variant={panelOpenMode === 'security' ? 'primary' : 'secondary'}
                                                             icon={securityIcon}
                                                             disabled={actionsDisabled}
-                                                            label={`${zh ? '安全管控' : 'Security'} · ${formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)}`}
+                                                            label={`${zh ? '安全' : 'Security'} · ${formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)}`}
                                                             onPress={() => togglePanel('security')}
                                                         />
                                                         <SettingsButton
@@ -1556,7 +1558,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             variant={panelOpenMode === 'audit' ? 'primary' : 'secondary'}
                                                             icon="document-text-outline"
                                                             disabled={actionsDisabled}
-                                                            label={zh ? '审计日志' : 'Audit log'}
+                                                            label={zh ? '日志' : 'Log'}
                                                             onPress={() => togglePanel('audit')}
                                                         />
                                                         {compUpdateAvailable && checkButton}
@@ -1599,7 +1601,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             variant="ghost"
                                                             loading={isCompBusy && companionBusy?.action === 'uninstall'}
                                                             disabled={actionsDisabled}
-                                                            label={zh ? '卸载组件' : 'Uninstall Companion'}
+                                                            label={zh ? '卸载' : 'Uninstall'}
                                                             onPress={() => void handleUninstallCompanion(dev)}
                                                         />
                                                         {sshMaintenanceButtons}
@@ -1678,16 +1680,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
                                     <SettingsRowIcon name="add-circle-outline" tone="accent" />
-                                    <View style={{ flex: 1, gap: 2 }}>
-                                        <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                            {zh ? '添加新的个人电脑' : 'Add a Personal PC'}
-                                        </Text>
-                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                                            {zh
-                                                ? '在个人电脑执行一次写入脚本，再填写局域网 IP 与用户名即可完成绑定'
-                                                : 'Run the setup command once on your PC, then enter its LAN IP and username'}
-                                        </Text>
-                                    </View>
+                                    <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {zh ? '添加设备' : 'Add PC'}
+                                    </Text>
                                 </View>
                                 <SmoothChevron expanded={addSectionOpen} mode="down-up" size={16} color={theme.colors.textSecondary} />
                             </Pressable>
@@ -1695,26 +1690,18 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             <SmoothCollapsible expanded={addSectionOpen}>
                                 <View style={{ gap: 14, paddingTop: 4 }}>
                                     {/* Sub-step A: Target OS Script */}
-                                    <View style={{ gap: 10 }}>
+                                    <View style={{ gap: 8 }}>
                                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                                 <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {zh ? '1. 在个人电脑执行一键免密配置' : '1. Run 1-line setup command on your PC'}
+                                                    {zh ? '1. 运行配置命令' : '1. Run setup command'}
                                                 </Text>
-                                                {hasLocalMsiAcceleration && (
+                                                {hasLanAcceleration && (
                                                     <SettingsBadge
-                                                        testID="lan-ssh-local-msi-badge"
+                                                        testID="lan-ssh-lan-accel-badge"
                                                         tone="success"
                                                         icon="flash-outline"
-                                                        label={zh ? '内网直连加速 · 约 3 秒安装' : 'LAN Direct · ~3s install'}
-                                                    />
-                                                )}
-                                                {hasLocalNodeAcceleration && (
-                                                    <SettingsBadge
-                                                        testID="lan-ssh-local-node-badge"
-                                                        tone="success"
-                                                        icon="flash-outline"
-                                                        label={zh ? 'Node.js 运行时内网加速' : 'Node.js LAN-accelerated'}
+                                                        label={zh ? '内网加速' : 'LAN accelerated'}
                                                     />
                                                 )}
                                             </View>
@@ -1727,28 +1714,23 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             />
                                         </View>
 
-                                        {targetOs === 'windows' && (
-                                            <SettingsBanner
-                                                tone={hasLocalMsiAcceleration ? 'accent' : 'warning'}
-                                                icon={hasLocalMsiAcceleration ? 'flash-outline' : 'warning-outline'}
-                                                message={
-                                                    (shortBootstrapCommand
-                                                        ? (zh
-                                                            ? (hasLocalMsiAcceleration
-                                                                ? '以管理员身份打开 PowerShell 或 CMD，粘贴下方单行命令回车即可：自动从内网服务器直连下载并校验 OpenSSH 安装包（约 3 秒），装完后自动回填本机 IP 与用户名。'
-                                                                : '以管理员身份打开 PowerShell 或 CMD，粘贴下方单行命令回车即可自动安装配置 OpenSSH，并自动回填本机 IP 与用户名。')
-                                                            : (hasLocalMsiAcceleration
-                                                                ? 'Open Administrator PowerShell or CMD and paste this single line: downloads & SHA-256 verifies OpenSSH directly from your local Yulor server (~3s) and auto-fills LAN IP & username.'
-                                                                : 'Open Administrator PowerShell or CMD and paste this single line to configure OpenSSH and auto-fill LAN IP & username.'))
-                                                        : (zh
-                                                            ? '请使用「管理员 PowerShell」粘贴脚本（使用管理员 CMD 请点下方「复制 CMD 通用命令」）。脚本会优先尝试本机与 winget 快速安装 OpenSSH，再兜底 Windows 更新。'
-                                                            : 'Paste into Administrator PowerShell (or copy "CMD one-liner" for Admin CMD). Automatically configures OpenSSH Server.'))
-                                                    + (hasLocalNodeAcceleration
-                                                        ? ' ' + (zh ? '内网服务器同时提供 Node.js 便携运行时（Companion 所需），缺失时无需外网下载或管理员授权。' : 'The LAN server also provides a portable Node.js runtime for Companion: no external download or admin prompt if Node is missing.')
-                                                        : '')
-                                                }
-                                            />
-                                        )}
+                                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                            {targetOs === 'windows'
+                                                ? (shortBootstrapCommand
+                                                    ? (zh
+                                                        ? '以管理员运行 PowerShell 或 CMD 粘贴执行，完成后自动回填。'
+                                                        : 'Run in Admin PowerShell or CMD; details auto-fill when done.')
+                                                    : (zh
+                                                        ? '以管理员运行 PowerShell，或在 CMD 中使用下方 CMD 命令。'
+                                                        : 'Run in Admin PowerShell, or copy the CMD command below.'))
+                                                : targetOs === 'macos'
+                                                    ? (zh
+                                                        ? '先在系统设置开启「远程登录」，再在终端运行。'
+                                                        : 'Enable Remote Login in System Settings, then run in Terminal.')
+                                                    : (zh
+                                                        ? '确认已启动 OpenSSH 服务，再在终端运行。'
+                                                        : 'Ensure OpenSSH Server is running, then run in Terminal.')}
+                                        </Text>
 
                                         {shortBootstrapCommand ? (
                                             <View style={{ gap: 8 }}>
@@ -1764,7 +1746,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         size="sm"
                                                         variant="primary"
                                                         icon={copiedShortOneLiner ? 'checkmark-outline' : 'copy-outline'}
-                                                        label={copiedShortOneLiner ? t('common.copied') : (zh ? '复制一键命令' : 'Copy 1-line command')}
+                                                        label={copiedShortOneLiner ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
                                                         onPress={() => void handleCopy(shortBootstrapCommand, 'short')}
                                                     />
                                                     {setupTicketExpired && (
@@ -1774,7 +1756,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             variant="secondary"
                                                             icon="refresh-outline"
                                                             loading={loadingSetupTicket}
-                                                            label={zh ? '命令已过期，重新生成' : 'Expired, refresh command'}
+                                                            label={zh ? '重新生成' : 'Refresh'}
                                                             onPress={() => setSetupTicketNonce((n) => n + 1)}
                                                         />
                                                     )}
@@ -1784,8 +1766,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         variant="ghost"
                                                         icon={showFullOfflineScript ? 'chevron-up-outline' : 'code-slash-outline'}
                                                         label={showFullOfflineScript
-                                                            ? (zh ? '收起完整离线脚本' : 'Hide full offline script')
-                                                            : (zh ? '展开完整离线脚本' : 'Show full offline script')}
+                                                            ? (zh ? '收起脚本' : 'Hide script')
+                                                            : (zh ? '离线脚本' : 'Offline script')}
                                                         onPress={() => setShowFullOfflineScript((v) => !v)}
                                                     />
                                                 </View>
@@ -1802,7 +1784,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                                 size="sm"
                                                                 variant="secondary"
                                                                 icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                                                label={copiedScript ? t('common.copied') : (zh ? '复制完整离线脚本' : 'Copy full offline script')}
+                                                                label={copiedScript ? t('common.copied') : (zh ? '复制脚本' : 'Copy script')}
                                                                 onPress={() => void handleCopy(setupScript, 'script')}
                                                             />
                                                             {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
@@ -1810,7 +1792,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                                     size="sm"
                                                                     variant="secondary"
                                                                     icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
-                                                                    label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制离线 CMD 命令' : 'Copy offline CMD command')}
+                                                                    label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD' : 'Copy CMD')}
                                                                     onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
                                                                 />
                                                             )}
@@ -1831,7 +1813,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         size="sm"
                                                         variant="primary"
                                                         icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                                        label={copiedScript ? t('common.copied') : t('lmc.lanSsh.copyCommand')}
+                                                        label={copiedScript ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
                                                         onPress={() => void handleCopy(setupScript, 'script')}
                                                     />
                                                     {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
@@ -1839,7 +1821,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             size="sm"
                                                             variant="secondary"
                                                             icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
-                                                            label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD 通用命令' : 'Copy CMD one-liner')}
+                                                            label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD' : 'Copy CMD')}
                                                             onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
                                                         />
                                                     )}
@@ -1853,7 +1835,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     {/* Sub-step B: Fill LAN IP + Username */}
                                     <View style={{ gap: 10 }}>
                                         <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                            {zh ? '2. 确认局域网连接信息并验证保存' : '2. Confirm LAN connection details & verify'}
+                                            {zh ? '2. 确认并保存' : '2. Confirm & save'}
                                         </Text>
 
                                         {autoFilledReport && (
@@ -1863,8 +1845,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 icon="checkmark-circle-outline"
                                                 message={
                                                     zh
-                                                        ? `已自动检测到本机信息（${autoFilledReport.username}@${autoFilledReport.ips[0]}），核对无误后点击下方「测试并保存」即可。`
-                                                        : `Detected PC details (${autoFilledReport.username}@${autoFilledReport.ips[0]}). Verify and click Test & Save below.`
+                                                        ? `已回填 ${autoFilledReport.username}@${autoFilledReport.ips[0]}，确认后点保存。`
+                                                        : `Auto-filled ${autoFilledReport.username}@${autoFilledReport.ips[0]}. Click Save below.`
                                                 }
                                             />
                                         )}
@@ -1922,7 +1904,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                                                             <View style={{ flex: 1, minWidth: 130, gap: 4 }}>
                                                                 <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                                                    {t('lmc.lanSsh.aliasLabel')}
+                                                                    {zh ? '别名' : 'Alias'}
                                                                 </Text>
                                                                 <TextInput
                                                                     value={row.alias}
@@ -1937,7 +1919,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             </View>
                                                             <View style={{ flex: 1.4, minWidth: 160, gap: 4 }}>
                                                                 <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                                                    {t('lmc.lanSsh.hostLabel')}
+                                                                    {zh ? 'IP / 主机名' : 'Host / IP'}
                                                                 </Text>
                                                                 <TextInput
                                                                     value={row.host}
@@ -1952,7 +1934,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             </View>
                                                             <View style={{ flex: 1.2, minWidth: 140, gap: 4 }}>
                                                                 <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                                                    {t('lmc.lanSsh.usernameLabel')}
+                                                                    {zh ? '用户名' : 'Username'}
                                                                 </Text>
                                                                 <TextInput
                                                                     value={row.username}
@@ -1967,7 +1949,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             </View>
                                                             <View style={{ width: 82, gap: 4 }}>
                                                                 <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                                                    {t('lmc.lanSsh.portLabel')}
+                                                                    {zh ? '端口' : 'Port'}
                                                                 </Text>
                                                                 <TextInput
                                                                     value={row.port}
@@ -2016,23 +1998,19 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 style={{ marginTop: 1 }}
                                             />
                                             <View style={{ flex: 1, gap: 2 }}>
-                                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {zh
-                                                        ? 'SSH 连通后自动安装客户机增强组件（Yulor Companion）'
-                                                        : 'Auto-install Yulor Companion after SSH verification'}
+                                                <Text style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    {zh ? '自动安装增强组件' : 'Auto-install Companion'}
                                                 </Text>
                                                 <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                     {zh
-                                                        ? '仅监听 127.0.0.1 走加密 SSH 隧道（零 AI 凭证、无防火墙弹窗），解锁文件直读、本地预览、桌面控制与本机浏览器接管。'
-                                                        : 'Binds 127.0.0.1 over encrypted SSH tunnel (zero AI credentials, zero firewall ports) for native files, preview, desktop & Chrome control.'}
+                                                        ? '经加密 SSH 隧道解锁文件读写、本地预览与桌面协作。'
+                                                        : 'File access, preview & desktop control over SSH tunnel.'}
+                                                    {showLocalNodeHint ? (
+                                                        <Text testID="lan-ssh-local-node-hint">
+                                                            {zh ? ' 已启用内网 Node.js 加速。' : ' LAN Node.js runtime enabled.'}
+                                                        </Text>
+                                                    ) : null}
                                                 </Text>
-                                                {profileLocalNode?.available && (
-                                                    <Text testID="lan-ssh-local-node-hint" style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
-                                                        {zh
-                                                            ? 'Windows 若缺少 Node.js，将直接从内网服务器获取便携运行时，无需外网下载，也不会弹出管理员授权。'
-                                                            : 'On Windows, a missing Node.js is provided as a portable runtime from the LAN server: no external download and no admin prompt.'}
-                                                    </Text>
-                                                )}
                                             </View>
                                         </Pressable>
 
@@ -2043,7 +2021,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 variant="secondary"
                                                 icon="add-outline"
                                                 disabled={testing || drafts.length >= MAX_DRAFT_ROWS}
-                                                label={zh ? '再加一台设备' : 'Add Another PC'}
+                                                label={zh ? '再加一台' : 'Add row'}
                                                 onPress={() => handleAddDraftRow(false)}
                                             />
                                             <SettingsButton
@@ -2055,14 +2033,10 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 disabled={testing || !selectedHost?.active}
                                                 label={
                                                     testing
-                                                        ? t('lmc.lanSsh.testing')
+                                                        ? (zh ? '测试中…' : 'Testing...')
                                                         : drafts.length > 1
-                                                            ? (zh ? `批量验证并保存（${drafts.length} 台）` : `Verify & Save (${drafts.length})`)
-                                                            : isUnifiedMemberView
-                                                                ? t('lmc.lanSsh.testAndSave')
-                                                                : isPortableView
-                                                                    ? (zh ? '测试连通并同步全部工作/共用机' : 'Verify & Sync All Work/Shared Hosts')
-                                                                    : t('lmc.lanSsh.testAndSave')
+                                                            ? (zh ? `测试并保存 (${drafts.length})` : `Test & Save (${drafts.length})`)
+                                                            : (zh ? '测试并保存' : 'Test & Save')
                                                 }
                                                 onPress={() => void runTestAndSave()}
                                             />
