@@ -8,6 +8,7 @@ import {
     type EffectiveMemberPolicy,
 } from './apiAccounts';
 import { sync } from './sync';
+import { normalizeEffectiveMemberPolicy } from '@/utils/lmc/memberModelPolicy';
 import type { SessionShareGrant } from '@/utils/lmc/accountSessionGroups';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 
@@ -143,7 +144,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             accountRole: me.role,
             isAdmin: me.role === 'admin',
             isCoAdmin: me.role === 'co_admin',
-            effectivePolicy: me.effectivePolicy ?? null,
+            effectivePolicy: normalizeEffectiveMemberPolicy(me.effectivePolicy ?? null),
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,

@@ -26,7 +26,12 @@ import { sharingChanges } from './resources';
 import { allocateUserSeq } from '@/storage/seq';
 import { buildUpdateSessionUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
-import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
+import {
+    assertModelSelectionAllowed,
+    memberPolicyStore,
+    resolveEffectiveMemberPolicy,
+    type PolicySessionRole,
+} from './memberPolicies';
 import { clusterStore } from './clusterStore';
 import { readVaultMeta } from './clusterSessionSync';
 import { parseClusterEgress, rebalanceClusterRun } from './clusterRuntime';
@@ -722,10 +727,15 @@ export async function createAndDispatchSharedWorkerRun(input: {
     /** v2.9.0: stamp the session as compute-cluster managed. */
     cluster?: { leaseEpoch: number };
     fastMode?: boolean;
+    /** Authoritative session role (`'worker'` only when invoked by a verified Hub session/device token). */
+    sessionRole?: PolicySessionRole;
 }): Promise<{ sessionId: string }> {
     const safePermissionMode = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
         ? input.permissionMode
         : undefined;
+    const effectiveSessionRole: PolicySessionRole = (input.sessionRole === 'worker' && Boolean(input.hubSessionId))
+        ? 'worker'
+        : 'interactive';
     const access = await accessTransaction(tx => requireMachineExecution(tx, input.actorId, input.machineId, input.engine));
     const actorAccount = await db.account.findUnique({ where: { id: input.actorId }, select: { role: true } });
     const actorRole = actorAccount?.role ?? 'member';
@@ -736,6 +746,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
         modelMode: input.modelMode ?? null,
         effortLevel: input.effortLevel ?? null,
         fastMode: input.fastMode ?? null,
+        sessionRole: effectiveSessionRole,
     });
     await sharedMachineTarget(access.machine.accountId, input.machineId);
     await ensurePortableSshProfileOnHost(input.actorId, input.machineId).catch(() => {});
@@ -941,6 +952,7 @@ export async function resumeSharedWorkerRun(input: {
     modelMode?: string;
     effortLevel?: string;
     permissionMode?: string;
+    sessionRole?: PolicySessionRole;
 }): Promise<{ sessionId: string }> {
     const resumePlan = await accessTransaction(async tx => {
         const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId: input.sessionId } });
@@ -980,6 +992,7 @@ export async function resumeSharedWorkerRun(input: {
                 modelMode: input.modelMode ?? null,
                 effortLevel: input.effortLevel ?? null,
                 fastMode: null,
+                sessionRole: input.sessionRole ?? 'interactive',
             });
         }
         // Persist updated model/effort/permissionMode into sharedLaunch so the resumed runner picks them up.
@@ -1249,7 +1262,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(Object.keys(clusterCatalogs).length > 0 ? { modelCatalogs: clusterCatalogs } : {}),
                 }
                 : undefined;
-            return { machines: result, ...(cluster ? { cluster } : {}) };
+            const callerModelPolicy = actorAccount?.enabled && actorAccount.role !== 'admin'
+                ? resolveEffectiveMemberPolicy(actorAccount.id, actorAccount.role as AccountRole).modelPolicy
+                : undefined;
+            return {
+                machines: result,
+                ...(cluster ? { cluster } : {}),
+                ...(callerModelPolicy ? { modelPolicy: callerModelPolicy } : {}),
+            };
         });
 
         scope.get('/v1/lmc/machines/roles', async req => {
@@ -2339,6 +2359,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const access = await accessTransaction(tx => requireMachineExecution(tx, actor.userId, machineId, input.engine));
             const actorAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { role: true } });
             const actorRole = actorAccount?.role ?? 'member';
+            if (actorRole !== 'admin' && actor.kind === 'web' && input.hubSessionId) {
+                throw new AccessError(403, 'hub_scope_mismatch', '仅中枢会话凭据可绑定执行单元');
+            }
+            // Only an authenticated Hub session runtime token spawning a bound worker (`hubSessionId`)
+            // is eligible for `worker` policy role; browser `web` tokens stay fail-closed `'interactive'`.
+            const effectiveSessionRole: PolicySessionRole = (actor.kind === 'session' && Boolean(input.hubSessionId))
+                ? 'worker'
+                : 'interactive';
             assertModelSelectionAllowed({
                 role: actorRole,
                 policy: resolveEffectiveMemberPolicy(actor.userId, actorRole),
@@ -2346,6 +2374,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 modelMode: input.modelMode ?? null,
                 effortLevel: input.effortLevel ?? null,
                 fastMode: input.fastMode ?? null,
+                sessionRole: effectiveSessionRole,
             });
             await sharedMachineTarget(access.machine.accountId, machineId);
             // Automatically materialize the member's portable SSH keypair, personal PCs, and
@@ -2904,6 +2933,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     modelMode: body.model ?? null,
                     effortLevel: null,
                     fastMode: null,
+                    sessionRole: 'interactive',
                 });
                 if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) {
                     throw new AccessError(409, 'start_in_progress', '会话正在刷新或切换中，请稍候再试');

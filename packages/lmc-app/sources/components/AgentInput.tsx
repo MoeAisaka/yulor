@@ -1599,7 +1599,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // The other engine's rows carry its name, standing in for the section
         // heading the panel draws.
         const engines = props.onEngineSwitch
-            ? engineModelGroups(props.metadata?.flavor ?? props.agentType ?? null, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy)
+            ? engineModelGroups(props.metadata?.flavor ?? props.agentType ?? null, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy, { accountRole: currentAccount.role, sessionRole: 'interactive' })
             : null;
         const modelOptions: NativeSettingsMenuOption[] = engines
             ? engines.flatMap((group) => group.models.map((model) => ({
@@ -1664,7 +1664,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             });
         }
         return groups;
-    }, [availableEffortLevels, availableModels, currentAccount.effectivePolicy, fastActive, props.agentType, props.allowedEngines, props.effortLevel?.key, props.fastModeSupported, props.metadata, props.modelMode?.key, props.onEffortLevelChange, props.onEngineSwitch, props.onFastModeChange, props.onModelModeChange]);
+    }, [availableEffortLevels, availableModels, currentAccount.effectivePolicy, currentAccount.role, fastActive, props.agentType, props.allowedEngines, props.effortLevel?.key, props.fastModeSupported, props.metadata, props.modelMode?.key, props.onEffortLevelChange, props.onEngineSwitch, props.onFastModeChange, props.onModelModeChange]);
 
     const modelSettingsGroup = modelSettingsGroups.find((group) => group.key === 'model');
     const fastSettingsGroup = modelSettingsGroups.find((group) => group.key === 'fast');

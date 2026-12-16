@@ -6,6 +6,7 @@ import {
     assertModelSelectionAllowed,
     hasEngineSpecificModelRestrictions,
     hasModelPolicyRestrictions,
+    isStoredSessionWorker,
     memberPolicyStore,
     resolveEffectiveMemberPolicy,
 } from './memberPolicies';
@@ -298,6 +299,138 @@ describe('memberPolicies', () => {
             engine: 'codex',
             modelMode: 'gpt-6-astra',
             effortLevel: 'medium',
+        })).not.toThrow();
+    });
+
+    it('enforces workerOnlyEngines and workerOnlyModels for member and co_admin while bypassing admin', () => {
+        memberPolicyStore.set('acct_worker_only', {
+            modelPolicy: {
+                allowedModels: {
+                    claude: ['claude-sonnet-5-5'],
+                },
+                workerOnlyEngines: ['codex'],
+                workerOnlyModels: {
+                    claude: ['claude-fable-5-2'],
+                    agy: ['gemini-4-neon'],
+                },
+                modelEffortLevels: {
+                    agy: {
+                        'gemini-4-neon': ['low', 'medium', 'high'],
+                    },
+                },
+            },
+        }, 'acct_admin');
+
+        const memberEffective = resolveEffectiveMemberPolicy('acct_worker_only', 'member');
+        const coAdminEffective = resolveEffectiveMemberPolicy('acct_worker_only', 'co_admin');
+        const adminEffective = resolveEffectiveMemberPolicy('acct_worker_only', 'admin');
+
+        expect(memberEffective.modelPolicy.workerOnlyEngines).toEqual(['codex']);
+        expect(memberEffective.modelPolicy.workerOnlyModels).toEqual({
+            claude: ['claude-fable-5-2'],
+            agy: ['gemini-4-neon'],
+        });
+        expect(hasEngineSpecificModelRestrictions(memberEffective)).toBe(true);
+        expect(isStoredSessionWorker({ orchestration: { role: 'worker' } })).toBe(true);
+        expect(isStoredSessionWorker({ orchestration: { role: 'hub' } })).toBe(false);
+        expect(isStoredSessionWorker(null)).toBe(false);
+
+        for (const [role, policy] of [['member', memberEffective], ['co_admin', coAdminEffective]] as const) {
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'codex',
+                modelMode: null,
+                sessionRole: 'interactive',
+            })).toThrow(/仅限执行节点/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'claude',
+                modelMode: 'claude-fable-5-2',
+                sessionRole: 'interactive',
+            })).toThrow(/仅限执行节点/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'agy',
+                modelMode: 'gemini-4-neon-high',
+                sessionRole: 'interactive',
+            })).toThrow(/仅限执行节点/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'agy',
+                modelMode: 'default',
+                sessionRole: 'interactive',
+            })).toThrow(/仅执行节点/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'claude',
+                modelMode: 'claude-sonnet-5-5',
+                sessionRole: 'interactive',
+            })).not.toThrow();
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'codex',
+                modelMode: 'gpt-6-luna',
+                sessionRole: 'worker',
+            })).not.toThrow();
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'claude',
+                modelMode: 'claude-fable-5-2',
+                sessionRole: 'worker',
+            })).not.toThrow();
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'claude',
+                modelMode: 'claude-haiku-4-5',
+                sessionRole: 'worker',
+            })).toThrow(/无权使用模型/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'agy',
+                modelMode: 'gemini-4-neon-xhigh',
+                sessionRole: 'worker',
+            })).toThrow(/思考层级/);
+
+            expect(() => assertModelSelectionAllowed({
+                policy,
+                role,
+                engine: 'agy',
+                modelMode: 'gemini-4-neon-high',
+                sessionRole: 'worker',
+            })).not.toThrow();
+        }
+
+        // Admin is superordinate and NEVER restricted on interactive sessions
+        expect(() => assertModelSelectionAllowed({
+            policy: adminEffective,
+            role: 'admin',
+            engine: 'codex',
+            modelMode: 'gpt-6-luna',
+            sessionRole: 'interactive',
+        })).not.toThrow();
+        expect(() => assertModelSelectionAllowed({
+            policy: adminEffective,
+            role: 'admin',
+            engine: 'claude',
+            modelMode: 'claude-fable-5-2',
+            sessionRole: 'interactive',
         })).not.toThrow();
     });
 });

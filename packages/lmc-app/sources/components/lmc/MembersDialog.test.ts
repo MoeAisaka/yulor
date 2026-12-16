@@ -113,6 +113,13 @@ vi.mock('@/text', () => ({
 
 import { accountRequest, accountUpdate } from '@/sync/apiAccounts';
 import { MembersDialog } from './MembersDialog';
+import {
+    applyModelAccessChange,
+    buildMemberGovernancePolicyPatch,
+    resolveModelAccessState,
+    summarizeOnboardingPolicyBadges,
+} from './MemberPolicyFields';
+import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 import { MEMBERS_DIRECTORY_COPY } from '@/utils/lmc/membersDirectoryCopy';
 
 describe('accountRequest & MembersDialog', () => {
@@ -501,6 +508,70 @@ describe('accountRequest & MembersDialog', () => {
             expect(textContent).toContain('禁 Fast');
             expect(textContent).toContain('思考:low/medium');
             expect(textContent).toContain('限 1 模型');
+
+            // Worker-only governance: reserve the second agy model, and all of Codex, for Workers.
+            const byId = (testID: string) => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === testID);
+            const secondModelKey = String(modelButtons[1]!.props.testID).replace('onboarding-policy-model-agy-', '');
+            expect(secondModelKey).not.toBe(firstModelKey);
+            // 3 states while the engine is fully available; the allowlisted model reads "full", the other "disabled".
+            for (const state of ['full', 'worker', 'disabled']) {
+                expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-${state}`)).toHaveLength(1);
+            }
+            expect(byId(`onboarding-policy-model-access-agy-${firstModelKey}-full`)[0].props.accessibilityState.selected).toBe(true);
+            expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-disabled`)[0].props.accessibilityState.selected).toBe(true);
+            expect(byId('onboarding-policy-engine-access-agy-full')[0].props.accessibilityState.selected).toBe(true);
+            await act(async () => {
+                byId(`onboarding-policy-model-access-agy-${secondModelKey}-worker`)[0].props.onPress();
+            });
+            expect(byId(`onboarding-policy-model-access-agy-${secondModelKey}-worker`)[0].props.accessibilityState.selected).toBe(true);
+            // Every strip keeps one fixed height, whatever is selected.
+            const stripHeights = new Set(
+                tree.root.findAll((n: any) => n.type === 'View' && n.props.accessibilityRole === 'radiogroup').map((n: any) => n.props.style.height),
+            );
+            expect([...stripHeights]).toEqual([24]);
+
+            await act(async () => {
+                byId('onboarding-policy-model-tab-codex')[0].props.onPress();
+            });
+            await act(async () => {
+                byId('onboarding-policy-engine-access-codex-worker')[0].props.onPress();
+            });
+            expect(byId('onboarding-policy-engine-access-codex-worker')[0].props.accessibilityState.selected).toBe(true);
+            // A worker-only engine leaves two states per model: no "full".
+            const codexAccess = tree.root
+                .findAll((n: any) => n.type === 'Pressable' && typeof n.props.testID === 'string' && n.props.testID.startsWith('onboarding-policy-model-access-codex-'));
+            expect(codexAccess.length).toBeGreaterThan(0);
+            expect(codexAccess.some((n: any) => n.props.testID.endsWith('-full'))).toBe(false);
+            expect(codexAccess.filter((n: any) => n.props.testID.endsWith('-worker')).every((n: any) => n.props.accessibilityState.selected)).toBe(true);
+
+            await act(async () => {
+                await findButton('lmc.sharing.onboardingSaveDefaults')!.props.onPress();
+            });
+            expect(savedDefaults.policy.modelPolicy).toEqual({
+                allowFastMode: false,
+                allowedEffortLevels: ['low', 'medium'],
+                // Reserving a model under an active allowlist allowlists it too, or no Worker could run it.
+                allowedModels: { agy: [firstModelKey, secondModelKey] },
+                workerOnlyEngines: ['codex'],
+                workerOnlyModels: { agy: [secondModelKey] },
+            });
+            const badgeText = tree.root.findAllByType('Text').map((n: any) => n.children.join('')).join(' | ');
+            expect(badgeText).toContain('1 引擎仅执行节点');
+            expect(badgeText).toContain('1 模型仅执行节点');
+
+            // Back to "full access": the reservation is cleared, the allowlist entry stays.
+            await act(async () => {
+                byId('onboarding-policy-model-tab-agy')[0].props.onPress();
+            });
+            await act(async () => {
+                byId(`onboarding-policy-model-access-agy-${secondModelKey}-full`)[0].props.onPress();
+            });
+            await act(async () => {
+                await findButton('lmc.sharing.onboardingSaveDefaults')!.props.onPress();
+            });
+            expect(savedDefaults.policy.modelPolicy.workerOnlyModels).toBeUndefined();
+            expect(savedDefaults.policy.modelPolicy.allowedModels).toEqual({ agy: [firstModelKey, secondModelKey] });
+            expect(savedDefaults.policy.modelPolicy.workerOnlyEngines).toEqual(['codex']);
         } finally {
             mockMachines.current = [];
             if (tree) await act(async () => tree.unmount());
@@ -1001,5 +1072,76 @@ describe('accountRequest & MembersDialog', () => {
                 expect(value).not.toMatch(/[぀-ヿ㐀-鿿]/);
             }
         }
+    });
+});
+
+describe('member policy worker-only helpers', () => {
+    it('resolves the access state of a model row', () => {
+        const base = { modelKey: 'm-1', allowedModels: [] as string[], workerOnlyModels: [] as string[], engineWorkerOnly: false };
+        expect(resolveModelAccessState(base)).toBe('full');
+        expect(resolveModelAccessState({ ...base, allowedModels: ['m-1'] })).toBe('full');
+        expect(resolveModelAccessState({ ...base, allowedModels: ['m-2'] })).toBe('disabled');
+        expect(resolveModelAccessState({ ...base, workerOnlyModels: ['m-1'] })).toBe('worker');
+        expect(resolveModelAccessState({ ...base, allowedModels: ['m-2'], workerOnlyModels: ['m-1'] })).toBe('worker');
+        expect(resolveModelAccessState({ ...base, engineWorkerOnly: true })).toBe('worker');
+        expect(resolveModelAccessState({ ...base, engineWorkerOnly: true, allowedModels: ['m-2'] })).toBe('disabled');
+    });
+
+    it('keeps the allowlist and the worker-only list consistent across state changes', () => {
+        const catalogKeys = ['m-1', 'm-2', 'm-3'];
+        const change = (next: 'full' | 'worker' | 'disabled', allowedModels: string[], workerOnlyModels: string[], engineWorkerOnly = false) =>
+            applyModelAccessChange({ modelKey: 'm-1', next, allowedModels, workerOnlyModels, catalogKeys, engineWorkerOnly });
+
+        // Worker only, no allowlist: only the reservation is recorded.
+        expect(change('worker', [], [])).toEqual({ allowedModels: [], workerOnlyModels: ['m-1'] });
+        // Worker only under an active allowlist: allowlisted as well.
+        expect(change('worker', ['m-2'], [])).toEqual({ allowedModels: ['m-2', 'm-1'], workerOnlyModels: ['m-1'] });
+        // Full access clears the reservation and re-allowlists a disabled model.
+        expect(change('full', ['m-2', 'm-1'], ['m-1'])).toEqual({ allowedModels: ['m-2', 'm-1'], workerOnlyModels: [] });
+        expect(change('full', ['m-2'], [])).toEqual({ allowedModels: ['m-2', 'm-1'], workerOnlyModels: [] });
+        // Disabled removes it from both lists.
+        expect(change('disabled', ['m-2', 'm-1'], ['m-1'])).toEqual({ allowedModels: ['m-2'], workerOnlyModels: [] });
+        // Disabled with no allowlist starts one from the rest of the catalog.
+        expect(change('disabled', [], ['m-1'])).toEqual({ allowedModels: ['m-2', 'm-3'], workerOnlyModels: [] });
+        // The last usable model cannot be disabled: an empty allowlist would mean "everything".
+        expect(change('disabled', ['m-1'], ['m-1'])).toEqual({ allowedModels: ['m-1'], workerOnlyModels: ['m-1'] });
+        // On a worker-only engine "worker" needs no per-model entry.
+        expect(change('worker', ['m-2'], [], true)).toEqual({ allowedModels: ['m-2', 'm-1'], workerOnlyModels: [] });
+    });
+
+    it('writes worker-only rules into the policy patch and summarises them in both languages', () => {
+        const patch = buildMemberGovernancePolicyPatch({
+            promptReviewLevel: 'strict',
+            allowFastMode: true,
+            allowedEffortLevels: [],
+            allowedModelsByEngine: { claude: [], codex: [], agy: [] },
+            workerOnlyEngines: ['claude', 'claude', 'bogus' as any],
+            workerOnlyModelsByEngine: { codex: [' m-1 ', 'm-1', ''], agy: [] },
+        });
+        expect(patch.modelPolicy).toEqual({
+            allowFastMode: true,
+            workerOnlyEngines: ['claude'],
+            workerOnlyModels: { codex: ['m-1'] },
+        });
+        expect(summarizeOnboardingPolicyBadges(patch, true)).toEqual(['1 引擎仅执行节点', '1 模型仅执行节点']);
+        const en = summarizeOnboardingPolicyBadges(patch, false);
+        expect(en).toEqual(['1 worker-only CLI', '1 worker-only models']);
+        expect(en.join(' ')).not.toMatch(/[\u3400-\u9fff]/);
+
+        // Nothing reserved: the patch stays as small as before.
+        const plain = buildMemberGovernancePolicyPatch({
+            promptReviewLevel: 'strict',
+            allowFastMode: true,
+            allowedEffortLevels: [],
+            allowedModelsByEngine: { claude: [], codex: [], agy: [] },
+        });
+        expect(plain.modelPolicy).toEqual({ allowFastMode: true });
+    });
+
+    it('localises the worker-only server errors', () => {
+        expect(translateLmcServerMessage(undefined, 'engine_worker_only')).toContain('仅限执行节点');
+        expect(translateLmcServerMessage(undefined, 'model_worker_only')).toContain('仅限执行节点');
+        // A message from the server still wins in Chinese.
+        expect(translateLmcServerMessage('服务端文案', 'model_worker_only')).toBe('服务端文案');
     });
 });

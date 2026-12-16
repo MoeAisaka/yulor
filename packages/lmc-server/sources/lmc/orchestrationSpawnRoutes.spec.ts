@@ -424,6 +424,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             machineId: 'mid-work2',
             project: 'proj-alpha',
             hubSessionId: 'hub-member-1',
+            sessionRole: 'worker',
         }));
         expect(callOwnerMachineRpc).not.toHaveBeenCalled();
 
@@ -436,7 +437,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         });
         expect(sharedResume.statusCode).toBe(200);
         expect(sharedResume.json()).toMatchObject({ sessionId: 'sess-old-member-work2', resumed: true });
-        expect(resumeSharedWorker).toHaveBeenCalledWith(expect.objectContaining({ hubSessionId: 'hub-member-1' }));
+        expect(resumeSharedWorker).toHaveBeenCalledWith(expect.objectContaining({ hubSessionId: 'hub-member-1', sessionRole: 'worker' }));
 
         // Shared resume timeout must NOT fall through to createSharedWorker
         createSharedWorker.mockClear();

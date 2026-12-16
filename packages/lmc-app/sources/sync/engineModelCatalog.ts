@@ -2,8 +2,8 @@ import type { Metadata } from './storageTypes';
 import type { ModelMode } from '@/components/modelModeOptions';
 import { getAvailableModels } from '@/components/modelModeOptions';
 import type { SwitchableEngine } from './engineSwitch';
-import type { EffectiveMemberPolicy } from './apiAccounts';
-import { filterModelsByPolicy } from '@/utils/lmc/memberModelPolicy';
+import type { AccountRole, EffectiveMemberPolicy } from './apiAccounts';
+import { filterEnginesForInteractive, filterModelsByPolicy, type ModelPolicySessionRole } from '@/utils/lmc/memberModelPolicy';
 
 export type EngineModelGroup = {
     engine: SwitchableEngine;
@@ -27,6 +27,11 @@ export const ENGINE_NAMES: Record<SwitchableEngine, string> = { claude: 'Claude 
  * Returns null for anything that is not a plain Claude or Codex session. Rig,
  * Gemini and the rest have one engine for life, and offering to switch them
  * would offer something no runner implements.
+ *
+ * `options` carries the viewer's account role and the kind of session being
+ * configured. A non-admin interactive session never sees an engine or model
+ * reserved for Workers, except the session's own engine: a Worker session that
+ * is merely being viewed keeps its group (empty groups are dropped as before).
  */
 export function engineModelGroups(
     flavor: string | null | undefined,
@@ -35,6 +40,7 @@ export function engineModelGroups(
     selectedKey?: string | null,
     allowedEngines?: readonly SwitchableEngine[] | null,
     modelPolicy?: EffectiveMemberPolicy | null,
+    options?: { accountRole?: AccountRole | null; sessionRole?: ModelPolicySessionRole },
 ): EngineModelGroup[] | null {
     if (flavor !== 'claude' && flavor !== 'codex' && flavor !== 'agy') return null;
     const supportsAgyHandoff = Boolean(metadata?.sessionCapabilities?.engineHandoff || metadata?.sharedDevice);
@@ -44,13 +50,17 @@ export function engineModelGroups(
     const engines: SwitchableEngine[] = ['claude', 'codex'];
     if (supportsAgyHandoff && metadata?.modelCatalogs?.agy?.models.length) engines.push('agy');
     if (!engines.includes(flavor)) engines.unshift(flavor);
-    const filteredEngines = allowedSet ? engines.filter((engine) => allowedSet.has(engine)) : engines;
+    const grantedEngines = allowedSet ? engines.filter((engine) => allowedSet.has(engine)) : engines;
+    const filteredEngines = options?.sessionRole === 'worker'
+        ? grantedEngines
+        : filterEnginesForInteractive(grantedEngines, modelPolicy, options?.accountRole);
     return ([flavor, ...filteredEngines.filter(engine => engine !== flavor)] as SwitchableEngine[]).map(engine => ({
         engine, label: ENGINE_NAMES[engine], current: engine === flavor,
         models: filterModelsByPolicy(
             engine,
             getAvailableModels(engine, engine === flavor ? metadata : { ...metadata, models: undefined } as Metadata, translate, engine === flavor ? selectedKey : undefined),
             modelPolicy,
+            options,
         ),
     })).filter(group => group.models.length > 0);
 

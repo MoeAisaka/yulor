@@ -61,6 +61,14 @@ const CODE_MESSAGES_EN: Record<string, string> = {
     model_forbidden: 'This model is not enabled for your account',
     effort_forbidden: 'This thinking effort level is not enabled for your account',
     fast_mode_forbidden: 'Fast Mode is not enabled for your account',
+    engine_worker_only: 'This CLI engine is reserved for Workers on your account. Pick another engine, or let a hub dispatch a Worker.',
+    model_worker_only: 'This model is reserved for Workers on your account. Pick another model, or let a hub dispatch a Worker.',
+};
+
+/** Simplified-Chinese copy for codes the server may send without a message. */
+const CODE_MESSAGES_ZH_FALLBACK: Record<string, string> = {
+    engine_worker_only: '此 CLI 引擎在您的账号下仅限执行节点使用，请改用其他引擎，或由中枢派发执行节点。',
+    model_worker_only: '此模型在您的账号下仅限执行节点使用，请改用其他模型，或由中枢派发执行节点。',
 };
 
 const MESSAGE_MAP_EN: Record<string, string> = {
@@ -115,6 +123,8 @@ const COMMON_CODE_LOCALIZED: Record<string, Record<string, string>> = {
         prompt_blocked: '訊息已觸發帳號合規審查紅線，已被攔截',
         prompt_policy_blocked: '訊息已觸發帳號合規審查紅線，已被攔截',
         model_forbidden: '此模型未對您的帳號開放',
+        engine_worker_only: '此 CLI 引擎在您的帳號下僅限執行節點使用，請改用其他引擎，或由中樞派發執行節點。',
+        model_worker_only: '此模型在您的帳號下僅限執行節點使用，請改用其他模型，或由中樞派發執行節點。',
         effort_forbidden: '此思考層級未對您的帳號開放',
         fast_mode_forbidden: '您的帳號未開放加速模式',
     },
@@ -270,7 +280,7 @@ const COMMON_MESSAGE_LOCALIZED: Record<string, Record<string, string>> = {
 export function translateLmcServerMessage(message?: string | null, code?: string | null): string | undefined {
     const lang = getCurrentLanguage();
     if (lang === 'zh-Hans' || lang === 'zh-SG') {
-        return message || undefined;
+        return message || (code ? CODE_MESSAGES_ZH_FALLBACK[code] : undefined) || undefined;
     }
     const bucket = (lang === 'zh-TW' || lang === 'zh-HK' || lang === 'zh-MO') ? 'zh-Hant' : lang;
     if (code && COMMON_CODE_LOCALIZED[bucket]?.[code]) {

@@ -564,6 +564,9 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install or uninstall system software');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Worker-Only CLIs & Models');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerOnlyEngines');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('accountModelPolicy');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively ask first whether they want you to enable or configure it for them directly');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Proactive Migration of Prior AI Context & Personalized Capabilities');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Personalized Capabilities Migration');

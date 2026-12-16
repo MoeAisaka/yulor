@@ -50,6 +50,9 @@ import {
     MemberPolicyFields,
     buildMemberGovernancePolicyPatch,
     cloneModelEffortLevelsByEngine,
+    cloneWorkerOnlyModelsByEngine,
+    normalizeWorkerOnlyEngines,
+    type WorkerOnlyModelsByEngine,
     type ModelEffortLevelsByEngine,
 } from './MemberPolicyFields';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
@@ -111,6 +114,13 @@ export function MemberGovernanceEditor({
     });
     const [modelEffortLevelsByEngine, setModelEffortLevelsByEngine] = React.useState<ModelEffortLevelsByEngine>(
         () => cloneModelEffortLevelsByEngine(member.effectivePolicy?.modelPolicy.modelEffortLevels),
+    );
+    // Engines and models reserved for delegated Worker sessions (older servers omit both).
+    const [workerOnlyEngines, setWorkerOnlyEngines] = React.useState<PolicyEngine[]>(
+        () => normalizeWorkerOnlyEngines(member.effectivePolicy?.modelPolicy.workerOnlyEngines),
+    );
+    const [workerOnlyModelsByEngine, setWorkerOnlyModelsByEngine] = React.useState<WorkerOnlyModelsByEngine>(
+        () => cloneWorkerOnlyModelsByEngine(member.effectivePolicy?.modelPolicy.workerOnlyModels),
     );
 
     // Member cross-machine migration state
@@ -265,6 +275,8 @@ export function MemberGovernanceEditor({
                         allowedEffortLevels,
                         allowedModelsByEngine,
                         modelEffortLevelsByEngine,
+                        workerOnlyEngines,
+                        workerOnlyModelsByEngine,
                         ...(clusterChanged ? { clusterAccess } : {}),
                     }),
                 );
@@ -666,6 +678,30 @@ export function MemberGovernanceEditor({
                 </View>
             )}
 
+            {member.role === 'admin' && (
+                <View
+                    testID="member-governance-admin-note"
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        paddingHorizontal: 11,
+                        paddingVertical: 9,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: tokens.tones.neutral.border,
+                        backgroundColor: tokens.tones.neutral.bg,
+                    }}
+                >
+                    <Ionicons name="shield-checkmark-outline" size={14} color={theme.colors.textSecondary} style={{ marginTop: 1 }} />
+                    <Text style={{ flex: 1, minWidth: 0, fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
+                        {zh
+                            ? '管理员拥有最高权限：下方的模型限制与「仅执行节点」策略不会对管理员生效。'
+                            : 'Administrators are superordinate: the model limits and Worker-only rules below never restrict an administrator.'}
+                    </Text>
+                </View>
+            )}
+
             {/* 2 & 3. Prompt Compliance Guardrails & Model Permissions */}
             <MemberPolicyFields
                 promptReviewLevel={promptReviewLevel}
@@ -678,6 +714,10 @@ export function MemberGovernanceEditor({
                 onChangeAllowedModelsByEngine={setAllowedModelsByEngine}
                 modelEffortLevelsByEngine={modelEffortLevelsByEngine}
                 onChangeModelEffortLevelsByEngine={setModelEffortLevelsByEngine}
+                workerOnlyEngines={workerOnlyEngines}
+                onChangeWorkerOnlyEngines={setWorkerOnlyEngines}
+                workerOnlyModelsByEngine={workerOnlyModelsByEngine}
+                onChangeWorkerOnlyModelsByEngine={setWorkerOnlyModelsByEngine}
                 machines={machines}
                 disabled={saving}
             />

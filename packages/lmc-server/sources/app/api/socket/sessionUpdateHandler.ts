@@ -11,12 +11,96 @@ import { lmcAuth } from "@/lmc/auth";
 import { multiAccountEnabled } from "@/lmc/access/features";
 import { notifySharedSession } from "@/lmc/access/sessionNotifications";
 import { decryptResourceJson, encryptResourceJson } from "@/lmc/access/resourceCrypto";
+import { type AccountRole } from "@/lmc/access/policy";
 import {
     assertModelSelectionAllowed,
     hasEngineSpecificModelRestrictions,
     hasModelPolicyRestrictions,
+    isStoredSessionWorker,
     resolveEffectiveMemberPolicy,
+    type EffectiveMemberPolicy,
 } from "@/lmc/access/memberPolicies";
+
+function extractSharedLaunchString(meta: Record<string, unknown> | null, key: 'modelMode' | 'effortLevel'): string | null {
+    const raw = meta?.sharedLaunch;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const val = (raw as Record<string, unknown>)[key];
+    return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+/**
+ * Authoritative policy validation for direct `user-scoped` socket `update-metadata` writes.
+ * Blocks non-admin clients from forging `orchestration.role = 'worker'` or mutating `modelMode`
+ * / `currentModelCode` / `sharedLaunch` onto `workerOnly` engines or models.
+ */
+export function validateUserScopedSessionMetadataUpdate(input: {
+    actorRole: AccountRole;
+    policy: EffectiveMemberPolicy;
+    trustedFlavor: string | null;
+    storedMeta: Record<string, unknown> | null;
+    nextMeta: Record<string, unknown>;
+}): void {
+    const { actorRole, policy, trustedFlavor, storedMeta, nextMeta } = input;
+    if (actorRole === 'admin') return;
+
+    const storedIsWorker = isStoredSessionWorker(storedMeta);
+    const nextIsWorker = isStoredSessionWorker(nextMeta);
+    if (!storedIsWorker && nextIsWorker) {
+        throw new AccessError(
+            403,
+            'orchestration_role_forbidden',
+            '仅中枢执行单元调度可将普通会话标记为执行节点',
+        );
+    }
+
+    const storedModelMode = typeof storedMeta?.modelMode === 'string'
+        ? storedMeta.modelMode
+        : (typeof storedMeta?.currentModelCode === 'string' ? storedMeta.currentModelCode : null);
+    const requestedModel = typeof nextMeta.modelMode === 'string'
+        ? nextMeta.modelMode
+        : (typeof nextMeta.currentModelCode === 'string'
+            ? nextMeta.currentModelCode
+            : storedModelMode);
+    const requestedEffort = typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null;
+    const modelChanged = (typeof nextMeta.modelMode === 'string' && nextMeta.modelMode !== storedModelMode)
+        || (typeof nextMeta.currentModelCode === 'string' && nextMeta.currentModelCode !== storedModelMode);
+    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
+    if ((requestedModel || requestedEffort || (!storedIsWorker && policy.modelPolicy.workerOnlyEngines.length > 0)) && hasEngineRules && !trustedFlavor) {
+        throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
+    }
+    assertModelSelectionAllowed({
+        role: actorRole,
+        policy,
+        engine: trustedFlavor,
+        modelMode: requestedModel,
+        effortLevel: requestedEffort,
+        fastMode: typeof nextMeta.fastMode === 'boolean' ? nextMeta.fastMode : null,
+        sessionRole: (storedIsWorker && !modelChanged) ? 'worker' : 'interactive',
+        requireConcreteModelOnWorkerOnly: !storedIsWorker || modelChanged || typeof nextMeta.modelMode === 'string',
+    });
+
+    const storedLaunchModel = extractSharedLaunchString(storedMeta, 'modelMode');
+    const nextLaunchModel = extractSharedLaunchString(nextMeta, 'modelMode');
+    const storedLaunchEffort = extractSharedLaunchString(storedMeta, 'effortLevel');
+    const nextLaunchEffort = extractSharedLaunchString(nextMeta, 'effortLevel');
+    const launchModelChanged = nextLaunchModel !== storedLaunchModel;
+    const launchEffortChanged = nextLaunchEffort !== storedLaunchEffort;
+    if (launchModelChanged || launchEffortChanged) {
+        if (hasEngineRules && !trustedFlavor) {
+            throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
+        }
+        assertModelSelectionAllowed({
+            role: actorRole,
+            policy,
+            engine: trustedFlavor,
+            modelMode: nextLaunchModel,
+            effortLevel: nextLaunchEffort,
+            fastMode: null,
+            sessionRole: (storedIsWorker && !launchModelChanged) ? 'worker' : 'interactive',
+            requireConcreteModelOnWorkerOnly: !storedIsWorker || launchModelChanged,
+        });
+    }
+}
 import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
 import { AccessError } from "@/lmc/access/policy";
 import { clearSessionTelemetrySample, recordAccountTraffic, recordSessionActivitySample, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
@@ -96,23 +180,12 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                                     if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
                                         trustedFlavor = storedMeta.flavor;
                                     }
-                                    const requestedModel = typeof nextMeta.modelMode === 'string'
-                                        ? nextMeta.modelMode
-                                        : (typeof nextMeta.currentModelCode === 'string'
-                                            ? nextMeta.currentModelCode
-                                            : (typeof storedMeta?.modelMode === 'string' ? storedMeta.modelMode : null));
-                                    const requestedEffort = typeof nextMeta.effortLevel === 'string' ? nextMeta.effortLevel : null;
-                                    const hasEngineRules = hasEngineSpecificModelRestrictions(policy);
-                                    if ((requestedModel || requestedEffort) && hasEngineRules && !trustedFlavor) {
-                                        throw new AccessError(403, 'model_forbidden', '当前会话引擎信息缺失，无法校验账号模型权限');
-                                    }
-                                    assertModelSelectionAllowed({
-                                        role: actorRole,
+                                    validateUserScopedSessionMetadataUpdate({
+                                        actorRole,
                                         policy,
-                                        engine: trustedFlavor,
-                                        modelMode: requestedModel,
-                                        effortLevel: requestedEffort,
-                                        fastMode: typeof nextMeta.fastMode === 'boolean' ? nextMeta.fastMode : null,
+                                        trustedFlavor,
+                                        storedMeta,
+                                        nextMeta,
                                     });
                                 },
                             ));

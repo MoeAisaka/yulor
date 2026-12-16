@@ -31,7 +31,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Constants from 'expo-constants';
 import { useHeaderHeight } from '@/utils/responsive';
-import { getCurrentLanguage, t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { useAllMachines, useAllSessions, useSessions, useSetting, useSharedCluster, useSharedMachines, storage } from '@/sync/storage';
 import { createClusterSession } from '@/sync/apiCluster';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
@@ -99,7 +99,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { getNewSessionSidebarLayout } from '@/utils/newSessionSidebarLayout';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { refreshAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { filterEffortsByPolicy, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
+import { filterEffortsByPolicy, filterEnginesForInteractive, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
 import { filterAgentsBySignIn, useDeviceEngineStatuses } from '@/sync/deviceEngineReadiness';
 import { formatMachineQuotaHint, type QuotaProviderEngine } from '@/sync/quotaDisplay';
 import { getAgentPickerItems, getModePickerItems } from '@/utils/newSessionPickerItems';
@@ -1029,7 +1029,10 @@ function NewSessionScreen() {
         Boolean(ownEngineMachine && isMachineOnline(ownEngineMachine) && ownEngineMachine.metadata?.engineLogin),
         activePicker === 'settings',
     );
-    const availableAgents = React.useMemo(() => {
+    const memberPolicy = currentAccount.effectivePolicy;
+    const accountRole = currentAccount.role;
+    // Engines this machine offers, before the member's worker-only policy is applied.
+    const grantedAgents = React.useMemo(() => {
         const base = ALL_AGENTS.filter((agent) => machineChoiceAgentAvailable(selectedChoice, agent.key));
         // The cluster machine already publishes exactly the engines this account may use.
         if (isClusterSelected) return base.filter((agent) => agent.key !== 'rig');
@@ -1040,6 +1043,17 @@ function NewSessionScreen() {
         const allowedSet = new Set<string>(allowed);
         return base.filter((agent) => allowedSet.has(agent.key));
     }, [selectedChoice, selectedSharedMachine, deviceEngineStatuses, isClusterSelected]);
+    // A new session is always interactive, so engines reserved for Workers are
+    // not offered here — on the cluster, a shared device or the member's own.
+    // Administrators are never restricted.
+    const availableAgents = React.useMemo(() => {
+        const interactiveKeys = new Set<string>(
+            filterEnginesForInteractive(grantedAgents.map((agent) => agent.key), memberPolicy, accountRole),
+        );
+        return grantedAgents.filter((agent) => interactiveKeys.has(agent.key));
+    }, [grantedAgents, memberPolicy, accountRole]);
+    /** Every engine this machine offers is reserved for Workers: nothing can be started interactively. */
+    const allEnginesWorkerOnly = grantedAgents.length > 0 && availableAgents.length === 0;
 
     // If current agent not available on this machine, switch to first available
     React.useEffect(() => {
@@ -1065,7 +1079,6 @@ function NewSessionScreen() {
             effortLevel: rigCreation.defaultEffortForModel(rigCreation.defaultModelKey),
         }
         : resolveAgentDefaultConfig(agentDefaultOverrides, selectedAgent, happyCliVersion, machineModelMetadata(selectedChoice?.lmcMachine?.metadata).modelCatalogs), [agentDefaultOverrides, happyCliVersion, selectedAgent, rigCreation, selectedChoice]);
-    const memberPolicy = currentAccount.effectivePolicy;
     const modelModes = React.useMemo<ModelMode[]>(
         () => rigCreation?.models ?? filterModelsByPolicy(
             selectedAgent,
@@ -1076,8 +1089,9 @@ function NewSessionScreen() {
                 t,
             ),
             memberPolicy,
+            { accountRole, sessionRole: 'interactive' },
         ),
-        [selectedAgent, effectiveAgentDefaults.modelMode, draft.modelMode, rigCreation, selectedChoice, memberPolicy],
+        [selectedAgent, effectiveAgentDefaults.modelMode, draft.modelMode, rigCreation, selectedChoice, memberPolicy, accountRole],
     );
 
     // Discovery may reorder the list between renders; selection belongs to an ID, not an index.
@@ -1774,7 +1788,8 @@ function NewSessionScreen() {
     }, [agentWorkspaces, clearImages, allMachines, ownMachineIds, sharedMachineById, sharedMachineIds, selectedChoice, canPickWorktree, creationFastActive, currentEffort?.key, currentModelKey, currentPermission?.key, effectiveAgentDefaults.effortLevel, effectiveAgentDefaults.modelMode, effectiveAgentDefaults.permissionMode, navigateToSession, picksWorkspaces, router, selectedAgent, selectedMachineId, selectedPath, selectedProjectId, worktreeKey, clusterSummary, clusterCopy]);
 
     const canSend = selectedMachineId && selectedMachine && isMachineOnline(selectedMachine) && !isSpawning
-        && (!isClusterSelected || availableAgents.length > 0);
+        && (!isClusterSelected || availableAgents.length > 0)
+        && !allEnginesWorkerOnly;
     React.useEffect(() => {
         if (
             autoSubmit !== '1'
@@ -2519,7 +2534,11 @@ function NewSessionScreen() {
         </>
     );
 
-    const composerPlaceholder = selectedAgent === 'codex' ? 'Ask Codex' : `Ask ${agent.label}`;
+    const composerPlaceholder = allEnginesWorkerOnly
+        ? (isChineseLanguage(getCurrentLanguage())
+            ? '此设备上的引擎仅限执行节点使用，请换一台设备或联系管理员'
+            : 'Engines here are reserved for Workers. Pick another device or ask an admin.')
+        : selectedAgent === 'codex' ? 'Ask Codex' : `Ask ${agent.label}`;
     const sendButtonIconColor = isNativeMobile
         ? theme.colors.text
         : theme.colors.button.primary.tint;

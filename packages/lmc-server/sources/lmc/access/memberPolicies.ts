@@ -47,6 +47,23 @@ export const MemberModelPolicySchema = z
             .optional(),
         /** Whether Fast Mode is permitted for this account (defaults to true). */
         allowFastMode: z.boolean().optional(),
+        /**
+         * CLI engines restricted strictly to Hub-dispatched Worker execution nodes for non-admin accounts
+         * (members & co-admins). Hidden from interactive New Session & switcher UIs; admins bypass.
+         */
+        workerOnlyEngines: z.array(z.enum(POLICY_ENGINES)).max(3).optional(),
+        /**
+         * Per-engine models restricted strictly to Hub-dispatched Worker execution nodes for non-admin accounts.
+         * Hidden from interactive model pickers; allowed when a legitimate Hub spawns/resumes a Worker.
+         */
+        workerOnlyModels: z
+            .object({
+                claude: z.array(z.string().min(1).max(128)).max(64).optional(),
+                codex: z.array(z.string().min(1).max(128)).max(64).optional(),
+                agy: z.array(z.string().min(1).max(128)).max(64).optional(),
+            })
+            .strict()
+            .optional(),
     })
     .strict();
 
@@ -128,10 +145,21 @@ export interface EffectiveMemberPolicy {
         allowedEffortLevels: EffortLevelName[];
         modelEffortLevels: Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>>;
         allowFastMode: boolean;
+        workerOnlyEngines: PolicyEngine[];
+        workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
     };
     clusterAccess: MemberClusterAccess;
     updatedAt: number | null;
     updatedBy: string | null;
+}
+
+export type PolicySessionRole = 'interactive' | 'worker';
+
+/** Authoritatively check whether decrypted session metadata belongs to a Hub-dispatched Worker. */
+export function isStoredSessionWorker(meta: Record<string, unknown> | null | undefined): boolean {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+    const orch = meta.orchestration as { role?: unknown } | undefined;
+    return orch?.role === 'worker';
 }
 
 interface StoredMemberPolicies {
@@ -185,11 +213,26 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
             }
         }
     }
+    const workerOnlyEngines = Array.isArray(raw.workerOnlyEngines) && raw.workerOnlyEngines.length > 0
+        ? POLICY_ENGINES.filter((eng) => raw.workerOnlyEngines!.includes(eng))
+        : undefined;
+    const workerOnlyModels: Partial<Record<PolicyEngine, string[]>> = {};
+    if (raw.workerOnlyModels) {
+        for (const eng of POLICY_ENGINES) {
+            const list = raw.workerOnlyModels[eng];
+            if (Array.isArray(list) && list.length > 0) {
+                const cleaned = Array.from(new Set(list.map((s) => s.trim()).filter(Boolean)));
+                if (cleaned.length > 0) workerOnlyModels[eng] = cleaned;
+            }
+        }
+    }
     return {
         ...(Object.keys(allowedModels).length > 0 ? { allowedModels } : {}),
         ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
         ...(Object.keys(modelEffortLevels).length > 0 ? { modelEffortLevels } : {}),
         allowFastMode: raw.allowFastMode !== false,
+        ...(workerOnlyEngines && workerOnlyEngines.length > 0 ? { workerOnlyEngines } : {}),
+        ...(Object.keys(workerOnlyModels).length > 0 ? { workerOnlyModels } : {}),
     };
 }
 
@@ -307,6 +350,8 @@ export function resolveEffectiveMemberPolicy(
             allowedEffortLevels: normalizedModel.allowedEffortLevels ?? [],
             modelEffortLevels: normalizedModel.modelEffortLevels ?? {},
             allowFastMode: normalizedModel.allowFastMode !== false,
+            workerOnlyEngines: normalizedModel.workerOnlyEngines ?? [],
+            workerOnlyModels: normalizedModel.workerOnlyModels ?? {},
         },
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         updatedAt: record?.updatedAt ?? null,
@@ -316,8 +361,10 @@ export function resolveEffectiveMemberPolicy(
 
 export function hasEngineSpecificModelRestrictions(policy: EffectiveMemberPolicy): boolean {
     const mp = policy.modelPolicy;
+    if (mp.workerOnlyEngines.length > 0) return true;
     for (const eng of POLICY_ENGINES) {
         if ((mp.allowedModels[eng]?.length ?? 0) > 0) return true;
+        if ((mp.workerOnlyModels[eng]?.length ?? 0) > 0) return true;
         const effortMap = mp.modelEffortLevels[eng];
         if (effortMap && Object.values(effortMap).some((list) => Array.isArray(list) && list.length > 0)) {
             return true;
@@ -364,13 +411,34 @@ export function assertModelSelectionAllowed(input: {
     effortLevel?: string | null;
     fastMode?: boolean | null;
     bypassForAdmin?: boolean;
+    /**
+     * Authoritative session role: `'interactive'` (default, fail-closed) enforces `workerOnlyEngines`
+     * and `workerOnlyModels`; `'worker'` allows Hub-dispatched Workers to run worker-only CLIs/models
+     * while still enforcing allowlists, thinking effort limits, and fastMode restrictions.
+     */
+    sessionRole?: PolicySessionRole;
+    /**
+     * When `sessionRole === 'interactive'` and `workerOnlyModels[eng]` is non-empty, fail closed if
+     * `modelMode` is omitted or `'default'` so a user cannot launch/switch onto a worker-only default model.
+     * Defaults to `true`.
+     */
+    requireConcreteModelOnWorkerOnly?: boolean;
 }): void {
     if (input.role === 'admin' && input.bypassForAdmin !== false) return;
     const mp = input.policy.modelPolicy;
+    const isWorker = input.sessionRole === 'worker';
 
     const eng = input.engine === 'claude' || input.engine === 'codex' || input.engine === 'agy'
         ? input.engine
         : null;
+
+    if (!isWorker && eng && mp.workerOnlyEngines.includes(eng)) {
+        throw new AccessError(
+            403,
+            'engine_worker_only',
+            `当前账号的「${eng}」仅限执行节点使用，无法直接新建或切换到该 CLI；可由中枢会话按需派发执行单元`,
+        );
+    }
 
     const rawModel = typeof input.modelMode === 'string' ? input.modelMode.trim() : '';
     const normalizedModel = rawModel ? rawModel.toLowerCase() : null;
@@ -378,6 +446,33 @@ export function assertModelSelectionAllowed(input: {
     const suffixMatch = normalizedModel && !isDefaultOrMissingModel ? EFFORT_SUFFIX_RE.exec(normalizedModel) : null;
     const baseModel = suffixMatch?.[1] ?? null;
     const suffixEffort = (suffixMatch?.[2]?.toLowerCase() as EffortLevelName | undefined) ?? null;
+
+    const workerOnlyList = eng ? mp.workerOnlyModels[eng] : undefined;
+    const hasWorkerOnlyModels = Array.isArray(workerOnlyList) && workerOnlyList.length > 0;
+    const workerOnlySet = hasWorkerOnlyModels
+        ? new Set(workerOnlyList.map((s) => s.trim().toLowerCase()).filter(Boolean))
+        : null;
+
+    if (!isWorker && eng && hasWorkerOnlyModels && workerOnlySet && workerOnlySet.size > 0) {
+        if (isDefaultOrMissingModel) {
+            if (input.requireConcreteModelOnWorkerOnly !== false) {
+                throw new AccessError(
+                    403,
+                    'model_worker_only',
+                    '当前账号已将部分模型限定为仅执行节点使用，请明确选择允许直接对话的模型',
+                );
+            }
+        } else if (
+            workerOnlySet.has(normalizedModel)
+            || Boolean(baseModel && suffixEffort && workerOnlySet.has(baseModel))
+        ) {
+            throw new AccessError(
+                403,
+                'model_worker_only',
+                `当前账号的模型「${input.modelMode}」仅限执行节点使用，无法在对话中直接选用；可由中枢会话按需派发执行单元`,
+            );
+        }
+    }
 
     const engineEffortMap = eng ? mp.modelEffortLevels[eng] : undefined;
     const perModelRule = eng && !isDefaultOrMissingModel
@@ -389,8 +484,16 @@ export function assertModelSelectionAllowed(input: {
     if (normalizedModel && !isDefaultOrMissingModel && eng) {
         const allowList = mp.allowedModels[eng];
         const hasAllowList = Array.isArray(allowList) && allowList.length > 0;
-        const normalizedAllow = hasAllowList
-            ? new Set(allowList.map((s) => s.trim().toLowerCase()).filter(Boolean))
+        // For legitimate Workers, `workerOnlyModels[eng]` is always permitted alongside `allowedModels[eng]`
+        // even if `allowedModels[eng]` only lists interactive models.
+        const combinedAllow = hasAllowList
+            ? [
+                ...allowList,
+                ...(isWorker && workerOnlyList ? workerOnlyList : []),
+            ]
+            : null;
+        const normalizedAllow = combinedAllow
+            ? new Set(combinedAllow.map((s) => s.trim().toLowerCase()).filter(Boolean))
             : null;
         const exactMatch = normalizedAllow ? normalizedAllow.has(normalizedModel) : false;
 

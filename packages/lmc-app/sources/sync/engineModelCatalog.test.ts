@@ -30,6 +30,57 @@ describe('engineModelGroups', () => {
     });
 });
 
+describe('engineModelGroups with worker-only policy', () => {
+    const policy = (modelPolicy: Record<string, unknown>) => ({
+        promptReviewLevel: 'strict',
+        modelPolicy: {
+            allowedModels: {},
+            allowedEffortLevels: [],
+            allowFastMode: true,
+            workerOnlyEngines: [],
+            workerOnlyModels: {},
+            ...modelPolicy,
+        },
+        updatedAt: null,
+        updatedBy: null,
+    }) as any;
+
+    it('drops a worker-only engine from an interactive member session', () => {
+        const restricted = policy({ workerOnlyEngines: ['codex'] });
+        for (const accountRole of ['member', 'co_admin'] as const) {
+            const groups = engineModelGroups('claude', null, t, null, null, restricted, { accountRole, sessionRole: 'interactive' })!;
+            expect(groups.map((group) => group.engine)).toEqual(['claude']);
+        }
+        // Interactive is the default when no session role is given.
+        expect(engineModelGroups('claude', null, t, null, null, restricted, { accountRole: 'member' })!.map((g) => g.engine)).toEqual(['claude']);
+    });
+
+    it('drops worker-only models and the synthetic default from the other engine', () => {
+        const restricted = policy({ workerOnlyModels: { codex: ['gpt-6-astra'] } });
+        const groups = engineModelGroups('claude', null, t, null, null, restricted, { accountRole: 'member', sessionRole: 'interactive' })!;
+        const codex = groups.find((group) => group.engine === 'codex')!;
+        expect(codex.models.length).toBeGreaterThan(0);
+        expect(codex.models.some((model) => model.key === 'gpt-6-astra')).toBe(false);
+        expect(codex.models.some((model) => model.key === 'default')).toBe(false);
+        expect(engineForModelKey(groups, 'gpt-6-astra')).toBeNull();
+    });
+
+    it('leaves an administrator with every engine and model', () => {
+        const restricted = policy({ workerOnlyEngines: ['codex'], workerOnlyModels: { claude: ['claude-opus-5'] } });
+        const open = engineModelGroups('claude', null, t)!;
+        const admin = engineModelGroups('claude', null, t, null, null, restricted, { accountRole: 'admin', sessionRole: 'interactive' })!;
+        expect(admin.map((group) => [group.engine, group.models.map((model) => model.key)]))
+            .toEqual(open.map((group) => [group.engine, group.models.map((model) => model.key)]));
+    });
+
+    it('keeps reserved engines for a worker session', () => {
+        const restricted = policy({ workerOnlyEngines: ['codex'], workerOnlyModels: { codex: ['gpt-6-astra'] } });
+        const groups = engineModelGroups('codex', null, t, null, null, restricted, { accountRole: 'member', sessionRole: 'worker' })!;
+        expect(groups[0].engine).toBe('codex');
+        expect(groups[0].models.some((model) => model.key === 'gpt-6-astra')).toBe(true);
+    });
+});
+
 describe('engineForModelKey', () => {
     it('says which engine would have to run a model', () => {
         const groups = engineModelGroups('claude', null, t)!;

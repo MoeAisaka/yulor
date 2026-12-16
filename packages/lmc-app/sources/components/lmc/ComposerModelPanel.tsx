@@ -232,8 +232,8 @@ export function ComposerModelPanel(props: ComposerModelPanelProps) {
     const panelStyle = useDrillIn(-14, showingModels, true);
 
     const groups = React.useMemo(() => (
-        props.onEngineSwitch ? engineModelGroups(props.flavor, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy) : null
-    ), [currentAccount.effectivePolicy, props.allowedEngines, props.flavor, props.metadata, props.modelMode?.key, props.onEngineSwitch]);
+        props.onEngineSwitch ? engineModelGroups(props.flavor, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy, { accountRole: currentAccount.role, sessionRole: 'interactive' }) : null
+    ), [currentAccount.effectivePolicy, currentAccount.role, props.allowedEngines, props.flavor, props.metadata, props.modelMode?.key, props.onEngineSwitch]);
 
     const pickModel = React.useCallback((model: ModelMode, chosenEngine?: SwitchableEngine) => {
         hapticsLight();

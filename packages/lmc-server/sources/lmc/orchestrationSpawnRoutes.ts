@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { log } from '@/utils/log';
-import { AccessError, type SharedMachineEngine } from './access/policy';
+import { AccessError, type AccountRole, type SharedMachineEngine } from './access/policy';
+import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './access/memberPolicies';
 import { parseRuntimeScope } from './access/runtimeScope';
 import { extractConcurrencyLimitError } from './access/deviceRuns';
 
@@ -66,7 +67,7 @@ export interface ResumeSessionCheck {
 export interface OrchestrationSpawnRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
-    loadAccount: (userId: string) => Promise<{ id: string; enabled: boolean } | null>;
+    loadAccount: (userId: string) => Promise<{ id: string; enabled: boolean; role?: AccountRole } | null>;
     loadHubSession: (actorId: string, hubSessionId: string) => Promise<HubSessionRecord | null>;
     resolveTargetMachine: (
         actorId: string,
@@ -93,6 +94,7 @@ export interface OrchestrationSpawnRouteDeps {
         permissionMode?: string;
         hubSessionId: string;
         requestId: string;
+        sessionRole?: PolicySessionRole;
     }) => Promise<{ sessionId: string }>;
     resumeSharedWorker: (input: {
         actorId: string;
@@ -102,6 +104,7 @@ export interface OrchestrationSpawnRouteDeps {
         modelMode: string;
         effortLevel: string;
         permissionMode?: string;
+        sessionRole?: PolicySessionRole;
     }) => Promise<{ sessionId: string }>;
     /** Optional clock override for deterministic deadline tests. */
     now?: () => number;
@@ -229,6 +232,12 @@ export function registerOrchestrationSpawnRoutes(
         }
         const input = parsed.data;
 
+        if (verified.kind === 'web' && account.role && account.role !== 'admin') {
+            return reply.code(403).send({
+                error: '仅中枢会话凭据可发起执行单元调度',
+                code: 'hub_scope_mismatch',
+            });
+        }
         if (verified.kind === 'session') {
             const rtScope = parseRuntimeScope(verified.extras);
             if (!rtScope || rtScope.sessionId !== input.hubSessionId) {
@@ -299,6 +308,12 @@ export function registerOrchestrationSpawnRoutes(
                 });
             }
 
+            // Only authenticated CLI/daemon tokens (`session` / `device`) represent a real Hub orchestrator;
+            // browser `web` tokens stay fail-closed `'interactive'` for non-admin accounts.
+            const workerSessionRole: PolicySessionRole = (verified.kind === 'session' || verified.kind === 'device')
+                ? 'worker'
+                : 'interactive';
+
             // Shared-device path (multi-account granted host, or any session-scoped caller)
             if (target.kind === 'shared' || verified.kind === 'session') {
                 if (canResume && input.resumeSessionId) {
@@ -311,6 +326,7 @@ export function registerOrchestrationSpawnRoutes(
                             modelMode: input.model,
                             effortLevel: input.effort,
                             permissionMode: input.permissionMode,
+                            sessionRole: workerSessionRole,
                         });
                         return {
                             type: 'success',
@@ -358,6 +374,7 @@ export function registerOrchestrationSpawnRoutes(
                     permissionMode: input.permissionMode,
                     hubSessionId: input.hubSessionId,
                     requestId: input.requestId || `orch-${randomUUID()}`,
+                    sessionRole: workerSessionRole,
                 });
                 return {
                     type: 'success',
@@ -369,6 +386,17 @@ export function registerOrchestrationSpawnRoutes(
             }
 
             // Owner's own machine direct encrypted daemon RPC path
+            if (account.role && account.role !== 'admin') {
+                assertModelSelectionAllowed({
+                    role: account.role,
+                    policy: resolveEffectiveMemberPolicy(verified.userId, account.role),
+                    engine: input.agent,
+                    modelMode: input.model,
+                    effortLevel: input.effort,
+                    fastMode: null,
+                    sessionRole: workerSessionRole,
+                });
+            }
             if (!target.hasEncryptionKey) {
                 return reply.code(409).send({
                     error: '目标设备密钥版本不支持服务端直连拉起，将回退到前端中继',

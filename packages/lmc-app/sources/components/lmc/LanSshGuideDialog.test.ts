@@ -77,7 +77,7 @@ vi.mock('@/components/lmc/DownloadToMachineDialog', () => ({
 }));
 vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
     SettingsBadge: ({ label, testID, tone }: any) => React.createElement('Badge', { testID, tone }, label),
-    SettingsBanner: ({ message, testID, action }: any) => React.createElement('Banner', { testID }, message, action),
+    SettingsBanner: ({ message, testID, action, tone }: any) => React.createElement('Banner', { testID, tone }, message, action),
     SettingsButton: ({ label, testID, disabled, onPress, variant }: any) =>
         React.createElement('Button', { testID, disabled, onPress, variant }, label),
     SettingsCard: ({ children, testID }: any) => React.createElement('Card', { testID }, children),
@@ -256,7 +256,7 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         });
     });
 
-    it('hides backend host selector and hostnames for regular members and still routes retest automatically', async () => {
+    it('hides backend host selector and hostnames for regular members and still routes the check automatically', async () => {
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn() }));
@@ -274,12 +274,12 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
         expect(text).not.toContain('Node-Alpha');
         expect(text).not.toContain('Node-Beta');
 
-        const retestBtn = tree.root.findAllByType('Button').find((b: any) => collectText(b) === '重测');
-        expect(retestBtn).toBeDefined();
+        expect(tree.root.findAllByType('Button').filter((b: any) => collectText(b) === '重测')).toHaveLength(0);
+        const checkButtons = tree.root.findAllByType('Button').filter((b: any) => collectText(b) === '检测');
+        expect(checkButtons).toHaveLength(1);
         await act(async () => {
-            retestBtn.props.onPress();
-            await Promise.resolve();
-            await Promise.resolve();
+            checkButtons[0].props.onPress();
+            for (let i = 0; i < 8; i += 1) await Promise.resolve();
         });
         expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', expect.objectContaining({ alias: 'my-pc' }));
         expect(collectText(tree.toJSON())).toContain('全会话已自动生效');
@@ -453,6 +453,71 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
             vi.useRealTimers();
         }
     });
+    it('checks Auto-install Companion by default, installs after a save, and skips the install once unchecked', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.fetchPortableSshProfile.mockResolvedValue({
+                profile: { ...sampleProfile, devices: [] },
+                hosts: samplePortableHosts,
+            });
+            mocks.fetchMachineLanSshStatus.mockResolvedValue({
+                publicKey: sampleProfile.publicKey,
+                fingerprint: sampleProfile.fingerprint,
+                devices: [],
+            });
+            mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({
+                status: 'reported',
+                report: { username: 'alice', hostname: 'DESK-01', ips: ['192.168.0.66'], os: 'windows', reportedAt: Date.now() },
+            });
+            // Saving never adds the device here, so the add form stays as it is between the two runs.
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: true, latencyMs: 20, devices: [] });
+            mocks.installMachineLanCompanion.mockResolvedValue({ ok: true, latencyMs: 31, devices: [] });
+
+            const mountAndAutofill = async () => {
+                let tree: any;
+                await act(async () => {
+                    tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'ssh' }));
+                    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+                });
+                await act(async () => {
+                    vi.advanceTimersByTime(2_600);
+                    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+                });
+                expect(findHostNodesByTestId(tree.root, 'lan-ssh-autofill-banner')).toHaveLength(1);
+                return tree;
+            };
+            const toggleOf = (tree: any) => findHostNodesByTestId(tree.root, 'lan-ssh-auto-companion-toggle')[0];
+            const save = async (tree: any) => {
+                await act(async () => {
+                    findHostNodesByTestId(tree.root, 'lan-ssh-test-save-button')[0].props.onPress();
+                    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+                });
+            };
+
+            // Default: checked, and a successful save goes on to install the Companion.
+            const first = await mountAndAutofill();
+            expect(toggleOf(first).props.accessibilityRole).toBe('checkbox');
+            expect(toggleOf(first).props.accessibilityState.checked).toBe(true);
+            await save(first);
+            expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledTimes(1);
+            expect(mocks.installMachineLanCompanion).toHaveBeenCalledTimes(1);
+            expect(mocks.installMachineLanCompanion).toHaveBeenCalledWith('host-a', expect.any(String), { allowDesktop: true, allowBrowser: true });
+            await act(async () => first.unmount());
+
+            // Opting out: SSH is still saved, the Companion is left alone.
+            vi.clearAllMocks();
+            const second = await mountAndAutofill();
+            await act(async () => { toggleOf(second).props.onPress(); });
+            expect(toggleOf(second).props.accessibilityState.checked).toBe(false);
+            await save(second);
+            expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledTimes(1);
+            expect(mocks.installMachineLanCompanion).not.toHaveBeenCalled();
+            await act(async () => second.unmount());
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('surfaces LAN-accelerated portable Node.js only when the server reports localWinNodeZip', async () => {
         const mount = async (extra: Record<string, unknown>) => {
             mocks.fetchPortableSshProfile.mockResolvedValue({
@@ -582,7 +647,8 @@ describe('LanSshGuideDialog bound PC card', () => {
         const update = one(tree, 'lan-ssh-reinstall-companion-my-pc');
         expect(collectText(update)).toBe('更新');
         expect(update.props.variant).toBe('primary');
-        expect(one(tree, 'lan-ssh-check-companion-my-pc').props.variant).toBe('secondary');
+        // Update owns the header, so Check drops to the flat footer.
+        expect(one(tree, 'lan-ssh-check-companion-my-pc').props.variant).toBe('ghost');
         expect(collectText(one(tree, 'lan-ssh-security-companion-my-pc'))).toBe('安全 · 严格防护');
         expect(count(tree, 'lan-ssh-audit-companion-my-pc')).toBe(1);
 
@@ -600,11 +666,15 @@ describe('LanSshGuideDialog bound PC card', () => {
         for (const id of ['uninstall-companion', 'reinstall-companion', 'retest', 'remove']) {
             expect(count(tree, `lan-ssh-${id}-my-pc`)).toBe(0);
         }
+        expect(one(tree, 'lan-ssh-check-companion-my-pc').props.variant).toBe('secondary');
 
         await press(tree, 'lan-ssh-more-my-pc');
-        for (const id of ['uninstall-companion', 'reinstall-companion', 'retest', 'remove']) {
+        for (const id of ['uninstall-companion', 'reinstall-companion', 'remove']) {
             expect(one(tree, `lan-ssh-${id}-my-pc`).props.variant).toBe('ghost');
         }
+        // Re-test is gone for good: the single Check covers it.
+        expect(count(tree, 'lan-ssh-retest-my-pc')).toBe(0);
+        expect(collectText(tree.toJSON())).not.toContain('重测');
         // Check is the header action when nothing needs updating, never shown twice.
         expect(count(tree, 'lan-ssh-check-companion-my-pc')).toBe(1);
 
@@ -643,6 +713,187 @@ describe('LanSshGuideDialog bound PC card', () => {
         const tree = await mountWith(companionDevice(null));
         await press(tree, 'lan-ssh-install-companion-my-pc');
         expect(collectText(tree.toJSON())).toContain('增强组件已安装并连通（my-pc，31ms）');
+        await act(async () => tree.unmount());
+    });
+
+    describe('unified smart Check', () => {
+        const sshArgs = { alias: 'my-pc', host: '192.168.0.12', port: 22, username: 'alice', os: 'windows' };
+
+        it('probes SSH on an SSH-only PC and reports on that card', async () => {
+            const device = companionDevice(null);
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: true, latencyMs: 28, devices: [device], syncedHostIds: ['host-a', 'host-b'] });
+            const tree = await mountWith(device);
+
+            // Install owns the header, so Check sits in the footer: once, next to Remove.
+            expect(count(tree, 'lan-ssh-install-companion-my-pc')).toBe(1);
+            expect(count(tree, 'lan-ssh-check-companion-my-pc')).toBe(1);
+            expect(count(tree, 'lan-ssh-remove-my-pc')).toBe(1);
+            expect(count(tree, 'lan-ssh-retest-my-pc')).toBe(0);
+            expect(count(tree, 'lan-ssh-more-my-pc')).toBe(0);
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', sshArgs);
+            expect(mocks.checkMachineLanCompanionStatus).not.toHaveBeenCalled();
+            expect(mocks.invalidateYulorTier).toHaveBeenCalled();
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('success');
+            expect(collectText(banner)).toContain('ok:my-pc');
+            expect(collectText(banner)).toContain('全会话已自动生效');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('shows the SSH error on an SSH-only PC that cannot be reached', async () => {
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: false, error: 'Connection timed out', detail: 'port 22' });
+            const tree = await mountWith(companionDevice(null));
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('danger');
+            expect(collectText(banner)).toContain('Connection timed out');
+            expect(collectText(banner)).toContain('port 22');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('stops at the Companion answer when it is online', async () => {
+            const device = companionDevice({ version: '1.6.0' });
+            mocks.checkMachineLanCompanionStatus.mockResolvedValue({
+                ok: true,
+                online: true,
+                latencyMs: 12,
+                device: { ...device, companion: { ...device.companion, transport: 'ssh_tunnel' } },
+                devices: [device],
+            });
+            const tree = await mountWith(device);
+
+            expect(count(tree, 'lan-ssh-check-companion-my-pc')).toBe(1);
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            expect(mocks.checkMachineLanCompanionStatus).toHaveBeenCalledWith('host-a', 'my-pc');
+            expect(mocks.testAndSaveMachineLanSsh).not.toHaveBeenCalled();
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('success');
+            expect(collectText(banner)).toBe('组件在线（v1.6.0 · 加密 SSH 隧道 · 12ms）');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('stops at the Companion answer when the owner paused it', async () => {
+            const device = companionDevice({ version: '1.6.0', lastHealthStatus: 'paused' });
+            mocks.checkMachineLanCompanionStatus.mockResolvedValue({ ok: false, online: false, paused: true });
+            const tree = await mountWith(device);
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            expect(mocks.testAndSaveMachineLanSsh).not.toHaveBeenCalled();
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('warning');
+            expect(collectText(banner)).toContain('组件已暂停');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('falls back to SSH when the Companion is offline and says only the Companion is down', async () => {
+            const device = companionDevice({ version: '1.6.0', lastHealthStatus: 'offline' });
+            mocks.checkMachineLanCompanionStatus.mockResolvedValue({ ok: false, online: false, error: 'companion unreachable' });
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: true, latencyMs: 9, devices: [device] });
+            const tree = await mountWith(device);
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            expect(mocks.checkMachineLanCompanionStatus).toHaveBeenCalledWith('host-a', 'my-pc');
+            expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', sshArgs);
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('warning');
+            const text = collectText(banner);
+            expect(text).toContain('SSH 连接正常（9ms）');
+            expect(text).toContain('增强组件未运行');
+            expect(text).toContain('重装');
+            expect(text).toContain('companion unreachable');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('points at Update when the stopped Companion is also outdated, with Check only in the footer', async () => {
+            const device = companionDevice({ version: '1.4.1', lastHealthStatus: 'offline' });
+            mocks.checkMachineLanCompanionStatus.mockRejectedValue(new Error('rpc timeout'));
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: true, latencyMs: 15, devices: [device] });
+            const tree = await mountWith(device);
+
+            expect(collectText(one(tree, 'lan-ssh-reinstall-companion-my-pc'))).toBe('更新');
+            expect(count(tree, 'lan-ssh-check-companion-my-pc')).toBe(1);
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            // A thrown status call is still "unreachable": the SSH probe decides.
+            expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', sshArgs);
+            const text = collectText(one(tree, 'lan-ssh-device-feedback-my-pc'));
+            expect(text).toContain('点「更新」即可恢复');
+            expect(text).toContain('rpc timeout');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('says SSH itself is unreachable when the fallback probe fails too', async () => {
+            const device = companionDevice({ version: '1.6.0', lastHealthStatus: 'offline' });
+            mocks.checkMachineLanCompanionStatus.mockResolvedValue({ ok: false, online: false });
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: false, error: 'No route to host' });
+            const tree = await mountWith(device);
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            expect(banner.props.tone).toBe('danger');
+            expect(collectText(banner)).toContain('SSH 无法连通');
+            expect(collectText(banner)).toContain('No route to host');
+            expect(collectText(banner)).not.toContain('增强组件未运行');
+
+            await act(async () => tree.unmount());
+        });
+
+        it('keeps every check outcome free of CJK text in English', async () => {
+            mocks.zh = false;
+            const device = companionDevice({ version: '1.6.0', lastHealthStatus: 'offline' });
+            const tree = await mountWith(device);
+            const outcomes: Array<[any, any]> = [
+                [{ ok: true, online: true, latencyMs: 12, device }, null],
+                [{ ok: false, online: false, paused: true }, null],
+                [{ ok: false, online: false }, { ok: true, latencyMs: 9 }],
+                [{ ok: false, online: false }, { ok: false, error: 'No route to host' }],
+            ];
+            for (const [companion, ssh] of outcomes) {
+                mocks.checkMachineLanCompanionStatus.mockResolvedValue(companion);
+                if (ssh) mocks.testAndSaveMachineLanSsh.mockResolvedValue(ssh);
+                await press(tree, 'lan-ssh-check-companion-my-pc');
+                const text = collectText(one(tree, 'lan-ssh-device-feedback-my-pc'));
+                expect(text.length).toBeGreaterThan(10);
+                expect(text).not.toMatch(/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/);
+            }
+            expect(collectText(one(tree, 'lan-ssh-check-companion-my-pc'))).toBe('Check');
+            expect(collectText(tree.toJSON())).not.toMatch(/[\u3400-\u9fff]/);
+            expect(collectText(tree.toJSON())).not.toContain('Re-test');
+
+            await act(async () => tree.unmount());
+        });
+    });
+
+    it('renders host chips as one quiet line with radio semantics and numbered add steps', async () => {
+        mocks.account = { loaded: true, accountId: 'admin-1', username: 'admin', role: 'admin', isAdmin: true, isCoAdmin: false, canManageDevices: true };
+        const tree = await mountWith(companionDevice({ version: '1.6.0' }));
+
+        const chip = one(tree, 'lan-ssh-host-host-a');
+        expect(chip.props.accessibilityRole).toBe('radio');
+        expect(chip.props.accessibilityState).toEqual({ selected: true });
+        expect(chip.props.style.minHeight).toBe(30);
+        expect(collectText(one(tree, 'lan-ssh-host-role-host-a'))).toBe(' · 共用');
+        // No pill inside the chip, and no tinted icon stickers anywhere.
+        expect(chip.findAllByType('Badge' as any)).toHaveLength(0);
+        expect(tree.root.findAllByType('RowIcon' as any)).toHaveLength(0);
+        const label = chip.findAll((n: any) => typeof n.type === 'string' && n.props?.numberOfLines === 1)[0];
+        expect(label.props.style.lineHeight).toBe(17);
+        expect(one(tree, 'lan-ssh-host-host-b').props.accessibilityState).toEqual({ selected: false });
+
+        await press(tree, 'lan-ssh-saved-add-button');
+        expect(collectText(one(tree, 'lan-ssh-step-1'))).toBe('1');
+        expect(collectText(one(tree, 'lan-ssh-step-2'))).toBe('2');
+        expect(one(tree, 'lan-ssh-auto-companion-toggle').props.accessibilityRole).toBe('checkbox');
+        expect(count(tree, 'lan-ssh-identity-card')).toBe(1);
+
         await act(async () => tree.unmount());
     });
 

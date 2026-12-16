@@ -5,6 +5,7 @@ import { decryptResourceJson } from './resourceCrypto';
 import {
     assertModelSelectionAllowed,
     hasEngineSpecificModelRestrictions,
+    isStoredSessionWorker,
     resolveEffectiveMemberPolicy,
 } from './memberPolicies';
 import { evaluatePromptGuardrails } from './promptGuardrails';
@@ -89,6 +90,7 @@ export async function enforceEncryptedUserMessageGovernance(
             const storedEffort: string | null = rawMeta && typeof rawMeta.effortLevel === 'string'
                 ? rawMeta.effortLevel
                 : null;
+            const storedIsWorker = isStoredSessionWorker(rawMeta);
 
             for (const ciphertext of input.ciphertexts) {
                 let decrypted: unknown;
@@ -192,17 +194,21 @@ export async function enforceEncryptedUserMessageGovernance(
                     }
                 }
 
-                if (msgMeta) {
-                    const explicitModel = typeof msgMeta.model === 'string' ? msgMeta.model : null;
-                    const explicitEffort = typeof msgMeta.effort === 'string'
+                const explicitModel = msgMeta && typeof msgMeta.model === 'string' ? msgMeta.model : null;
+                const explicitEffort = msgMeta
+                    ? (typeof msgMeta.effort === 'string'
                         ? msgMeta.effort
-                        : (typeof msgMeta.effortLevel === 'string' ? msgMeta.effortLevel : null);
-                    const hasExplicitEffort = msgMeta.effort !== undefined || msgMeta.effortLevel !== undefined;
-                    const effectiveModel = explicitModel ?? storedModel;
-                    const effectiveEffort = hasExplicitEffort ? explicitEffort : storedEffort;
-                    const fastMode = typeof msgMeta.fastMode === 'boolean' ? msgMeta.fastMode : null;
+                        : (typeof msgMeta.effortLevel === 'string' ? msgMeta.effortLevel : null))
+                    : null;
+                const hasExplicitEffort = Boolean(msgMeta && (msgMeta.effort !== undefined || msgMeta.effortLevel !== undefined));
+                const effectiveModel = explicitModel ?? storedModel;
+                const effectiveEffort = hasExplicitEffort ? explicitEffort : storedEffort;
+                const fastMode = msgMeta && typeof msgMeta.fastMode === 'boolean' ? msgMeta.fastMode : null;
+                const modelOverridden = Boolean(explicitModel && explicitModel.trim() !== (storedModel ?? '').trim());
+                const effectiveSessionRole = (storedIsWorker && !modelOverridden) ? 'worker' : 'interactive';
 
-                    if (actorRole !== 'admin' && (effectiveModel || effectiveEffort) && hasEngineRules && !storedFlavor) {
+                if (msgMeta || (!storedIsWorker && hasEngineRules)) {
+                    if (actorRole !== 'admin' && (effectiveModel || effectiveEffort || (!storedIsWorker && policy.modelPolicy.workerOnlyEngines.length > 0)) && hasEngineRules && !storedFlavor) {
                         violation = {
                             code: 'model_forbidden',
                             message: '当前会话引擎信息缺失，无法校验账号模型权限',
@@ -220,6 +226,8 @@ export async function enforceEncryptedUserMessageGovernance(
                             modelMode: effectiveModel,
                             effortLevel: effectiveEffort,
                             fastMode,
+                            sessionRole: effectiveSessionRole,
+                            requireConcreteModelOnWorkerOnly: explicitModel !== null,
                         });
                     } catch (err) {
                         if (err instanceof AccessError) {

@@ -17,7 +17,7 @@ import type { Machine } from '@/sync/storageTypes';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { collectCatalogModelsForEngine, type CatalogModelPolicyOption } from '@/utils/lmc/memberModelPolicy';
 import { SettingsSegmentedControl, useSettingsTokens } from './settings/settingsPrimitives';
-import { getCurrentLanguage, t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 
 export const POLICY_EFFORT_LEVELS: readonly EffortLevelName[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -43,15 +43,99 @@ export function cloneModelEffortLevelsByEngine(raw?: ModelEffortPolicyMap | null
     return out;
 }
 
+export type ModelAccessState = 'full' | 'worker' | 'disabled';
+export type WorkerOnlyModelsByEngine = Record<PolicyEngine, string[]>;
+
+export function cloneWorkerOnlyModelsByEngine(raw?: Partial<Record<PolicyEngine, readonly string[]>> | null): WorkerOnlyModelsByEngine {
+    const out: WorkerOnlyModelsByEngine = { claude: [], codex: [], agy: [] };
+    if (!raw) return out;
+    for (const eng of POLICY_ENGINES) {
+        const list = raw[eng];
+        if (!Array.isArray(list)) continue;
+        out[eng] = Array.from(new Set(list.map((key) => (typeof key === 'string' ? key.trim() : '')).filter(Boolean)));
+    }
+    return out;
+}
+
+export function normalizeWorkerOnlyEngines(raw?: readonly string[] | null): PolicyEngine[] {
+    if (!Array.isArray(raw)) return [];
+    return POLICY_ENGINES.filter((eng) => raw.includes(eng));
+}
+
+/**
+ * What one model row shows. A model reserved for Workers reads `worker` even
+ * when an allowlist is active, since the reservation is the stronger statement;
+ * on a worker-only engine every model that is not disabled is `worker`.
+ */
+export function resolveModelAccessState(input: {
+    modelKey: string;
+    allowedModels: readonly string[];
+    workerOnlyModels: readonly string[];
+    engineWorkerOnly: boolean;
+}): ModelAccessState {
+    if (input.workerOnlyModels.includes(input.modelKey)) return 'worker';
+    if (input.allowedModels.length > 0 && !input.allowedModels.includes(input.modelKey)) return 'disabled';
+    return input.engineWorkerOnly ? 'worker' : 'full';
+}
+
+/**
+ * Moves one model to a new access state and keeps the two lists consistent:
+ * - `worker` under an active allowlist also allowlists the model, or the Worker could not run it;
+ * - `full` clears the reservation (and allowlists the model if a list is active);
+ * - `disabled` clears the reservation and drops the model from the allowlist,
+ *   starting one from the rest of the catalog when none was active.
+ * An empty allowlist means "everything", so the last usable model cannot be
+ * disabled here: the lists come back unchanged.
+ */
+export function applyModelAccessChange(input: {
+    modelKey: string;
+    next: ModelAccessState;
+    allowedModels: readonly string[];
+    workerOnlyModels: readonly string[];
+    catalogKeys: readonly string[];
+    engineWorkerOnly: boolean;
+}): { allowedModels: string[]; workerOnlyModels: string[] } {
+    const { modelKey, next } = input;
+    const allowed = [...input.allowedModels];
+    const workerOnly = [...input.workerOnlyModels];
+    const allowlistActive = allowed.length > 0;
+    const withAllowlisted = allowlistActive && !allowed.includes(modelKey) ? [...allowed, modelKey] : allowed;
+    if (next === 'full') {
+        return { allowedModels: withAllowlisted, workerOnlyModels: workerOnly.filter((key) => key !== modelKey) };
+    }
+    if (next === 'worker') {
+        return {
+            allowedModels: withAllowlisted,
+            // On a worker-only engine the engine already says it; no per-model entry is needed.
+            workerOnlyModels: input.engineWorkerOnly || workerOnly.includes(modelKey) ? workerOnly : [...workerOnly, modelKey],
+        };
+    }
+    const remaining = allowlistActive
+        ? allowed.filter((key) => key !== modelKey)
+        : input.catalogKeys.filter((key) => key !== modelKey);
+    if (remaining.length === 0) return { allowedModels: allowed, workerOnlyModels: workerOnly };
+    return { allowedModels: Array.from(new Set(remaining)), workerOnlyModels: workerOnly.filter((key) => key !== modelKey) };
+}
+
 export function buildMemberGovernancePolicyPatch(input: {
     promptReviewLevel: PromptReviewLevel;
     allowFastMode: boolean;
     allowedEffortLevels: readonly EffortLevelName[];
     allowedModelsByEngine: Record<PolicyEngine, readonly string[]>;
     modelEffortLevelsByEngine?: ModelEffortLevelsByEngine;
+    /** Engines only delegated Worker sessions may run. */
+    workerOnlyEngines?: readonly PolicyEngine[];
+    /** Models only delegated Worker sessions may run, per engine. */
+    workerOnlyModelsByEngine?: Partial<Record<PolicyEngine, readonly string[]>>;
     /** Omit to leave the stored cluster access untouched. */
     clusterAccess?: MemberClusterAccess;
 }): MemberGovernancePolicyPatch {
+    const workerOnlyEnginesPayload = normalizeWorkerOnlyEngines(input.workerOnlyEngines);
+    const workerOnlyModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
+    const clonedWorkerOnlyModels = cloneWorkerOnlyModelsByEngine(input.workerOnlyModelsByEngine);
+    for (const eng of POLICY_ENGINES) {
+        if (clonedWorkerOnlyModels[eng].length > 0) workerOnlyModelsPayload[eng] = clonedWorkerOnlyModels[eng];
+    }
     const allowedModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
     for (const eng of POLICY_ENGINES) {
         const list = input.allowedModelsByEngine[eng];
@@ -82,6 +166,8 @@ export function buildMemberGovernancePolicyPatch(input: {
             ...(input.allowedEffortLevels.length > 0 ? { allowedEffortLevels: [...input.allowedEffortLevels] } : {}),
             ...(Object.keys(modelEffortPayload).length > 0 ? { modelEffortLevels: modelEffortPayload } : {}),
             allowFastMode: input.allowFastMode,
+            ...(workerOnlyEnginesPayload.length > 0 ? { workerOnlyEngines: workerOnlyEnginesPayload } : {}),
+            ...(Object.keys(workerOnlyModelsPayload).length > 0 ? { workerOnlyModels: workerOnlyModelsPayload } : {}),
         },
         ...(input.clusterAccess ? { clusterAccess: normalizeClusterAccess(input.clusterAccess) } : {}),
     };
@@ -122,6 +208,17 @@ export function summarizeOnboardingPolicyBadges(
         if (perModelEffortCount > 0) {
             badges.push(zh ? `${perModelEffortCount} 模型限思考` : `${perModelEffortCount} model effort`);
         }
+        const workerOnlyEngineCount = normalizeWorkerOnlyEngines(mp.workerOnlyEngines).length;
+        if (workerOnlyEngineCount > 0) {
+            badges.push(zh ? `${workerOnlyEngineCount} 引擎仅执行节点` : `${workerOnlyEngineCount} worker-only CLI`);
+        }
+        const workerOnlyModelCount = POLICY_ENGINES.reduce(
+            (sum, eng) => sum + (mp.workerOnlyModels?.[eng]?.length ?? 0),
+            0,
+        );
+        if (workerOnlyModelCount > 0) {
+            badges.push(zh ? `${workerOnlyModelCount} 模型仅执行节点` : `${workerOnlyModelCount} worker-only models`);
+        }
     }
     return badges;
 }
@@ -137,6 +234,10 @@ export function MemberPolicyFields({
     onChangeAllowedModelsByEngine,
     modelEffortLevelsByEngine,
     onChangeModelEffortLevelsByEngine,
+    workerOnlyEngines,
+    onChangeWorkerOnlyEngines,
+    workerOnlyModelsByEngine,
+    onChangeWorkerOnlyModelsByEngine,
     machines,
     disabled = false,
     testIDPrefix,
@@ -155,6 +256,10 @@ export function MemberPolicyFields({
     onChangeModelEffortLevelsByEngine: (
         next: ModelEffortLevelsByEngine | ((prev: ModelEffortLevelsByEngine) => ModelEffortLevelsByEngine),
     ) => void;
+    workerOnlyEngines: readonly PolicyEngine[];
+    onChangeWorkerOnlyEngines: (next: PolicyEngine[]) => void;
+    workerOnlyModelsByEngine: WorkerOnlyModelsByEngine;
+    onChangeWorkerOnlyModelsByEngine: (next: WorkerOnlyModelsByEngine) => void;
     machines: readonly Machine[];
     disabled?: boolean;
     testIDPrefix?: string;
@@ -169,12 +274,32 @@ export function MemberPolicyFields({
         claude: collectCatalogModelsForEngine(machines, 'claude', t),
     }), [machines]);
 
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const accessCopy = zh
+        ? {
+            engineLabel: '引擎权限',
+            full: '完全可用',
+            worker: '仅执行节点',
+            disabled: '禁用',
+            engineWorkerHint: '成员无法在交互会话中选择此引擎，仅中枢派发的执行节点可以调用。',
+            modelAccessLabel: '模型权限',
+        }
+        : {
+            engineLabel: 'CLI access',
+            full: 'Full access',
+            worker: 'Worker only',
+            disabled: 'Disabled',
+            engineWorkerHint: 'Members cannot pick this CLI in interactive sessions. Only Workers dispatched by a hub can run it.',
+            modelAccessLabel: 'Model access',
+        };
     const selectedModelsForActive = allowedModelsByEngine[activeModelEngine] ?? [];
+    const workerOnlyModelsForActive = workerOnlyModelsByEngine[activeModelEngine] ?? [];
+    const activeEngineWorkerOnly = workerOnlyEngines.includes(activeModelEngine);
     const activeModelEfforts = modelEffortLevelsByEngine[activeModelEngine] ?? {};
     const activeModels = React.useMemo<CatalogModelPolicyOption[]>(() => {
         const list = [...catalogModelsByEngine[activeModelEngine]];
         const seen = new Set(list.map((m) => m.key));
-        for (const extraKey of [...selectedModelsForActive, ...Object.keys(activeModelEfforts)]) {
+        for (const extraKey of [...selectedModelsForActive, ...workerOnlyModelsForActive, ...Object.keys(activeModelEfforts)]) {
             if (!extraKey || seen.has(extraKey)) continue;
             seen.add(extraKey);
             list.push({
@@ -184,7 +309,7 @@ export function MemberPolicyFields({
             });
         }
         return list;
-    }, [catalogModelsByEngine, activeModelEngine, selectedModelsForActive, activeModelEfforts]);
+    }, [catalogModelsByEngine, activeModelEngine, selectedModelsForActive, workerOnlyModelsForActive, activeModelEfforts]);
 
     const activePerModelRuleCount = React.useMemo(
         () => Object.values(activeModelEfforts).filter((list) => Array.isArray(list) && list.length > 0).length,
@@ -223,6 +348,7 @@ export function MemberPolicyFields({
     };
 
     const toggleModel = (engine: PolicyEngine, modelKey: string) => {
+        const removing = (allowedModelsByEngine[engine] ?? []).includes(modelKey);
         onChangeAllowedModelsByEngine((prev) => {
             const list = prev[engine] ?? [];
             const nextList = list.includes(modelKey)
@@ -233,7 +359,107 @@ export function MemberPolicyFields({
                 [engine]: nextList,
             };
         });
+        // A model taken off the allowlist is disabled, so it cannot stay reserved for Workers.
+        const reserved = workerOnlyModelsByEngine[engine] ?? [];
+        if (removing && (allowedModelsByEngine[engine] ?? []).length > 1 && reserved.includes(modelKey)) {
+            onChangeWorkerOnlyModelsByEngine({
+                ...workerOnlyModelsByEngine,
+                [engine]: reserved.filter((k) => k !== modelKey),
+            });
+        }
     };
+
+    const setEngineAccess = (engine: PolicyEngine, next: 'full' | 'worker') => {
+        const has = workerOnlyEngines.includes(engine);
+        if (next === 'worker' && !has) {
+            onChangeWorkerOnlyEngines(POLICY_ENGINES.filter((eng) => eng === engine || workerOnlyEngines.includes(eng)));
+        } else if (next === 'full' && has) {
+            onChangeWorkerOnlyEngines(workerOnlyEngines.filter((eng) => eng !== engine));
+        }
+    };
+
+    const setModelAccess = (engine: PolicyEngine, modelKey: string, next: ModelAccessState) => {
+        const result = applyModelAccessChange({
+            modelKey,
+            next,
+            allowedModels: allowedModelsByEngine[engine] ?? [],
+            workerOnlyModels: workerOnlyModelsByEngine[engine] ?? [],
+            catalogKeys: activeModels.map((m) => m.key),
+            engineWorkerOnly: workerOnlyEngines.includes(engine),
+        });
+        onChangeAllowedModelsByEngine((prev) => ({ ...prev, [engine]: result.allowedModels }));
+        onChangeWorkerOnlyModelsByEngine({ ...workerOnlyModelsByEngine, [engine]: result.workerOnlyModels });
+    };
+
+    const accessTone = (state: ModelAccessState) => (
+        state === 'full' ? tokens.tones.accent : state === 'worker' ? tokens.tones.warning : tokens.tones.danger
+    );
+
+    /**
+     * Compact radio strip for the 2- and 3-state access controls. Height and
+     * font weight are fixed, so picking a state never moves the row.
+     */
+    const renderAccessStrip = (
+        options: readonly ModelAccessState[],
+        value: ModelAccessState,
+        onPick: (next: ModelAccessState) => void,
+        testIDBase: string,
+        label: string,
+    ) => (
+        <View
+            accessibilityRole="radiogroup"
+            accessibilityLabel={label}
+            style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 24,
+                padding: 1,
+                gap: 1,
+                flexShrink: 0,
+                maxWidth: '100%',
+                borderRadius: tokens.radius.pill,
+                borderWidth: 1,
+                borderColor: tokens.border,
+                backgroundColor: tokens.cardElevatedBg,
+            }}
+        >
+            {options.map((option) => {
+                const selected = option === value;
+                const tone = accessTone(option);
+                return (
+                    <Pressable
+                        key={option}
+                        testID={tid(`${testIDBase}-${option}`)}
+                        accessibilityRole="radio"
+                        accessibilityLabel={accessCopy[option]}
+                        accessibilityState={{ selected, disabled }}
+                        disabled={disabled}
+                        onPress={() => onPick(option)}
+                        style={{
+                            height: 20,
+                            paddingHorizontal: 8,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderRadius: tokens.radius.pill,
+                            backgroundColor: selected ? tone.bg : 'transparent',
+                        }}
+                    >
+                        <Text
+                            numberOfLines={1}
+                            style={{
+                                fontSize: 11.2,
+                                lineHeight: 16,
+                                fontWeight: '500',
+                                color: selected ? tone.fg : theme.colors.textSecondary,
+                            }}
+                        >
+                            {accessCopy[option]}
+                        </Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
 
     const togglePerModelEffort = (engine: PolicyEngine, modelKey: string, level: EffortLevelName) => {
         onChangeModelEffortLevelsByEngine((prev) => {
@@ -282,12 +508,14 @@ export function MemberPolicyFields({
         const modelCount = allowedModelsByEngine[eng]?.length ?? 0;
         const effortRuleCount = Object.values(modelEffortLevelsByEngine[eng] ?? {})
             .filter((list) => Array.isArray(list) && list.length > 0).length;
-        const totalMarkers = modelCount + effortRuleCount;
+        const reservedCount = (workerOnlyModelsByEngine[eng] ?? [])
+            .filter((key) => !(allowedModelsByEngine[eng] ?? []).includes(key)).length;
+        const totalMarkers = modelCount + effortRuleCount + reservedCount + (workerOnlyEngines.includes(eng) ? 1 : 0);
         return {
             value: eng,
             label: `${SHARED_ENGINE_LABELS[eng]}${totalMarkers > 0 ? ` (${totalMarkers})` : ''}`,
         };
-    }), [allowedModelsByEngine, modelEffortLevelsByEngine]);
+    }), [allowedModelsByEngine, modelEffortLevelsByEngine, workerOnlyEngines, workerOnlyModelsByEngine]);
 
     return (
         <View style={{ gap: 14, width: '100%', minWidth: 0 }}>
@@ -402,6 +630,23 @@ export function MemberPolicyFields({
                             testIDPrefix={testIDPrefix ? `${testIDPrefix}-model-tab` : undefined}
                         />
                     </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, minHeight: 24 }}>
+                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                            {`${SHARED_ENGINE_LABELS[activeModelEngine]} · ${accessCopy.engineLabel}`}
+                        </Text>
+                        {renderAccessStrip(
+                            ['full', 'worker'],
+                            activeEngineWorkerOnly ? 'worker' : 'full',
+                            (next) => setEngineAccess(activeModelEngine, next === 'worker' ? 'worker' : 'full'),
+                            `engine-access-${activeModelEngine}`,
+                            accessCopy.engineLabel,
+                        )}
+                    </View>
+                    {activeEngineWorkerOnly && (
+                        <Text testID={tid(`engine-worker-hint-${activeModelEngine}`)} style={{ fontSize: 11.2, lineHeight: 16, color: tokens.tones.warning.fg }}>
+                            {accessCopy.engineWorkerHint}
+                        </Text>
+                    )}
                     <Text style={{ fontSize: 11.2, lineHeight: 16, color: theme.colors.textSecondary }}>
                         {t('lmc.sharing.perModelEffortHint')}
                     </Text>
@@ -439,7 +684,13 @@ export function MemberPolicyFields({
                     <View style={{ gap: 6, width: '100%', minWidth: 0 }}>
                         {activeModels.map((model) => {
                             const selected = selectedModelsForActive.includes(model.key);
-                            const excludedByAllowlist = selectedModelsForActive.length > 0 && !selected;
+                            const accessState = resolveModelAccessState({
+                                modelKey: model.key,
+                                allowedModels: selectedModelsForActive,
+                                workerOnlyModels: workerOnlyModelsForActive,
+                                engineWorkerOnly: activeEngineWorkerOnly,
+                            });
+                            const excludedByAllowlist = accessState === 'disabled';
                             const overrideEfforts = activeModelEfforts[model.key] ?? [];
                             const hasEffortOverride = overrideEfforts.length > 0;
                             const modelEffortOptions: readonly EffortLevelName[] = model.efforts.length > 0
@@ -455,12 +706,13 @@ export function MemberPolicyFields({
                                         overflow: 'hidden',
                                         borderRadius: 10,
                                         borderWidth: 1,
-                                        borderColor: (selected || hasEffortOverride) ? tokens.tones.accent.border : tokens.border,
+                                        borderColor: accessState === 'worker'
+                                            ? tokens.tones.warning.border
+                                            : (selected || hasEffortOverride) ? tokens.tones.accent.border : tokens.border,
                                         backgroundColor: tokens.cardElevatedBg,
                                         paddingHorizontal: 10,
                                         paddingVertical: 8,
                                         gap: 7,
-                                        opacity: excludedByAllowlist ? 0.58 : 1,
                                     }}
                                 >
                                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, width: '100%', minWidth: 0 }}>
@@ -490,6 +742,15 @@ export function MemberPolicyFields({
                                                 {model.name}
                                             </Text>
                                         </Pressable>
+                                        {renderAccessStrip(
+                                            activeEngineWorkerOnly ? ['worker', 'disabled'] : ['full', 'worker', 'disabled'],
+                                            accessState,
+                                            (next) => setModelAccess(activeModelEngine, model.key, next),
+                                            `model-access-${activeModelEngine}-${model.key}`,
+                                            `${model.name} · ${accessCopy.modelAccessLabel}`,
+                                        )}
+                                    </View>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', width: '100%', minWidth: 0, opacity: excludedByAllowlist ? 0.5 : 1 }}>
                                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%', flexShrink: 1 }}>
                                             <Pressable
                                                 testID={tid(`model-effort-default-${activeModelEngine}-${model.key}`)}

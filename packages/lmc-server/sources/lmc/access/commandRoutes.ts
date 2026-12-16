@@ -11,7 +11,7 @@ import { buildNewMessageUpdate, buildUpdateSessionUpdate, eventRouter } from '@/
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { authorizeDeviceRun, requireMachineExecution } from './deviceRuns';
 import { notifySharedSession } from './sessionNotifications';
-import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy } from './memberPolicies';
+import { assertModelSelectionAllowed, isStoredSessionWorker, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { evaluatePromptGuardrails } from './promptGuardrails';
 import { recordAccountTraffic } from './userTelemetry';
 import { db } from '@/storage/db';
@@ -185,14 +185,16 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                         sharedCommandId: id,
                         ...(prompt.displayText ? { displayText: prompt.displayText } : {}),
                     };
+                    const isWorkerSession = isStoredSessionWorker(rawMeta as Record<string, unknown> | null);
+                    const storedModel = rawMeta && typeof rawMeta.modelMode === 'string'
+                        ? rawMeta.modelMode
+                        : (rawMeta && typeof rawMeta.currentModelCode === 'string' ? rawMeta.currentModelCode : null);
+                    const storedEffort = rawMeta && typeof rawMeta.effortLevel === 'string' ? rawMeta.effortLevel : null;
                     if (canConfigure && prompt.meta) {
                         const resolvedEffort = prompt.meta.effort !== undefined ? prompt.meta.effort : prompt.meta.effortLevel;
-                        const storedModel = rawMeta && typeof rawMeta.modelMode === 'string'
-                            ? rawMeta.modelMode
-                            : (rawMeta && typeof rawMeta.currentModelCode === 'string' ? rawMeta.currentModelCode : null);
-                        const storedEffort = rawMeta && typeof rawMeta.effortLevel === 'string' ? rawMeta.effortLevel : null;
                         const effectiveModel = prompt.meta.model !== undefined ? prompt.meta.model : storedModel;
                         const effectiveEffort = resolvedEffort !== undefined ? resolvedEffort : storedEffort;
+                        const modelOverridden = prompt.meta.model !== undefined && prompt.meta.model !== storedModel;
                         assertModelSelectionAllowed({
                             role: actorRole,
                             policy: actorPolicy,
@@ -200,6 +202,8 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             modelMode: effectiveModel,
                             effortLevel: effectiveEffort,
                             fastMode: prompt.meta.fastMode ?? null,
+                            sessionRole: (isWorkerSession && !modelOverridden) ? 'worker' : 'interactive',
+                            requireConcreteModelOnWorkerOnly: prompt.meta.model !== undefined,
                         });
                         if (prompt.meta.permissionMode !== undefined) {
                             if ((ALLOWED_AGENT_MODES_PERMISSIONS as readonly string[]).includes(prompt.meta.permissionMode)) {
@@ -219,6 +223,17 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             allowedMeta.effortLevel = resolvedEffort;
                         }
                         if (prompt.meta.fastMode !== undefined) allowedMeta.fastMode = prompt.meta.fastMode;
+                    } else if (session.accountId === verified.userId && !isWorkerSession) {
+                        assertModelSelectionAllowed({
+                            role: actorRole,
+                            policy: actorPolicy,
+                            engine: sessionFlavor,
+                            modelMode: storedModel,
+                            effortLevel: storedEffort,
+                            fastMode: null,
+                            sessionRole: 'interactive',
+                            requireConcreteModelOnWorkerOnly: false,
+                        });
                     }
                     const records: Array<{ localId: string; ciphertext: string }> = [];
                     for (const att of attachments) {
@@ -385,6 +400,8 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                         const storedEffort = typeof metaObj.effortLevel === 'string' ? metaObj.effortLevel : null;
                         const effectiveModel = patch.modelMode !== undefined ? patch.modelMode : storedModel;
                         const effectiveEffort = patch.effortLevel !== undefined ? patch.effortLevel : storedEffort;
+                        const isWorkerSession = isStoredSessionWorker(metaObj);
+                        const modelChanged = patch.modelMode !== undefined && patch.modelMode !== storedModel;
                         assertModelSelectionAllowed({
                             role: actorRole,
                             policy: actorPolicy,
@@ -392,6 +409,8 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             modelMode: effectiveModel,
                             effortLevel: effectiveEffort,
                             fastMode: patch.fastMode ?? null,
+                            sessionRole: (isWorkerSession && !modelChanged) ? 'worker' : 'interactive',
+                            requireConcreteModelOnWorkerOnly: !isWorkerSession || patch.modelMode !== undefined,
                         });
 
                         const nextMeta: Record<string, unknown> = {

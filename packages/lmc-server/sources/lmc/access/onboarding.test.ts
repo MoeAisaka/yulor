@@ -67,10 +67,18 @@ describe('onboarding presets & account routes', () => {
                     allowFastMode: false,
                     allowedEffortLevels: ['low', 'medium', 'low'] as Array<'low' | 'medium'>,
                     allowedModels: { agy: [' gemini-4-neon ', 'gemini-4-neon'], codex: [] },
+                    workerOnlyEngines: ['codex'] as Array<'codex'>,
+                    workerOnlyModels: { claude: [' claude-fable-5-2 ', 'claude-fable-5-2'], agy: [] },
                 },
             },
         };
         expect(hasCustomOnboardingPolicy(policyOnly.policy)).toBe(true);
+        expect(hasCustomOnboardingPolicy({
+            modelPolicy: { allowFastMode: true, workerOnlyEngines: ['codex'] },
+        })).toBe(true);
+        expect(hasCustomOnboardingPolicy({
+            modelPolicy: { allowFastMode: true, workerOnlyModels: { claude: ['claude-fable-5-2'] } },
+        })).toBe(true);
         expect(isPresetEmpty(policyOnly)).toBe(false);
         expect(isPresetEmpty({
             machines: [],
@@ -88,6 +96,8 @@ describe('onboarding presets & account routes', () => {
                     allowFastMode: false,
                     allowedEffortLevels: ['low', 'medium'],
                     allowedModels: { agy: ['gemini-4-neon'] },
+                    workerOnlyEngines: ['codex'],
+                    workerOnlyModels: { claude: ['claude-fable-5-2'] },
                 },
             },
         });

@@ -67,6 +67,31 @@ function extractHttpError(error: unknown, fallback: string): string {
     return error instanceof Error ? error.message : fallback;
 }
 
+export interface YulorAccountModelPolicy {
+    allowedModels?: Partial<Record<'claude' | 'codex' | 'agy', string[]>>;
+    allowedEffortLevels?: string[];
+    modelEffortLevels?: Partial<Record<'claude' | 'codex' | 'agy', Record<string, string[]>>>;
+    allowFastMode?: boolean;
+    workerOnlyEngines?: Array<'claude' | 'codex' | 'agy'>;
+    workerOnlyModels?: Partial<Record<'claude' | 'codex' | 'agy', string[]>>;
+}
+
+export interface YulorMachineSummary {
+    id: string;
+    active: boolean;
+    activeAt: number;
+    updatedAt: number;
+    name?: string;
+    platform?: string;
+    canExecute?: boolean;
+    allowedEngines?: string[];
+    agentVersion?: string;
+    concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+    cliAvailability?: Record<string, unknown>;
+    modelCatalogs?: Record<string, unknown>;
+    egressStatus?: Record<string, string>;
+}
+
 export interface YulorToolPort {
     sessionId: string;
     sessionTitle(): string;
@@ -82,7 +107,9 @@ export interface YulorToolPort {
     readLocalConcurrencyLimits?: () => { maxOwner: number; maxSharedAccount: number; maxMachineTotal: number } | null;
     hubWorkerSessionIds?: () => string[];
     readPoeBalance(): Promise<unknown | null>;
-    fetchMachines(): Promise<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number; name?: string; platform?: string; canExecute?: boolean; allowedEngines?: string[]; agentVersion?: string; concurrencyLimits?: { accountLimit: number; machineTotalLimit: number } }>>;
+    fetchMachines(): Promise<YulorMachineSummary[]>;
+    /** Effective model/worker-only policy captured from `/v1/lmc/shared-machines` for non-admin sessions. */
+    readAccountModelPolicy?: () => YulorAccountModelPolicy | null;
     queryUsage(params: { startTime: number; endTime: number; groupBy: 'hour' | 'day' }): Promise<unknown>;
     sendPushEvent(sessionId: string, payload: { kind: 'done' | 'permission' | 'question'; title: string; body: string; data?: Record<string, unknown> }): Promise<unknown>;
     listFiles(limit: number): Promise<unknown>;
@@ -113,6 +140,7 @@ export function createHttpYulorPort(opts: {
     const isSharedRuntime = Boolean(opts.isSharedRuntime);
     const authHeaders = { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' };
     const kv = createHttpKvClient(opts.token, base);
+    let latestAccountModelPolicy: YulorAccountModelPolicy | null = null;
 
     return {
         sessionId: opts.sessionId,
@@ -184,11 +212,16 @@ export function createHttpYulorPort(opts: {
                         allowedEngines?: string[];
                         agentVersion?: string;
                         concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+                        cliAvailability?: Record<string, unknown>;
+                        modelCatalogs?: Record<string, unknown>;
+                        egressStatus?: Record<string, string>;
                     }>;
+                    modelPolicy?: YulorAccountModelPolicy;
                 }>(
                     `${base}/v1/lmc/shared-machines`,
                     { headers: authHeaders, timeout: 15_000 },
                 );
+                latestAccountModelPolicy = res.data?.modelPolicy ?? null;
                 const list = Array.isArray(res.data?.machines) ? res.data.machines : [];
                 return list.map((m) => ({
                     id: m.id,
@@ -201,6 +234,9 @@ export function createHttpYulorPort(opts: {
                     allowedEngines: m.allowedEngines,
                     agentVersion: m.agentVersion,
                     concurrencyLimits: m.concurrencyLimits,
+                    ...(m.cliAvailability ? { cliAvailability: m.cliAvailability } : {}),
+                    ...(m.modelCatalogs ? { modelCatalogs: m.modelCatalogs } : {}),
+                    ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
                 }));
             }
             const res = await axios.get<Array<{ id: string; active: boolean; activeAt: number; updatedAt: number }>>(
@@ -208,6 +244,9 @@ export function createHttpYulorPort(opts: {
                 { headers: authHeaders, timeout: 15_000 },
             );
             return Array.isArray(res.data) ? res.data : [];
+        },
+        readAccountModelPolicy() {
+            return latestAccountModelPolicy;
         },
         async queryUsage(params) {
             const res = await axios.post(
@@ -882,6 +921,7 @@ export async function runListMachines(
         const selfMachineId = port.machineId();
         const selfHost = os.hostname();
         const filtered = includeOffline ? machines : machines.filter(m => m.active);
+        const accountModelPolicy = port.readAccountModelPolicy?.() ?? null;
 
         return {
             isError: false,
@@ -893,6 +933,8 @@ export async function runListMachines(
                     const hostname = cap?.hostname ?? (m.id === selfMachineId ? selfHost : undefined);
                     const platform = m.platform ?? cap?.platform;
                     const agentVersion = m.agentVersion ?? cap?.agentVersion;
+                    const mergedCliAvailability = m.cliAvailability ?? cap?.cliAvailability;
+                    const mergedModelCatalogs = m.modelCatalogs ?? cap?.modelCatalogs;
                     return {
                         id: m.id,
                         ...(m.name ? { name: m.name } : {}),
@@ -906,15 +948,15 @@ export async function runListMachines(
                         ...(agentVersion ? { agentVersion } : {}),
                         ...(m.concurrencyLimits ? { concurrencyLimits: m.concurrencyLimits } : {}),
                         ...(machineConcurrency ? { concurrency: machineConcurrency } : {}),
-                        ...(cap ? {
-                            cliAvailability: cap.cliAvailability,
-                            ...(cap.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
-                            claudeProvider: cap.claudeProvider,
-                            modelCatalogs: cap.modelCatalogs,
-                            capabilitiesUpdatedAt: new Date(cap.updatedAt).toISOString(),
-                        } : {}),
+                        ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
+                        ...(mergedCliAvailability ? { cliAvailability: mergedCliAvailability } : {}),
+                        ...(cap?.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
+                        ...(cap?.claudeProvider ? { claudeProvider: cap.claudeProvider } : {}),
+                        ...(mergedModelCatalogs ? { modelCatalogs: mergedModelCatalogs } : {}),
+                        ...(cap ? { capabilitiesUpdatedAt: new Date(cap.updatedAt).toISOString() } : {}),
                     };
                 }),
+                ...(accountModelPolicy ? { accountModelPolicy } : {}),
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
                 quotaSummary: buildConciseQuotaSummary(quotaResult.quotaSource, quotaResult.providerQuota, poeBalance),
                 liveSessionsByMachineName: Object.fromEntries(sessionsByMachine.entries()),

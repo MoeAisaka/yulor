@@ -173,7 +173,43 @@ describe('cluster routes fail-closed', () => {
         const ok = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/runs', headers: auth('member-web'), payload: { ...payload, engine: 'claude' } });
         expect(ok.statusCode).toBe(200);
         expect(ok.json()).toMatchObject({ sessionId: 'new-1', machineId: 'node1', leaseEpoch: 1 });
-        expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'node1', cluster: { leaseEpoch: 1 } }));
+        expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'node1', cluster: { leaseEpoch: 1 }, sessionRole: 'interactive' }));
+
+        // Worker-only engine blocks browser web tokens (both direct and with spoofed hubSessionId) while allowing Hub session tokens.
+        mocks.createRun.mockReset();
+        memberPolicyStore.set('member', {
+            clusterAccess: { enabled: true, engines: ['claude', 'codex'] },
+            modelPolicy: { workerOnlyEngines: ['codex'] },
+        }, 'admin');
+        const webDirectWorkerOnly = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('member-web'),
+            payload: { requestId: '0b7c3a64-6b0e-4d55-9d7f-2c3d2d1f0a12', engine: 'codex' },
+        });
+        expect(webDirectWorkerOnly.statusCode).toBe(403);
+        expect(webDirectWorkerOnly.json().code).toBe('engine_worker_only');
+        expect(mocks.createRun).not.toHaveBeenCalled();
+
+        const webSpoofedHub = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('member-web'),
+            payload: { requestId: '0b7c3a64-6b0e-4d55-9d7f-2c3d2d1f0a14', engine: 'claude', hubSessionId: 's1' },
+        });
+        expect(webSpoofedHub.statusCode).toBe(403);
+        expect(webSpoofedHub.json().code).toBe('hub_scope_mismatch');
+        expect(mocks.createRun).not.toHaveBeenCalled();
+
+        mocks.createRun.mockResolvedValueOnce({ sessionId: 'worker-codex-1' });
+        const hubSessionWorker = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('member-session'),
+            payload: { requestId: '0b7c3a64-6b0e-4d55-9d7f-2c3d2d1f0a13', engine: 'codex', hubSessionId: 's1', modelMode: 'gpt-6-luna' },
+        });
+        expect(hubSessionWorker.statusCode).toBe(200);
+        expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ engine: 'codex', hubSessionId: 's1', sessionRole: 'worker' }));
     });
 
     it('fails over to the next node and trips the start_failed breaker', async () => {

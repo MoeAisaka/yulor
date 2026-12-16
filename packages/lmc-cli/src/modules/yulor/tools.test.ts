@@ -819,4 +819,43 @@ describe('Yulor Agent MCP tools', () => {
         expect(legacyBody.localMsiAvailable).toBe(false);
         expect(legacyBody.command).toContain(pubKey);
     });
+
+    it('surfaces accountModelPolicy (workerOnlyEngines/workerOnlyModels), cliAvailability, and modelCatalogs in list_machines for shared Hub sessions', async () => {
+        const sharedPort = makePort({
+            actorRole: 'member',
+            isSharedRuntime: true,
+            fetchMachines: async () => ([
+                {
+                    id: 'host-a',
+                    name: 'Cluster-Node-A',
+                    platform: 'linux',
+                    active: true,
+                    activeAt: Date.now(),
+                    updatedAt: Date.now(),
+                    canExecute: true,
+                    allowedEngines: ['agy', 'codex', 'claude'],
+                    cliAvailability: { agy: true, codex: true, claude: true },
+                    modelCatalogs: { codex: { models: [{ id: 'gpt-6-luna' }] } },
+                    egressStatus: { agy: 'ok', codex: 'ok', claude: 'ok' },
+                },
+            ]),
+            readAccountModelPolicy: () => ({
+                workerOnlyEngines: ['codex'],
+                workerOnlyModels: { claude: ['claude-fable-5-2'] },
+                allowFastMode: true,
+            }),
+        });
+        const res = await runListMachines(sharedPort, { include_offline: false });
+        expect(res.isError).toBe(false);
+        const body = JSON.parse(res.text);
+        expect(body.accountModelPolicy).toEqual({
+            workerOnlyEngines: ['codex'],
+            workerOnlyModels: { claude: ['claude-fable-5-2'] },
+            allowFastMode: true,
+        });
+        expect(body.machines[0].allowedEngines).toEqual(['agy', 'codex', 'claude']);
+        expect(body.machines[0].cliAvailability).toEqual({ agy: true, codex: true, claude: true });
+        expect(body.machines[0].modelCatalogs).toEqual({ codex: { models: [{ id: 'gpt-6-luna' }] } });
+        expect(body.machines[0].egressStatus).toEqual({ agy: 'ok', codex: 'ok', claude: 'ok' });
+    });
 });

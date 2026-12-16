@@ -133,6 +133,12 @@ export function hasCustomOnboardingPolicy(policy: MemberGovernancePolicyPatch | 
             if ((mp.allowedModels[eng]?.length ?? 0) > 0) return true;
         }
     }
+    if (Array.isArray(mp.workerOnlyEngines) && mp.workerOnlyEngines.length > 0) return true;
+    if (mp.workerOnlyModels) {
+        for (const eng of POLICY_ENGINES) {
+            if ((mp.workerOnlyModels[eng]?.length ?? 0) > 0) return true;
+        }
+    }
     if (mp.modelEffortLevels) {
         for (const eng of POLICY_ENGINES) {
             const map = mp.modelEffortLevels[eng];

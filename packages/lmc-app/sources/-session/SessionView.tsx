@@ -103,7 +103,7 @@ import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, ge
 import { useSessionQuickActions } from '@/hooks/useSessionQuickActions';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { filterEffortsByPolicy, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy, resolveAllowedEffortsForModel } from '@/utils/lmc/memberModelPolicy';
+import { filterEffortsByPolicy, filterEnginesForInteractive, filterModelsForSessionView, isEffortAllowedByPolicy, isFastModeAllowedByPolicy, resolveAllowedEffortsForModel } from '@/utils/lmc/memberModelPolicy';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -160,6 +160,8 @@ import {
     shouldShowInteractivePanelPill,
 } from '@/utils/lmc/interactivePanelVisibility';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
+
+const ALL_SWITCHABLE_ENGINES: readonly SwitchableEngine[] = ['claude', 'codex', 'agy'];
 
 /** The inset SidebarView gives its cards, top and sides. */
 const STATUS_CARD_INSET = 8;
@@ -1733,22 +1735,33 @@ export function SessionViewLoaded({
     // use server-mediated `POST /v1/lmc/runtime/:id/switch-engine` once the host's authorized
     // engine list confirms at least two switchable engines (fail-closed while loading).
     const isSharedDeviceSession = Boolean(session.metadata?.sharedDevice);
+    const currentAccount = useCurrentLmcAccount();
+    const memberPolicy = currentAccount.effectivePolicy;
+    const accountRole = currentAccount.role;
+    // Engines an interactive session may switch between: what the device grants,
+    // minus the ones this member's policy reserves for Workers (never for admins).
+    const interactiveEngines = React.useMemo<SwitchableEngine[]>(() => (
+        filterEnginesForInteractive<SwitchableEngine>(sharedAllowedEngines ?? ALL_SWITCHABLE_ENGINES, memberPolicy, accountRole)
+    ), [sharedAllowedEngines, memberPolicy, accountRole]);
+    const policyNarrowsEngines = interactiveEngines.length < (sharedAllowedEngines ?? ALL_SWITCHABLE_ENGINES).length;
+    const composerAllowedEngines = policyNarrowsEngines ? interactiveEngines : sharedAllowedEngines;
     const canSwitchEngine = !isRig
         && !session.shared
         && (isSharedDeviceSession
             ? Array.isArray(sharedAllowedEngines) && sharedAllowedEngines.length > 1
             : (!sharedAllowedEngines || sharedAllowedEngines.length > 1))
+        && interactiveEngines.length > 1
         && isFlavorAuthorizedOnSharedMachine
         && isSwitchableEngine(session.metadata?.flavor)
+        // A session running on a worker-only engine is a Worker's: it is viewed, not re-routed.
+        && interactiveEngines.includes(session.metadata.flavor)
         && (isSharedDeviceSession || sessionCapabilities(session.metadata).refresh);
-    const currentAccount = useCurrentLmcAccount();
-    const memberPolicy = currentAccount.effectivePolicy;
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const effectiveAgentDefaults = React.useMemo(() => (
         resolveAgentDefaultConfig(agentDefaultOverrides, flavor, cliVersion, catalogMetadata?.modelCatalogs)
     ), [agentDefaultOverrides, cliVersion, flavor, catalogMetadata]);
     const availableModels = React.useMemo(() => (
-        filterModelsByPolicy(
+        filterModelsForSessionView(
             flavor,
             getAvailableModels(
                 flavor,
@@ -1757,8 +1770,9 @@ export function SessionViewLoaded({
                 session.modelMode ?? (isRig ? null : effectiveAgentDefaults.modelMode),
             ),
             memberPolicy,
+            { accountRole, currentModelKey: session.modelMode },
         )
-    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig, memberPolicy]);
+    ), [flavor, catalogMetadata, session.modelMode, effectiveAgentDefaults.modelMode, isRig, memberPolicy, accountRole]);
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(flavor, session.metadata, t, session.permissionMode)
     ), [flavor, session.metadata, session.permissionMode]);
@@ -2496,7 +2510,7 @@ export function SessionViewLoaded({
                 availableEffortLevels={availableEffortLevels}
                 onEffortLevelChange={sharedCanConfigure && isFlavorAuthorizedOnSharedMachine && isRigReasoningSelectionEnabled(session.metadata) ? updateEffortLevel : undefined}
                 onEngineSwitch={canSwitchEngine ? switchEngine : undefined}
-                allowedEngines={sharedAllowedEngines}
+                allowedEngines={composerAllowedEngines}
                 metadata={catalogMetadata}
                 connectionStatus={connectionStatus}
                 isSendDisabled={!sharedCanSend}

@@ -13,6 +13,10 @@ export type MemberModelPolicy = {
     allowedEffortLevels?: EffortLevelName[];
     modelEffortLevels?: ModelEffortPolicyMap;
     allowFastMode?: boolean;
+    /** Engines only delegated Worker sessions may run; interactive sessions cannot pick them. */
+    workerOnlyEngines?: PolicyEngine[];
+    /** Models only delegated Worker sessions may run, per engine. */
+    workerOnlyModels?: Partial<Record<PolicyEngine, string[]>>;
 };
 /** Access to the dynamic compute cluster; omitted by the server means disabled. */
 export type MemberClusterAccess = {
@@ -26,6 +30,9 @@ export type EffectiveMemberPolicy = {
         allowedEffortLevels: EffortLevelName[];
         modelEffortLevels?: ModelEffortPolicyMap;
         allowFastMode: boolean;
+        /** Older servers omit both worker-only fields; `normalizeEffectiveMemberPolicy` fills them in. */
+        workerOnlyEngines: PolicyEngine[];
+        workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
     };
     clusterAccess?: MemberClusterAccess;
     updatedAt: number | null;

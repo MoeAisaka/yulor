@@ -26,7 +26,7 @@ import {
     createAndDispatchSharedWorkerRun,
     dispatchSharedDeviceRun,
 } from './deviceRuns';
-import { memberPolicyStore } from './memberPolicies';
+import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
@@ -358,10 +358,24 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 if (!rtScope || !body.hubSessionId || rtScope.sessionId !== body.hubSessionId) {
                     throw new AccessError(403, 'hub_scope_mismatch', '会话凭据仅可为本会话创建集群执行单元');
                 }
+            } else if (actor.role !== 'admin' && actor.kind === 'web' && body.hubSessionId) {
+                throw new AccessError(403, 'hub_scope_mismatch', '仅中枢会话凭据可创建集群执行单元');
             }
             const allowed = await resolveClusterAllowedEngines(actor.userId);
             if (allowed.length === 0) throw new AccessError(403, 'cluster_forbidden', '当前账号未开通动态算力集群');
             if (!allowed.includes(body.engine)) throw new AccessError(403, 'engine_forbidden', '你没有在动态算力集群上使用该 CLI 引擎的权限');
+            const sessionRole: PolicySessionRole = (actor.kind === 'session' && Boolean(body.hubSessionId))
+                ? 'worker'
+                : 'interactive';
+            assertModelSelectionAllowed({
+                role: actor.role as AccountRole,
+                policy: resolveEffectiveMemberPolicy(actor.userId, actor.role as AccountRole),
+                engine: body.engine,
+                modelMode: body.modelMode ?? null,
+                effortLevel: body.effortLevel ?? null,
+                fastMode: body.fastMode ?? null,
+                sessionRole,
+            });
 
             // Idempotency check BEFORE host selection so retries never trip breakers or duplicate sessions.
             const candidateReqIds = [0, 1, 2].map((i) => deterministicFallbackRequestId(body.requestId, i));
@@ -437,6 +451,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                         ...(body.permissionMode ? { permissionMode: body.permissionMode } : {}),
                         ...(body.fastMode !== undefined ? { fastMode: body.fastMode } : {}),
                         ...(body.hubSessionId ? { hubSessionId: body.hubSessionId } : {}),
+                        sessionRole,
                     });
                     const node = nodes.find((n) => n.machineId === choice.machineId);
                     return { sessionId, state: 'active', machineId: choice.machineId, machineName: node?.name ?? choice.machineId, leaseEpoch: 1 };

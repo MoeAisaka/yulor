@@ -431,8 +431,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
-            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, enabled: true } });
-            return acct ? { id: acct.id, enabled: acct.enabled } : null;
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, enabled: true, role: true } });
+            return acct ? { id: acct.id, enabled: acct.enabled, role: acct.role } : null;
         },
         loadHubSession: async (actorId: string, hubSessionId: string) => {
             const session = await db.session.findFirst({

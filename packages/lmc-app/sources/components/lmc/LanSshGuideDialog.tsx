@@ -53,11 +53,9 @@ import {
     SettingsBanner,
     SettingsButton,
     SettingsCard,
-    SettingsRowIcon,
     SettingsSegmentedControl,
     formatMachineRoleLabel,
     isPortableRole,
-    machineRoleTone,
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
@@ -179,13 +177,16 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
     const [testing, setTesting] = React.useState(false);
     const [removingAlias, setRemovingAlias] = React.useState<string | null>(null);
-    const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(false);
+    // On by default: a newly added PC gets the Companion unless the user opts out.
+    const [autoInstallCompanion, setAutoInstallCompanion] = React.useState(true);
     const [companionBusy, setCompanionBusy] = React.useState<{ alias: string; action: 'install' | 'check' | 'uninstall' } | null>(null);
     const [expandedPanel, setExpandedPanel] = React.useState<{ alias: string; mode: 'security' | 'audit' } | null>(null);
     const [moreActionsAlias, setMoreActionsAlias] = React.useState<string | null>(null);
     const [companionFeedback, setCompanionFeedback] = React.useState<{
         alias: string;
         ok: boolean;
+        /** `warning` marks a partial result: SSH answers but the Companion does not. */
+        tone?: 'success' | 'warning' | 'danger';
         message: string;
         detail?: string;
     } | null>(null);
@@ -638,63 +639,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         });
     }, []);
 
-    const runTestAndSave = async (override?: {
-        alias: string;
-        host: string;
-        port: number;
-        username: string;
-        os: LanSshDeviceOs;
-    }) => {
+    const runTestAndSave = async () => {
         if (!selectedHostId || testing) return;
-
-        if (override) {
-            setTesting(true);
-            setTestFeedback(null);
-            try {
-                const res = await testAndSaveMachineLanSsh(selectedHostId, {
-                    alias: override.alias.trim(),
-                    host: override.host.trim(),
-                    port: override.port,
-                    username: override.username.trim(),
-                    os: override.os,
-                });
-                if (Array.isArray(res.devices)) {
-                    applyUpdatedDevices(res.devices);
-                }
-                if (res.ok) {
-                    const syncNote = isUnifiedMemberView
-                        ? (isPortableView ? (zh ? ' · 全会话已自动生效' : ' · active across all sessions') : '')
-                        : (isPortableView && (res.syncedHostIds?.length ?? 0) > 1
-                            ? (zh ? ` · 已自动同步至 ${res.syncedHostIds!.length} 台工作/共用机` : ` · synced to ${res.syncedHostIds!.length} hosts`)
-                            : '');
-                    setTestFeedback({
-                        ok: true,
-                        message: `${t('lmc.lanSsh.testSuccess', {
-                            alias: override.alias.trim(),
-                            latency: String(res.latencyMs ?? 0),
-                        })}${syncNote}`,
-                    });
-                } else {
-                    setTestFeedback({
-                        ok: false,
-                        message: res.error || t('lmc.lanSsh.testFailed'),
-                        detail: res.detail,
-                    });
-                }
-            } catch (err) {
-                if (isUnifiedMemberView) {
-                    void refreshPortableProfile();
-                }
-                setTestFeedback({
-                    ok: false,
-                    message: err instanceof Error ? err.message : t('lmc.lanSsh.testFailed'),
-                });
-            } finally {
-                setTesting(false);
-                invalidateYulorTier();
-            }
-            return;
-        }
 
         const seenAliases = new Set<string>();
         let hasValidationError = false;
@@ -909,51 +855,149 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         }
     };
 
-    const handleCheckCompanion = async (device: LanSshDeviceEntry) => {
-        if (!selectedHostId || companionBusy) return;
-        setCompanionBusy({ alias: device.alias, action: 'check' });
-        setCompanionFeedback(null);
+    /**
+     * SSH probe for one bound PC. It re-verifies the saved connection, which
+     * refreshes the device list, its verified time and the host sync. Never throws.
+     */
+    const probeDeviceSsh = async (device: LanSshDeviceEntry) => {
         try {
-            const res = await checkMachineLanCompanionStatus(selectedHostId, device.alias);
+            const res = await testAndSaveMachineLanSsh(selectedHostId, {
+                alias: device.alias.trim(),
+                host: device.host.trim(),
+                port: device.port,
+                username: device.username.trim(),
+                os: device.os,
+            });
             if (Array.isArray(res.devices)) {
                 applyUpdatedDevices(res.devices);
             }
-            if (res.ok && res.online) {
-                const verStr = res.device?.companion?.version ?? '1.1.0';
-                const transportHint = res.device?.companion?.transport === 'ssh_tunnel'
-                    ? (zh ? '加密 SSH 隧道' : 'SSH tunnel')
-                    : (zh ? '局域网直连' : 'direct');
-                setCompanionFeedback({
-                    alias: device.alias,
-                    ok: true,
-                    message: zh
-                        ? `组件在线（v${verStr} · ${transportHint} · ${res.latencyMs}ms）`
-                        : `Companion online (v${verStr} · ${transportHint} · ${res.latencyMs}ms)`,
-                });
-            } else if (res.paused) {
-                setCompanionFeedback({
-                    alias: device.alias,
-                    ok: false,
-                    message: zh ? '组件已暂停（删除 ~/.yulor-companion/paused 可恢复）' : 'Companion is paused by the device owner.',
-                });
-            } else {
-                setCompanionFeedback({
-                    alias: device.alias,
-                    ok: false,
-                    message: res.error || (zh ? '组件未连通，可更新或重装后再试。' : 'Companion is unreachable.'),
-                });
-            }
+            return {
+                ok: Boolean(res.ok),
+                latencyMs: res.latencyMs ?? 0,
+                error: res.error as string | undefined,
+                detail: res.detail as string | undefined,
+                syncedCount: res.syncedHostIds?.length ?? 0,
+            };
         } catch (err) {
             if (isUnifiedMemberView) {
                 void refreshPortableProfile();
             }
-            setCompanionFeedback({
-                alias: device.alias,
+            return {
                 ok: false,
-                message: err instanceof Error ? err.message : (zh ? '检测失败' : 'Status check failed'),
-            });
+                latencyMs: 0,
+                error: err instanceof Error ? err.message : undefined,
+                detail: undefined,
+                syncedCount: 0,
+            };
+        }
+    };
+
+    /**
+     * The one "Check" on a bound PC card.
+     *
+     * - SSH-only PC: probes SSH.
+     * - PC with the Companion: asks the Companion first. Online or paused is
+     *   the answer. Anything else falls back to the SSH probe, so the card can
+     *   say which layer is down: SSH itself, or only the Companion on top of a
+     *   working SSH link (the fix for that is Update / Reinstall).
+     */
+    const handleCheckDevice = async (device: LanSshDeviceEntry) => {
+        if (!selectedHostId || companionBusy || testing) return;
+        const alias = device.alias;
+        setCompanionBusy({ alias, action: 'check' });
+        setCompanionFeedback(null);
+        try {
+            const companionInstalled = Boolean(device.companion?.installed);
+            let companionError: string | undefined;
+            if (companionInstalled) {
+                try {
+                    const res = await checkMachineLanCompanionStatus(selectedHostId, alias);
+                    if (Array.isArray(res.devices)) {
+                        applyUpdatedDevices(res.devices);
+                    }
+                    if (res.ok && res.online) {
+                        const verStr = res.device?.companion?.version ?? device.companion?.version;
+                        const transportHint = res.device?.companion?.transport === 'ssh_tunnel'
+                            ? (zh ? '加密 SSH 隧道' : 'SSH tunnel')
+                            : (zh ? '局域网直连' : 'direct');
+                        const parts = [verStr ? `v${verStr}` : null, transportHint, `${res.latencyMs ?? 0}ms`].filter(Boolean).join(' · ');
+                        setCompanionFeedback({
+                            alias,
+                            ok: true,
+                            message: zh ? `组件在线（${parts}）` : `Companion online (${parts})`,
+                        });
+                        return;
+                    }
+                    if (res.paused) {
+                        setCompanionFeedback({
+                            alias,
+                            ok: false,
+                            tone: 'warning',
+                            message: zh
+                                ? '组件已暂停（删除 ~/.yulor-companion/paused 可恢复）'
+                                : 'Companion is paused by the device owner (delete ~/.yulor-companion/paused to resume).',
+                        });
+                        return;
+                    }
+                    companionError = res.error || undefined;
+                } catch (err) {
+                    if (isUnifiedMemberView) {
+                        void refreshPortableProfile();
+                    }
+                    companionError = err instanceof Error ? err.message : undefined;
+                }
+            }
+
+            const ssh = await probeDeviceSsh(device);
+            if (!companionInstalled) {
+                if (ssh.ok) {
+                    const syncNote = isUnifiedMemberView
+                        ? (isPortableView ? (zh ? ' · 全会话已自动生效' : ' · active across all sessions') : '')
+                        : (isPortableView && ssh.syncedCount > 1
+                            ? (zh ? ` · 已自动同步至 ${ssh.syncedCount} 台工作/共用机` : ` · synced to ${ssh.syncedCount} hosts`)
+                            : '');
+                    setCompanionFeedback({
+                        alias,
+                        ok: true,
+                        message: `${t('lmc.lanSsh.testSuccess', { alias: alias.trim(), latency: String(ssh.latencyMs) })}${syncNote}`,
+                    });
+                } else {
+                    setCompanionFeedback({
+                        alias,
+                        ok: false,
+                        message: ssh.error || t('lmc.lanSsh.testFailed'),
+                        detail: ssh.detail,
+                    });
+                }
+                return;
+            }
+
+            const fixLabel = isCompanionOutdated(device.companion?.version)
+                ? (zh ? '更新' : 'Update')
+                : (zh ? '重装' : 'Reinstall');
+            if (ssh.ok) {
+                setCompanionFeedback({
+                    alias,
+                    ok: false,
+                    tone: 'warning',
+                    message: zh
+                        ? `SSH 连接正常（${ssh.latencyMs}ms），但增强组件未运行。点「${fixLabel}」即可恢复。`
+                        : `SSH is reachable (${ssh.latencyMs}ms), but the Companion is not running. Use ${fixLabel} to restore it.`,
+                    detail: companionError,
+                });
+            } else {
+                setCompanionFeedback({
+                    alias,
+                    ok: false,
+                    message: zh
+                        ? 'SSH 无法连通，请确认电脑已开机并与宿主机处于同一网络。'
+                        : 'SSH is unreachable. Make sure the PC is on and shares a network with the host.',
+                    detail: [ssh.error, ssh.detail].filter(Boolean).join('\n') || undefined,
+                });
+            }
         } finally {
             setCompanionBusy(null);
+            invalidateYulorTier();
         }
     };
 
@@ -1053,12 +1097,35 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         borderRadius: tokens.radius.control,
         borderWidth: 1,
         borderColor: tokens.border,
-        padding: 10,
+        // A terminal's left rule, so a command reads as a command and not as another card.
+        borderLeftWidth: 2,
+        borderLeftColor: tokens.tones.accent.border,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
         fontFamily: monoFont,
         fontSize: 12,
         lineHeight: 18,
         color: theme.colors.text,
     } as const;
+
+    const stepIndicator = (step: 1 | 2) => (
+        <View
+            testID={`lan-ssh-step-${step}`}
+            style={{
+                width: 18,
+                height: 18,
+                borderRadius: 9,
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderWidth: 1,
+                borderColor: tokens.borderStrong,
+            }}
+        >
+            <Text style={{ fontSize: 10.5, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                {String(step)}
+            </Text>
+        </View>
+    );
 
     const osOptions = React.useMemo(() => ([
         { value: 'windows' as const, label: 'Windows', icon: 'desktop-outline' as const },
@@ -1094,13 +1161,13 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 <YulorTierSteps summary={tierSummary} />
 
                 {/* 1. Account-level Portable SSH Identity & Synced Hosts Card */}
-                <SettingsCard testID="lan-ssh-identity-card" style={{ gap: 12 }}>
+                <SettingsCard testID="lan-ssh-identity-card" style={{ gap: 10, paddingVertical: 12 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 200 }}>
-                            <SettingsRowIcon name="key-outline" tone="accent" />
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 9, flex: 1, minWidth: 200 }}>
+                            <Ionicons name="key-outline" size={15} color={theme.colors.textSecondary} style={{ marginTop: 2 }} />
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                    <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {zh ? '免密身份' : 'SSH Identity'}
                                     </Text>
                                     {isUnifiedMemberView ? (
@@ -1149,7 +1216,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                 <SettingsButton
                                     size="sm"
-                                    variant="secondary"
+                                    variant="ghost"
                                     icon={copiedKey ? 'checkmark-outline' : 'copy-outline'}
                                     label={copiedKey ? t('common.copied') : (zh ? '复制公钥' : 'Copy key')}
                                     onPress={() => void handleCopy(activePublicKey, 'key')}
@@ -1194,13 +1261,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                 alignItems: 'center',
                                                 justifyContent: 'center',
                                                 minHeight: 30,
+                                                maxWidth: '100%',
                                                 gap: 6,
                                                 paddingHorizontal: 10,
                                                 paddingVertical: 4,
                                                 borderRadius: tokens.radius.control,
                                                 borderWidth: 1,
                                                 borderColor: selected ? tokens.tones.accent.border : tokens.border,
-                                                backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg,
+                                                backgroundColor: selected ? tokens.tones.accent.bg : 'transparent',
                                             }}
                                         >
                                             <View
@@ -1214,18 +1282,27 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             <Text
                                                 numberOfLines={1}
                                                 style={{
+                                                    flexShrink: 1,
                                                     fontSize: 12.5,
                                                     lineHeight: 17,
                                                     color: selected ? tokens.accentInk : theme.colors.text,
-                                                    ...Typography.default(selected ? 'semiBold' : 'regular'),
+                                                    // One weight for both states: selecting a host never changes a chip's width.
+                                                    ...Typography.default('semiBold'),
                                                 }}
                                             >
                                                 {host.label}
+                                                <Text
+                                                    testID={`lan-ssh-host-role-${host.id}`}
+                                                    style={{
+                                                        fontSize: 12,
+                                                        lineHeight: 17,
+                                                        color: selected ? tokens.accentInk : theme.colors.textSecondary,
+                                                        ...Typography.default('regular'),
+                                                    }}
+                                                >
+                                                    {` · ${formatMachineRoleLabel(host.deviceRole, zh)}`}
+                                                </Text>
                                             </Text>
-                                            <SettingsBadge
-                                                label={formatMachineRoleLabel(host.deviceRole, zh)}
-                                                tone={machineRoleTone(host.deviceRole)}
-                                            />
                                             {host.portable && host.synced && (
                                                 <Ionicons name="checkmark-circle" size={13} color={tokens.tones.success.fg} />
                                             )}
@@ -1399,16 +1476,17 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             ? 'alert-circle-outline'
                                             : 'shield-checkmark-outline';
 
-                                    const checkButton = (
+                                    // Bordered as the header's focal action, flat among the footer utilities.
+                                    const renderCheckButton = (variant: 'secondary' | 'ghost') => (
                                         <SettingsButton
                                             testID={`lan-ssh-check-companion-${dev.alias}`}
                                             size="sm"
-                                            variant="secondary"
+                                            variant={variant}
                                             icon="pulse-outline"
                                             loading={isCompBusy && companionBusy?.action === 'check'}
                                             disabled={actionsDisabled}
                                             label={zh ? '检测' : 'Check'}
-                                            onPress={() => void handleCheckCompanion(dev)}
+                                            onPress={() => void handleCheckDevice(dev)}
                                         />
                                     );
                                     const reinstallButton = (
@@ -1425,26 +1503,16 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             onPress={() => void handleInstallCompanion(dev)}
                                         />
                                     );
-                                    const sshMaintenanceButtons = (
-                                        <>
-                                            <SettingsButton
-                                                testID={`lan-ssh-retest-${dev.alias}`}
-                                                size="sm"
-                                                variant="ghost"
-                                                disabled={actionsDisabled}
-                                                label={t('lmc.lanSsh.retest')}
-                                                onPress={() => void runTestAndSave(dev)}
-                                            />
-                                            <SettingsButton
-                                                testID={`lan-ssh-remove-${dev.alias}`}
-                                                size="sm"
-                                                variant="ghost"
-                                                icon="trash-outline"
-                                                disabled={removingAlias === dev.alias || Boolean(companionBusy)}
-                                                label={t('lmc.lanSsh.remove')}
-                                                onPress={() => void handleRemove(dev)}
-                                            />
-                                        </>
+                                    const removeButton = (
+                                        <SettingsButton
+                                            testID={`lan-ssh-remove-${dev.alias}`}
+                                            size="sm"
+                                            variant="ghost"
+                                            icon="trash-outline"
+                                            disabled={removingAlias === dev.alias || Boolean(companionBusy)}
+                                            label={t('lmc.lanSsh.remove')}
+                                            onPress={() => void handleRemove(dev)}
+                                        />
                                     );
                                     const togglePanel = (mode: 'security' | 'audit') =>
                                         setExpandedPanel((prev) =>
@@ -1464,10 +1532,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             {/* Header: identity + one status pill, and a single focal action */}
                                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 170 }}>
-                                                    <SettingsRowIcon
-                                                        name={osIconName(dev.os)}
-                                                        tone={compOnline ? 'success' : 'neutral'}
-                                                    />
+                                                    <View style={{ width: 22, alignItems: 'center' }}>
+                                                        <Ionicons name={osIconName(dev.os)} size={18} color={theme.colors.textSecondary} />
+                                                    </View>
                                                     <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, rowGap: 4 }}>
                                                         <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 19, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                                             {dev.alias}
@@ -1493,7 +1560,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         label={zh ? '安装组件' : 'Install'}
                                                         onPress={() => void handleInstallCompanion(dev)}
                                                     />
-                                                ) : compUpdateAvailable ? reinstallButton : checkButton}
+                                                ) : compUpdateAvailable ? reinstallButton : renderCheckButton('secondary')}
                                             </View>
 
                                             {/* Metadata: connection, then download folder with a quiet inline edit */}
@@ -1540,13 +1607,13 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             </View>
 
                                             {/* Footer: workspace controls on the left, quiet maintenance on the right */}
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 2, marginHorizontal: -8, marginBottom: -4 }}>
                                                 {compInstalled && (
                                                     <>
                                                         <SettingsButton
                                                             testID={`lan-ssh-security-companion-${dev.alias}`}
                                                             size="sm"
-                                                            variant={panelOpenMode === 'security' ? 'primary' : 'secondary'}
+                                                            variant={panelOpenMode === 'security' ? 'secondary' : 'ghost'}
                                                             icon={securityIcon}
                                                             disabled={actionsDisabled}
                                                             label={`${zh ? '安全' : 'Security'} · ${formatCompanionPolicyPresetLabel(comp?.policy?.preset, zh)}`}
@@ -1555,16 +1622,17 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                         <SettingsButton
                                                             testID={`lan-ssh-audit-companion-${dev.alias}`}
                                                             size="sm"
-                                                            variant={panelOpenMode === 'audit' ? 'primary' : 'secondary'}
+                                                            variant={panelOpenMode === 'audit' ? 'secondary' : 'ghost'}
                                                             icon="document-text-outline"
                                                             disabled={actionsDisabled}
                                                             label={zh ? '日志' : 'Log'}
                                                             onPress={() => togglePanel('audit')}
                                                         />
-                                                        {compUpdateAvailable && checkButton}
                                                     </>
                                                 )}
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: 'auto', opacity: 0.75 }}>
+                                                {/* The header already holds Check when nothing else needs the spot. */}
+                                                {(!compInstalled || compUpdateAvailable) && renderCheckButton('ghost')}
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, marginLeft: 'auto' }}>
                                                     {compInstalled ? (
                                                         <SettingsButton
                                                             testID={`lan-ssh-more-${dev.alias}`}
@@ -1574,7 +1642,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             label={moreOpen ? (zh ? '收起' : 'Less') : (zh ? '更多' : 'More')}
                                                             onPress={() => setMoreActionsAlias(moreOpen ? null : dev.alias)}
                                                         />
-                                                    ) : sshMaintenanceButtons}
+                                                    ) : removeButton}
                                                 </View>
                                             </View>
 
@@ -1591,7 +1659,6 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             paddingTop: 8,
                                                             borderTopWidth: 1,
                                                             borderTopColor: tokens.divider,
-                                                            opacity: 0.75,
                                                         }}
                                                     >
                                                         {!compUpdateAvailable && reinstallButton}
@@ -1604,7 +1671,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                             label={zh ? '卸载' : 'Uninstall'}
                                                             onPress={() => void handleUninstallCompanion(dev)}
                                                         />
-                                                        {sshMaintenanceButtons}
+                                                        {removeButton}
                                                     </View>
                                                 </SmoothCollapsible>
                                             )}
@@ -1624,7 +1691,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
                                             {devCompFeedback && (
                                                 <SettingsBanner
-                                                    tone={devCompFeedback.ok ? 'success' : 'danger'}
+                                                    testID={`lan-ssh-device-feedback-${dev.alias}`}
+                                                    tone={devCompFeedback.tone ?? (devCompFeedback.ok ? 'success' : 'danger')}
                                                     icon={devCompFeedback.ok ? 'checkmark-circle-outline' : 'alert-circle-outline'}
                                                     message={
                                                         devCompFeedback.detail
@@ -1679,7 +1747,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                 }}
                             >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                                    <SettingsRowIcon name="add-circle-outline" tone="accent" />
+                                    <View style={{ width: 22, alignItems: 'center' }}>
+                                        <Ionicons name="add" size={18} color={theme.colors.textSecondary} />
+                                    </View>
                                     <Text style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {zh ? '添加设备' : 'Add PC'}
                                     </Text>
@@ -1693,8 +1763,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                     <View style={{ gap: 8 }}>
                                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                                                <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {zh ? '1. 运行配置命令' : '1. Run setup command'}
+                                                {stepIndicator(1)}
+                                                <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                    {zh ? '运行配置命令' : 'Run setup command'}
                                                 </Text>
                                                 {hasLanAcceleration && (
                                                     <SettingsBadge
@@ -1834,9 +1905,12 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
 
                                     {/* Sub-step B: Fill LAN IP + Username */}
                                     <View style={{ gap: 10 }}>
-                                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                            {zh ? '2. 确认并保存' : '2. Confirm & save'}
-                                        </Text>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                            {stepIndicator(2)}
+                                            <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                {zh ? '确认并保存' : 'Confirm & save'}
+                                            </Text>
+                                        </View>
 
                                         {autoFilledReport && (
                                             <SettingsBanner
@@ -1983,35 +2057,29 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             style={{
                                                 flexDirection: 'row',
                                                 alignItems: 'flex-start',
-                                                gap: 9,
-                                                padding: 10,
-                                                borderRadius: tokens.radius.control,
-                                                borderWidth: 1,
-                                                borderColor: autoInstallCompanion ? tokens.tones.accent.border : tokens.border,
-                                                backgroundColor: autoInstallCompanion ? tokens.tones.accent.bg : tokens.cardElevatedBg,
+                                                gap: 8,
+                                                minHeight: 30,
+                                                paddingVertical: 6,
                                             }}
                                         >
                                             <Ionicons
-                                                name={autoInstallCompanion ? 'checkbox' : 'square-outline'}
+                                                name={autoInstallCompanion ? 'checkmark-circle' : 'ellipse-outline'}
                                                 size={17}
                                                 color={autoInstallCompanion ? tokens.accentInk : theme.colors.textSecondary}
-                                                style={{ marginTop: 1 }}
                                             />
-                                            <View style={{ flex: 1, gap: 2 }}>
-                                                <Text style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {zh ? '自动安装增强组件' : 'Auto-install Companion'}
-                                                </Text>
-                                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                            <Text style={{ flex: 1, minWidth: 0, fontSize: 12.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                                {zh ? '自动安装增强组件' : 'Auto-install Companion'}
+                                                <Text style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('regular') }}>
                                                     {zh
-                                                        ? '经加密 SSH 隧道解锁文件读写、本地预览与桌面协作。'
-                                                        : 'File access, preview & desktop control over SSH tunnel.'}
+                                                        ? '　经加密 SSH 隧道解锁文件读写、本地预览与桌面协作。'
+                                                        : '  File access, preview & desktop control over SSH tunnel.'}
                                                     {showLocalNodeHint ? (
                                                         <Text testID="lan-ssh-local-node-hint">
                                                             {zh ? ' 已启用内网 Node.js 加速。' : ' LAN Node.js runtime enabled.'}
                                                         </Text>
                                                     ) : null}
                                                 </Text>
-                                            </View>
+                                            </Text>
                                         </Pressable>
 
                                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>

@@ -71,6 +71,9 @@ import {
     MemberPolicyFields,
     buildMemberGovernancePolicyPatch,
     cloneModelEffortLevelsByEngine,
+    cloneWorkerOnlyModelsByEngine,
+    normalizeWorkerOnlyEngines,
+    type WorkerOnlyModelsByEngine,
     summarizeOnboardingPolicyBadges,
     type ModelEffortLevelsByEngine,
 } from './MemberPolicyFields';
@@ -109,6 +112,10 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     });
     const [presetModelEffortLevelsByEngine, setPresetModelEffortLevelsByEngine] = React.useState<ModelEffortLevelsByEngine>(
         () => cloneModelEffortLevelsByEngine(),
+    );
+    const [presetWorkerOnlyEngines, setPresetWorkerOnlyEngines] = React.useState<PolicyEngine[]>([]);
+    const [presetWorkerOnlyModelsByEngine, setPresetWorkerOnlyModelsByEngine] = React.useState<WorkerOnlyModelsByEngine>(
+        () => cloneWorkerOnlyModelsByEngine(),
     );
     const [defaultsSavedNotice, setDefaultsSavedNotice] = React.useState(false);
     const [onboardingSupported, setOnboardingSupported] = React.useState(false);
@@ -160,6 +167,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         setPresetModelEffortLevelsByEngine(
             cloneModelEffortLevelsByEngine(preset.policy?.modelPolicy?.modelEffortLevels),
         );
+        setPresetWorkerOnlyEngines(normalizeWorkerOnlyEngines(preset.policy?.modelPolicy?.workerOnlyEngines));
+        setPresetWorkerOnlyModelsByEngine(cloneWorkerOnlyModelsByEngine(preset.policy?.modelPolicy?.workerOnlyModels));
     }, []);
 
     const load = async () => {
@@ -198,6 +207,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                 allowedEffortLevels: presetAllowedEffortLevels,
                 allowedModelsByEngine: presetAllowedModelsByEngine,
                 modelEffortLevelsByEngine: presetModelEffortLevelsByEngine,
+                workerOnlyEngines: presetWorkerOnlyEngines,
+                workerOnlyModelsByEngine: presetWorkerOnlyModelsByEngine,
                 // A preset is saved whole, so absence already means no cluster access.
                 ...(presetClusterAccess.enabled ? { clusterAccess: presetClusterAccess } : {}),
             }),
@@ -211,6 +222,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             presetAllowedEffortLevels,
             presetAllowedModelsByEngine,
             presetModelEffortLevelsByEngine,
+            presetWorkerOnlyEngines,
+            presetWorkerOnlyModelsByEngine,
         ],
     );
 
@@ -1107,6 +1120,16 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         onChangeModelEffortLevelsByEngine={(next) => {
                                             setDefaultsSavedNotice(false);
                                             setPresetModelEffortLevelsByEngine(next);
+                                        }}
+                                        workerOnlyEngines={presetWorkerOnlyEngines}
+                                        onChangeWorkerOnlyEngines={(next) => {
+                                            setDefaultsSavedNotice(false);
+                                            setPresetWorkerOnlyEngines(next);
+                                        }}
+                                        workerOnlyModelsByEngine={presetWorkerOnlyModelsByEngine}
+                                        onChangeWorkerOnlyModelsByEngine={(next) => {
+                                            setDefaultsSavedNotice(false);
+                                            setPresetWorkerOnlyModelsByEngine(next);
                                         }}
                                         machines={sortedMachines}
                                         disabled={busy}

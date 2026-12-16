@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
     collectCatalogModelsForEngine,
     filterEffortsByPolicy,
+    filterEnginesForInteractive,
     filterModelsByPolicy,
+    filterModelsForSessionView,
     hasModelRestrictions,
+    isEngineWorkerOnly,
+    isModelWorkerOnly,
+    normalizeEffectiveMemberPolicy,
     isEffortAllowedByPolicy,
     isFastModeAllowedByPolicy,
 } from './memberModelPolicy';
@@ -19,6 +24,8 @@ const BASE_POLICY: EffectiveMemberPolicy = {
         allowedEffortLevels: ['low', 'medium'],
         modelEffortLevels: {},
         allowFastMode: false,
+        workerOnlyEngines: [],
+        workerOnlyModels: {},
     },
     updatedAt: null,
     updatedBy: null,
@@ -58,6 +65,8 @@ describe('memberModelPolicy', () => {
                     },
                 },
                 allowFastMode: true,
+                workerOnlyEngines: [],
+                workerOnlyModels: {},
             },
             updatedAt: null,
             updatedBy: null,
@@ -85,6 +94,8 @@ describe('memberModelPolicy', () => {
                 allowedEffortLevels: [],
                 modelEffortLevels: { agy: { 'gemini-4-neon': ['low', 'medium', 'high'] } },
                 allowFastMode: true,
+                workerOnlyEngines: [],
+                workerOnlyModels: {},
             },
             updatedAt: null,
             updatedBy: null,
@@ -117,11 +128,162 @@ describe('memberModelPolicy', () => {
     it('leaves options unrestricted when policy is null or unrestricted', () => {
         const unrestricted: EffectiveMemberPolicy = {
             promptReviewLevel: 'none',
-            modelPolicy: { allowedModels: {}, allowedEffortLevels: [], modelEffortLevels: {}, allowFastMode: true },
+            modelPolicy: { allowedModels: {}, allowedEffortLevels: [], modelEffortLevels: {}, allowFastMode: true, workerOnlyEngines: [], workerOnlyModels: {} },
             updatedAt: null,
             updatedBy: null,
         };
         expect(isFastModeAllowedByPolicy(unrestricted)).toBe(true);
         expect(hasModelRestrictions(unrestricted)).toBe(false);
+    });
+
+    describe('worker-only engines and models', () => {
+        const policyWith = (modelPolicy: Partial<EffectiveMemberPolicy['modelPolicy']>): EffectiveMemberPolicy => ({
+            promptReviewLevel: 'strict',
+            modelPolicy: {
+                allowedModels: {},
+                allowedEffortLevels: [],
+                modelEffortLevels: {},
+                allowFastMode: true,
+                workerOnlyEngines: [],
+                workerOnlyModels: {},
+                ...modelPolicy,
+            },
+            updatedAt: null,
+            updatedBy: null,
+        });
+        const models = [
+            { key: 'default', name: 'Default' },
+            { key: 'model-a', name: 'Model A' },
+            { key: 'model-b', name: 'Model B', modelId: 'vendor/model-b', aliases: ['b-latest'] },
+            { key: 'model-c-high', name: 'Model C (high)' },
+        ];
+        const keys = (list: Array<{ key: string }>) => list.map((m) => m.key);
+
+        it('never restricts an administrator', () => {
+            const policy = policyWith({
+                workerOnlyEngines: ['codex'],
+                workerOnlyModels: { claude: ['model-a'] },
+                allowedModels: { claude: ['model-a'] },
+            });
+            expect(isEngineWorkerOnly('codex', policy, 'admin')).toBe(false);
+            expect(isModelWorkerOnly('claude', 'model-a', policy, 'admin')).toBe(false);
+            expect(isModelWorkerOnly('codex', 'anything', policy, 'admin')).toBe(false);
+            expect(filterEnginesForInteractive(['claude', 'codex', 'agy'], policy, 'admin')).toEqual(['claude', 'codex', 'agy']);
+            expect(filterModelsByPolicy('claude', models, policy, { accountRole: 'admin' })).toBe(models);
+            expect(filterModelsByPolicy('codex', models, policy, { accountRole: 'admin', sessionRole: 'interactive' })).toBe(models);
+            expect(filterModelsForSessionView('codex', models, policy, { accountRole: 'admin', currentModelKey: 'model-a' })).toBe(models);
+        });
+
+        it('hides a worker-only engine from members and co-admins alike', () => {
+            const policy = policyWith({ workerOnlyEngines: ['codex'] });
+            for (const role of ['member', 'co_admin'] as const) {
+                expect(isEngineWorkerOnly('codex', policy, role)).toBe(true);
+                expect(isEngineWorkerOnly('claude', policy, role)).toBe(false);
+                expect(isModelWorkerOnly('codex', 'model-a', policy, role)).toBe(true);
+                expect(filterEnginesForInteractive(['claude', 'codex', 'agy'], policy, role)).toEqual(['claude', 'agy']);
+                expect(filterModelsByPolicy('codex', models, policy, { accountRole: role })).toEqual([]);
+                expect(filterModelsByPolicy('codex', models, policy, { accountRole: role, sessionRole: 'interactive' })).toEqual([]);
+            }
+            // A missing role is not an administrator.
+            expect(isEngineWorkerOnly('codex', policy)).toBe(true);
+            expect(filterModelsByPolicy('codex', models, policy)).toEqual([]);
+            // Engines the policy does not govern are left alone.
+            expect(isEngineWorkerOnly('rig', policy, 'member')).toBe(false);
+            expect(filterEnginesForInteractive(['rig', 'codex'], policy, 'member')).toEqual(['rig']);
+            expect(isEngineWorkerOnly('codex', null, 'member')).toBe(false);
+        });
+
+        it('drops worker-only models, by key, model id, alias and effort-stripped base', () => {
+            const policy = policyWith({ workerOnlyModels: { claude: ['VENDOR/MODEL-B', 'model-c'] } });
+            expect(keys(filterModelsByPolicy('claude', models, policy, { accountRole: 'member' }))).toEqual(['model-a']);
+            expect(isModelWorkerOnly('claude', models[2], policy, 'member')).toBe(true);
+            expect(isModelWorkerOnly('claude', 'b-latest', policyWith({ workerOnlyModels: { claude: ['b-latest'] } }), 'member')).toBe(true);
+            expect(isModelWorkerOnly('claude', 'model-c-high', policy, 'member')).toBe(true);
+            expect(isModelWorkerOnly('claude', 'model-a', policy, 'member')).toBe(false);
+            // Another engine's list does not leak across.
+            expect(keys(filterModelsByPolicy('codex', models, policy, { accountRole: 'member' }))).toEqual(keys(models));
+        });
+
+        it('removes the synthetic default once an engine has worker-only models', () => {
+            const none = policyWith({});
+            expect(keys(filterModelsByPolicy('claude', models, none, { accountRole: 'member' }))).toContain('default');
+            const policy = policyWith({ workerOnlyModels: { claude: ['model-a'] } });
+            expect(keys(filterModelsByPolicy('claude', models, policy, { accountRole: 'member' }))).toEqual(['model-b', 'model-c-high']);
+        });
+
+        it('never falls back to worker-only models when nothing interactive is left', () => {
+            // The allowlist holds only reserved models.
+            const reservedOnly = policyWith({ allowedModels: { claude: ['model-a'] }, workerOnlyModels: { claude: ['model-a'] } });
+            expect(filterModelsByPolicy('claude', models, reservedOnly, { accountRole: 'member' })).toEqual([]);
+            // Every catalog model is reserved.
+            const all = policyWith({ workerOnlyModels: { claude: ['model-a', 'model-b', 'model-c'] } });
+            expect(filterModelsByPolicy('claude', models, all, { accountRole: 'member' })).toEqual([]);
+            // A stale allowlist still must not surface a reserved model.
+            const stale = policyWith({ allowedModels: { claude: ['retired-model', 'model-a'] }, workerOnlyModels: { claude: ['model-a'] } });
+            expect(keys(filterModelsByPolicy('claude', models, stale, { accountRole: 'member' }))).toEqual(['model-b', 'model-c-high']);
+        });
+
+        it('combines an allowlist with worker-only models for interactive sessions', () => {
+            const policy = policyWith({ allowedModels: { claude: ['model-a', 'model-b'] }, workerOnlyModels: { claude: ['model-b'] } });
+            expect(keys(filterModelsByPolicy('claude', models, policy, { accountRole: 'member' }))).toEqual(['model-a']);
+        });
+
+        it('lets a worker session use the allowlist plus the reserved models', () => {
+            const policy = policyWith({
+                workerOnlyEngines: ['claude'],
+                allowedModels: { claude: ['model-a'] },
+                workerOnlyModels: { claude: ['model-b'] },
+            });
+            expect(keys(filterModelsByPolicy('claude', models, policy, { accountRole: 'member', sessionRole: 'worker' }))).toEqual(['model-a', 'model-b']);
+            // No allowlist: a Worker may run anything, reserved or not.
+            const open = policyWith({ workerOnlyEngines: ['claude'], workerOnlyModels: { claude: ['model-b'] } });
+            expect(filterModelsByPolicy('claude', models, open, { accountRole: 'member', sessionRole: 'worker' })).toBe(models);
+        });
+
+        it('keeps a viewed Worker session labelled without offering other reserved models', () => {
+            const policy = policyWith({ workerOnlyModels: { claude: ['model-a', 'model-b'] } });
+            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-b' })))
+                .toEqual(['model-b', 'model-c-high']);
+            expect(keys(filterModelsForSessionView('claude', models, policy, { accountRole: 'member', currentModelKey: 'model-c-high' })))
+                .toEqual(['model-c-high']);
+            const engineOnly = policyWith({ workerOnlyEngines: ['claude'] });
+            expect(keys(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member', currentModelKey: 'model-a' })))
+                .toEqual(['model-a']);
+            expect(filterModelsForSessionView('claude', models, engineOnly, { accountRole: 'member' })).toEqual([]);
+        });
+
+        it('fills the worker-only fields an older server omits and drops junk', () => {
+            const legacy = policyWith({ allowedModels: { claude: ['model-a'] } });
+            delete (legacy.modelPolicy as any).workerOnlyEngines;
+            delete (legacy.modelPolicy as any).workerOnlyModels;
+            const filled = normalizeEffectiveMemberPolicy(legacy);
+            expect(filled.modelPolicy.workerOnlyEngines).toEqual([]);
+            expect(filled.modelPolicy.workerOnlyModels).toEqual({});
+            expect(filled.modelPolicy.allowedModels).toEqual({ claude: ['model-a'] });
+            expect(normalizeEffectiveMemberPolicy(null)).toBeNull();
+            expect(normalizeEffectiveMemberPolicy(undefined)).toBeUndefined();
+
+            const messy = policyWith({
+                workerOnlyEngines: ['codex', 'bogus', 'codex'] as any,
+                workerOnlyModels: { claude: [' model-a ', 'model-a', '', 7], bogus: ['x'], agy: [] } as any,
+            });
+            const cleaned = normalizeEffectiveMemberPolicy(messy);
+            expect(cleaned.modelPolicy.workerOnlyEngines).toEqual(['codex']);
+            expect(cleaned.modelPolicy.workerOnlyModels).toEqual({ claude: ['model-a'] });
+        });
+
+        it('counts worker-only rules as restrictions and tolerates older servers', () => {
+            expect(hasModelRestrictions(policyWith({}))).toBe(false);
+            expect(hasModelRestrictions(policyWith({ workerOnlyEngines: ['agy'] }))).toBe(true);
+            expect(hasModelRestrictions(policyWith({ workerOnlyModels: { agy: ['model-a'] } }))).toBe(true);
+            expect(hasModelRestrictions(policyWith({ workerOnlyModels: { agy: [] } }))).toBe(false);
+            const legacy = policyWith({});
+            delete (legacy.modelPolicy as any).workerOnlyEngines;
+            delete (legacy.modelPolicy as any).workerOnlyModels;
+            expect(hasModelRestrictions(legacy)).toBe(false);
+            expect(isEngineWorkerOnly('codex', legacy, 'member')).toBe(false);
+            expect(isModelWorkerOnly('codex', 'model-a', legacy, 'member')).toBe(false);
+            expect(filterModelsByPolicy('codex', models, legacy, { accountRole: 'member' })).toBe(models);
+        });
     });
 });
