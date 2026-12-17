@@ -70,5 +70,6 @@ export async function handleAgyCommand(args: string[]): Promise<void> {
   // behind (otherwise daemon isRunning() treats it as alive and blocks 1-click
   // resume). Normal Node handle draining is insufficient when HTTPS keep-alive
   // pools or sidecar sockets retain handles after cleanup has completed.
+  if (result === 'crashed') process.exit(1);
   if (result === 'refresh-handoff' || result === 'killed' || result === 'stopped') process.exit(0);
 }

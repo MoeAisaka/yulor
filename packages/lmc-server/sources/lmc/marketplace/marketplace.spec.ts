@@ -1631,4 +1631,238 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             await app.close();
         }
     });
+
+    it('rejects non-ASCII/control HTTP header values on save and isolates pre-existing invalid stored headers at runtime', async () => {
+        const app = buildApp();
+        await app.ready();
+        try {
+            // 1. Saving non-ASCII optional authHeader on dingtalk-docs fails cleanly with 400
+            const badSub = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    enabled: true,
+                    secrets: {
+                        url: 'https://mcp-gw.dingtalk.com/server/test-token-123',
+                        authHeader: '个人只读',
+                    },
+                },
+            });
+            expect(badSub.statusCode).toBe(400);
+            expect(badSub.json().code).toBe('invalid_header_value');
+
+            // 2. Saving CRLF injection in custom item header fails with 400
+            const badCustom = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    kind: 'mcp',
+                    name: 'Bad Header Custom',
+                    description: 'Invalid header test',
+                    category: 'custom',
+                    mcp: {
+                        serverName: 'bad-header-custom',
+                        transport: 'http',
+                        url: 'https://mcp.example.com/sse',
+                        headers: { Authorization: 'Bearer abc\r\nX-Injected: 1' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(badCustom.statusCode).toBe(400);
+            expect(badCustom.json().code).toBe('invalid_header_value');
+
+            // 3. Valid save + clearing optional authHeader with empty string succeeds
+            const okSub = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    enabled: true,
+                    secrets: {
+                        url: 'https://mcp-gw.dingtalk.com/server/test-token-123',
+                        authHeader: 'valid-ascii-token-01',
+                    },
+                },
+            });
+            expect(okSub.statusCode).toBe(200);
+
+            const clearedSub = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/marketplace/items/dingtalk-docs/subscription',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    enabled: true,
+                    secrets: {
+                        authHeader: '',
+                    },
+                },
+            });
+            expect(clearedSub.statusCode).toBe(200);
+
+            // 4. Simulate pre-upgrade persisted state containing non-ASCII sealed authHeader
+            const stateFile = join(tempDir, 'lmc-marketplace.json');
+            const stateJson = JSON.parse(readFileSync(stateFile, 'utf8'));
+            stateJson.accounts.acct_member.subscriptions['dingtalk-docs'].sealedSecrets.authHeader = sealMarketplaceSecret(
+                '个人只读',
+                'acct_member:sub-item:dingtalk-docs:authHeader',
+            );
+            writeFileSync(stateFile, JSON.stringify(stateJson, null, 2));
+
+            // View flags the broken header field as invalid without exposing secret plaintext
+            const viewRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace',
+                headers: { authorization: 'Bearer member-web-token' },
+            });
+            expect(viewRes.statusCode).toBe(200);
+            const dingtalkView = viewRes.json().items.find((i: any) => i.id === 'dingtalk-docs');
+            const authField = dingtalkView.fields.find((f: any) => f.key === 'authHeader');
+            expect(authField.invalid).toBe(true);
+            expect(authField.configured).toBe(false);
+            expect(authField.value).toBeUndefined();
+
+            // Runtime bundle omits the broken MCP (preventing proxy crashes) & flags preflight
+            const runtime = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+            expect(runtime.mcpServers.find((s) => s.serverName === 'dingtalk-docs')).toBeUndefined();
+            expect(runtime.failedPreflightMcpIds).toContain('dingtalk-docs');
+
+            // Probe resolution reports a clear invalid-header diagnostic
+            const probeTarget = marketplaceStore.resolveMcpItemForProbe('acct_member', 'member', 'dingtalk-docs');
+            expect(probeTarget.kind).toBe('invalid_config');
+            if (probeTarget.kind === 'invalid_config') {
+                expect(probeTarget.reason).toContain('Authorization');
+            }
+
+            // 5. P1-1 & P2 regressions: untrimmed header name, valuePrefix with newline, custom secretValues[field.key],
+            // managed secret with trailing newline, setMemberManagedItem, and pruning stale legacy bad header name on update.
+            const badNameRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    kind: 'mcp',
+                    name: 'Trailing Space Name',
+                    description: 'Invalid header name test',
+                    category: 'custom',
+                    mcp: {
+                        serverName: 'bad-name-mcp',
+                        transport: 'http',
+                        url: 'https://mcp.example.com/sse',
+                        headers: { 'Authorization ': 'Bearer valid-token' },
+                        fields: [],
+                    },
+                },
+            });
+            expect(badNameRes.statusCode).toBe(400);
+            expect(badNameRes.json().code).toBe('invalid_header_name');
+
+            const badPrefixRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    kind: 'mcp',
+                    name: 'Newline Prefix MCP',
+                    description: 'Invalid valuePrefix test',
+                    category: 'custom',
+                    mcp: {
+                        serverName: 'bad-prefix-mcp',
+                        transport: 'http',
+                        url: 'https://mcp.example.com/sse',
+                        fields: [
+                            { key: 'tok', label: 'Token', secret: true, required: false, target: 'header', targetName: 'Authorization', valuePrefix: '\nBearer ' },
+                        ],
+                    },
+                },
+            });
+            expect(badPrefixRes.statusCode).toBe(400);
+            expect(badPrefixRes.json().code).toBe('invalid_header_value');
+
+            const badFieldSecretRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    kind: 'mcp',
+                    name: 'Bad Field Secret MCP',
+                    description: 'secretValues[field.key] test',
+                    category: 'custom',
+                    mcp: {
+                        serverName: 'bad-field-secret-mcp',
+                        transport: 'http',
+                        url: 'https://mcp.example.com/sse',
+                        fields: [
+                            { key: 'apiToken', label: 'API Token', secret: true, required: false, target: 'header', targetName: 'X-Api-Key' },
+                        ],
+                    },
+                    secretValues: { apiToken: '个人只读' },
+                },
+            });
+            expect(badFieldSecretRes.statusCode).toBe(400);
+            expect(badFieldSecretRes.json().code).toBe('invalid_header_value');
+
+            // Admin managed override rejects invalid header secret
+            const badManagedRes = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/accounts/acct_member/marketplace-managed/items/dingtalk-docs',
+                headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                payload: {
+                    enabled: true,
+                    locked: false,
+                    secrets: { authHeader: '个人只读' },
+                },
+            });
+            expect(badManagedRes.statusCode).toBe(400);
+            expect(badManagedRes.json().code).toBe('invalid_header_value');
+
+            // Trailing newline inside a managed vault secret interpolated into Authorization fails closed at runtime
+            marketplaceStore.upsertMemberManagedSecret('acct_admin', 'acct_member', 'NEWLINE_TOKEN', {
+                value: 'sk-live-secret\n',
+                description: 'Token with accidental trailing newline',
+                injectAsEnv: false,
+            });
+            const vaultItem = marketplaceStore.createPersonalItem('acct_member', {
+                kind: 'mcp',
+                name: 'Vault Header MCP',
+                description: 'Uses vault secret in header',
+                category: 'custom',
+                enabled: true,
+                mcp: {
+                    serverName: 'vault-header-mcp',
+                    transport: 'http',
+                    url: 'https://mcp.example.com/vault',
+                    headers: { Authorization: 'Bearer ${secret:NEWLINE_TOKEN}' },
+                    fields: [],
+                },
+            }, 'member');
+            const rtVault = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+            expect(rtVault.mcpServers.find((s) => s.serverName === 'vault-header-mcp')).toBeUndefined();
+            expect(rtVault.failedPreflightMcpIds).toContain(vaultItem.id);
+
+            // Legacy bad custom header name in sealedSecretFields is pruned when user updates headers
+            const stateJson2 = JSON.parse(readFileSync(stateFile, 'utf8'));
+            stateJson2.accounts.acct_member.customItems[vaultItem.id].sealedSecretFields['header:Authorization '] = sealMarketplaceSecret(
+                'Bearer bad-name',
+                `acct_member:custom-item:${vaultItem.id}:header:Authorization `,
+            );
+            writeFileSync(stateFile, JSON.stringify(stateJson2, null, 2));
+            marketplaceStore.updatePersonalItem('acct_member', vaultItem.id, {
+                mcp: {
+                    serverName: 'vault-header-mcp',
+                    transport: 'http',
+                    url: 'https://mcp.example.com/vault',
+                    headers: { Authorization: 'Bearer clean-ascii-token' },
+                    fields: [],
+                },
+            }, 'member');
+            const rtRecovered = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+            const recoveredSpec = rtRecovered.mcpServers.find((s) => s.serverName === 'vault-header-mcp');
+            expect(recoveredSpec?.headers).toEqual({ Authorization: 'Bearer clean-ascii-token' });
+        } finally {
+            await app.close();
+        }
+    });
 });

@@ -628,15 +628,17 @@ export function createDirectSqlMcpRequestHandler(
             }));
             return;
         }
-        const mcp = new McpServer({
-            name: `Yulor Read-Only SQL (${spec.serverName})`,
-            version: '1.0.0',
-        });
-        registerDirectSqlToolsOnMcpServer(mcp, [spec]);
-        const transport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: undefined,
-        });
+        let mcp: McpServer | null = null;
+        let transport: StreamableHTTPServerTransport | null = null;
         try {
+            mcp = new McpServer({
+                name: `Yulor Read-Only SQL (${spec.serverName})`,
+                version: '1.0.0',
+            });
+            registerDirectSqlToolsOnMcpServer(mcp, [spec]);
+            transport = new StreamableHTTPServerTransport({
+                sessionIdGenerator: undefined,
+            });
             await mcp.connect(transport);
             await transport.handleRequest(req, res);
         } catch (error) {
@@ -650,8 +652,8 @@ export function createDirectSqlMcpRequestHandler(
                 }));
             }
         } finally {
-            await transport.close().catch(() => {});
-            await mcp.close().catch(() => {});
+            await transport?.close().catch(() => {});
+            await mcp?.close().catch(() => {});
         }
     };
 }
@@ -742,7 +744,17 @@ export async function startDirectSqlMcpBridge(
             res.end(JSON.stringify({ error: 'unknown_mcp_server' }));
             return;
         }
-        void entry.handle(req, res);
+        void entry.handle(req, res).catch((error) => {
+            logger.debug(`[sqlReadonlyMcp] Unhandled bridge error for ${serverName}:`, error);
+            if (!res.headersSent) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    jsonrpc: '2.0',
+                    error: { code: -32603, message: 'Internal SQL MCP error' },
+                    id: null,
+                }));
+            }
+        });
     });
 
     await new Promise<void>((resolveListen, rejectListen) => {

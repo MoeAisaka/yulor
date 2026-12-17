@@ -1023,6 +1023,21 @@ async function readBodyLimited(req: IncomingMessage, limitBytes: number): Promis
     return Buffer.concat(chunks);
 }
 
+const SAFE_HTTP_HEADER_VALUE_RE = /^[\t\x20-\x7E]*$/;
+
+function findInvalidHttpHeaderName(headers: Record<string, string>): string | null {
+    for (const [k, v] of Object.entries(headers)) {
+        try {
+            http.validateHeaderName(k);
+            http.validateHeaderValue(k, v);
+            if (!SAFE_HTTP_HEADER_VALUE_RE.test(v)) return k;
+        } catch {
+            return k;
+        }
+    }
+    return null;
+}
+
 function proxyMcpRequest(
     req: IncomingMessage,
     res: ServerResponse,
@@ -1055,31 +1070,48 @@ function proxyMcpRequest(
         upstreamHeaders.APP = defaultAppNameForEngine(engine);
     }
 
+    const invalidHeaderName = findInvalidHttpHeaderName(upstreamHeaders);
+    if (invalidHeaderName) {
+        logger.debug(`[sharedAccountPolicyProxy] Refusing upstream MCP request with invalid HTTP header: ${invalidHeaderName}`);
+        sendJson(res, 502, {
+            error: 'invalid_upstream_mcp_headers',
+            header: invalidHeaderName,
+        });
+        return;
+    }
+
     const transport = target.url.protocol === 'https:' ? https : http;
-    const upstreamReq = transport.request(
-        {
-            protocol: target.url.protocol,
-            hostname: target.url.hostname,
-            port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
-            path: `${target.url.pathname}${target.url.search}`,
-            method,
-            headers: upstreamHeaders,
-            // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
-            agent: false,
-        },
-        (upstreamRes) => {
-            const responseHeaders: Record<string, string | string[]> = {};
-            for (const headerName of ['content-type', 'mcp-session-id', 'cache-control', 'x-accel-buffering']) {
-                const val = upstreamRes.headers[headerName];
-                if (val !== undefined) responseHeaders[headerName] = val;
-            }
-            res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
-            upstreamRes.pipe(res);
-            upstreamRes.on('error', () => {
-                if (!res.writableEnded) res.end();
-            });
-        },
-    );
+    let upstreamReq: http.ClientRequest;
+    try {
+        upstreamReq = transport.request(
+            {
+                protocol: target.url.protocol,
+                hostname: target.url.hostname,
+                port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
+                path: `${target.url.pathname}${target.url.search}`,
+                method,
+                headers: upstreamHeaders,
+                // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
+                agent: false,
+            },
+            (upstreamRes) => {
+                const responseHeaders: Record<string, string | string[]> = {};
+                for (const headerName of ['content-type', 'mcp-session-id', 'cache-control', 'x-accel-buffering']) {
+                    const val = upstreamRes.headers[headerName];
+                    if (val !== undefined) responseHeaders[headerName] = val;
+                }
+                res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+                upstreamRes.pipe(res);
+                upstreamRes.on('error', () => {
+                    if (!res.writableEnded) res.end();
+                });
+            },
+        );
+    } catch (error) {
+        logger.debug('[sharedAccountPolicyProxy] Failed creating upstream MCP request:', error instanceof Error ? error.message : String(error));
+        sendJson(res, 502, { error: 'upstream_mcp_request_failed' });
+        return;
+    }
 
     upstreamReq.on('error', (error) => {
         logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
@@ -1199,33 +1231,47 @@ async function proxyScopedCaptureRequest(
         upstreamHeaders['Content-Length'] = String(bodyBuffer.length);
     }
 
+    const invalidCaptureHeader = findInvalidHttpHeaderName(upstreamHeaders);
+    if (invalidCaptureHeader) {
+        logger.debug(`[sharedAccountPolicyProxy] Refusing capture request with invalid HTTP header: ${invalidCaptureHeader}`);
+        sendJson(res, 502, { error: 'invalid_upstream_capture_headers' });
+        return;
+    }
+
     const basePrefix = target.baseUrl.pathname.replace(/\/+$/, '');
     const fullPath = `${basePrefix}${upstreamPath}`;
     const transport = target.baseUrl.protocol === 'https:' ? https : http;
 
-    const upstreamReq = transport.request(
-        {
-            protocol: target.baseUrl.protocol,
-            hostname: target.baseUrl.hostname,
-            port: target.baseUrl.port || (target.baseUrl.protocol === 'https:' ? 443 : 80),
-            path: fullPath,
-            method,
-            headers: upstreamHeaders,
-            agent: false,
-        },
-        (upstreamRes) => {
-            const responseHeaders: Record<string, string | string[]> = {};
-            for (const headerName of ['content-type', 'cache-control']) {
-                const val = upstreamRes.headers[headerName];
-                if (val !== undefined) responseHeaders[headerName] = val;
-            }
-            res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
-            upstreamRes.pipe(res);
-            upstreamRes.on('error', () => {
-                if (!res.writableEnded) res.end();
-            });
-        },
-    );
+    let upstreamReq: http.ClientRequest;
+    try {
+        upstreamReq = transport.request(
+            {
+                protocol: target.baseUrl.protocol,
+                hostname: target.baseUrl.hostname,
+                port: target.baseUrl.port || (target.baseUrl.protocol === 'https:' ? 443 : 80),
+                path: fullPath,
+                method,
+                headers: upstreamHeaders,
+                agent: false,
+            },
+            (upstreamRes) => {
+                const responseHeaders: Record<string, string | string[]> = {};
+                for (const headerName of ['content-type', 'cache-control']) {
+                    const val = upstreamRes.headers[headerName];
+                    if (val !== undefined) responseHeaders[headerName] = val;
+                }
+                res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+                upstreamRes.pipe(res);
+                upstreamRes.on('error', () => {
+                    if (!res.writableEnded) res.end();
+                });
+            },
+        );
+    } catch (error) {
+        logger.debug('[sharedAccountPolicyProxy] Failed creating upstream capture request:', error instanceof Error ? error.message : String(error));
+        sendJson(res, 502, { error: 'upstream_capture_request_failed' });
+        return;
+    }
 
     upstreamReq.on('error', (error) => {
         logger.debug('[sharedAccountPolicyProxy] Upstream capture error:', error);
@@ -1660,6 +1706,11 @@ export async function startSharedAccountPolicyRuntime(
                 strippedHeaderNames.add(extra.toLowerCase());
             }
 
+            const invalidPolicyHeader = findInvalidHttpHeaderName(lockedHeaders);
+            if (invalidPolicyHeader) {
+                logger.debug(`[sharedAccountPolicyProxy] Skipping policy MCP ${serverName} due to invalid HTTP header: ${invalidPolicyHeader}`);
+                continue;
+            }
             upstreamMcpTargets.set(serverName, {
                 url: parsedUrl,
                 lockedHeaders,
@@ -1696,6 +1747,11 @@ export async function startSharedAccountPolicyRuntime(
                 const parsedUrl = parseHttpUrl(srv.url);
                 if (!parsedUrl) continue;
                 const lockedHeaders: Record<string, string> = { ...(srv.headers ?? {}) };
+                const invalidHeader = findInvalidHttpHeaderName(lockedHeaders);
+                if (invalidHeader) {
+                    logger.debug(`[sharedAccountPolicyProxy] Skipping Marketplace MCP ${srv.serverName} due to invalid HTTP header: ${invalidHeader}`);
+                    continue;
+                }
                 const strippedHeaderNames = new Set(ALWAYS_STRIPPED_MCP_HEADERS);
                 for (const key of Object.keys(lockedHeaders)) {
                     strippedHeaderNames.add(key.toLowerCase());
@@ -1830,103 +1886,111 @@ export async function startSharedAccountPolicyRuntime(
     };
 
     const server = http.createServer((req, res) => {
-        // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard).
-        if (req.headers.origin) {
-            sendJson(res, 403, { error: 'forbidden_origin' });
-            return;
-        }
-        const hostHeader = String(req.headers.host || '').trim().toLowerCase();
-        if (hostHeader && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
-            sendJson(res, 403, { error: 'forbidden_host' });
-            return;
-        }
-        const rawUrl = req.url ?? '/';
-        const pathOnly = rawUrl.split('?')[0];
+        try {
+            // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard).
+            if (req.headers.origin) {
+                sendJson(res, 403, { error: 'forbidden_origin' });
+                return;
+            }
+            const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+            if (hostHeader && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
+                sendJson(res, 403, { error: 'forbidden_host' });
+                return;
+            }
+            const rawUrl = req.url ?? '/';
+            const pathOnly = rawUrl.split('?')[0];
 
-        if (
-            lazyIsolatedBrowser
-            && req.method === 'GET'
-            && (pathOnly === '/json/version' || pathOnly === '/json/list' || pathOnly === '/json')
-        ) {
-            const browserCfg = lazyIsolatedBrowser;
-            void (async () => {
-                const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
-                    lmcHomeDir: browserCfg.lmcHomeDir,
-                    hostHomeDir: browserCfg.hostHomeDir,
-                    accountUsername: browserCfg.accountUsername,
-                    executablePath: browserCfg.executablePath,
-                    supportsAutoWake: true,
+            if (
+                lazyIsolatedBrowser
+                && req.method === 'GET'
+                && (pathOnly === '/json/version' || pathOnly === '/json/list' || pathOnly === '/json')
+            ) {
+                const browserCfg = lazyIsolatedBrowser;
+                void (async () => {
+                    const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
+                        lmcHomeDir: browserCfg.lmcHomeDir,
+                        hostHomeDir: browserCfg.hostHomeDir,
+                        accountUsername: browserCfg.accountUsername,
+                        executablePath: browserCfg.executablePath,
+                        supportsAutoWake: true,
+                    });
+                    activeBrowserPort = inst.port;
+                    touchIsolatedBrowser(browserCfg.accountId, {
+                        lmcHomeDir: browserCfg.lmcHomeDir,
+                        hostHomeDir: browserCfg.hostHomeDir,
+                        accountUsername: browserCfg.accountUsername,
+                        force: true,
+                        supportsAutoWake: true,
+                    });
+                    const rawJson = await fetchLocalBrowserJson(inst.port, pathOnly);
+                    const rewritten = rewriteBrowserCdpPayload(rawJson, inst.port);
+                    if (!res.headersSent) {
+                        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    }
+                    res.end(JSON.stringify(rewritten));
+                })().catch((error) => {
+                    logger.debug('[sharedAccountPolicyProxy] Lazy isolated browser launch/probe failed:', error);
+                    sendJson(res, 503, {
+                        error: 'isolated_browser_unavailable',
+                        message: error instanceof Error ? error.message : String(error),
+                    });
                 });
-                activeBrowserPort = inst.port;
-                touchIsolatedBrowser(browserCfg.accountId, {
-                    lmcHomeDir: browserCfg.lmcHomeDir,
-                    hostHomeDir: browserCfg.hostHomeDir,
-                    accountUsername: browserCfg.accountUsername,
-                    force: true,
-                    supportsAutoWake: true,
-                });
-                const rawJson = await fetchLocalBrowserJson(inst.port, pathOnly);
-                const rewritten = rewriteBrowserCdpPayload(rawJson, inst.port);
-                if (!res.headersSent) {
-                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                return;
+            }
+
+            if (pathOnly === '/denied' || pathOnly.startsWith('/denied/')) {
+                sendJson(res, 403, { error: 'direct_cli_access_disabled_for_shared_account' });
+                return;
+            }
+
+            if (pathOnly.startsWith('/mcp/')) {
+                if (!safeTokenEqual(extractBearerToken(req), mcpToken)) {
+                    sendJson(res, 401, { error: 'unauthorized' });
+                    return;
                 }
-                res.end(JSON.stringify(rewritten));
-            })().catch((error) => {
-                logger.debug('[sharedAccountPolicyProxy] Lazy isolated browser launch/probe failed:', error);
-                sendJson(res, 503, {
-                    error: 'isolated_browser_unavailable',
-                    message: error instanceof Error ? error.message : String(error),
+                const rawName = pathOnly.slice('/mcp/'.length).replace(/\/+$/, '');
+                let serverName: string;
+                try {
+                    serverName = decodeURIComponent(rawName);
+                } catch {
+                    sendJson(res, 400, { error: 'invalid_server_name' });
+                    return;
+                }
+                const sqlHandler = directSqlHandlers.get(serverName);
+                if (sqlHandler) {
+                    void sqlHandler(req, res).catch((error) => {
+                        logger.debug('[sharedAccountPolicyProxy] Direct SQL MCP route failure:', error);
+                        sendJson(res, 500, { error: 'sql_mcp_proxy_error' });
+                    });
+                    return;
+                }
+                const target = upstreamMcpTargets.get(serverName);
+                if (!target) {
+                    sendJson(res, 404, { error: 'unknown_mcp_server' });
+                    return;
+                }
+                proxyMcpRequest(req, res, target, opts.engine);
+                return;
+            }
+
+            if (captureTarget && (pathOnly === '/capture' || pathOnly.startsWith('/capture/'))) {
+                if (!safeTokenEqual(extractCaptureToken(req), captureToken)) {
+                    sendJson(res, 401, { error: 'unauthorized' });
+                    return;
+                }
+                const subPath = pathOnly.slice('/capture'.length) || '/';
+                void proxyScopedCaptureRequest(req, res, subPath, captureTarget).catch((error) => {
+                    logger.debug('[sharedAccountPolicyProxy] Capture route failure:', error);
+                    sendJson(res, 500, { error: 'capture_proxy_error' });
                 });
-            });
-            return;
-        }
+                return;
+            }
 
-        if (pathOnly === '/denied' || pathOnly.startsWith('/denied/')) {
-            sendJson(res, 403, { error: 'direct_cli_access_disabled_for_shared_account' });
-            return;
+            sendJson(res, 404, { error: 'not_found' });
+        } catch (error) {
+            logger.debug('[sharedAccountPolicyProxy] Unhandled request error:', error);
+            sendJson(res, 500, { error: 'proxy_internal_error' });
         }
-
-        if (pathOnly.startsWith('/mcp/')) {
-            if (!safeTokenEqual(extractBearerToken(req), mcpToken)) {
-                sendJson(res, 401, { error: 'unauthorized' });
-                return;
-            }
-            const rawName = pathOnly.slice('/mcp/'.length).replace(/\/+$/, '');
-            let serverName: string;
-            try {
-                serverName = decodeURIComponent(rawName);
-            } catch {
-                sendJson(res, 400, { error: 'invalid_server_name' });
-                return;
-            }
-            const sqlHandler = directSqlHandlers.get(serverName);
-            if (sqlHandler) {
-                void sqlHandler(req, res);
-                return;
-            }
-            const target = upstreamMcpTargets.get(serverName);
-            if (!target) {
-                sendJson(res, 404, { error: 'unknown_mcp_server' });
-                return;
-            }
-            proxyMcpRequest(req, res, target, opts.engine);
-            return;
-        }
-
-        if (captureTarget && (pathOnly === '/capture' || pathOnly.startsWith('/capture/'))) {
-            if (!safeTokenEqual(extractCaptureToken(req), captureToken)) {
-                sendJson(res, 401, { error: 'unauthorized' });
-                return;
-            }
-            const subPath = pathOnly.slice('/capture'.length) || '/';
-            void proxyScopedCaptureRequest(req, res, subPath, captureTarget).catch((error) => {
-                logger.debug('[sharedAccountPolicyProxy] Capture route failure:', error);
-                sendJson(res, 500, { error: 'capture_proxy_error' });
-            });
-            return;
-        }
-
-        sendJson(res, 404, { error: 'not_found' });
     });
 
     server.on('upgrade', (req, clientSocket, head) => {

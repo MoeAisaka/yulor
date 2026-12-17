@@ -275,7 +275,7 @@ export async function finalizeAgyRunnerShutdown(
   return { refreshHandoff: effectiveRefreshHandoff };
 }
 
-export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-handoff' | 'killed'> {
+export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-handoff' | 'killed' | 'crashed'> {
   const cliInfo = inspectAgyCli();
   if (!cliInfo.readyForSignIn) throw new Error('Antigravity CLI is missing or incompatible. Install the current official CLI and run lmc agy --check.');
   let modelCatalog = readModelCatalogs().agy;
@@ -1114,6 +1114,25 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     void handleAbort();
   });
 
+  let fatalCrashLogged = false;
+  const onFatalProcessError = (kind: 'uncaughtException' | 'unhandledRejection', err: unknown) => {
+    logger.debug(`[agy] ${kind}:`, err);
+    if (fatalCrashLogged) return;
+    fatalCrashLogged = true;
+    process.exitCode = 1;
+    archiveRequested = false;
+    shouldExit = true;
+    messageQueue.close();
+    void handleAbort();
+    setTimeout(() => process.exit(1), 3_000).unref();
+  };
+  const onUncaughtException = (error: Error) => onFatalProcessError('uncaughtException', error);
+  const onUnhandledRejection = (reason: unknown) => onFatalProcessError('unhandledRejection', reason);
+  if (process.env.VITEST !== 'true') {
+    process.on('uncaughtException', onUncaughtException);
+    process.on('unhandledRejection', onUnhandledRejection);
+  }
+
   try {
     const startWithAutoReloadBudget = async () => {
       if (process.env.HAPPY_AUTO_RELOAD_MCP !== '1' || rolledBackToLkg) {
@@ -1351,6 +1370,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     throw error;
   } finally {
+    if (process.env.VITEST !== 'true') {
+      process.off('uncaughtException', onUncaughtException);
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
     refresh.dispose();
     progressMonitor.stop();
     clearIdleAcpHibernateTimer();
@@ -1359,7 +1382,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     clearInterval(keepAliveInterval);
 
     let afterSettledCleaned = false;
-    const autoArchiveEmpty = !archiveRequested && shouldArchiveEmptySessionOnExit(session.getMetadata(), {
+    const autoArchiveEmpty = !archiveRequested && !fatalCrashLogged && shouldArchiveEmptySessionOnExit(session.getMetadata(), {
       reconnected: Boolean(reconnectId),
       refreshHandoff,
       ownershipLost,
@@ -1396,5 +1419,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     refreshHandoff = shutdownOutcome.refreshHandoff;
   }
 
+  if (fatalCrashLogged) return 'crashed';
   return refreshHandoff ? 'refresh-handoff' : archiveRequested ? 'killed' : 'stopped';
 }

@@ -293,6 +293,66 @@ function storedAdminItemUsesIdentityToken(item: StoredCatalogItem): boolean {
     return false;
 }
 
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HTTP_HEADER_VALUE_RE = /^[\t\x20-\x7E]+$/;
+
+export function isValidMarketplaceHeaderName(raw: string): boolean {
+    return raw.length > 0 && raw.length <= 128 && HTTP_HEADER_NAME_RE.test(raw);
+}
+
+export function isValidMarketplaceHeaderValue(raw: string): boolean {
+    return raw.length > 0 && raw.trim().length > 0 && HTTP_HEADER_VALUE_RE.test(raw);
+}
+
+function assertValidCustomHeaders(
+    headers: Record<string, string> | undefined,
+    secretValues?: Record<string, string>,
+    fields?: readonly McpSpec['fields'][number][],
+): void {
+    if (headers) {
+        for (const [hk, hv] of Object.entries(headers)) {
+            if (!isValidMarketplaceHeaderName(hk)) {
+                throw new AccessError(400, 'invalid_header_name', `请求头名称 ${hk} 格式无效，仅支持标准 HTTP ASCII 标识符`);
+            }
+            const trimmed = hv.trim();
+            if (trimmed && !isValidMarketplaceHeaderValue(trimmed)) {
+                throw new AccessError(400, 'invalid_header_value', `请求头 ${hk} 仅支持可见 ASCII 字符，请勿包含中文、换行或不可见字符`);
+            }
+        }
+    }
+    if (secretValues) {
+        const headerFieldByKey = new Map(
+            (fields ?? [])
+                .filter((f) => f.target === 'header')
+                .map((f) => [f.key, f] as const),
+        );
+        for (const [k, v] of Object.entries(secretValues)) {
+            if (k.startsWith('header:')) {
+                const headerName = k.slice('header:'.length);
+                if (!isValidMarketplaceHeaderName(headerName)) {
+                    throw new AccessError(400, 'invalid_header_name', `请求头名称 ${headerName} 格式无效，仅支持标准 HTTP ASCII 标识符`);
+                }
+                const trimmed = v.trim();
+                if (trimmed && !isValidMarketplaceHeaderValue(trimmed)) {
+                    throw new AccessError(400, 'invalid_header_value', `请求头 ${headerName} 仅支持可见 ASCII 字符，请勿包含中文、换行或不可见字符`);
+                }
+                continue;
+            }
+            const headerField = headerFieldByKey.get(k);
+            if (headerField) {
+                const trimmed = v.trim();
+                if (trimmed && !isValidMarketplaceHeaderValue(trimmed)) {
+                    throw new AccessError(
+                        400,
+                        'invalid_header_value',
+                        `字段 ${headerField.label || k} 仅支持可见 ASCII 请求头字符，请勿包含中文、换行或不可见字符；如为可选项且无需令牌请留空`,
+                    );
+                }
+            }
+        }
+    }
+}
+
 function validateItemPayload(
     input: {
         kind: MarketplaceKind;
@@ -300,6 +360,7 @@ function validateItemPayload(
         skill?: CustomItemInput['skill'];
         workflow?: CustomItemInput['workflow'];
         context?: CustomItemInput['context'];
+        secretValues?: Record<string, string>;
     },
     opts: { allowStdio?: boolean; blockInternalUrls?: boolean } = {},
 ): void {
@@ -313,6 +374,19 @@ function validateItemPayload(
         }
         if (input.mcp.transport === 'stdio' && opts.allowStdio === false) {
             throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 涉及宿主机命令执行，仅限管理员发布或配置；成员可创建远程 HTTP/SSE MCP');
+        }
+        assertValidCustomHeaders(input.mcp.headers, input.secretValues, input.mcp.fields);
+        for (const field of input.mcp.fields ?? []) {
+            if (field.target !== 'header') continue;
+            if (field.targetName && !isValidMarketplaceHeaderName(field.targetName)) {
+                throw new AccessError(400, 'invalid_header_name', `字段 ${field.label || field.key} 的目标请求头名称无效`);
+            }
+            if (field.valuePrefix !== undefined && field.valuePrefix.length > 0 && !isValidMarketplaceHeaderValue(field.valuePrefix)) {
+                throw new AccessError(400, 'invalid_header_value', `字段 ${field.label || field.key} 的请求头前缀包含非法字符`);
+            }
+            if (field.defaultValue !== undefined && field.defaultValue.length > 0 && !isValidMarketplaceHeaderValue(field.defaultValue)) {
+                throw new AccessError(400, 'invalid_header_value', `字段 ${field.label || field.key} 的默认请求头值仅支持可见 ASCII 字符`);
+            }
         }
         if (input.mcp.transport === 'http' || input.mcp.transport === 'sse') {
             const hasUrlField = input.mcp.fields.some((f) => f.target === 'url');
@@ -572,8 +646,8 @@ function resolveFieldsStatus(
                 configured = true;
                 locked = Boolean(managed?.locked);
             }
-            // Validate stored URL secrets strictly in memory (zero plaintext ever exposed in view).
-            if (configured && spec.target === 'url' && accountId) {
+            // Validate stored URL & header secrets strictly in memory (zero plaintext ever exposed in view).
+            if (configured && (spec.target === 'url' || spec.target === 'header') && accountId) {
                 let decrypted: string | undefined;
                 try {
                     if (hasAdminSecret) {
@@ -596,10 +670,17 @@ function resolveFieldsStatus(
                 } catch {
                     decrypted = undefined;
                 }
-                const allowDirectSql = entrySupportsDirectSqlUrl(entry);
-                if (!decrypted || !isValidMarketplaceUrlValue(decrypted, { allowDirectSql })) {
-                    configured = false;
-                    invalid = true;
+                if (spec.target === 'url') {
+                    const allowDirectSql = entrySupportsDirectSqlUrl(entry);
+                    if (!decrypted || !isValidMarketplaceUrlValue(decrypted, { allowDirectSql })) {
+                        configured = false;
+                        invalid = true;
+                    }
+                } else if (spec.target === 'header') {
+                    if (!decrypted || !isValidMarketplaceHeaderValue(decrypted)) {
+                        configured = false;
+                        invalid = true;
+                    }
                 }
             }
             // NEVER populate `value` when `spec.secret` is true!
@@ -621,6 +702,10 @@ function resolveFieldsStatus(
                 value = spec.defaultValue;
             }
             if (configured && spec.target === 'url' && value && !isValidMarketplaceUrlValue(value, { allowDirectSql: entrySupportsDirectSqlUrl(entry) })) {
+                configured = false;
+                invalid = true;
+            }
+            if (configured && spec.target === 'header' && value && !isValidMarketplaceHeaderValue(value)) {
                 configured = false;
                 invalid = true;
             }
@@ -888,7 +973,7 @@ function resolveRuntimeMcpServer(
     secretLookup: ReadonlyMap<string, string>,
     role: AccountRole = 'member',
     identity?: MarketplaceRuntimeIdentity | null,
-    provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean },
+    provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; invalidHeaderName?: string },
     options?: { deterministicIdentitySentinel?: boolean },
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
@@ -1126,6 +1211,16 @@ function resolveRuntimeMcpServer(
                     : val;
                 headers[field.targetName] = prefixed;
                 if (fieldFromAdmin[field.key]) hasAdminSecretHeaders = true;
+            }
+        }
+        // Defense in depth: reject malformed HTTP header names/values (e.g. non-ASCII or control chars)
+        // so a broken credential never crashes downstream HTTP proxies or MCP clients.
+        for (const [hk, hv] of Object.entries(headers)) {
+            if (!isValidMarketplaceHeaderName(hk) || !isValidMarketplaceHeaderValue(hv)) {
+                if (provenance) {
+                    provenance.invalidHeaderName = hk;
+                }
+                return null;
             }
         }
         if (provenance) {
@@ -1818,6 +1913,13 @@ export const marketplaceStore = {
                     if (spec?.target === 'url' && detectDirectSqlDialect(trimmed) && role !== 'admin' && isRestrictedMarketplaceUrl(trimmed)) {
                         throw new AccessError(400, 'restricted_url', '个人直连数据库禁止指向宿主机本机回环地址或云元数据地址');
                     }
+                    if (spec?.target === 'header' && !isValidMarketplaceHeaderValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_header_value',
+                            `字段 ${spec.label || k} 仅支持可见 ASCII 请求头字符，请勿包含中文、换行或不可见字符；如为可选项且无需令牌请留空`,
+                        );
+                    }
                     nextConfig[k] = trimmed;
                 }
             }
@@ -1846,6 +1948,13 @@ export const marketplaceStore = {
                     }
                     if (spec?.target === 'url' && detectDirectSqlDialect(trimmed) && role !== 'admin' && isRestrictedMarketplaceUrl(trimmed)) {
                         throw new AccessError(400, 'restricted_url', '个人直连数据库禁止指向宿主机本机回环地址或云元数据地址');
+                    }
+                    if (spec?.target === 'header' && !isValidMarketplaceHeaderValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_header_value',
+                            `字段 ${spec.label || k} 仅支持可见 ASCII 请求头字符，请勿包含中文、换行或不可见字符；如为可选项且无需令牌请留空`,
+                        );
                     }
                     nextSealedSecrets[k] = sealMarketplaceSecret(trimmed, aadFor(accountId, `sub-item:${itemId}`, k));
                 }
@@ -1962,7 +2071,14 @@ export const marketplaceStore = {
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
         validateItemPayload(
-            { kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext },
+            {
+                kind: existing.kind,
+                mcp: nextMcp,
+                skill: nextSkill,
+                workflow: nextWorkflow,
+                context: nextContext,
+                secretValues: patch.secretValues,
+            },
             {
                 allowStdio: role === 'admin',
                 blockInternalUrls: role !== 'admin',
@@ -1972,6 +2088,12 @@ export const marketplaceStore = {
         const sealedSecretFields: Record<string, string> = { ...(existing.sealedSecretFields ?? {}) };
         if (patch.mcp?.headers && nextMcp) {
             const keptHeaders: Record<string, string> = {};
+            const nextHeaderKeys = new Set(Object.keys(patch.mcp.headers));
+            for (const sk of Object.keys(sealedSecretFields)) {
+                if (sk.startsWith('header:') && !nextHeaderKeys.has(sk.slice('header:'.length))) {
+                    delete sealedSecretFields[sk];
+                }
+            }
             for (const [hk, hv] of Object.entries(patch.mcp.headers)) {
                 if (hv.trim()) {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
@@ -2155,13 +2277,26 @@ export const marketplaceStore = {
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
         validateItemPayload(
-            { kind: existing.kind, mcp: nextMcp, skill: nextSkill, workflow: nextWorkflow, context: nextContext },
+            {
+                kind: existing.kind,
+                mcp: nextMcp,
+                skill: nextSkill,
+                workflow: nextWorkflow,
+                context: nextContext,
+                secretValues: patch.secretValues,
+            },
             { allowStdio: actorRole === 'admin' },
         );
 
         const sealedSecretFields: Record<string, string> = { ...(existing.sealedSecretFields ?? {}) };
         if (patch.mcp?.headers && nextMcp) {
             const keptHeaders: Record<string, string> = {};
+            const nextHeaderKeys = new Set(Object.keys(patch.mcp.headers));
+            for (const sk of Object.keys(sealedSecretFields)) {
+                if (sk.startsWith('header:') && !nextHeaderKeys.has(sk.slice('header:'.length))) {
+                    delete sealedSecretFields[sk];
+                }
+            }
             for (const [hk, hv] of Object.entries(patch.mcp.headers)) {
                 if (hv.trim()) {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
@@ -2313,6 +2448,13 @@ export const marketplaceStore = {
                                 : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
                         );
                     }
+                    if (spec?.target === 'header' && !isValidMarketplaceHeaderValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_header_value',
+                            `字段 ${spec.label || k} 仅支持可见 ASCII 请求头字符，请勿包含中文、换行或不可见字符；如为可选项且无需令牌请留空`,
+                        );
+                    }
                     nextConfig[k] = trimmed;
                 }
             }
@@ -2333,6 +2475,13 @@ export const marketplaceStore = {
                             allowDirectSql
                                 ? `字段 ${spec.label || k} 必须是合法的 http://、https://、mysql:// 或 postgresql:// 地址（或 \${secret:KEY} 占位符）`
                                 : `字段 ${spec.label || k} 必须是合法的 http:// 或 https:// 地址（或 \${secret:KEY} 占位符）`,
+                        );
+                    }
+                    if (spec?.target === 'header' && !isValidMarketplaceHeaderValue(trimmed)) {
+                        throw new AccessError(
+                            400,
+                            'invalid_header_value',
+                            `字段 ${spec.label || k} 仅支持可见 ASCII 请求头字符，请勿包含中文、换行或不可见字符；如为可选项且无需令牌请留空`,
                         );
                     }
                     nextSealedSecrets[k] = sealMarketplaceSecret(
@@ -2554,7 +2703,10 @@ export const marketplaceStore = {
             };
         }
         const vault = openSecretVault(accountId, acct);
-        const provenance = { urlFromAdmin: false, hasAdminSecretHeaders: false };
+        const provenance: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; invalidHeaderName?: string } = {
+            urlFromAdmin: false,
+            hasAdminSecretHeaders: false,
+        };
         const resolved = resolveRuntimeMcpServer(
             accountId,
             entry,
@@ -2572,9 +2724,11 @@ export const marketplaceStore = {
                 itemId: entry.id,
                 serverName: entry.mcp.serverName,
                 transport: entry.mcp.transport,
-                reason: blockedSecretForward
-                    ? '拒绝向非管理员控制的地址发送托管凭据，请核对 MCP 地址配置'
-                    : '连接地址格式无效、包含未配置密钥占位符，或指向受限本机地址',
+                reason: provenance.invalidHeaderName
+                    ? `请求头 ${provenance.invalidHeaderName} 包含非法字符（如中文、换行或不可见字符），请修正或留空`
+                    : blockedSecretForward
+                        ? '拒绝向非管理员控制的地址发送托管凭据，请核对 MCP 地址配置'
+                        : '连接地址格式无效、包含未配置密钥占位符，或指向受限本机地址',
             };
         }
         return {

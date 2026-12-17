@@ -1125,6 +1125,18 @@ export function materializeMarketplaceSkillsAndWorkflows(
     return { writtenSkills, writtenWorkflows };
 }
 
+const SAFE_MCP_HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const SAFE_MCP_HTTP_HEADER_VALUE_RE = /^[\t\x20-\x7E]+$/;
+
+function findInvalidMcpHttpHeaderName(headers: Record<string, string> | undefined): string | null {
+    if (!headers) return null;
+    for (const [k, v] of Object.entries(headers)) {
+        if (!k || k.length > 128 || !SAFE_MCP_HTTP_HEADER_NAME_RE.test(k)) return k;
+        if (typeof v !== 'string' || !v || !v.trim() || !SAFE_MCP_HTTP_HEADER_VALUE_RE.test(v)) return k;
+    }
+    return null;
+}
+
 export function buildMarketplaceDirectMcpMap(
     servers: readonly RuntimeMcpServerSpec[],
     opts: { excludeNames?: ReadonlySet<string>; codexFormat?: boolean } = {},
@@ -1142,6 +1154,11 @@ export function buildMarketplaceDirectMcpMap(
                 ...(srv.cwd ? { cwd: srv.cwd } : {}),
             };
         } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+            const badHeader = findInvalidMcpHttpHeaderName(srv.headers);
+            if (badHeader) {
+                logger.debug(`[marketplaceRuntime] Skipping direct MCP ${srv.serverName} due to invalid HTTP header: ${badHeader}`);
+                continue;
+            }
             if (opts.codexFormat) {
                 out[srv.serverName] = {
                     url: srv.url,
@@ -1201,6 +1218,11 @@ export function syncOwnerAgyMarketplaceMcpConfig(
                 };
                 nextManaged.push(srv.serverName);
             } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
+                const badHeader = findInvalidMcpHttpHeaderName(srv.headers);
+                if (badHeader) {
+                    logger.debug(`[marketplaceRuntime] Skipping owner Agy MCP ${srv.serverName} due to invalid HTTP header: ${badHeader}`);
+                    continue;
+                }
                 existingServers[srv.serverName] = {
                     serverUrl: srv.url,
                     ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: { ...srv.headers } } : {}),

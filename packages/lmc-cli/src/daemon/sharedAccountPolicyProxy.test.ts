@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import { join } from 'node:path';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -937,6 +937,132 @@ describe('sharedAccountPolicyProxy', () => {
             if (rt) await rt.stop();
             await new Promise<void>((r) => fakeChromeWss.close(() => r()));
             await new Promise<void>((r) => fakeChromeHttp.close(() => r()));
+        }
+    });
+
+    it('skips Marketplace HTTP MCPs with invalid non-ASCII header values instead of crashing the session runner', async () => {
+        const root = makeTempDir('lmc-bad-header-proxy-');
+        const hostHome = join(root, 'host-home');
+        const lmcHome = join(root, 'lmc-home');
+        mkdirSync(hostHome, { recursive: true });
+        mkdirSync(lmcHome, { recursive: true });
+
+        let healthyHits = 0;
+        const upstream = http.createServer((_req, res) => {
+            healthyHits += 1;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+        });
+        await new Promise<void>((resolveListen) => upstream.listen(0, '127.0.0.1', () => resolveListen()));
+        const upstreamPort = (upstream.address() as AddressInfo).port;
+
+        let rt: Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null = null;
+        try {
+            rt = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_bad_hdr',
+                accountUsername: 'badhdr',
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+                marketplaceBundle: {
+                    accountId: 'acct_bad_hdr',
+                    revision: 1,
+                    builtinRequiredMcps: [],
+                    mcpServers: [
+                        {
+                            itemId: 'dingtalk-docs',
+                            name: 'DingTalk Docs',
+                            serverName: 'dingtalk-docs',
+                            transport: 'http',
+                            locked: false,
+                            blindProxy: true,
+                            url: `http://127.0.0.1:${upstreamPort}/broken`,
+                            headers: { Authorization: 'Bearer 个人只读' },
+                        },
+                        {
+                            itemId: 'healthy-mcp',
+                            name: 'Healthy MCP',
+                            serverName: 'healthy-mcp',
+                            transport: 'http',
+                            locked: false,
+                            blindProxy: true,
+                            url: `http://127.0.0.1:${upstreamPort}/ok`,
+                            headers: { Authorization: 'Bearer valid-ascii-token' },
+                        },
+                    ],
+                    skills: [],
+                    workflows: [],
+                    contexts: [],
+                    managedSshHosts: [],
+                    managedEnv: {},
+                    summary: { revision: 1, mcpCount: 2, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [], activeContexts: [] },
+                },
+            });
+
+            // Broken MCP is skipped; healthy sibling MCP remains mounted and functional
+            expect(rt.mcpServers['dingtalk-docs']).toBeUndefined();
+            const healthyMcp = rt.mcpServers['healthy-mcp'] as { url: string; headers: Record<string, string> };
+            expect(healthyMcp).toBeDefined();
+
+            // Calling the skipped route returns 404 cleanly without crashing the proxy
+            const brokenRes = await fetch(`${rt.proxyBaseUrl}/mcp/dingtalk-docs`, {
+                method: 'POST',
+                headers: healthyMcp.headers,
+                body: '{}',
+            });
+            expect(brokenRes.status).toBe(404);
+
+            // Healthy sibling MCP continues working normally
+            const okRes = await fetch(healthyMcp.url, {
+                method: 'POST',
+                headers: { ...healthyMcp.headers, 'Content-Type': 'application/json' },
+                body: '{}',
+            });
+            expect(okRes.status).toBe(200);
+            expect(healthyHits).toBe(1);
+
+            // Request-time 502 guard: forwarding a non-ASCII forwarded header (e.g. App) must return 502 without crashing proxy
+            const raw502 = await new Promise<{ status: number; body: string }>((resolveReq, rejectReq) => {
+                const parsed = new URL(healthyMcp.url);
+                const socket = net.createConnection({ host: '127.0.0.1', port: Number(parsed.port) }, () => {
+                    const payload = '{}';
+                    const rawHttp = [
+                        `POST ${parsed.pathname} HTTP/1.1`,
+                        `Host: 127.0.0.1:${parsed.port}`,
+                        `Authorization: ${healthyMcp.headers.Authorization}`,
+                        `App: \u00e4invalid`,
+                        `Content-Type: application/json`,
+                        `Content-Length: ${Buffer.byteLength(payload)}`,
+                        `Connection: close`,
+                        '',
+                        payload,
+                    ].join('\r\n');
+                    socket.write(Buffer.from(rawHttp, 'latin1'));
+                });
+                const chunks: Buffer[] = [];
+                socket.on('data', (c) => chunks.push(c));
+                socket.on('end', () => {
+                    const text = Buffer.concat(chunks).toString('utf8');
+                    const statusMatch = text.match(/^HTTP\/1\.1\s+(\d+)/);
+                    const body = text.split('\r\n\r\n')[1] ?? '';
+                    resolveReq({ status: Number(statusMatch?.[1] ?? 0), body });
+                });
+                socket.on('error', rejectReq);
+            });
+            expect(raw502.status).toBe(502);
+            expect(JSON.parse(raw502.body)).toMatchObject({ error: 'invalid_upstream_mcp_headers', header: 'app' });
+
+            // Proxy remains alive and healthy after handling the 502
+            const okRes2 = await fetch(healthyMcp.url, {
+                method: 'POST',
+                headers: { ...healthyMcp.headers, 'Content-Type': 'application/json' },
+                body: '{}',
+            });
+            expect(okRes2.status).toBe(200);
+            expect(healthyHits).toBe(2);
+        } finally {
+            if (rt) await rt.stop();
+            await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));
         }
     });
 });

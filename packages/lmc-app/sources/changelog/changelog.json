@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.45 / Agent 1.2.286 — 远端浏览器支持鼠标拖拽滚动条/文本选区与 Shift+滚轮横向滚动",
+  "latestTitle": "Yulor 2.10.46 / Agent 1.2.287 — 能力市场 MCP 请求头合法性校验与本地代理防崩溃容错",
   "entries": [
+    {
+      "title": "Yulor 2.10.46 / Agent 1.2.287 — 能力市场 MCP 请求头合法性校验与本地代理防崩溃容错",
+      "summary": "2026-12-17 · 修复成员在能力市场 HTTP/SSE MCP 的请求头或访问令牌字段误填中文、换行或非 ASCII 字符后，发消息拉起本地 MCP 代理时触发 Node `ERR_INVALID_CHAR` 未捕获异常导致所有会话反复退出、无法激活的严重问题：（1）服务端在所有能力市场保存入口严格校验 HTTP 请求头名称与 ASCII 字符集并在视图中对历史坏配置标红，同时在运行时与探活阶段隔离坏头 MCP；（2）客户端共享代理与只读 SQL 代理补齐请求头预检、`try/catch` 错误隔离与 `runAgy` 未捕获异常日志落盘，确保单个异常 MCP 绝不拖垮整个会话进程。",
+      "markdown": "- **服务端能力市场 HTTP 请求头全链路校验与存量隔离（`marketplace/store.ts` + `marketplace/probe.ts` + `marketplace.spec.ts`）**：\n  - 新增标准 RFC 7230 请求头名称与可见 ASCII 值校验，在成员订阅配置（`updateSubscription`）、管理员托管覆盖（`setMemberManagedItem`）及自定义能力创建/更新入口拦截中文、CRLF 换行或控制字符，返回清晰的 `400 invalid_header_value` 提示（仍允许提交空字符串清空可选令牌）。\n  - 能力市场列表视图 `resolveFieldsStatus` 对历史存量非法请求头密钥在内存静默核验并标记 `invalid: true`（绝不暴露明文），运行包构建 `resolveRuntimeMcpServer` 自动跳过含非法头的 MCP 并纳入预检告警，探活接口 `resolveMcpItemForProbe` / `probe.ts` 返回可读错误且避免泄漏定时器。\n- **设备端共享代理容错、只读 SQL 代理收口与异常可观测性（`sharedAccountPolicyProxy.ts` + `sqlReadonlyMcp.ts` + `runAgy.ts` + `sharedAccountPolicyProxy.test.ts`）**：\n  - 共享账户本地代理在装载上游目标与发起 `http/https.request` 转发前预检请求头合法性，跳过非法头 MCP 并对整条 HTTP 请求回调、`proxyMcpRequest`、`proxyScopedCaptureRequest` 及 `directSqlHandlers` 补齐 `try/catch` / `.catch()` 兜底返回 `502`/`500`，杜绝单个坏配置拖垮会话进程。\n  - `sqlReadonlyMcp.ts` 将 `McpServer` 与 `StreamableHTTPServerTransport` 初始化纳入 `try/catch` 保护；`runAgy.ts` 补齐作用域化 `uncaughtException` / `unhandledRejection` 日志落盘与有序退出，消除无日志静默退出盲区。\n- **验证**：`lmc-server` `typecheck` / `typecheck:prod` + `marketplace.spec.ts` / `probe.test.ts` 全绿；`lmc-cli` `build`（`1.2.287`）+ `sharedAccountPolicyProxy.test.ts` / `sqlReadonly.test.ts` / `turnQueue.test.ts` 全绿，经跨模型独立审查与多机实测核验。"
+    },
     {
       "title": "Yulor 2.10.45 / Agent 1.2.286 — 远端浏览器支持鼠标拖拽滚动条/文本选区与 Shift+滚轮横向滚动",
       "summary": "2026-12-17 · 修复远端浏览器分屏中页面原生与自定义水平/垂直滚动条无法鼠标拖拽的问题：（1）前端画布新增 Web 指针捕获与 FIFO 串行拖拽控制器，完整转发 `mousedown` → 合并节流 `mousemove` → `mouseup`，禁用截图图片默认拖拽并防止单次点击重复触发，同时支持 `Shift + 滚轮` 横向滚动宽表格；（2）设备端 CDP `Input.dispatchMouseEvent` 补齐按键状态掩码 `buttons`（按下/拖动置 `1`、抬起归 `0`）、按下前悬停定位及严格 FIFO 串行队列，确保原生滚动条、前端组件库自定义滑块与框选拖拽均可靠响应。",

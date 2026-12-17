@@ -396,4 +396,31 @@ describe('resolveMcpItemForProbe provenance & anti-exfiltration', () => {
             rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('surfaces bad_request with readable header hint when probing malformed non-ASCII headers', async () => {
+        const res = await probeMarketplaceMcpItem(
+            {
+                kind: 'resolved',
+                itemId: 'dingtalk-docs',
+                serverName: 'dingtalk-docs',
+                isAdminControlled: false,
+                spec: {
+                    itemId: 'dingtalk-docs',
+                    name: 'DingTalk Docs',
+                    serverName: 'dingtalk-docs',
+                    transport: 'http',
+                    locked: false,
+                    blindProxy: true,
+                    url: 'https://mcp.example.com/v1',
+                    headers: { Authorization: 'Bearer 个人只读' },
+                },
+            },
+            {
+                lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+            },
+        );
+        expect(res.ok).toBe(false);
+        expect(res.status).toBe('bad_request');
+        expect(res.hint).toContain('Authorization');
+    });
 });

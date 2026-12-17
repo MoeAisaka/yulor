@@ -242,6 +242,13 @@ function isBlockedHostnameLiteral(hostname: string): boolean {
     return BLOCKED_HOSTNAMES.has(h) || h.endsWith('.localhost') || h.endsWith('.local');
 }
 
+class ProbeInvalidHeaderError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'ProbeInvalidHeaderError';
+    }
+}
+
 function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> {
     return new Promise((resolveReq, rejectReq) => {
         const isHttps = req.url.protocol === 'https:';
@@ -281,8 +288,22 @@ function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<PinnedPr
         if (req.body !== undefined) {
             headers['Content-Length'] = String(Buffer.byteLength(req.body, 'utf8'));
         }
+        for (const [hk, hv] of Object.entries(headers)) {
+            try {
+                http.validateHeaderName(hk);
+                http.validateHeaderValue(hk, hv);
+                if (!/^[\t\x20-\x7E]*$/.test(hv)) {
+                    throw new Error(`Invalid ASCII header value for ${hk}`);
+                }
+            } catch {
+                rejectReq(new ProbeInvalidHeaderError(`请求头 ${hk} 包含非法字符（如中文、换行或不可见字符）`));
+                return;
+            }
+        }
 
-        const clientReq = mod.request(
+        let clientReq: http.ClientRequest;
+        try {
+            clientReq = mod.request(
             {
                 protocol: req.url.protocol,
                 hostname: rawHost,
@@ -348,6 +369,11 @@ function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<PinnedPr
                 });
             },
         );
+        } catch (err) {
+            settled = true;
+            rejectReq(err instanceof Error ? err : new Error(String(err)));
+            return;
+        }
 
         const timer = setTimeout(() => {
             if (settled) return;
@@ -898,6 +924,18 @@ export async function probeMarketplaceMcpItem(
         };
     } catch (err) {
         const latencyMs = Math.max(0, now() - startedAt);
+        if (err instanceof ProbeInvalidHeaderError) {
+            return {
+                itemId: target.itemId,
+                serverName: spec.serverName,
+                transport: spec.transport,
+                ok: false,
+                status: 'bad_request',
+                latencyMs,
+                hint: err.message,
+                checkedAt,
+            };
+        }
         const timedOut = isAbortOrTimeoutError(err);
         return {
             itemId: target.itemId,
