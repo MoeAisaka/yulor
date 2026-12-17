@@ -753,7 +753,7 @@ export interface BrowserHandoffInspectPayload {
 }
 
 export type BrowserHandoffInputAction =
-    | { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+    | { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove'; x: number; y: number; button?: 'left' | 'right' | 'middle'; buttons?: number; clickCount?: number }
     | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
     | { type: 'text'; text: string }
     | { type: 'key'; key: string; code?: string; keyCode?: number; modifiers?: number }

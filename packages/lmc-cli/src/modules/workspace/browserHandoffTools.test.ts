@@ -1,6 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+    buildCdpMouseEvents,
     buildElementInspectorExpression,
     sanitizeDiagnosticUrl,
 } from './browserHandoffTools';
@@ -138,5 +139,33 @@ describe('browserHandoffTools (Design Mode Inspector)', () => {
         expect(result.textSnippet).toBe('[redacted]');
         expect(result.outerHtmlSnippet).not.toContain('SuperSecret123!');
         expect(result.outerHtmlSnippet).toContain('value="[redacted]"');
+    });
+
+    it('emits spec-compliant CDP mouse events with buttons masks for scrollbar drag, click, and hover', () => {
+        expect(buildCdpMouseEvents({ type: 'mousedown', x: 120.4, y: 888.6, button: 'left', buttons: 1, clickCount: 1 })).toEqual([
+            { type: 'mouseMoved', x: 120, y: 889, button: 'none', buttons: 0 },
+            { type: 'mousePressed', x: 120, y: 889, button: 'left', buttons: 1, clickCount: 1 },
+        ]);
+
+        // Drag move carries buttons=1 and omits bogus clickCount so Chromium drags native/custom scrollbars
+        expect(buildCdpMouseEvents({ type: 'mousemove', x: 340, y: 889, button: 'left', buttons: 1 })).toEqual([
+            { type: 'mouseMoved', x: 340, y: 889, button: 'left', buttons: 1 },
+        ]);
+
+        // Hover move with buttons=0 resets button to 'none'
+        expect(buildCdpMouseEvents({ type: 'mousemove', x: 500, y: 100, buttons: 0 })).toEqual([
+            { type: 'mouseMoved', x: 500, y: 100, button: 'none', buttons: 0 },
+        ]);
+
+        // Release clears buttons back to 0 and clamps out-of-bounds drag coordinates
+        expect(buildCdpMouseEvents({ type: 'mouseup', x: 1999, y: -20, button: 'left', clickCount: 1 })).toEqual([
+            { type: 'mouseReleased', x: 1280, y: 0, button: 'left', buttons: 0, clickCount: 1 },
+        ]);
+
+        expect(buildCdpMouseEvents({ type: 'dblclick', x: 400, y: 200 })).toEqual([
+            { type: 'mouseMoved', x: 400, y: 200, button: 'none', buttons: 0 },
+            { type: 'mousePressed', x: 400, y: 200, button: 'left', buttons: 1, clickCount: 2 },
+            { type: 'mouseReleased', x: 400, y: 200, button: 'left', buttons: 0, clickCount: 2 },
+        ]);
     });
 });

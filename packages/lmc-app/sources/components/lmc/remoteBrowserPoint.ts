@@ -61,3 +61,181 @@ export function resolveRemoteViewportPoint(input: ResolveViewportPointInput): { 
         y: clampRound(locY / canvasSize.height, viewport.height),
     };
 }
+
+export interface RemotePointerPoint {
+    x: number;
+    y: number;
+}
+
+export type RemoteMouseButton = 'left' | 'right' | 'middle';
+
+export interface RemotePointerAction {
+    type: 'mousedown' | 'mousemove' | 'mouseup';
+    x: number;
+    y: number;
+    button: RemoteMouseButton;
+    buttons: number;
+    clickCount?: number;
+}
+
+export function normalizeRemoteWheelDelta(input: {
+    deltaX: number;
+    deltaY: number;
+    shiftKey?: boolean;
+}): { deltaX: number; deltaY: number } {
+    if (input.shiftKey && input.deltaX === 0 && input.deltaY !== 0) {
+        return { deltaX: input.deltaY, deltaY: 0 };
+    }
+    return { deltaX: input.deltaX, deltaY: input.deltaY };
+}
+
+function remoteButtonMask(button: RemoteMouseButton): number {
+    if (button === 'right') return 2;
+    if (button === 'middle') return 4;
+    return 1;
+}
+
+/**
+ * Serializes pointer drag gestures (`mousedown` -> coalesced `mousemove` ->
+ * `mouseup`) strictly FIFO with single-flight move throttling so dragging
+ * scrollbars, sliders, or text selections tracks smoothly without out-of-order
+ * RPCs or rubber-band lag.
+ */
+export function createRemoteBrowserPointerController(opts: {
+    send: (action: RemotePointerAction) => Promise<unknown>;
+    moveThrottleMs?: number;
+}) {
+    const moveThrottleMs = opts.moveThrottleMs ?? 45;
+    let activePointerId: number | null = null;
+    let activeButton: RemoteMouseButton = 'left';
+    let activeButtonsMask = 1;
+    let activeClickCount = 1;
+    let lastSentPt: RemotePointerPoint | null = null;
+    let pendingMovePt: RemotePointerPoint | null = null;
+    let moveTimer: ReturnType<typeof setTimeout> | null = null;
+    let moveInFlight = false;
+    let chain: Promise<void> = Promise.resolve();
+
+    const enqueue = (action: RemotePointerAction, isMove = false) => {
+        if (isMove) moveInFlight = true;
+        chain = chain
+            .then(async () => {
+                await opts.send(action);
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (isMove) {
+                    moveInFlight = false;
+                    if (activePointerId !== null && pendingMovePt && !moveTimer) {
+                        scheduleFlushMove();
+                    }
+                }
+            });
+    };
+
+    const flushMove = () => {
+        moveTimer = null;
+        if (activePointerId === null || moveInFlight) return;
+        const next = pendingMovePt;
+        pendingMovePt = null;
+        if (!next) return;
+        if (lastSentPt && next.x === lastSentPt.x && next.y === lastSentPt.y) return;
+        lastSentPt = next;
+        enqueue({
+            type: 'mousemove',
+            x: next.x,
+            y: next.y,
+            button: activeButton,
+            buttons: activeButtonsMask,
+        }, true);
+    };
+
+    const scheduleFlushMove = () => {
+        if (moveTimer) return;
+        moveTimer = setTimeout(flushMove, moveThrottleMs);
+    };
+
+    const releaseActive = (pt?: RemotePointerPoint | null) => {
+        if (activePointerId === null) return;
+        if (moveTimer) {
+            clearTimeout(moveTimer);
+            moveTimer = null;
+        }
+        const finalPt = pt ?? pendingMovePt ?? lastSentPt;
+        const btn = activeButton;
+        const mask = activeButtonsMask;
+        const cc = activeClickCount;
+        const prevSent = lastSentPt;
+        activePointerId = null;
+        pendingMovePt = null;
+        lastSentPt = null;
+
+        if (finalPt && prevSent && (finalPt.x !== prevSent.x || finalPt.y !== prevSent.y)) {
+            enqueue({
+                type: 'mousemove',
+                x: finalPt.x,
+                y: finalPt.y,
+                button: btn,
+                buttons: mask,
+            });
+        }
+        if (finalPt) {
+            enqueue({
+                type: 'mouseup',
+                x: finalPt.x,
+                y: finalPt.y,
+                button: btn,
+                buttons: 0,
+                clickCount: cc,
+            });
+        }
+    };
+
+    return {
+        isActive(pointerId?: number): boolean {
+            if (activePointerId === null) return false;
+            return pointerId === undefined ? true : activePointerId === pointerId;
+        },
+        onPointerDown(
+            pointerId: number,
+            pt: RemotePointerPoint,
+            downOpts?: { button?: RemoteMouseButton; clickCount?: number },
+        ) {
+            if (activePointerId !== null) {
+                releaseActive();
+            }
+            activePointerId = pointerId;
+            activeButton = downOpts?.button ?? 'left';
+            activeButtonsMask = remoteButtonMask(activeButton);
+            activeClickCount = Math.max(1, Math.min(3, Math.round(downOpts?.clickCount ?? 1)));
+            lastSentPt = pt;
+            pendingMovePt = null;
+            enqueue({
+                type: 'mousedown',
+                x: pt.x,
+                y: pt.y,
+                button: activeButton,
+                buttons: activeButtonsMask,
+                clickCount: activeClickCount,
+            });
+        },
+        onPointerMove(pointerId: number, pt: RemotePointerPoint) {
+            if (activePointerId !== pointerId) return;
+            if (lastSentPt && pt.x === lastSentPt.x && pt.y === lastSentPt.y && !pendingMovePt) return;
+            pendingMovePt = pt;
+            if (!moveInFlight) {
+                scheduleFlushMove();
+            }
+        },
+        onPointerUp(pointerId: number, pt?: RemotePointerPoint | null) {
+            if (activePointerId !== pointerId) return;
+            releaseActive(pt);
+        },
+        cancel() {
+            releaseActive();
+        },
+        flushForTest(): Promise<void> {
+            return chain;
+        },
+    };
+}

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { resolveRemoteViewportPoint } from './remoteBrowserPoint';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    createRemoteBrowserPointerController,
+    normalizeRemoteWheelDelta,
+    resolveRemoteViewportPoint,
+    type RemotePointerAction,
+} from './remoteBrowserPoint';
 
 const viewport = { width: 1280, height: 720 };
 const canvasSize = { width: 320, height: 180 };
@@ -54,5 +59,96 @@ describe('resolveRemoteViewportPoint', () => {
     it('returns null when nothing can be resolved', () => {
         expect(resolveRemoteViewportPoint({ nativeEvent: {}, canvasSize, viewport })).toBeNull();
         expect(resolveRemoteViewportPoint({ nativeEvent: { locationX: 1, locationY: 1 }, canvasSize: { width: 0, height: 0 }, viewport })).toBeNull();
+    });
+});
+
+describe('createRemoteBrowserPointerController', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('serializes mousedown -> coalesced mousemove(buttons=1) -> final mousemove -> mouseup(buttons=0) for scrollbar drag', async () => {
+        const sent: RemotePointerAction[] = [];
+        const resolvers: Array<() => void> = [];
+        const ctrl = createRemoteBrowserPointerController({
+            moveThrottleMs: 40,
+            send: (action) => {
+                sent.push(action);
+                return new Promise<void>((resolve) => { resolvers.push(resolve); });
+            },
+        });
+
+        ctrl.onPointerDown(1, { x: 100, y: 880 }, { button: 'left', clickCount: 1 });
+        await Promise.resolve();
+        expect(sent).toEqual([{ type: 'mousedown', x: 100, y: 880, button: 'left', buttons: 1, clickCount: 1 }]);
+
+        // Rapid drag events coalesce to the freshest point while previous RPC is still in flight
+        ctrl.onPointerMove(1, { x: 160, y: 880 });
+        ctrl.onPointerMove(1, { x: 240, y: 880 });
+        vi.advanceTimersByTime(40);
+        // Move waits behind in-flight mousedown in strict FIFO order
+        expect(sent).toHaveLength(1);
+
+        // Complete mousedown -> triggers queued coalesced mousemove(240)
+        resolvers.shift()!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toEqual([
+            { type: 'mousedown', x: 100, y: 880, button: 'left', buttons: 1, clickCount: 1 },
+            { type: 'mousemove', x: 240, y: 880, button: 'left', buttons: 1 },
+        ]);
+
+        // Pointer moves again and releases at 420 before the move RPC finishes
+        ctrl.onPointerMove(1, { x: 350, y: 880 });
+        ctrl.onPointerUp(1, { x: 420, y: 880 });
+        expect(ctrl.isActive(1)).toBe(false);
+
+        // Drain FIFO queue: final mousemove(420) must run before mouseup(420)
+        while (resolvers.length > 0) {
+            resolvers.shift()!();
+            await vi.advanceTimersByTimeAsync(0);
+        }
+        await ctrl.flushForTest();
+
+        expect(sent).toEqual([
+            { type: 'mousedown', x: 100, y: 880, button: 'left', buttons: 1, clickCount: 1 },
+            { type: 'mousemove', x: 240, y: 880, button: 'left', buttons: 1 },
+            { type: 'mousemove', x: 420, y: 880, button: 'left', buttons: 1 },
+            { type: 'mouseup', x: 420, y: 880, button: 'left', buttons: 0, clickCount: 1 },
+        ]);
+    });
+
+    it('emits clean mousedown + mouseup with clickCount=2 on double-click without spurious mousemove', async () => {
+        const sent: RemotePointerAction[] = [];
+        const ctrl = createRemoteBrowserPointerController({
+            send: async (action) => { sent.push(action); },
+        });
+        ctrl.onPointerDown(2, { x: 300, y: 200 }, { button: 'left', clickCount: 2 });
+        ctrl.onPointerUp(2, { x: 300, y: 200 });
+        await ctrl.flushForTest();
+        expect(sent).toEqual([
+            { type: 'mousedown', x: 300, y: 200, button: 'left', buttons: 1, clickCount: 2 },
+            { type: 'mouseup', x: 300, y: 200, button: 'left', buttons: 0, clickCount: 2 },
+        ]);
+    });
+
+    it('releases an active held button on cancel() so remote Chrome never gets stuck', async () => {
+        const sent: RemotePointerAction[] = [];
+        const ctrl = createRemoteBrowserPointerController({
+            send: async (action) => { sent.push(action); },
+        });
+        ctrl.onPointerDown(7, { x: 50, y: 50 });
+        ctrl.cancel();
+        await ctrl.flushForTest();
+        expect(sent).toEqual([
+            { type: 'mousedown', x: 50, y: 50, button: 'left', buttons: 1, clickCount: 1 },
+            { type: 'mouseup', x: 50, y: 50, button: 'left', buttons: 0, clickCount: 1 },
+        ]);
+    });
+});
+
+describe('normalizeRemoteWheelDelta', () => {
+    it('maps Shift + vertical wheel to horizontal scrolling when deltaX is zero', () => {
+        expect(normalizeRemoteWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: true })).toEqual({ deltaX: 120, deltaY: 0 });
+        expect(normalizeRemoteWheelDelta({ deltaX: 40, deltaY: 120, shiftKey: true })).toEqual({ deltaX: 40, deltaY: 120 });
+        expect(normalizeRemoteWheelDelta({ deltaX: 0, deltaY: 120, shiftKey: false })).toEqual({ deltaX: 0, deltaY: 120 });
     });
 });

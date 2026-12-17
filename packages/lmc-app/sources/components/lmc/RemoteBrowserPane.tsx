@@ -25,7 +25,11 @@ import {
     formatDesignModePrompt,
 } from './browserDesignMode';
 import { lmcColors } from './lmcColors';
-import { resolveRemoteViewportPoint } from './remoteBrowserPoint';
+import {
+    createRemoteBrowserPointerController,
+    normalizeRemoteWheelDelta,
+    resolveRemoteViewportPoint,
+} from './remoteBrowserPoint';
 import { PANE_CONTROL_GAP, PANE_CONTROL_SIZE, PANE_TOOLBAR_HEIGHT, PaneIconButton, PaneToolbarRow, paneControlFrame, paneControlText, paneControlTouch } from './PaneToolbar';
 import { touchTarget, uiFont, uiTones } from '@/components/ui/tokens';
 import { showToast } from './Toast';
@@ -277,7 +281,10 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         });
     }, [canvasSize, viewport]);
 
-    // Web direct mouse wheel + keyboard event forwarding when the browser canvas is focused.
+    const suppressNextPressRef = React.useRef(false);
+    const suppressResetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Web direct pointer drag (scrollbars/sliders/selection) + wheel + keyboard forwarding.
     React.useEffect(() => {
         if (Platform.OS !== 'web' || isReadOnlyShared) return;
         const el = canvasRef.current as HTMLElement | null;
@@ -293,14 +300,92 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
             void sendInput(payload);
         };
 
+        const pointerCtrl = createRemoteBrowserPointerController({
+            send: (action) => sendInput(action),
+            moveThrottleMs: 45,
+        });
+
+        const clearSuppressSoon = () => {
+            if (suppressResetTimerRef.current) clearTimeout(suppressResetTimerRef.current);
+            suppressResetTimerRef.current = setTimeout(() => {
+                suppressResetTimerRef.current = null;
+                suppressNextPressRef.current = false;
+            }, 0);
+        };
+
+        const mapPointerEvent = (e: PointerEvent): { x: number; y: number } | null => {
+            return resolveRemoteViewportPoint({
+                nativeEvent: e,
+                canvasSize: { width: 0, height: 0 },
+                viewport,
+                getBoundingClientRect: () => el.getBoundingClientRect(),
+            });
+        };
+
+        const onDragStart = (e: DragEvent) => {
+            e.preventDefault();
+        };
+
+        const onPointerDown = (e: PointerEvent) => {
+            // Keep Design Mode click-to-inspect and mobile touch scrolling untouched;
+            // forward desktop mouse/pen primary drag gestures directly as CDP mousedown/move/up.
+            if (designMode || e.pointerType === 'touch' || e.button !== 0) return;
+            const pt = mapPointerEvent(e);
+            if (!pt) return;
+            e.preventDefault();
+            if (typeof el.focus === 'function') el.focus();
+            try {
+                if (typeof el.setPointerCapture === 'function') {
+                    el.setPointerCapture(e.pointerId);
+                }
+            } catch {}
+            if (suppressResetTimerRef.current) {
+                clearTimeout(suppressResetTimerRef.current);
+                suppressResetTimerRef.current = null;
+            }
+            suppressNextPressRef.current = true;
+            pointerCtrl.onPointerDown(e.pointerId, pt, {
+                button: 'left',
+                clickCount: e.detail >= 2 ? 2 : 1,
+            });
+        };
+
+        const onPointerMove = (e: PointerEvent) => {
+            if (!pointerCtrl.isActive(e.pointerId)) return;
+            const pt = mapPointerEvent(e);
+            if (!pt) return;
+            e.preventDefault();
+            pointerCtrl.onPointerMove(e.pointerId, pt);
+        };
+
+        const finishPointer = (e: PointerEvent, withEventPoint: boolean) => {
+            if (!pointerCtrl.isActive(e.pointerId)) return;
+            try {
+                if (typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(e.pointerId)) {
+                    el.releasePointerCapture(e.pointerId);
+                }
+            } catch {}
+            const pt = withEventPoint ? mapPointerEvent(e) : null;
+            pointerCtrl.onPointerUp(e.pointerId, pt);
+            clearSuppressSoon();
+        };
+
+        const onPointerUp = (e: PointerEvent) => finishPointer(e, true);
+        const onPointerCancel = (e: PointerEvent) => finishPointer(e, false);
+
         const onWheel = (e: WheelEvent) => {
             e.preventDefault();
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
+            const { deltaX, deltaY } = normalizeRemoteWheelDelta({
+                deltaX: e.deltaX,
+                deltaY: e.deltaY,
+                shiftKey: e.shiftKey,
+            });
             wheelAcc.x = Math.round(((e.clientX - rect.left) / rect.width) * viewport.width);
             wheelAcc.y = Math.round(((e.clientY - rect.top) / rect.height) * viewport.height);
-            wheelAcc.deltaX += e.deltaX;
-            wheelAcc.deltaY += e.deltaY;
+            wheelAcc.deltaX += deltaX;
+            wheelAcc.deltaY += deltaY;
             if (!wheelTimer) {
                 wheelTimer = setTimeout(flushWheel, 75);
             }
@@ -333,18 +418,40 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
             }
         };
 
+        el.addEventListener('dragstart', onDragStart);
+        el.addEventListener('pointerdown', onPointerDown);
+        el.addEventListener('pointermove', onPointerMove);
+        el.addEventListener('pointerup', onPointerUp);
+        el.addEventListener('pointercancel', onPointerCancel);
+        el.addEventListener('lostpointercapture', onPointerCancel);
         el.addEventListener('wheel', onWheel, { passive: false });
         el.addEventListener('keydown', onKeyDown);
         el.addEventListener('paste', onPaste);
         return () => {
             if (wheelTimer) clearTimeout(wheelTimer);
+            if (suppressResetTimerRef.current) {
+                clearTimeout(suppressResetTimerRef.current);
+                suppressResetTimerRef.current = null;
+            }
+            suppressNextPressRef.current = false;
+            pointerCtrl.cancel();
+            el.removeEventListener('dragstart', onDragStart);
+            el.removeEventListener('pointerdown', onPointerDown);
+            el.removeEventListener('pointermove', onPointerMove);
+            el.removeEventListener('pointerup', onPointerUp);
+            el.removeEventListener('pointercancel', onPointerCancel);
+            el.removeEventListener('lostpointercapture', onPointerCancel);
             el.removeEventListener('wheel', onWheel);
             el.removeEventListener('keydown', onKeyDown);
             el.removeEventListener('paste', onPaste);
         };
-    }, [isReadOnlyShared, sendInput, viewport.height, viewport.width]);
+    }, [designMode, isReadOnlyShared, sendInput, viewport.height, viewport.width]);
 
     const handleCanvasPress = React.useCallback((event: any) => {
+        if (!designMode && suppressNextPressRef.current) {
+            suppressNextPressRef.current = false;
+            return;
+        }
         if (Platform.OS === 'web' && canvasRef.current && typeof canvasRef.current.focus === 'function') {
             canvasRef.current.focus();
         }
@@ -771,14 +878,21 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         alignItems: 'center',
                         justifyContent: 'center',
                         position: 'relative',
-                        ...(Platform.OS === 'web' && designMode ? ({ cursor: 'crosshair' } as any) : {}),
+                        ...(Platform.OS === 'web'
+                            ? ({ userSelect: 'none', ...(designMode ? { cursor: 'crosshair' } : {}) } as any)
+                            : {}),
                     }}
                 >
                     {frameDataUri ? (
                         <Image
                             source={{ uri: frameDataUri }}
                             resizeMode="contain"
-                            style={{ width: '100%', height: '100%' }}
+                            {...(Platform.OS === 'web' ? ({ draggable: false } as any) : {})}
+                            style={{
+                                width: '100%',
+                                height: '100%',
+                                ...(Platform.OS === 'web' ? ({ userSelect: 'none', WebkitUserDrag: 'none' } as any) : {}),
+                            }}
                         />
                     ) : loading ? (
                         <ActivityIndicator />

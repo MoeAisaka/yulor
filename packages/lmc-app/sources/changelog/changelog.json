@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.44 — 账户菜单滚动区上下边界对齐边角与手机配额徽标防截断",
+  "latestTitle": "Yulor 2.10.45 / Agent 1.2.286 — 远端浏览器支持鼠标拖拽滚动条/文本选区与 Shift+滚轮横向滚动",
   "entries": [
+    {
+      "title": "Yulor 2.10.45 / Agent 1.2.286 — 远端浏览器支持鼠标拖拽滚动条/文本选区与 Shift+滚轮横向滚动",
+      "summary": "2026-12-17 · 修复远端浏览器分屏中页面原生与自定义水平/垂直滚动条无法鼠标拖拽的问题：（1）前端画布新增 Web 指针捕获与 FIFO 串行拖拽控制器，完整转发 `mousedown` → 合并节流 `mousemove` → `mouseup`，禁用截图图片默认拖拽并防止单次点击重复触发，同时支持 `Shift + 滚轮` 横向滚动宽表格；（2）设备端 CDP `Input.dispatchMouseEvent` 补齐按键状态掩码 `buttons`（按下/拖动置 `1`、抬起归 `0`）、按下前悬停定位及严格 FIFO 串行队列，确保原生滚动条、前端组件库自定义滑块与框选拖拽均可靠响应。",
+      "markdown": "- **远端浏览器画布鼠标拖拽与横向滚轮支持（`RemoteBrowserPane.tsx` + `remoteBrowserPoint.ts` + `workspaceFeatures.ts` + `remoteBrowserPoint.test.ts`）**：\n  - 为 Web 端远端浏览器画布新增 `pointerdown` / `pointermove` / `pointerup` / `pointercancel` / `lostpointercapture` 监听与 `setPointerCapture`，通过 `createRemoteBrowserPointerController` 严格按 FIFO 顺序串行派发 `mousedown` → 单飞合并节流（45ms）`mousemove` → 终态 `mousemove` → `mouseup`。\n  - 禁用截图 `<Image>` 的浏览器默认拖拽（`draggable={false}` / `dragstart` 拦截）并在指针链路处理后抑制重复 `onPress` 点击，避免开关类控件被双击；组件卸载、切会话或进入设计模式时自动释放按键防止远端卡键。\n  - 滚轮事件新增 `Shift + 滚轮` 自动映射为水平滚动（`deltaX`），宽表格横滚更顺手；移动端触控与设计模式点选检视完全保留。\n- **CLI 端 CDP 按键掩码与输入串行保序（`browserHandoffTools.ts` + `browserHandoffTools.test.ts`）**：\n  - 新增 `buildCdpMouseEvents` 补齐符合 CDP 规范的 `buttons` 位掩码（`mousedown` 先补 `mouseMoved` 定位再发 `buttons: 1`，`mousemove` 拖动保持 `buttons: 1` 且移除多余 `clickCount`，`mouseup` 归零 `buttons: 0`）。\n  - `WorkspaceBrowserHandoffManager.dispatchInput` 增加 FIFO 串行队列，防止高频拖拽 RPC 乱序到达 Chromium。\n- **验证**：`lmc-cli` `typecheck` / `build`（`1.2.286`）与 `browserHandoffTools.test.ts` 全绿；`lmc-app` `tsc --noEmit`、`remoteBrowserPoint.test.ts` 与 `RemoteBrowserPane.test.ts` 全绿，并通过真实 Chrome CDP 水平滚动条拖拽实测。"
+    },
     {
       "title": "Yulor 2.10.44 — 账户菜单滚动区上下边界对齐边角与手机配额徽标防截断",
       "summary": "2026-12-17 · 将账户弹出菜单的上下留白由滚动内容区上移至外层卡片容器（手机 24px 圆角抽屉取上下 16px，桌面 16px 卡片取上下 12px），使 iOS Safari 原生滚动条与桌面端自定义轨道的起止上下限均严格收束在圆角切线之内，不再探入边角或让滚动内容顶撞圆角；同时微调内部纵向节奏与配额卡片水平间距，确保手机端四张折叠配额卡一屏舒展呈现且「公司 #2」等账号徽标完整显示不截断。",

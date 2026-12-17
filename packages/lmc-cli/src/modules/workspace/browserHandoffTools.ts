@@ -34,7 +34,7 @@ export interface BrowserHandoffReceipt {
 }
 
 export type BrowserHandoffInputAction =
-    | { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+    | { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove'; x: number; y: number; button?: 'left' | 'right' | 'middle'; buttons?: number; clickCount?: number }
     | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
     | { type: 'text'; text: string }
     | { type: 'key'; key: string; code?: string; keyCode?: number; modifiers?: number }
@@ -54,6 +54,74 @@ interface CdpTarget {
 
 const VIEWPORT_WIDTH = 1280;
 const VIEWPORT_HEIGHT = 900;
+
+export type CdpMouseButton = 'none' | 'left' | 'right' | 'middle';
+
+export type CdpMouseEventPayload = {
+    type: 'mouseMoved' | 'mousePressed' | 'mouseReleased';
+    x: number;
+    y: number;
+    button: CdpMouseButton;
+    buttons: number;
+    clickCount?: number;
+};
+
+function mouseButtonMask(button: CdpMouseButton): number {
+    if (button === 'right') return 2;
+    if (button === 'middle') return 4;
+    if (button === 'left') return 1;
+    return 0;
+}
+
+/**
+ * Convert a BrowserHandoff mouse action into CDP `Input.dispatchMouseEvent`
+ * payloads with proper `buttons` bitmasks so Chromium drags native scrollbars,
+ * sliders, custom JS scroll thumbs, and text selections reliably.
+ */
+export function buildCdpMouseEvents(
+    action: Extract<BrowserHandoffInputAction, { type: 'click' | 'dblclick' | 'mousedown' | 'mouseup' | 'mousemove' }>,
+    viewportWidth = VIEWPORT_WIDTH,
+    viewportHeight = VIEWPORT_HEIGHT,
+): CdpMouseEventPayload[] {
+    const x = Math.max(0, Math.min(viewportWidth, Math.round(action.x)));
+    const y = Math.max(0, Math.min(viewportHeight, Math.round(action.y)));
+    const requestedButton: 'left' | 'right' | 'middle' = action.button ?? 'left';
+
+    if (action.type === 'click' || action.type === 'dblclick') {
+        const clickCount = action.type === 'dblclick' ? 2 : Math.max(1, Math.min(3, Math.round(action.clickCount ?? 1)));
+        return [
+            { type: 'mouseMoved', x, y, button: 'none', buttons: 0 },
+            { type: 'mousePressed', x, y, button: requestedButton, buttons: mouseButtonMask(requestedButton), clickCount },
+            { type: 'mouseReleased', x, y, button: requestedButton, buttons: 0, clickCount },
+        ];
+    }
+
+    if (action.type === 'mousedown') {
+        const clickCount = Math.max(1, Math.min(3, Math.round(action.clickCount ?? 1)));
+        const buttons = typeof action.buttons === 'number' && Number.isFinite(action.buttons)
+            ? Math.max(0, Math.round(action.buttons))
+            : mouseButtonMask(requestedButton);
+        return [
+            { type: 'mouseMoved', x, y, button: 'none', buttons: 0 },
+            { type: 'mousePressed', x, y, button: requestedButton, buttons, clickCount },
+        ];
+    }
+
+    if (action.type === 'mouseup') {
+        const clickCount = Math.max(1, Math.min(3, Math.round(action.clickCount ?? 1)));
+        return [
+            { type: 'mouseReleased', x, y, button: requestedButton, buttons: 0, clickCount },
+        ];
+    }
+
+    const buttons = typeof action.buttons === 'number' && Number.isFinite(action.buttons)
+        ? Math.max(0, Math.round(action.buttons))
+        : (action.button ? mouseButtonMask(action.button) : 0);
+    const button: CdpMouseButton = buttons > 0
+        ? (action.button ?? ((buttons & 2) ? 'right' : (buttons & 4) ? 'middle' : 'left'))
+        : 'none';
+    return [{ type: 'mouseMoved', x, y, button, buttons }];
+}
 
 function httpRequestJson(
     url: string,
@@ -662,6 +730,7 @@ export class WorkspaceBrowserHandoffManager {
     private cachedTargets: CdpTarget[] = [];
     private cachedTargetsAt = 0;
     private instanceCheckedAt = 0;
+    private inputQueue: Promise<void> = Promise.resolve();
 
     private static readonly INSTANCE_CACHE_TTL_MS = 10_000;
     private static readonly TARGETS_CACHE_TTL_MS = 1_500;
@@ -989,6 +1058,28 @@ export class WorkspaceBrowserHandoffManager {
         tabs?: BrowserTabSummary[];
         error?: string;
     }> {
+        // Serialize input operations strictly FIFO so rapid mousedown -> mousemove -> mouseup
+        // sequences never overtake each other across overlapping RPC calls.
+        let release!: () => void;
+        const prev = this.inputQueue;
+        this.inputQueue = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await prev;
+        try {
+            return await this.dispatchInputSerialized(action);
+        } finally {
+            release();
+        }
+    }
+
+    private async dispatchInputSerialized(action: BrowserHandoffInputAction): Promise<{
+        ok: boolean;
+        url?: string;
+        title?: string;
+        tabs?: BrowserTabSummary[];
+        error?: string;
+    }> {
         try {
             if (action.type === 'switchTab') {
                 const inst = await this.ensureInstance();
@@ -1037,19 +1128,17 @@ export class WorkspaceBrowserHandoffManager {
                 if (nextIdx >= 0 && nextIdx < entries.length && typeof entries[nextIdx]?.id === 'number') {
                     await this.cdp.send('Page.navigateToHistoryEntry', { entryId: entries[nextIdx].id });
                 }
-            } else if (action.type === 'click' || action.type === 'dblclick') {
-                const x = Math.max(0, Math.min(VIEWPORT_WIDTH, Math.round(action.x)));
-                const y = Math.max(0, Math.min(VIEWPORT_HEIGHT, Math.round(action.y)));
-                const button = action.button ?? 'left';
-                const clickCount = action.type === 'dblclick' ? 2 : 1;
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount });
-                await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount });
-            } else if (action.type === 'mousedown' || action.type === 'mouseup' || action.type === 'mousemove') {
-                const x = Math.max(0, Math.min(VIEWPORT_WIDTH, Math.round(action.x)));
-                const y = Math.max(0, Math.min(VIEWPORT_HEIGHT, Math.round(action.y)));
-                const cdpType = action.type === 'mousedown' ? 'mousePressed' : action.type === 'mouseup' ? 'mouseReleased' : 'mouseMoved';
-                await this.cdp.send('Input.dispatchMouseEvent', { type: cdpType, x, y, button: action.button ?? 'left', clickCount: 1 });
+            } else if (
+                action.type === 'click'
+                || action.type === 'dblclick'
+                || action.type === 'mousedown'
+                || action.type === 'mouseup'
+                || action.type === 'mousemove'
+            ) {
+                const events = buildCdpMouseEvents(action);
+                for (const evt of events) {
+                    await this.cdp.send('Input.dispatchMouseEvent', evt);
+                }
             } else if (action.type === 'wheel') {
                 const x = Math.max(0, Math.min(VIEWPORT_WIDTH, Math.round(action.x)));
                 const y = Math.max(0, Math.min(VIEWPORT_HEIGHT, Math.round(action.y)));
