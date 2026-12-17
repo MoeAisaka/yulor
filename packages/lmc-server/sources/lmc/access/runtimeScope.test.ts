@@ -137,6 +137,17 @@ describe('group-chat robot session isolation', () => {
         expect(parseRuntimeScope({ sessionId: 'session-one', machineId: 'machine-one', botMode: 'everything' })?.botMode).toBe('group');
     });
 
+    it('keeps the agent directory closed to a group session with includeInactive=1, and open to single chat (v2.10.51)', async () => {
+        const inactive = new URLSearchParams('includeInactive=1');
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/agent/directory', undefined, inactive, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/agent/directory', undefined, new URLSearchParams(), 'acct-member-a')).toBe(false);
+        // An unreadable marker is the most restricted one.
+        const unreadable = parseRuntimeScope({ sessionId: 'session-one', machineId: 'machine-one', botMode: 'everything' })!;
+        expect(await allowsRuntimeHttp(unreadable, 'GET', '/v1/lmc/agent/directory', undefined, inactive, 'acct-member-a')).toBe(false);
+        expect(await allowsRuntimeHttp(dm, 'GET', '/v1/lmc/agent/directory', undefined, inactive, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp({ sessionId: 'session-one', machineId: 'machine-one' }, 'GET', '/v1/lmc/agent/directory', undefined, inactive, 'acct-member-a')).toBe(true);
+    });
+
     it('denies cross-session transcripts, SSH, KV, personal usage/marketplace, run/worker spawn and agent directory/mail for group sessions only', async () => {
         vi.spyOn(db.session, 'findUnique').mockResolvedValue({ accountId: 'acct-member-a' } as never);
         const denied: Array<[string, string, unknown?]> = [

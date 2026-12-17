@@ -972,3 +972,47 @@ describe('Yulor Agent MCP tools', () => {
         });
     });
 });
+
+describe('ended sessions in the Yulor tools', () => {
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+    const live = { sessionId: 'live', descriptor: { machine: 'MacMini', engine: 'codex', title: 'Report draft' }, updatedAt: hoursAgo(1), active: true };
+    const ended = { sessionId: 'ended', descriptor: { machine: 'MacMini', engine: 'claude', title: 'Report data' }, updatedAt: hoursAgo(6), active: false };
+    const lastWeek = { sessionId: 'last-week', descriptor: { machine: 'MacMini', engine: 'agy', title: 'Report plan' }, updatedAt: hoursAgo(24 * 5), active: false };
+    const setup = () => {
+        const listDirectorySessions = vi.fn(async (options?: { includeInactive?: boolean }) =>
+            options?.includeInactive ? [live, ended, lastWeek] : [live]);
+        return { listDirectorySessions, port: makePort({ listDirectorySessions }) };
+    };
+
+    it('search_sessions finds them by default and can be limited to live ones', async () => {
+        const { port } = setup();
+        const all = JSON.parse((await runSearchSessions(port, { query: 'report' })).text);
+        expect(all.sessions.map((s: any) => [s.sessionId, s.active, s.updatedAt])).toEqual([
+            ['live', true, live.updatedAt], ['ended', false, ended.updatedAt], ['last-week', false, lastWeek.updatedAt],
+        ]);
+        const liveOnly = JSON.parse((await runSearchSessions(port, { query: 'report', include_inactive: false })).text);
+        expect(liveOnly.sessions.map((s: any) => s.sessionId)).toEqual(['live']);
+    });
+
+    it('recaps include them without presenting them as active', async () => {
+        const { port } = setup();
+        const workspace = JSON.parse((await runGetWorkspaceRecap(port, { hours: 24 })).text);
+        expect(workspace.activeSessions.map((s: any) => [s.sessionId, s.active])).toEqual([['live', true]]);
+        expect(workspace.inactiveSessions.map((s: any) => [s.sessionId, s.active])).toEqual([['ended', false]]);
+        const reflect = JSON.parse((await runGetReflectRecap(port, { range_days: '7' })).text);
+        expect(reflect).toMatchObject({ totalSessions: 3, activeSessions: 1 });
+        expect(reflect.sessions.map((s: any) => [s.sessionId, s.active])).toEqual([['live', true], ['ended', false], ['last-week', false]]);
+    });
+
+    it('never count toward concurrency in get_quota_status or list_machines', async () => {
+        const { port, listDirectorySessions } = setup();
+        const quota = JSON.parse((await runGetQuotaStatus(port, {})).text);
+        const machines = JSON.parse((await runListMachines(port, {})).text);
+        expect(listDirectorySessions).toHaveBeenCalledTimes(2);
+        for (const [options] of listDirectorySessions.mock.calls) expect(options?.includeInactive).not.toBe(true);
+        // The live peer and this session itself.
+        expect(quota.currentAccountConcurrency.totalActiveSessions).toBe(2);
+        expect(machines.currentAccountConcurrency.totalActiveSessions).toBe(2);
+        expect(JSON.stringify(machines)).not.toContain('ended');
+    });
+});

@@ -98,6 +98,18 @@ export const searchSessionsSchema = {
         .describe('Optional machine ID filter.'),
     limit: z.number().int().min(1).max(100).optional()
         .describe('Maximum number of matching sessions to return (default 25, max 100).'),
+    include_inactive: z.boolean().optional()
+        .describe('Also match ended or archived sessions (default true). Set false for live sessions only.'),
+};
+
+/** Agent-mail session listing, declared once for the HTTP server and the Codex/Agy STDIO bridge. */
+export const LIST_SESSIONS_TOOL_DEF = {
+    title: 'List Agent Sessions',
+    description: 'List the other live agent sessions (plus your archived reusable workers) on this account, so one can be written to with send_to_session or woken via spawn_worker. Pass include_inactive to also see ended or archived sessions, whose transcripts read_session_transcript can open.',
+    inputSchema: {
+        include_inactive: z.boolean().optional()
+            .describe('Also list ended or archived sessions, each line marked [active] or [inactive] with its last update time (default false).'),
+    },
 };
 
 export const listMarketplaceSchema = {
@@ -277,17 +289,17 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     get_workspace_recap: {
         title: 'Get Workspace Work Recap',
-        description: 'Aggregate an account-wide work recap over the requested lookback window (active cross-machine sessions, token/cost usage summary, and scheduled routine status).',
+        description: 'Aggregate an account-wide work recap over the requested lookback window (live cross-machine sessions, sessions that ended within the window, token/cost usage summary, and scheduled routine status).',
         inputSchema: getWorkspaceRecapSchema,
     },
     get_reflect_recap: {
         title: 'Get Cross-Machine Reflect Recap',
-        description: 'Generate a cross-machine, cross-engine reflection digest over 7 days, 30 days, or all sessions (mirroring the Yulor Reflect hub).',
+        description: 'Generate a cross-machine, cross-engine reflection digest over 7 days, 30 days, or all sessions, ended ones included and marked by `active` (mirroring the Yulor Reflect hub).',
         inputSchema: getReflectRecapSchema,
     },
     search_sessions: {
         title: 'Search Accessible Yulor Sessions',
-        description: 'Search accessible Yulor sessions across machines by title/summary keyword or machine ID.',
+        description: 'Search accessible Yulor sessions across machines by title/summary keyword or machine ID, including ended or archived ones. Each result carries `active` and `updatedAt`; open a match with read_session_transcript(session_id).',
         inputSchema: searchSessionsSchema,
     },
     list_marketplace: {

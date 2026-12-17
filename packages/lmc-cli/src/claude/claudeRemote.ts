@@ -287,7 +287,12 @@ export async function claudeRemote(opts: {
     // Expose query control methods to permission handler
     if (opts.onQueryReady) {
         opts.onQueryReady({
-            setPermissionMode: (mode: string) => response.setPermissionMode(mode as any),
+            // Claude refuses to enter bypass in a query that was not launched with it. Such a query
+            // stays in default mode, where every request reaches canCallTool, and the permission
+            // handler approves it there. The next query launches with bypass itself.
+            setPermissionMode: (mode: string) => response.setPermissionMode(
+                (mode === 'bypassPermissions' && !sdkOptions.allowDangerouslySkipPermissions ? 'default' : mode) as any,
+            ),
             setFastMode: applyFastMode,
         });
     }

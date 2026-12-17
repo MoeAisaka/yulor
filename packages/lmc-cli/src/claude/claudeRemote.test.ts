@@ -190,6 +190,27 @@ describe('claudeRemote', () => {
         expect(callbackOrder).toEqual(['event:Context was reset', 'reset', 'ready']);
     });
 
+    it.each([
+        ['default', 'default'],
+        ['yolo', 'bypassPermissions'],
+    ] as const)('switches a query launched in %s to bypass without asking Claude for a mode it would refuse', async (launched, expected) => {
+        const setPermissionMode = vi.fn(async () => {});
+        vi.mocked(query).mockReturnValue({ setPermissionMode, async *[Symbol.asyncIterator]() {} } as any);
+        let delivered = false;
+        let control: { setPermissionMode: (mode: string) => Promise<void> } | undefined;
+        await claudeRemote({
+            sessionId: null, path: process.cwd(), allowedTools: [], hookSettingsPath: '/tmp/happy-test-settings.json',
+            nextMessage: async () => { if (delivered) return null; delivered = true; return { message: 'fixture only', mode: { permissionMode: launched } }; },
+            onQueryReady: (q) => { control = q; },
+            onReady: vi.fn(), canCallTool: async () => ({ behavior: 'deny', message: 'fixture' }),
+            isAborted: () => false, onSessionFound: vi.fn(), onMessage: vi.fn(),
+        });
+        await control!.setPermissionMode('bypassPermissions');
+        expect(setPermissionMode).toHaveBeenLastCalledWith(expected);
+        await control!.setPermissionMode('plan');
+        expect(setPermissionMode).toHaveBeenLastCalledWith('plan');
+    });
+
     it('marks assistant messages from /compact as compact summaries', async () => {
         const setPermissionMode = vi.fn();
         vi.mocked(query).mockReturnValue({

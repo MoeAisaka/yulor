@@ -607,6 +607,11 @@ export interface MarketplaceRuntimeBundle {
     managedSshHosts: RuntimeManagedSshHost[];
     catalogDigest: MarketplaceCatalogDigestItem[];
     aiPersonalization?: StoredAiPersonalization;
+    /**
+     * Present (and true) only on the bundle of a session that answers in a company group chat:
+     * the runner applies its own group limits when it sees it. Absent on every other bundle.
+     */
+    groupSafeOnly?: true;
     summary: {
         revision: number;
         mcpCount: number;

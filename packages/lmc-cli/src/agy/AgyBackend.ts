@@ -153,6 +153,10 @@ export interface AgyBackendOptions {
   repairConversationMedia?: (conversationId: string) => AgyConversationMediaRepairResult;
   /** Optional override for capturing the agy executable fingerprint (used by unit tests). */
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
+  /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
+  groupSafeMcpServers?: Iterable<string>;
+  /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools. */
+  groupSafeDirectSqlServers?: Iterable<string>;
 }
 
 /**
@@ -340,6 +344,8 @@ export class AgyBackend implements AgentBackend {
             closeSigtermMs: opts.acpCloseSigtermMs,
             closeSigkillMs: opts.acpCloseSigkillMs,
             captureBinaryFingerprint: opts.captureBinaryFingerprint,
+            groupSafeMcpServers: opts.groupSafeMcpServers,
+            groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,
           })
         : null;
   }
@@ -347,6 +353,11 @@ export class AgyBackend implements AgentBackend {
   /** Update the permission mode applied to subsequent turns. */
   setPermissionMode(mode: PermissionMode): void {
     this.permissionMode = mode;
+  }
+
+  /** Replace the attested MCP allowlist. Only the ACP transport asks for permission. */
+  setGroupSafeMcpServers(servers: Iterable<string>, directSqlServers: Iterable<string> = []): void {
+    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers);
   }
 
   /** Update the model applied to subsequent turns. */

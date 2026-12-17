@@ -878,6 +878,32 @@ describe('runClaude remote JSONL scanner', () => {
         await harness.finish();
     });
 
+    it('lets a message upgrade the permission mode over the one saved in metadata, until that is edited or the turn aborted', async () => {
+        const harness = await startRemoteRunClaudeHarness({ metadata: { claudeSessionId: 'claude-session-1', permissionMode: 'default' } });
+        const incoming = harness.sessionClient.onUserMessage.mock.calls[0][0];
+        const effective = () => (harness.runtimeSession as any).getRefreshSettings().permissionMode;
+        expect(effective()).toBe('default');
+
+        await incoming({ content: { text: 'run it' }, meta: { permissionMode: 'yolo' } });
+        expect(harness.loopOptions.messageQueue.queue[0].mode.permissionMode).toBe('yolo');
+        expect(effective()).toBe('yolo');
+        // Unrelated metadata writes and an ambient default keep it.
+        harness.sessionClient.updateMetadata(m => ({ ...m, tools: ['Bash'] }));
+        await incoming({ content: { text: 'and again' }, meta: { permissionMode: 'default' } });
+        expect(effective()).toBe('yolo');
+
+        harness.sessionClient.updateMetadata(m => ({ ...m, permissionMode: 'plan' }));
+        expect(effective()).toBe('plan');
+        await incoming({ content: { text: 'ambient' }, meta: { permissionMode: 'default' } });
+        expect(effective()).toBe('plan');
+
+        await incoming({ content: { text: 'run it' }, meta: { permissionMode: 'bypassPermissions' } });
+        expect(effective()).toBe('bypassPermissions');
+        harness.loopOptions.onAbort();
+        expect(effective()).toBe('plan');
+        await harness.finish();
+    });
+
     it('keeps the picked model and effort after an abort resets the other mode defaults', async () => {
         const harness = await startRemoteRunClaudeHarness();
         const userMessageHandler = harness.sessionClient.onUserMessage.mock.calls[0][0];

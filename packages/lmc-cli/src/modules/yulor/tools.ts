@@ -171,7 +171,8 @@ export interface YulorToolPort {
     isSharedRuntime?: boolean;
     webappUrl: string;
     kv: KvClient;
-    listDirectorySessions(): Promise<DirectoryEntry[]>;
+    /** Live sessions by default. Anything that counts concurrency must not ask for inactive ones. */
+    listDirectorySessions(options?: { includeInactive?: boolean }): Promise<DirectoryEntry[]>;
     sendMail(toSessionId: string, text: string): Promise<{ ok: boolean; error?: string }>;
     readLocalQuota(force?: boolean): Promise<unknown | null>;
     readLocalCapabilities?: () => Promise<MachineCapabilityEntry | null> | MachineCapabilityEntry | null;
@@ -221,9 +222,9 @@ export function createHttpYulorPort(opts: {
         isSharedRuntime,
         webappUrl,
         kv,
-        async listDirectorySessions() {
+        async listDirectorySessions(options) {
             if (!opts.mail) return [];
-            return opts.mail.list();
+            return opts.mail.list(options);
         },
         async sendMail(toSessionId: string, text: string) {
             if (!opts.mail) return { ok: false, error: 'Agent mail is unavailable' };
@@ -1147,8 +1148,8 @@ export async function runGetWorkspaceRecap(
     try {
         const hours = args.hours ?? 24;
         const now = Date.now();
-        const [directory, usage, routinesData] = await Promise.all([
-            port.listDirectorySessions(),
+        const [sessions, usage, routinesData] = await Promise.all([
+            port.listDirectorySessions({ includeInactive: true }),
             port.queryUsage({
                 startTime: Math.floor((now - hours * 3600_000) / 1000),
                 endTime: Math.floor(now / 1000),
@@ -1158,6 +1159,18 @@ export async function runGetWorkspaceRecap(
         ]);
 
         const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
+        const directory = sessions.filter((entry) => entry.active !== false);
+        const windowStart = now - hours * 3600_000;
+        const inactive = sessions.filter((entry) => entry.active === false && !(Date.parse(entry.updatedAt) < windowStart));
+        const describeSession = (e: DirectoryEntry) => ({
+            sessionId: e.sessionId,
+            machine: e.descriptor.machine,
+            engine: e.descriptor.engine,
+            title: e.descriptor.title,
+            path: e.descriptor.path ?? null,
+            active: e.active !== false,
+            updatedAt: e.updatedAt,
+        });
         const persistedCount = isNonAdmin ? directory.length : Object.keys(readPersistedSessions()).length;
 
         return {
@@ -1166,14 +1179,8 @@ export async function runGetWorkspaceRecap(
                 generatedAt: new Date(now).toISOString(),
                 windowHours: hours,
                 currentSession: { id: port.sessionId, title: port.sessionTitle() },
-                activeSessions: directory.map(e => ({
-                    sessionId: e.sessionId,
-                    machine: e.descriptor.machine,
-                    engine: e.descriptor.engine,
-                    title: e.descriptor.title,
-                    path: e.descriptor.path ?? null,
-                    updatedAt: e.updatedAt,
-                })),
+                activeSessions: directory.map(describeSession),
+                inactiveSessions: inactive.map(describeSession),
                 localPersistedSessionCount: persistedCount,
                 routines: routinesData.routines.map(r => ({
                     id: r.id,
@@ -1409,7 +1416,7 @@ export async function runGetReflectRecap(
         const range = args.range_days ?? '7';
         const cutoffMs = range === 'all' ? 0 : Date.now() - Number(range) * 86_400_000;
         const [rawEntries, machines] = await Promise.all([
-            port.listDirectorySessions().catch(() => [] as DirectoryEntry[]),
+            port.listDirectorySessions({ includeInactive: true }).catch(() => [] as DirectoryEntry[]),
             port.fetchMachines().catch(() => []),
         ]);
         const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
@@ -1425,18 +1432,20 @@ export async function runGetReflectRecap(
                     title: entry.descriptor?.title || entry.sessionId,
                     machine: entry.descriptor?.machine ?? null,
                     engine: entry.descriptor?.engine ?? null,
+                    active: entry.active !== false,
                     updatedAt: safeUpdated,
                 };
             })
             .filter((item) => item.updatedAt >= cutoffMs)
             .sort((a, b) => b.updatedAt - a.updatedAt);
 
+        const activeSessions = items.filter((item) => item.active).length;
         const markdownLines = [
             `# 工作复盘摘要 (${range === 'all' ? '全部' : `近 ${range} 天`})`,
             `- 活跃设备：${machines.filter((m) => m.active).length} / ${machines.length}`,
-            `- 纳入会话：${items.length}`,
+            `- 纳入会话：${items.length}（活跃 ${activeSessions}，已结束 ${items.length - activeSessions}）`,
             '',
-            ...items.slice(0, 40).map((s) => `- **${s.title}** (\`${s.sessionId}\`${s.engine ? ` · ${s.engine}` : ''})`),
+            ...items.slice(0, 40).map((s) => `- **${s.title}** (\`${s.sessionId}\`${s.engine ? ` · ${s.engine}` : ''}${s.active ? '' : ' · 已结束'})`),
         ];
 
         return {
@@ -1444,6 +1453,7 @@ export async function runGetReflectRecap(
             text: compactJson({
                 rangeDays: range,
                 totalSessions: items.length,
+                activeSessions,
                 onlineMachines: machines.filter((m) => m.active).length,
                 sessions: items.slice(0, 40),
                 markdown: markdownLines.join('\n'),
@@ -1456,12 +1466,12 @@ export async function runGetReflectRecap(
 
 export async function runSearchSessions(
     port: YulorToolPort,
-    args: { query?: string; machine_id?: string; limit?: number },
+    args: { query?: string; machine_id?: string; limit?: number; include_inactive?: boolean },
 ): Promise<YulorToolResponse> {
     try {
         const q = (args.query ?? '').trim().toLowerCase();
         const limit = Math.min(100, Math.max(1, args.limit ?? 25));
-        const rawEntries = await port.listDirectorySessions();
+        const rawEntries = await port.listDirectorySessions({ includeInactive: args.include_inactive !== false });
         const matched = rawEntries
             .filter((entry) => {
                 if (args.machine_id && entry.descriptor?.machine !== args.machine_id) return false;
@@ -1481,6 +1491,8 @@ export async function runSearchSessions(
                 title: entry.descriptor?.title ?? entry.sessionId,
                 machine: entry.descriptor?.machine ?? null,
                 engine: entry.descriptor?.engine ?? null,
+                active: entry.active !== false,
+                updatedAt: entry.updatedAt,
                 isCurrent: entry.sessionId === port.sessionId,
             }));
 

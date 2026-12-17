@@ -234,3 +234,29 @@ describe('scheduled routine relay metadata and non-impersonating formatting', ()
         expect(formatted).not.toContain('[from your hub');
     });
 });
+
+describe('directory visibility of ended sessions', () => {
+    const body = encodeBase64(encryptWithDataKey({ machine: 'MacMini', engine: 'agy', title: 'Daytime work' }, new Uint8Array(32)));
+    const entry = (sessionId: string, active?: boolean) => ({ sessionId, body, updatedAt: '2026-12-17T03:00:00.000Z', ...(active === undefined ? {} : { active }) });
+    const serve = (...entries: unknown[]) => vi.mocked(axios.get).mockImplementation(async (url: any) => ({
+        data: String(url).includes('/directory') ? { entries } : { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 },
+    }) as any);
+    const directoryUrl = () => String(vi.mocked(axios.get).mock.calls.at(-1)![0]);
+
+    it('asks for ended sessions only on request and reports their state', async () => {
+        serve(entry('live', true), entry('ended', false), entry('old-center'), entry('self', true));
+        const client = new AgentMailClient('token', 'self');
+        expect((await client.list({ includeInactive: true })).map(({ sessionId, active }) => [sessionId, active]))
+            .toEqual([['live', true], ['ended', false], ['old-center', true]]);
+        expect(directoryUrl()).toBe('https://server.test/v1/lmc/agent/directory?includeInactive=1');
+    });
+
+    it('keeps the plain listing live-only, whatever the center returns', async () => {
+        serve(entry('live', true), entry('ended', false));
+        const client = new AgentMailClient('token', 'self');
+        for (const options of [undefined, {}, { includeInactive: false }]) {
+            expect((await client.list(options)).map((item) => item.sessionId)).toEqual(['live']);
+            expect(directoryUrl()).toBe('https://server.test/v1/lmc/agent/directory');
+        }
+    });
+});

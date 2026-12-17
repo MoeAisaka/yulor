@@ -17,6 +17,18 @@ const h = vi.hoisted(() => ({
     hostQueries: [] as Array<Record<string, any>>,
     nodes: [] as Array<{ machineId: string; active: boolean; cliAvailability: Record<string, boolean>; clusterPoolId?: string }>,
     nodeLoads: [] as Array<{ poolId?: string | null }>,
+    files: [] as Array<{ ref: string; data: Buffer }>,
+    s3: [] as Array<{ bucket: string; ref: string; data: Buffer; size: number }>,
+    localStorage: true,
+    sessionRows: [] as Array<Record<string, any>>,
+    sessionQueries: [] as Array<Record<string, any>>,
+}));
+
+vi.mock('@/storage/files', () => ({
+    isLocalStorage: () => h.localStorage,
+    putLocalFile: async (ref: string, data: Buffer) => { h.order.push('file'); h.files.push({ ref, data }); },
+    s3bucket: 'test-bucket',
+    s3client: { putObject: async (bucket: string, ref: string, data: Buffer, size: number) => { h.order.push('s3'); h.s3.push({ bucket, ref, data, size }); } },
 }));
 
 vi.mock('@/storage/db', () => {
@@ -31,7 +43,10 @@ vi.mock('@/storage/db', () => {
     };
     return {
         db: {
-            session: { findFirst: async () => h.session },
+            session: {
+                findFirst: async () => h.session,
+                findMany: async (query: Record<string, any>) => { h.sessionQueries.push(query); return h.sessionRows.slice(0, query.take); },
+            },
             lmcDeviceRun: { findUnique: async () => h.run },
             lmcDingtalkBinding: { findUnique: async () => h.binding },
             account: {
@@ -92,7 +107,9 @@ import { join } from 'node:path';
 import { clusterStore } from '../clusterStore';
 import { memberPolicyStore } from '../memberPolicies';
 import { AccessError } from '../policy';
-import { decryptResourceJson } from '../resourceCrypto';
+import nacl from 'tweetnacl';
+import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
+import { deriveSessionBlobKey } from './botMedia';
 import { createDingtalkBotBackend, resolveGroupBotHostAccount } from './botBackend';
 import type { DingtalkClient } from './client';
 import { buildBotUserRecord } from './botBridge';
@@ -350,5 +367,141 @@ describe('robot backend: unified group sessions (v2.10.50)', () => {
         expect(await backend.lookupEmployee!('staff-flaky')).toEqual({ kind: 'unknown' });
         // The directory is asked by staff id alone: there is no stored union id to compare with.
         expect(asked).toEqual([['staff-active', undefined], ['staff-gone', undefined], ['staff-flaky', undefined]]);
+    });
+});
+
+describe('robot backend: single-chat autonomy, attachments and session list (v2.10.51)', () => {
+    const routing = (engine: 'agy' | 'claude' | 'codex') => ({ engine, model: null, effort: 'medium', fastMode: false });
+    const png = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const files = () => [
+        { name: 'photo.png', mimeType: 'image/png', bytes: png(), image: { width: 640, height: 480 } },
+        { name: 'plan.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]) },
+    ];
+    const sessionMarked = (marker: unknown) => ({ id: 'sess-1', metadata: encryptResourceJson(h.key, { name: 'chat', ...(marker ? { dingtalkBot: marker } : {}) }), dataEncryptionKey: new Uint8Array([1, 2, 3]), active: true });
+    beforeEach(() => {
+        h.order.length = 0;
+        h.stored.length = 0;
+        h.emitted.length = 0;
+        h.clusterRuns.length = 0;
+        h.authorized.length = 0;
+        h.files.length = 0;
+        h.s3.length = 0;
+        h.localStorage = true;
+        h.sessionRows = [];
+        h.sessionQueries.length = 0;
+        h.nodes = [];
+        h.session = sessionMarked({ mode: 'dm', conversationId: 'cidDM0001' });
+    });
+
+    it('starts a single-chat session in the engine\'s autonomous mode, derived on the server', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const dm = { mode: 'dm' as const, conversationId: 'cidDM0001' };
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing('agy'), title: 'd', botContext: dm, permissionMode: 'yolo' });
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing('codex'), title: 'd', botContext: dm, permissionMode: 'yolo' });
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing('claude'), title: 'd', botContext: dm, permissionMode: 'bypassPermissions' });
+        // A mismatched request is corrected to the engine's own mode rather than passed through.
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing('claude'), title: 'd', botContext: dm, permissionMode: 'yolo' });
+        expect(h.clusterRuns.map((run) => run.request.permissionMode)).toEqual(['yolo', 'yolo', 'bypassPermissions', 'bypassPermissions']);
+        // Not asked for: not set.
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing('agy'), title: 'd', botContext: dm });
+        expect('permissionMode' in h.clusterRuns.at(-1)!.request).toBe(false);
+    });
+
+    it('never gives a group session a permission mode, whatever the caller passes', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const group = { mode: 'group' as const, conversationId: 'cidGROUP0001' };
+        for (const engine of ['agy', 'codex', 'claude'] as const) {
+            for (const permissionMode of ['yolo', 'bypassPermissions'] as const) {
+                await backend.createSession({ accountId: 'acct-1', role: 'member', routing: routing(engine), title: 'g', botContext: group, permissionMode });
+                await backend.createSession({ accountId: 'acct-admin', role: 'admin', routing: routing(engine), title: 'g', botContext: group, sharedGroup: true, permissionMode });
+                // A shared-group request is refused the mode even when it claims to be single chat.
+                await backend.createSession({ accountId: 'acct-admin', role: 'admin', routing: routing(engine), title: 'g', botContext: { mode: 'dm', conversationId: 'cidDM0001' }, sharedGroup: true, permissionMode });
+            }
+        }
+        expect(h.clusterRuns).toHaveLength(18);
+        for (const run of h.clusterRuns) expect('permissionMode' in run.request).toBe(false);
+    });
+
+    it('stores attachments as native encrypted session blobs and announces each with an encrypted file event', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        expect(await backend.postAttachments!({ accountId: 'acct-1', sessionId: 'sess-1', files: files() })).toEqual({ count: 2 });
+        expect(h.authorized).toEqual(['sess-1']);
+        expect(h.order).toEqual(['authorize', 'file', 'store', 'emit', 'file', 'store', 'emit']);
+        expect(h.s3).toHaveLength(0);
+
+        const blobKey = deriveSessionBlobKey(h.key);
+        const events = h.stored.map((row) => decryptResourceJson(h.key, (row.content as { c: string }).c) as any);
+        for (const [index, file] of files().entries()) {
+            // Path: ours, random, always `.enc`; nothing of the sender's file name.
+            expect(h.files[index].ref).toMatch(/^sessions\/sess-1\/attachments\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.enc$/);
+            // Blob: nonce (24) || secretbox, opened with the key every client derives.
+            const blob = new Uint8Array(h.files[index].data);
+            expect(blob.length).toBe(24 + 16 + file.bytes.length);
+            const opened = nacl.secretbox.open(blob.subarray(24), blob.subarray(0, 24), blobKey);
+            expect(opened && Buffer.from(opened).equals(Buffer.from(file.bytes))).toBe(true);
+            expect(nacl.secretbox.open(blob.subarray(24), blob.subarray(0, 24), h.key)).toBeNull();
+            expect(Buffer.from(blob).includes(Buffer.from(file.bytes))).toBe(false);
+            // Event: the shape the web app writes after an upload.
+            expect(events[index]).toMatchObject({ role: 'session', content: { type: 'session', data: { role: 'user', ev: { t: 'file', ref: h.files[index].ref, name: file.name, size: file.bytes.length, mimeType: file.mimeType } } } });
+            expect(h.stored[index]).toMatchObject({ sessionId: 'sess-1', seq: 42, content: { t: 'encrypted' } });
+            expect(h.emitted[index]).toMatchObject({ userId: 'acct-1', recipientFilter: { type: 'all-interested-in-session', sessionId: 'sess-1' } });
+        }
+        expect(events[0].content.data.ev.image).toEqual({ width: 640, height: 480 });
+        expect('image' in events[1].content.data.ev).toBe(false);
+        expect(new Set(h.files.map((file) => file.ref)).size).toBe(2);
+        expect(new Set(h.stored.map((row) => row.localId)).size).toBe(2);
+    });
+
+    it('writes to object storage when the server is not on local storage', async () => {
+        h.localStorage = false;
+        const backend = createDingtalkBotBackend({ client: () => null });
+        await backend.postAttachments!({ accountId: 'acct-1', sessionId: 'sess-1', files: files().slice(0, 1) });
+        expect(h.files).toHaveLength(0);
+        expect(h.s3).toHaveLength(1);
+        expect(h.s3[0]).toMatchObject({ bucket: 'test-bucket', size: h.s3[0].data.length });
+        expect(h.s3[0].ref).toMatch(/^sessions\/sess-1\/attachments\/[0-9a-f-]{36}\.enc$/);
+    });
+
+    it('takes no attachment for a group session, an unmarked session, an unreadable one or a missing one', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const input = { accountId: 'acct-1', sessionId: 'sess-1', files: files() };
+        for (const session of [
+            sessionMarked({ mode: 'group', conversationId: 'cidGROUP0001' }),
+            sessionMarked(null),
+            sessionMarked({ mode: 'everything' }),
+            { id: 'sess-1', metadata: 'not-a-ciphertext', dataEncryptionKey: new Uint8Array([1, 2, 3]), active: true },
+        ]) {
+            h.session = session;
+            await expect(backend.postAttachments!(input)).rejects.toMatchObject({ code: 'attachments_forbidden' });
+        }
+        h.session = null;
+        await expect(backend.postAttachments!(input)).rejects.toMatchObject({ code: 'session_unavailable' });
+        expect(h.files).toHaveLength(0);
+        expect(h.s3).toHaveLength(0);
+        expect(h.stored).toHaveLength(0);
+        expect(h.emitted).toHaveLength(0);
+    });
+
+    it('lists the account\'s own recent sessions, running and ended, with titles it can read', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        h.sessionRows = [
+            { id: 'sess-a', active: true, updatedAt: new Date(3_000), metadata: encryptResourceJson(h.key, { name: 'fallback name', summary: { text: '周报整理' } }), dataEncryptionKey: new Uint8Array([1]) },
+            { id: 'sess-b', active: false, updatedAt: new Date(2_000), metadata: encryptResourceJson(h.key, { name: '只有名字' }), dataEncryptionKey: new Uint8Array([1]) },
+            { id: 'sess-c', active: false, updatedAt: new Date(1_000), metadata: 'unreadable', dataEncryptionKey: new Uint8Array([1]) },
+            { id: 'sess-d', active: true, updatedAt: new Date(500), metadata: 'legacy', dataEncryptionKey: null },
+        ];
+        expect(await backend.listRecentSessions!('acct-1', 8)).toEqual([
+            { sessionId: 'sess-a', title: '周报整理', active: true, updatedAt: 3_000 },
+            { sessionId: 'sess-b', title: '只有名字', active: false, updatedAt: 2_000 },
+            { sessionId: 'sess-c', title: null, active: false, updatedAt: 1_000 },
+            { sessionId: 'sess-d', title: null, active: true, updatedAt: 500 },
+        ]);
+        // Scoped to the account and to nothing else: no `active` filter, newest first, bounded.
+        expect(h.sessionQueries[0].where).toEqual({ accountId: 'acct-1' });
+        expect(h.sessionQueries[0].orderBy).toEqual({ updatedAt: 'desc' });
+        expect(h.sessionQueries[0].take).toBe(8);
+        await backend.listRecentSessions!('acct-1', 10_000);
+        await backend.listRecentSessions!('acct-1', 0);
+        expect(h.sessionQueries.slice(1).map((query) => query.take)).toEqual([20, 1]);
     });
 });

@@ -49,7 +49,7 @@ import {
     type ClaudeGoalStatusTranscriptEvent,
 } from '@/claude/claudeGoalStatus';
 import { Session } from './session';
-import { applySandboxPermissionPolicy, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
+import { applySandboxPermissionPolicy, isPermissionMode, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import type { Session as ApiSession } from '@/api/types';
 import { getProjectPath } from './utils/path';
@@ -964,6 +964,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts
     let currentPermissionMode: PermissionMode | undefined = initialPermissionMode;
+    // A mode named by a message outranks the one saved in session metadata until that is edited again.
+    let permissionPickedByMessage = false;
     // Undefined means "no override" and lets Claude resolve the model itself —
     // same contract as the mid-session reset below (meta.model null → undefined).
     let currentModel: string | undefined = options.model;
@@ -983,6 +985,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // An accepted metadata edit is an explicit control action, not an
             // ambient `default` attached to an old app's ordinary message.
             currentPermissionMode = applySandboxPermissionPolicy(chosen, sandboxEnabled);
+            permissionPickedByMessage = false;
         }
         if (metadata.modelMode !== undefined) {
             currentModel = resolveSessionChoice({
@@ -1023,6 +1026,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // only when the user changes the picker, so resetting them on abort
         // silently desyncs the picker from what the next turn actually runs.
         currentPermissionMode = initialPermissionMode;
+        permissionPickedByMessage = false;
         currentFallbackModel = undefined;
         currentCustomSystemPrompt = undefined;
         currentAppendSystemPrompt = undefined;
@@ -1177,6 +1181,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             if (ignoredDefaultDowngrade) {
                 logger.debug(`[loop] Ignoring permission mode downgrade from ${previousPermissionMode} to default`);
             } else {
+                // Older apps attach an ambient `default` to every message; that is not a pick.
+                permissionPickedByMessage = isPermissionMode(message.meta.permissionMode) && message.meta.permissionMode !== 'default';
                 logger.debug(`[loop] Permission mode updated from user message to: ${currentPermissionMode}`);
             }
         } else {
@@ -1540,7 +1546,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     : (typeof saved?.effortLevel === 'string' && saved.effortLevel.trim()
                         ? saved.effortLevel.trim()
                         : currentEffort);
-                const effectivePermission = typeof saved?.permissionMode === 'string' && saved.permissionMode.trim()
+                const effectivePermission = !permissionPickedByMessage && typeof saved?.permissionMode === 'string' && saved.permissionMode.trim()
                     ? saved.permissionMode.trim()
                     : currentPermissionMode;
                 const effectiveFastMode = typeof saved?.fastMode === 'boolean'

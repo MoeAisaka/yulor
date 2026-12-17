@@ -27,6 +27,7 @@ import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
 import { createBotReplySession, replyViaSessionWebhook, type BotReplyTimers } from './botReply';
+import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
 import { markBotTurnAttributionEnded, setActiveBotTurnAttribution } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
@@ -38,7 +39,12 @@ export const BOT_SENT_FROM_GROUP = 'dingtalk-group';
 export const BOT_MEMBER_RECHECK_MS = 30 * 60_000;
 export const BOT_GROUP_REJECTION_COOLDOWN_MS = 5 * 60_000;
 export const BOT_BLOCKED_GROUPS_MAX = 20;
+/** A turn that shows no sign of life for this long is closed. A group turn never runs longer than this. */
 export const BOT_TURN_TIMEOUT_MS = 5 * 60_000;
+/** Single chat: a turn that keeps thinking, writing or calling tools may run up to this long. */
+export const BOT_DM_HARD_TIMEOUT_MS = 15 * 60_000;
+/** The watchdog is pushed back at most this often, however fast the agent streams. */
+const WATCHDOG_REARM_MIN_MS = 1_000;
 export const BOT_FLUSH_GRACE_MS = 1_200;
 export const BOT_MAX_INBOUND_CHARS = 8_000;
 export const BOT_PERMISSION_NOTICE_COOLDOWN_MS = 5 * 60_000;
@@ -53,6 +59,10 @@ export const BOT_COMPANY_ACCESS_DENIED_TEXT = '你的账号尚未开通公司钉
 export const BOT_PERSONAL_ACCESS_DENIED_TEXT = '你的账号尚未开通个人钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。';
 export const BOT_PERSONAL_NOT_OWNER_TEXT = '这是一位成员的个人专属机器人，仅限绑定者本人使用。';
 export const BOT_PERSONAL_GROUP_BLOCKED_TEXT = '这个群还没有开通这个个人机器人，请联系管理员在 Yulor 后台将本群加入该机器人的群白名单。';
+export const BOT_GROUP_MEDIA_TEXT = '群聊中暂不接收图片和文件，请在与机器人的单聊中发送。';
+export const BOT_DM_ONLY_COMMAND_TEXT = '这个命令只能在与机器人的单聊中使用。';
+/** What the agent is told when a single-chat message is attachments only. */
+export const BOT_MEDIA_ONLY_TEXT = '请查看我发送的附件。';
 const NOTICE_INTERVAL_MS = 30_000;
 const CONVERSATION_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
 const MAX_TRACKED_KEYS = 5_000;
@@ -60,7 +70,17 @@ const MAX_TRACKED_KEYS = 5_000;
 /** Keeps a turn from ending on a transition sentence after tools ran. */
 export const BOT_COMPLETION_GUARD = '若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。';
 /** Per-turn framing. It tells the agent where this one message came from and how to answer there. */
-export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 移动端即时通道]\n仅本条消息来自钉钉单聊：请先给结论、响应快、高情商自然得体且保持专业，避免冗长堆砌，适合手机快速阅读；如需展开长方案或复杂文件，先给核心要点并提示可在 Yulor 网页端继续查看。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台，自动恢复完整深度与高质量专业交付模式。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
+/** Single chat starts at this effort; a group session stays at `low`. */
+export const BOT_DM_DEFAULT_EFFORT = 'medium';
+export const BOT_DM_EFFORTS = ['low', 'medium', 'high'] as const;
+/**
+ * Sent once, on the same session, when a turn ran tools and then ended without a word after the
+ * last one. It asks for the answer only; it never starts new work.
+ */
+export const BOT_CONTINUATION_NUDGE = '[Yulor 系统续办提示]\n上一轮的工具调用已经结束，但没有输出任何文字结论。请不要重复已完成的操作，直接基于已有结果用中文给出完整的最终回复：结论、关键结果，以及产出文件的下载链接（如有）。';
+export const BOT_CONTINUATION_NUDGE_DISPLAY = '（系统自动追问：请给出最终结论）';
+export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没有生成文字结论；系统已自动追问一次，仍未收到回复。请回复「继续」重试，或稍后到 Yulor 网页端查看完整过程。）';
 export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置，仅基于本条提问与公司公共只读能力作答。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
@@ -87,12 +107,18 @@ export type BotInbound = {
     /** null: nothing readable (unsupported type or empty). */
     text: string | null;
     unsupported: boolean;
+    /** Pictures and files of the message. Only ever downloaded for single chat. */
+    media: BotInboundMedia[];
+    mediaTruncated: boolean;
 };
 
 const asString = (value: unknown, max: number): string | null =>
     typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 
-/** Plain text of a robot message: `text.content`, or the text runs of a rich-text message. */
+/**
+ * Plain text of a robot message: `text.content`, the text runs of a rich-text message, or what
+ * DingTalk recognised in a voice message. Pictures and files are read by `extractBotInboundMedia`.
+ */
 export function extractBotInboundText(payload: Record<string, unknown>): { text: string | null; unsupported: boolean } {
     const msgtype = typeof payload.msgtype === 'string' ? payload.msgtype : '';
     if (msgtype === 'text') {
@@ -107,6 +133,11 @@ export function extractBotInboundText(payload: Record<string, unknown>): { text:
             .map((run) => (run && typeof run === 'object' && typeof (run as { text?: unknown }).text === 'string' ? (run as { text: string }).text : ''))
             .join('')
             .trim();
+        return { text: text || null, unsupported: false };
+    }
+    if (msgtype === 'audio') {
+        const recognition = (payload.content as { recognition?: unknown } | null | undefined)?.recognition;
+        const text = typeof recognition === 'string' ? recognition.trim() : '';
         return { text: text || null, unsupported: false };
     }
     return { text: null, unsupported: true };
@@ -127,6 +158,7 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
     const conversationId = asString(payload.conversationId, 128);
     if (!conversationId || !CONVERSATION_ID_RE.test(conversationId)) return null;
     const { text, unsupported } = extractBotInboundText(payload);
+    const { media, truncated } = extractBotInboundMedia(payload);
     return {
         senderStaffId,
         senderNick: sanitizeDingtalkDisplayName(payload.senderNick),
@@ -138,6 +170,8 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
         robotCode: asString(payload.robotCode, 128),
         text,
         unsupported,
+        media,
+        mediaTruncated: truncated,
     };
 }
 
@@ -147,22 +181,52 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
 
 export type BotRouting = { engine: DingtalkBotEngine; model: string | null; effort: string | null; fastMode: boolean };
 
+/**
+ * Single chat runs unattended: nobody is at a screen to approve a tool call, so the member's own
+ * session takes the engine's autonomous mode. Never used for a group session.
+ */
+export function botAutonomousPermissionMode(engine: DingtalkBotEngine): 'yolo' | 'bypassPermissions' {
+    return engine === 'claude' ? 'bypassPermissions' : 'yolo';
+}
+
+/** Permission mode of a robot session: autonomous in single chat, nothing at all in a group. */
+export function botPermissionMode(isGroup: boolean, engine: DingtalkBotEngine): 'yolo' | 'bypassPermissions' | undefined {
+    return isGroup ? undefined : botAutonomousPermissionMode(engine);
+}
+
 /** The encrypted user record of one robot turn. `displayText` is exactly what the person typed. */
-export function buildBotUserRecord(input: { isGroup: boolean; text: string; routing: BotRouting; localKey: string; speakerName?: string | null }) {
+export function buildBotUserRecord(input: {
+    isGroup: boolean;
+    text: string;
+    routing: BotRouting;
+    localKey: string;
+    speakerName?: string | null;
+    /** Shown instead of `text` in the transcript (internal messages). */
+    displayText?: string;
+    /** Appended for the agent only: which attachments came with this message. */
+    attachmentNote?: string;
+}) {
     // A shared group session hears several people: every message says who is speaking.
     const speaker = input.isGroup ? botSpeakerTag(input.speakerName) : '';
+    const permissionMode = botPermissionMode(input.isGroup, input.routing.engine);
     return {
         role: 'user' as const,
         localKey: input.localKey,
-        content: { type: 'text' as const, text: (input.isGroup ? BOT_GROUP_PREFIX : BOT_DM_PREFIX) + speaker + input.text },
+        content: { type: 'text' as const, text: (input.isGroup ? BOT_GROUP_PREFIX : BOT_DM_PREFIX) + speaker + input.text + (input.attachmentNote ? `\n\n${input.attachmentNote}` : '') },
         meta: {
             sentFrom: input.isGroup ? BOT_SENT_FROM_GROUP : BOT_SENT_FROM_DM,
-            displayText: speaker + input.text,
+            displayText: input.displayText ?? speaker + input.text,
+            ...(permissionMode ? { permissionMode } : {}),
             ...(input.routing.model ? { model: input.routing.model } : {}),
             ...(input.routing.effort ? { effort: input.routing.effort } : {}),
             ...(input.routing.fastMode ? { fastMode: true } : {}),
         },
     };
+}
+
+/** `/sessions` and `/effort ...`: commands that exist in single chat only. */
+export function isDmOnlyCommand(command: string): boolean {
+    return command === '/sessions' || command === '/effort' || /^\/effort\s/.test(command);
 }
 
 /** `[群成员：name] ` with anything that could fake another tag or a new line removed; empty without a usable name. */
@@ -203,6 +267,11 @@ export function selectBotRouting(input: {
     defaultEngine: DingtalkBotEngine | null;
     defaultModel: string | null;
     defaultEffort: string | null;
+    /**
+     * Single chat. It starts at `medium` (the admin's default counts only when it asks for more),
+     * and `effort` is what the member chose with `/effort`, tried first.
+     */
+    dm?: { effort?: string | null };
 }): BotRouting | null {
     const mp = input.policy.modelPolicy;
     const isAdmin = input.role === 'admin';
@@ -214,7 +283,11 @@ export function selectBotRouting(input: {
             return false;
         }
     };
-    const efforts = Array.from(new Set<string | null>([input.defaultEffort ?? 'low', ...EFFORT_FALLBACK, null]));
+    const base = input.dm
+        ? (input.defaultEffort === 'high' ? 'high' : BOT_DM_DEFAULT_EFFORT)
+        : (input.defaultEffort ?? 'low');
+    const chosen = input.dm?.effort && (BOT_DM_EFFORTS as readonly string[]).includes(input.dm.effort) ? [input.dm.effort] : [];
+    const efforts = Array.from(new Set<string | null>([...chosen, base, ...EFFORT_FALLBACK, null]));
     const engines = Array.from(new Set<DingtalkBotEngine>([...(input.defaultEngine ? [input.defaultEngine] : []), ...BOT_ENGINES]))
         .filter((engine) => input.allowedEngines.includes(engine) && (isAdmin || !mp.workerOnlyEngines.includes(engine)));
     for (const engine of engines) {
@@ -239,6 +312,8 @@ export function selectBotRouting(input: {
 // ---------------------------------------------------------------------------------------------
 
 export type AgentTurnSignal = { texts: string[]; toolHints: string[]; done: boolean };
+/** `toolCalls`: tool calls started in this message. `textAfterTool`: visible text follows the last of them. */
+export type AgentTurnProgress = AgentTurnSignal & { toolCalls: number; textAfterTool: boolean };
 
 const record = (value: unknown): Record<string, unknown> | null =>
     value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -249,15 +324,26 @@ const record = (value: unknown): Record<string, unknown> | null =>
  * Thinking, sub-agent output and everything a user wrote are ignored.
  */
 export function extractAgentTurnSignal(decrypted: unknown): AgentTurnSignal {
-    const out: AgentTurnSignal = { texts: [], toolHints: [], done: false };
+    const { texts, toolHints, done } = extractAgentTurnProgress(decrypted);
+    return { texts, toolHints, done };
+}
+
+/** `extractAgentTurnSignal` plus what the silent-ending guard needs: tool calls, and whether text came after them. */
+export function extractAgentTurnProgress(decrypted: unknown): AgentTurnProgress {
+    const out: AgentTurnProgress = { texts: [], toolHints: [], done: false, toolCalls: 0, textAfterTool: false };
     const message = record(decrypted);
     if (!message) return out;
     const content = record(message.content);
     if (!content) return out;
     const pushText = (value: unknown) => {
-        if (typeof value === 'string' && value.trim()) out.texts.push(value.trim());
+        if (typeof value !== 'string' || !value.trim()) return;
+        out.texts.push(value.trim());
+        if (out.toolCalls > 0) out.textAfterTool = true;
     };
+    /** A tool call counts whether or not its name is fit to show. */
     const pushHint = (value: unknown) => {
+        out.toolCalls += 1;
+        out.textAfterTool = false;
         const name = sanitizeDingtalkDisplayName(value);
         if (name) out.toolHints.push(name);
     };
@@ -420,7 +506,16 @@ export interface DingtalkBotBackend {
         botContext: { mode: 'dm' | 'group'; conversationId: string };
         /** Unified group session: scheduled on the shared pool, not on the host's own. */
         sharedGroup?: true;
+        /** Single chat only: the engine's autonomous mode. Never set for a group session. */
+        permissionMode?: 'yolo' | 'bypassPermissions';
     }): Promise<{ sessionId: string }>;
+    /**
+     * Single chat only: encrypts each file with the session's blob key, stores it as a session
+     * attachment and announces it with an encrypted `file` event. Called before `postUserMessage`.
+     */
+    postAttachments?(input: { accountId: string; sessionId: string; files: BotMediaFile[] }): Promise<{ count: number }>;
+    /** The account's own most recent sessions, running or ended, newest first. */
+    listRecentSessions?(accountId: string, limit: number): Promise<BotRecentSession[]>;
     /** Encrypts, runs message governance, then stores and announces the message. Throws AccessError when refused. */
     postUserMessage(input: {
         accountId: string;
@@ -434,6 +529,8 @@ export interface DingtalkBotBackend {
     subscribe(sessionId: string, listener: (event: SessionObserverEvent) => void): () => void;
     getAppToken(): Promise<string>;
 }
+
+export type BotRecentSession = { sessionId: string; title: string | null; active: boolean; updatedAt: number };
 
 type TurnOutcome = 'done' | 'idle' | 'timeout' | 'stopped';
 
@@ -449,6 +546,8 @@ export function createDingtalkBotBridge(deps: {
     now?: () => number;
     log?: (message: string) => void;
     turnTimeoutMs?: number;
+    /** Upper bound of a single-chat turn that keeps showing activity. */
+    dmHardTimeoutMs?: number;
     flushGraceMs?: number;
     /**
      * Personal robot of one account (v2.10.50). Only that account's own bound DingTalk user is
@@ -478,6 +577,7 @@ export function createDingtalkBotBridge(deps: {
     const sessions = deps.sessions ?? createBotSessionStore();
     const createStream = deps.createStream ?? createDingtalkStreamClient;
     const turnTimeoutMs = deps.turnTimeoutMs ?? BOT_TURN_TIMEOUT_MS;
+    const dmHardTimeoutMs = deps.dmHardTimeoutMs ?? BOT_DM_HARD_TIMEOUT_MS;
     const flushGraceMs = deps.flushGraceMs ?? BOT_FLUSH_GRACE_MS;
     const origin = deps.origin.replace(/\/+$/, '');
     const personal = deps.personal ?? null;
@@ -496,6 +596,8 @@ export function createDingtalkBotBridge(deps: {
     const noticeAt = new Map<string, number>();
     const blockedGroups = new Map<string, { title: string | null; lastSeenAt: number; lastSenderName: string | null; hitCount: number }>();
     const aborts = new Set<() => void>();
+    /** `/effort` choices, by single-chat session key. Kept for the life of the process. */
+    const effortChoices = new Map<string, string>();
 
     const trim = <T>(map: Map<string, T>) => {
         if (map.size <= MAX_TRACKED_KEYS) return;
@@ -601,15 +703,21 @@ export function createDingtalkBotBridge(deps: {
 
     type BotAccess = Awaited<ReturnType<DingtalkBotBackend['resolveAccess']>>;
 
-    async function runTurn(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<void> {
-        const routing = selectBotRouting({
+    function routeFor(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, effort?: string | null): BotRouting | null {
+        return selectBotRouting({
             role: sender.role,
             policy: access.policy,
             allowedEngines: access.allowedEngines,
             defaultEngine: runtime.botDefaultEngine,
             defaultModel: runtime.botDefaultModel,
             defaultEffort: runtime.botDefaultEffort,
+            // A group chat of a personal robot keeps the group defaults.
+            ...(inbound.isGroup ? {} : { dm: { effort: effort === undefined ? effortChoices.get(sessionKeyOf(inbound, sender.accountId)) ?? null : effort } }),
         });
+    }
+
+    async function runTurn(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<void> {
+        const routing = routeFor(inbound, sender, runtime, access);
         if (!routing) {
             await say(inbound, '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。');
             return;
@@ -651,6 +759,8 @@ export function createDingtalkBotBridge(deps: {
         /** Set for a unified group turn: who is speaking. */
         speaker: BotGroupSpeaker | null,
     ): Promise<void> {
+        // Autonomous in single chat only; a group session of any robot never gets it.
+        const permissionMode = speaker ? undefined : botPermissionMode(inbound.isGroup, routing.engine);
         const ttlMs = deps.sessionTtlMs?.() ?? null;
         const remembered = sessions.get(key);
         const stored = remembered && (ttlMs === null || now() - remembered.updatedAt < ttlMs) ? remembered : null;
@@ -665,6 +775,7 @@ export function createDingtalkBotBridge(deps: {
                 title: ((personal ? '个人机器人 · ' : '') + (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? '群聊'}` : '钉钉单聊')).slice(0, 80),
                 botContext: { mode: inbound.isGroup ? 'group' : 'dm', conversationId: inbound.conversationId },
                 ...(speaker ? { sharedGroup: true as const } : {}),
+                ...(permissionMode ? { permissionMode } : {}),
             });
             sessionId = created.sessionId;
         }
@@ -687,10 +798,27 @@ export function createDingtalkBotBridge(deps: {
         let toolHint: string | null = null;
         let sawAgent = false;
         let wasThinking = false;
+        /** Silent-ending guard: a tool ran, and no visible text has followed the last one. */
+        let sawTool = false;
+        let textAfterTool = false;
         let postedSeq: number | null = null;
         const early: SessionObserverEvent[] = [];
         let settle: (outcome: TurnOutcome) => void = () => {};
-        const finishedTurn = new Promise<TurnOutcome>((resolve) => { settle = resolve; });
+        const nextOutcome = () => new Promise<TurnOutcome>((resolve) => { settle = resolve; });
+        let finishedTurn = nextOutcome();
+        // Watchdog. One timer: it closes a turn that shows no activity for `turnTimeoutMs`, and in
+        // single chat each sign of life pushes it back, never past `dmHardTimeoutMs` from the start.
+        const hardCapMs = inbound.isGroup ? turnTimeoutMs : Math.max(turnTimeoutMs, dmHardTimeoutMs);
+        const turnStartedAt = now();
+        let watchdog: unknown = null;
+        let watchdogArmedAt = turnStartedAt;
+        const armWatchdog = (force = false) => {
+            const at = now();
+            if (!force && (hardCapMs <= turnTimeoutMs || at - watchdogArmedAt < WATCHDOG_REARM_MIN_MS)) return;
+            if (watchdog !== null) timers.clearTimeout(watchdog);
+            watchdogArmedAt = at;
+            watchdog = timers.setTimeout(() => settle('timeout'), Math.max(0, Math.min(turnTimeoutMs, turnStartedAt + hardCapMs - at)));
+        };
         let graceTimer: unknown = null;
         const cancelGrace = () => {
             if (graceTimer !== null) timers.clearTimeout(graceTimer);
@@ -710,6 +838,7 @@ export function createDingtalkBotBridge(deps: {
             if (event.type === 'activity') {
                 if (event.thinking) {
                     wasThinking = true;
+                    armWatchdog();
                     cancelGrace();
                 } else if (wasThinking || sawAgent) {
                     // The engine stopped working: give trailing messages a moment, then answer.
@@ -720,14 +849,21 @@ export function createDingtalkBotBridge(deps: {
             const seq = event.message.seq;
             const ciphertext = event.message.content?.c;
             if (typeof seq !== 'number' || seq <= postedSeq || typeof ciphertext !== 'string' || !reader) return;
-            let signal: AgentTurnSignal;
+            let signal: AgentTurnProgress;
             try {
-                signal = extractAgentTurnSignal(reader.decrypt(ciphertext));
+                signal = extractAgentTurnProgress(reader.decrypt(ciphertext));
             } catch {
                 return;
             }
-            if (signal.texts.length === 0 && signal.toolHints.length === 0 && !signal.done) return;
+            if (signal.texts.length === 0 && signal.toolCalls === 0 && !signal.done) return;
             sawAgent = true;
+            armWatchdog();
+            if (signal.toolCalls > 0) {
+                sawTool = true;
+                textAfterTool = signal.textAfterTool;
+            } else if (signal.texts.length > 0) {
+                textAfterTool = true;
+            }
             if (graceTimer !== null) armGrace();
             if (signal.texts.length > 0) {
                 texts.push(...signal.texts);
@@ -745,10 +881,29 @@ export function createDingtalkBotBridge(deps: {
         const unsubscribe = deps.backend.subscribe(sessionId, onEvent);
         const abort = () => settle('stopped');
         aborts.add(abort);
-        const hardTimer = timers.setTimeout(() => settle('timeout'), turnTimeoutMs);
+        armWatchdog(true);
         let replyOpen = false;
         try {
             reader = await deps.backend.openSessionReader(sender.accountId, sessionId);
+            // Single chat only: pictures and files go into the session before the text that refers to them.
+            const media = inbound.isGroup || speaker ? [] : inbound.media;
+            let mediaNote = '';
+            let attachmentNote = '';
+            if (media.length > 0) {
+                const downloaded = await downloadBotInboundMedia(
+                    { fetch: deps.fetch, getAppToken: deps.backend.getAppToken },
+                    { media, robotCode: inbound.robotCode ?? runtime.credentials?.appKey ?? '' },
+                );
+                mediaNote = describeBotMediaFailures(downloaded.failures, inbound.mediaTruncated);
+                if (downloaded.files.length > 0) {
+                    if (!deps.backend.postAttachments) throw new AccessError(503, 'attachments_unavailable', '当前暂时无法接收附件，请稍后再试。');
+                    await deps.backend.postAttachments({ accountId: sender.accountId, sessionId, files: downloaded.files });
+                    attachmentNote = `[随本条消息上传了 ${downloaded.files.length} 个附件：${downloaded.files.map((file) => file.name).join('、')}]`;
+                } else if (!text) {
+                    throw new AccessError(422, 'attachments_unavailable', `附件没有接收成功${mediaNote ? `：${mediaNote}` : ''}。`);
+                }
+            }
+            const turnText = text || BOT_MEDIA_ONLY_TEXT;
             // Usage reported from here on belongs to the speaker, not to the host account.
             if (speaker) {
                 setActiveBotTurnAttribution(sessionId, {
@@ -762,19 +917,67 @@ export function createDingtalkBotBridge(deps: {
             const posted = await deps.backend.postUserMessage({
                 accountId: sender.accountId,
                 sessionId,
-                record: buildBotUserRecord({ isGroup: inbound.isGroup, text, routing, localKey: randomUUID(), ...(speaker ? { speakerName: speaker.name } : {}) }),
-                ...(speaker ? { strictReview: { text, engine: routing.engine } } : {}),
+                record: buildBotUserRecord({
+                    isGroup: inbound.isGroup,
+                    text: turnText,
+                    routing,
+                    localKey: randomUUID(),
+                    ...(speaker ? { speakerName: speaker.name } : {}),
+                    ...(attachmentNote ? { attachmentNote } : {}),
+                }),
+                ...(speaker ? { strictReview: { text: turnText, engine: routing.engine } } : {}),
             });
             replyOpen = true;
             await reply.start('正在思考…');
             postedSeq = posted.seq;
             for (const event of early.splice(0)) onEvent(event);
-            const outcome = await finishedTurn;
+            let outcome = await finishedTurn;
             if (outcome === 'stopped') return;
-            const body = agentText(texts);
-            const finalText = outcome === 'timeout'
+            let body = agentText(texts);
+            let silentNote = '';
+            // Tools ran and the turn ended without a word after the last one: keep the card open and
+            // ask once, on the same session, for the answer. Never more than once per turn.
+            if ((outcome === 'done' || outcome === 'idle') && sawTool && !textAfterTool) {
+                const answeredFrom = texts.length;
+                const firstTurnSeq = postedSeq;
+                cancelGrace();
+                sawAgent = false;
+                wasThinking = false;
+                toolHint = null;
+                finishedTurn = nextOutcome();
+                // Buffer until the nudge has a sequence number: what is left of the first turn is dropped.
+                postedSeq = null;
+                reply.update(`${body ? `${body}\n\n` : ''}> 正在整理最终回复…`);
+                let nudgeSeq: number | null = null;
+                try {
+                    nudgeSeq = (await deps.backend.postUserMessage({
+                        accountId: sender.accountId,
+                        sessionId,
+                        record: buildBotUserRecord({ isGroup: inbound.isGroup, text: BOT_CONTINUATION_NUDGE, routing, localKey: randomUUID(), displayText: BOT_CONTINUATION_NUDGE_DISPLAY }),
+                    })).seq;
+                } catch {
+                    nudgeSeq = null;
+                }
+                if (nudgeSeq === null) {
+                    postedSeq = firstTurnSeq;
+                    early.length = 0;
+                } else {
+                    postedSeq = nudgeSeq;
+                    armWatchdog(true);
+                    for (const event of early.splice(0)) onEvent(event);
+                    outcome = await finishedTurn;
+                    if (outcome === 'stopped') return;
+                }
+                const answer = agentText(texts.slice(answeredFrom));
+                if (answer) body = answer;
+                else silentNote = BOT_SILENT_TURN_NOTE;
+            }
+            const finalText = (outcome === 'timeout'
                 ? `${body ? `${body}\n\n` : ''}（这一轮还在处理中，完整进展请到 Yulor 网页端查看。）`
-                : body || '（这一轮没有可显示的文字回复，详情请到 Yulor 网页端查看。）';
+                : silentNote
+                    ? `${body ? `${body}\n\n` : ''}${silentNote}`
+                    : body || '（这一轮没有可显示的文字回复，详情请到 Yulor 网页端查看。）')
+                + (mediaNote ? `\n\n> 附件提示：${mediaNote}。` : '');
             const channel = await reply.finish(finalText);
             if (!channel) log('DingTalk robot reply could not be delivered');
         } catch (error) {
@@ -783,7 +986,7 @@ export function createDingtalkBotBridge(deps: {
             log('DingTalk robot turn failed');
             await reply.finish(error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。', { isError: true });
         } finally {
-            timers.clearTimeout(hardTimer);
+            if (watchdog !== null) timers.clearTimeout(watchdog);
             cancelGrace();
             aborts.delete(abort);
             unsubscribe();
@@ -797,9 +1000,76 @@ export function createDingtalkBotBridge(deps: {
             '**Yulor 机器人**',
             '- 直接发送文字即可提问，回复会同步保存在你的 Yulor 会话中。',
             '- `/new` 开启新的会话上下文',
-            ...(isGroup ? [] : ['- `/status` 查看当前会话']),
+            ...(isGroup ? [] : [
+                '- 单聊中可直接发送图片和文件，机器人会把任务做完并在这里完整回复。',
+                '- `/status` 查看当前会话',
+                '- `/sessions` 查看最近的会话',
+                '- `/effort low|medium|high|reset` 调整思考深度',
+            ]),
             '- `/help` 查看本说明',
         ].join('\n');
+    }
+
+    const sessionTitle = (title: string | null): string =>
+        (title ?? '').replace(/[\[\]()<>`*_~|\\\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || '未命名会话';
+    const shortTime = (at: number): string => new Date(at).toISOString().slice(5, 16).replace('T', ' ');
+
+    /** Single chat only (the caller guarantees it): `/effort [low|medium|high|reset]`. */
+    async function handleEffortCommand(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, argument: string): Promise<void> {
+        const key = sessionKeyOf(inbound, sender.accountId);
+        if (!argument) {
+            const current = routeFor(inbound, sender, runtime, access);
+            await say(inbound, `当前思考深度：${current?.effort ?? '默认'}${effortChoices.has(key) ? '' : '（默认）'}\n\n发送 \`/effort low|medium|high\` 调整，\`/effort reset\` 恢复默认。`);
+            return;
+        }
+        if (argument === 'reset') {
+            effortChoices.delete(key);
+            await say(inbound, `已恢复默认思考深度：${routeFor(inbound, sender, runtime, access)?.effort ?? '默认'}。`);
+            return;
+        }
+        if (!(BOT_DM_EFFORTS as readonly string[]).includes(argument)) {
+            await say(inbound, '用法：`/effort low|medium|high|reset`');
+            return;
+        }
+        // Judged against the engine and model this chat would use, by the same rule as the web app.
+        const base = routeFor(inbound, sender, runtime, access, null);
+        if (!base) {
+            await say(inbound, '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。');
+            return;
+        }
+        try {
+            assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: base.engine, modelMode: base.model, effortLevel: argument, fastMode: null, sessionRole: 'interactive' });
+        } catch {
+            await say(inbound, `你的账号不能在当前模型上使用 ${argument} 思考深度，已保持原设置。`);
+            return;
+        }
+        effortChoices.delete(key);
+        effortChoices.set(key, argument);
+        trim(effortChoices);
+        await say(inbound, `思考深度已调整为 ${argument}，从下一条消息起生效。`);
+    }
+
+    /** Single chat only (the caller guarantees it): the sender's own recent sessions, running or ended. */
+    async function handleSessionsCommand(inbound: BotInbound, sender: BotSender): Promise<void> {
+        const recent = deps.backend.listRecentSessions
+            ? await deps.backend.listRecentSessions(sender.accountId, 8).catch((): BotRecentSession[] | null => null)
+            : null;
+        if (!recent) {
+            await say(inbound, '暂时无法读取会话列表，请稍后再试。');
+            return;
+        }
+        if (recent.length === 0) {
+            await say(inbound, '你还没有会话，直接发送消息即可开始。');
+            return;
+        }
+        const current = sessions.get(sessionKeyOf(inbound, sender.accountId))?.sessionId ?? null;
+        await say(inbound, [
+            '**最近的会话**',
+            ...recent.slice(0, 8).map((entry, index) => {
+                if (!/^[\w-]{1,191}$/.test(entry.sessionId)) return `${index + 1}. ${sessionTitle(entry.title)}`;
+                return `${index + 1}. [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId}) · ${entry.active ? '进行中' : '已结束'} · ${shortTime(entry.updatedAt)}${entry.sessionId === current ? ' · 当前单聊' : ''}`;
+            }),
+        ].join('\n'));
     }
 
     async function handleCommand(inbound: BotInbound, sender: BotSender, command: string): Promise<void> {
@@ -884,6 +1154,11 @@ export function createDingtalkBotBridge(deps: {
         const who = `staff:${speaker.staffId}`;
         const groupId = inbound.conversationId;
 
+        // A group never has its pictures or files fetched: say so once, and go on with the text, if any.
+        if (inbound.media.length > 0) {
+            await notice(inbound, `group-media:${who}`, BOT_GROUP_MEDIA_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
+            if (!inbound.text) return;
+        }
         if (inbound.unsupported || !inbound.text) {
             await notice(inbound, `unsupported:${who}`, inbound.unsupported ? '目前只支持文字消息。' : '没有收到文字内容，请直接发送你的问题。');
             return;
@@ -893,6 +1168,10 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
         const command = inbound.text.toLowerCase();
+        if (isDmOnlyCommand(command)) {
+            await notice(inbound, `dm-only:${who}`, BOT_DM_ONLY_COMMAND_TEXT);
+            return;
+        }
         if (command === '/help' || command === '/new') {
             if (!once(`command:${who}`, 1_000)) return;
             if (command === '/help') {
@@ -998,15 +1277,35 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
 
-        if (inbound.unsupported || !inbound.text) {
-            await notice(inbound, `unsupported:${sender.accountId}`, inbound.unsupported ? '目前只支持文字消息。' : '没有收到文字内容，请直接发送你的问题。');
+        // Pictures and files are taken in single chat only; a group of a personal robot is still a group.
+        if (inbound.isGroup && inbound.media.length > 0) {
+            await notice(inbound, `group-media:${sender.accountId}`, BOT_GROUP_MEDIA_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
+            if (!inbound.text) return;
+        }
+        const hasMedia = !inbound.isGroup && inbound.media.length > 0;
+        if (!hasMedia && (inbound.unsupported || !inbound.text)) {
+            await notice(
+                inbound,
+                `unsupported:${sender.accountId}`,
+                inbound.unsupported ? (inbound.isGroup ? '目前只支持文字消息。' : '目前只支持文字、语音转文字、图片和文件消息。') : '没有收到文字内容，请直接发送你的问题。',
+            );
             return;
         }
-        if (inbound.text.length > BOT_MAX_INBOUND_CHARS) {
+        const text = inbound.text ?? '';
+        if (text.length > BOT_MAX_INBOUND_CHARS) {
             await notice(inbound, `too-long:${sender.accountId}`, '这条消息太长了，请精简后再发，或到 Yulor 网页端继续。');
             return;
         }
-        const command = inbound.text.toLowerCase();
+        const command = text.toLowerCase();
+        if (isDmOnlyCommand(command)) {
+            if (inbound.isGroup) {
+                await notice(inbound, `dm-only:${sender.accountId}`, BOT_DM_ONLY_COMMAND_TEXT);
+            } else if (once(`command:${sender.accountId}`, 1_000)) {
+                if (command === '/sessions') await handleSessionsCommand(inbound, sender);
+                else await handleEffortCommand(inbound, sender, runtime, access, command.slice('/effort'.length).trim());
+            }
+            return;
+        }
         if (command === '/help' || command === '/new' || (command === '/status' && !inbound.isGroup)) {
             if (once(`command:${sender.accountId}`, 1_000)) await handleCommand(inbound, sender, command);
             return;
@@ -1051,7 +1350,7 @@ export function createDingtalkBotBridge(deps: {
             trim(groupWindows);
         }
         try {
-            await runTurn(inbound, sender, runtime, inbound.text, access);
+            await runTurn(inbound, sender, runtime, text, access);
         } catch (error) {
             // AccessError messages are written for end users; anything else stays internal.
             await say(inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');

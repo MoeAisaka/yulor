@@ -3050,6 +3050,8 @@ export const marketplaceStore = {
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
             ...(groupSafeOnly ? {} : { aiPersonalization: normalizedAi }),
+            // Tells the runner this is the group-safe bundle, so it applies its own group limits too.
+            ...(groupSafeOnly ? { groupSafeOnly: true as const } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,

@@ -23,7 +23,15 @@ export type FetchLike = (input: string, init?: {
     body?: string;
     signal?: AbortSignal;
     redirect?: 'error' | 'follow' | 'manual';
-}) => Promise<{ status: number; ok: boolean; json: () => Promise<unknown> }>;
+}) => Promise<{
+    status: number;
+    ok: boolean;
+    json: () => Promise<unknown>;
+    /** Binary bodies (robot message files). Absent on fakes that only ever answer JSON. */
+    arrayBuffer?: () => Promise<ArrayBuffer>;
+    body?: { getReader?: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel?: () => Promise<unknown> } } | null;
+    headers?: { get: (name: string) => string | null };
+}>;
 
 export type DingtalkCredentials = { appKey: string; appSecret: string; corpId: string };
 

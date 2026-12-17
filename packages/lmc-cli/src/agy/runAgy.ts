@@ -65,6 +65,7 @@ import {
   materializeMarketplaceSkillsAndWorkflows,
   publishMarketplaceSummaryToSession,
   renderMarketplaceSessionPromptBlocks,
+  resolveGroupSafeMcpAccess,
   saveLastKnownGoodMcpSnapshot,
   syncOwnerAgyMarketplaceMcpConfig,
 } from '@/modules/marketplace/marketplaceRuntime';
@@ -547,6 +548,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
     : rawMarketplaceBundle;
   let marketplaceNeedsRecovery = initialMarketplaceFetch.fetchFailed;
+  // Servers Yulor wrote into the owner's agy config. A shared session reads them from its policy runtime.
+  let ownerMountedMcpServers: string[] = [];
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
@@ -563,8 +566,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
       workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
     });
-    syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+    ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
   }
+  const ownerDirectSqlServers = !policyAccountId && marketplaceBundle
+    ? extractDirectSqlMcpServers(marketplaceBundle.mcpServers)
+    : [];
+  const groupSafeAccess = (bundle: typeof marketplaceBundle) => resolveGroupSafeMcpAccess(bundle, {
+    serverNames: sharedPolicyRuntime ? Object.keys(sharedPolicyRuntime.mcpServers) : ownerMountedMcpServers,
+    directSqlServerNames: ownerDirectSqlServers.map((server) => server.serverName),
+  });
+  const refreshGroupSafeAccess = (bundle: typeof marketplaceBundle) => {
+    const access = groupSafeAccess(bundle);
+    backend.setGroupSafeMcpServers(access.mcpServers, access.directSqlServers);
+  };
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
   let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
     ? renderMarketplaceSessionPromptBlocks(marketplaceBundle, {
@@ -603,6 +617,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         initialBundle: marketplaceBundle,
         getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
         onUpdated: (nextBundle) => {
+          // First, so a revoked server loses its approval even if a later step throws.
+          refreshGroupSafeAccess(nextBundle);
           if (!policyAccountId) {
             const hostAgyCliDir = join(os.homedir(), '.gemini', 'antigravity-cli');
             materializeMarketplaceSkillsAndWorkflows(nextBundle, {
@@ -667,6 +683,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       { strict: true },
     );
   };
+  const initialGroupSafeAccess = groupSafeAccess(marketplaceBundle);
   const backend = new AgyBackend({
     conversationId: activeConversationId,
     cwd: process.cwd(),
@@ -682,6 +699,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     persistFallbackHandoff,
     env: nativeEnvironment,
     agyHomeDir: agyIsolation?.agyCliHomeDir,
+    groupSafeMcpServers: initialGroupSafeAccess.mcpServers,
+    groupSafeDirectSqlServers: initialGroupSafeAccess.directSqlServers,
     log,
   });
 
@@ -1016,9 +1035,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
-  const ownerDirectSqlServers = !policyAccountId && marketplaceBundle
-    ? extractDirectSqlMcpServers(marketplaceBundle.mcpServers)
-    : [];
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
     machineId: settings.machineId,
@@ -1162,11 +1178,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       await backend.closeForHandoff().catch(() => {});
       marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
       if (!policyAccountId && marketplaceBundle) {
-        syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+        ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
       } else if (agyIsolation && marketplaceBundle) {
         agyIsolation.syncMarketplaceRules(marketplaceBundle);
         agyIsolation.syncWorkspaceMcpConfig();
       }
+      refreshGroupSafeAccess(marketplaceBundle);
       rolledBackToLkg = true;
       await backend.startSession();
       void publishMarketplaceSummaryToSession(session, marketplaceBundle);
@@ -1270,7 +1287,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                   skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
                   workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
                 });
-                syncOwnerAgyMarketplaceMcpConfig(recovered.bundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+                ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(recovered.bundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+                refreshGroupSafeAccess(recovered.bundle);
                 ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(recovered.bundle, {
                   actorRole: 'admin',
                 });
@@ -1295,6 +1313,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                   applySharedRuntimeProcessEnv(nextRuntime.env);
                   Object.assign(nativeEnvironment, nextRuntime.env);
                   agyIsolation?.applyRecoveredMarketplaceBundle(recovered.bundle, nextRuntime.mcpServers);
+                  refreshGroupSafeAccess(recovered.bundle);
                   marketplaceNeedsRecovery = false;
                   marketplaceFreshness?.syncKnownBundle(recovered.bundle);
                   void prevRuntime?.stop().catch(() => {});

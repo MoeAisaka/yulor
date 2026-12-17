@@ -28,7 +28,7 @@ import { AddressInfo } from "node:net";
 import { z } from "zod";
 import { logger } from "@/ui/logger";
 import { ApiSessionClient, hubTitleFixed } from "@/api/apiSession";
-import { AGENT_MAIL_MAX_HOPS, type AgentMailClient } from "@/modules/agentMail/agentMail";
+import { AGENT_MAIL_MAX_HOPS, type AgentMailClient, type DirectoryEntry } from "@/modules/agentMail/agentMail";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
 import { normalizeAutoSessionTitle } from '@/modules/common/sessionAutoTitle';
@@ -37,6 +37,7 @@ import type { FilePublication } from '@/modules/common/filePublications';
 import { configuration } from '@/configuration';
 import {
     getYulorToolNamesForActor,
+    LIST_SESSIONS_TOOL_DEF,
     YULOR_ACCOUNT_TOKEN_TOOL_NAMES,
     YULOR_ADMIN_TOOL_NAMES,
     YULOR_PLATFORM_TOOL_DEFS,
@@ -254,18 +255,24 @@ export function createMcpServer(
     // Only when the center supports it, so an older center leaves the agent
     // with the tool set it had.
     if (mail) {
-        mcp.registerTool('list_sessions', {
-            description: 'List the other live agent sessions (plus your archived reusable workers) on this account, so one can be written to with send_to_session or woken via spawn_worker.',
-            title: 'List Agent Sessions',
-            inputSchema: {},
-        }, async () => {
-            const entries = await mail.list();
-            const liveIds = new Set(entries.map((entry) => entry.sessionId));
-            const mark = (id: string) => { const r = relation(id); return r === 'hub' ? ' [your hub]' : r === 'worker' ? ' [your worker]' : ''; };
-            const lines = entries.map((entry) => `${entry.sessionId}${mark(entry.sessionId)} — ${entry.descriptor.machine} · ${entry.descriptor.engine} · ${entry.descriptor.title}${entry.descriptor.path ? ` (${entry.descriptor.path})` : ''}`);
+        mcp.registerTool('list_sessions', LIST_SESSIONS_TOOL_DEF, async (args) => {
+            const includeInactive = args.include_inactive === true;
+            const entries = await mail.list({ includeInactive });
+            const listedIds = new Set(entries.map((entry) => entry.sessionId));
+            const mark = (entry: DirectoryEntry) => {
+                const r = relation(entry.sessionId);
+                if (r === 'hub') return ' [your hub]';
+                if (r !== 'worker') return '';
+                return entry.active === false ? ' [your worker · archived · auto-wake via spawn_worker]' : ' [your worker]';
+            };
+            const lines = entries.map((entry) => {
+                const state = includeInactive ? (entry.active === false ? ' [inactive]' : ' [active]') : '';
+                const updated = includeInactive ? ` · updated ${entry.updatedAt}` : '';
+                return `${entry.sessionId}${state}${mark(entry)} — ${entry.descriptor.machine} · ${entry.descriptor.engine} · ${entry.descriptor.title}${entry.descriptor.path ? ` (${entry.descriptor.path})` : ''}${updated}`;
+            });
             const meta = orchestration?.metadata();
             if (meta?.orchestration?.role === 'hub') {
-                const dormant = meta.orchestration.workers.filter((w) => !liveIds.has(w.sessionId));
+                const dormant = meta.orchestration.workers.filter((w) => !listedIds.has(w.sessionId));
                 for (const w of dormant) {
                     const label = w.title || (w.duty ? `【${w.duty}】` : 'worker');
                     const detail = [w.machine, w.agent, label].filter(Boolean).join(' · ');
@@ -273,7 +280,10 @@ export function createMcpServer(
                 }
             }
             if (lines.length === 0) {
-                return { content: [{ type: 'text', text: 'No other live sessions.' }], isError: false };
+                return { content: [{ type: 'text', text: includeInactive ? 'No other sessions.' : 'No other live sessions.' }], isError: false };
+            }
+            if (includeInactive) {
+                lines.push('', 'To see what was said in any of these, inactive ones included, call read_session_transcript(session_id).');
             }
             return { content: [{ type: 'text', text: lines.join('\n') }], isError: false };
         });

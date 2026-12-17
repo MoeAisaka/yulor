@@ -51,6 +51,32 @@ describe('both engine file tool transports', () => {
         } finally { await client.close(); server.stop(); }
     }, 15_000);
 
+    it.each(['claude', 'codex'])('%s lists ended sessions only when asked', async engine => {
+        const live = { sessionId: 'live', descriptor: { machine: 'MacMini', engine: 'Codex', title: 'Now' }, updatedAt: '2026-12-17T10:00:00.000Z', active: true };
+        const ended = { sessionId: 'ended', descriptor: { machine: 'MacMini', engine: 'Claude', title: 'Daytime' }, updatedAt: '2026-12-17T03:00:00.000Z', active: false };
+        const list = vi.fn(async (options?: { includeInactive?: boolean }) => options?.includeInactive ? [live, ended] : [live]);
+        const server = await startHappyServer({ sessionId: 'synthetic-list-session', getMetadata: () => null } as any, { list } as any);
+        const client = new Client({ name: 'synthetic-list-test', version: '1.0.0' }, { capabilities: {} });
+        const transport = engine === 'claude'
+            ? new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } } })
+            : new StdioClientTransport({
+                command: process.execPath,
+                args: [resolve('dist/codex/happyMcpStdioBridge.mjs'), '--url', server.url],
+                env: { ...process.env, HAPPY_HTTP_MCP_TOKEN: server.authToken } as Record<string, string>,
+                stderr: 'pipe',
+            });
+        const call = async (args: Record<string, unknown>) =>
+            ((await client.callTool({ name: 'list_sessions', arguments: args })).content as any)[0].text as string;
+        try {
+            await client.connect(transport);
+            expect(await call({})).toBe('live — MacMini · Codex · Now');
+            const all = await call({ include_inactive: true });
+            expect(all).toContain('live [active] — MacMini · Codex · Now · updated 2026-12-17T10:00:00.000Z');
+            expect(all).toContain('ended [inactive] — MacMini · Claude · Daytime · updated 2026-12-17T03:00:00.000Z');
+            expect(all).toContain('read_session_transcript(session_id)');
+        } finally { await client.close(); server.stop(); }
+    }, 15_000);
+
     it('destroys idle HTTP keep-alive sockets on stop so runner shutdown does not hang', async () => {
         const server = await startHappyServer({ sessionId: 'keepalive-stop-session' } as any);
         const url = new URL(server.url);

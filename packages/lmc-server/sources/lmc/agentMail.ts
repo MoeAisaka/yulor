@@ -24,16 +24,16 @@ const MAX_BODY = 128 * 1024;
 
 const bearer = (request: FastifyRequest) => request.headers.authorization?.replace(/^Bearer /, '') || '';
 
-async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null } | null> {
+async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null; groupBot: boolean } | null> {
     const verified = await lmcAuth.verifyToken(bearer(request));
     if (!verified) return null;
     if (verified.kind === 'device') {
-        return { accountId: verified.userId, scopedSessionId: null };
+        return { accountId: verified.userId, scopedSessionId: null, groupBot: false };
     }
     if (verified.kind === 'session') {
         const scope = parseRuntimeScope(verified.extras);
         if (!scope) return null;
-        return { accountId: verified.userId, scopedSessionId: scope.sessionId };
+        return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: scope.botMode === 'group' };
     }
     return null;
 }
@@ -72,19 +72,48 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
     app.get('/v1/lmc/agent/directory', async (request, reply) => {
         const auth = await agentAccount(request);
         if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
+        // A session answering in a company group chat never sees the host account's other sessions.
+        // The runtime scope gate refuses it first; this is the second lock.
+        if (auth.groupBot) return reply.code(403).send({ error: 'Not available to a group chat session' });
+        const query = z.object({ includeInactive: z.enum(['1', 'true', '0', 'false']).optional() }).safeParse(request.query ?? {});
+        if (!query.success) return reply.code(400).send({ error: 'Invalid request' });
+        const includeInactive = query.data.includeInactive === '1' || query.data.includeInactive === 'true';
         const entries = await db.agentDirectoryEntry.findMany({
             where: { accountId: auth.accountId },
             select: { sessionId: true, body: true, updatedAt: true },
             orderBy: { updatedAt: 'desc' },
             take: 200,
         });
-        // Only sessions that are still live: a directory full of finished
-        // sessions would have agents writing to nobody.
-        const live = new Set((await db.session.findMany({
-            where: { accountId: auth.accountId, active: true, id: { in: entries.map((entry) => entry.sessionId) } },
-            select: { id: true },
-        })).map((session) => session.id));
-        return { entries: entries.filter((entry) => live.has(entry.sessionId)) };
+        // Always the caller's own account, and only sessions that still exist.
+        const sessions = new Map((await db.session.findMany({
+            where: { accountId: auth.accountId, id: { in: entries.map((entry) => entry.sessionId) } },
+            select: { id: true, active: true, updatedAt: true },
+        })).map((session) => [session.id, { active: session.active === true, updatedAt: session.updatedAt }] as const));
+        // By default only sessions that are still live: a directory full of finished sessions would
+        // have agents writing to nobody. `includeInactive=1` adds the ended ones (to look back at
+        // earlier work), each marked with `active` so a caller can tell them apart. Reflect the
+        // newer of directory vs session activity timestamp so recent work never drops out of recaps.
+        return {
+            entries: entries
+                .filter((entry) => {
+                    const info = sessions.get(entry.sessionId);
+                    return Boolean(info) && (includeInactive || info!.active);
+                })
+                .map((entry) => {
+                    const info = sessions.get(entry.sessionId)!;
+                    const sessionUpdated = info.updatedAt instanceof Date ? info.updatedAt : null;
+                    const entryUpdated = entry.updatedAt instanceof Date ? entry.updatedAt : null;
+                    const updatedAt = sessionUpdated && entryUpdated
+                        ? (sessionUpdated.getTime() > entryUpdated.getTime() ? sessionUpdated : entryUpdated)
+                        : (sessionUpdated ?? entry.updatedAt);
+                    return { ...entry, updatedAt, active: info.active };
+                })
+                .sort((a, b) => {
+                    const ta = a.updatedAt instanceof Date ? a.updatedAt.getTime() : Date.parse(String(a.updatedAt));
+                    const tb = b.updatedAt instanceof Date ? b.updatedAt.getTime() : Date.parse(String(b.updatedAt));
+                    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+                }),
+        };
     });
 
     app.post('/v1/lmc/agent/mail', async (request, reply) => {

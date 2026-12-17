@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 import {
   getYulorToolNamesForActor,
+  LIST_SESSIONS_TOOL_DEF,
   YULOR_PLATFORM_TOOL_DEFS,
   type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
@@ -250,11 +251,7 @@ async function main() {
 
   server.registerTool(
     'list_sessions',
-    {
-      description: 'List the other live agent sessions on this account, so one can be written to with send_to_session.',
-      title: 'List Agent Sessions',
-      inputSchema: {},
-    },
+    LIST_SESSIONS_TOOL_DEF,
     forward('list_sessions'),
   );
 

@@ -28,6 +28,15 @@ describe('CodexRemoteModeState', () => {
         expect(state.currentPermissionModeExplicitlySet).toBe(false);
     });
 
+    it('upgrades a running session to full access from the next message', () => {
+        const state = new CodexRemoteModeState({ permissionMode: 'default' });
+        const before = state.resolve(undefined).permissionMode;
+        expect(resolveCodexExecutionPolicy(before, false).sandbox).not.toBe('danger-full-access');
+        const upgraded = state.resolve({ permissionMode: 'yolo' }).permissionMode;
+        expect(resolveCodexExecutionPolicy(upgraded, false)).toEqual({ approvalPolicy: 'never', sandbox: 'danger-full-access' });
+        expect(state.resolve(undefined).permissionMode).toBe('yolo');
+    });
+
     it('normalizes a legacy launch mode and restores it after abort', () => {
         const state = new CodexRemoteModeState({ permissionMode: 'plan' });
         expect(state.currentPermissionMode).toBe('read-only');

@@ -7,9 +7,21 @@ import { resolveEffectiveMemberPolicy, type EffectiveMemberPolicy, type MemberGo
 import { AccessError } from '../policy';
 import { evaluatePromptGuardrails } from '../promptGuardrails';
 import {
+    BOT_CONTINUATION_NUDGE,
+    BOT_CONTINUATION_NUDGE_DISPLAY,
+    BOT_DM_HARD_TIMEOUT_MS,
+    BOT_DM_ONLY_COMMAND_TEXT,
     BOT_DM_PREFIX,
+    BOT_GROUP_MEDIA_TEXT,
     BOT_GROUP_PREFIX,
+    BOT_MEDIA_ONLY_TEXT,
+    BOT_SILENT_TURN_NOTE,
+    BOT_TURN_TIMEOUT_MS,
+    botAutonomousPermissionMode,
+    botPermissionMode,
     buildBotUserRecord,
+    extractAgentTurnProgress,
+    isDmOnlyCommand,
     createBotSessionStore,
     createDingtalkBotBridge,
     extractAgentTurnSignal,
@@ -24,12 +36,14 @@ import {
     botSpeakerTag,
     selectGroupBotRouting,
     type BotEmployeeLookup,
+    type BotRecentSession,
     type BotSender,
     type DingtalkBotBackend,
 } from './botBridge';
 import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearBotTurnAttributionForTest, getActiveBotTurnAttribution } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
-import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL } from './botReply';
+import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL } from './botReply';
+import { BOT_MEDIA_MAX_FILE_BYTES, DINGTALK_MESSAGE_FILE_DOWNLOAD_URL, type BotMediaFile } from './botMedia';
 import type { FetchLike, MemberLookup } from './client';
 import type { DingtalkBotEngine, DingtalkRuntime } from './config';
 import type { DingtalkStreamClient } from './streamClient';
@@ -71,7 +85,9 @@ function world(opts: {
     policy?: EffectiveMemberPolicy;
     allowedEngines?: DingtalkBotEngine[];
     governance?: AccessError;
-    dingtalk?: { createStatus?: number };
+    dingtalk?: { createStatus?: number; webhookStatus?: number; proactiveStatus?: number };
+    /** Bytes served for a robot message file, by download code; `url` overrides where DingTalk says it is. */
+    files?: Record<string, { bytes: Uint8Array; url?: string; contentLength?: number }>;
 } = {}) {
     let clock = 10_000_000;
     const runtime: DingtalkRuntime = {
@@ -98,6 +114,11 @@ function world(opts: {
     const departments = new Map<string, AccountDepartmentInfo | null>();
     const created: Array<Parameters<DingtalkBotBackend['createSession']>[0]> = [];
     const posted: Array<Parameters<DingtalkBotBackend['postUserMessage']>[0]> = [];
+    const attached: Array<{ accountId: string; sessionId: string; files: BotMediaFile[] }> = [];
+    /** Order in which attachments and user messages reached the session. */
+    const writes: string[] = [];
+    const recent: BotRecentSession[] = [];
+    const MEDIA_HOST = 'https://down.dingtalk.com/media/';
     const usable = new Set<string>();
     const observers = new Map<string, Set<(event: SessionObserverEvent) => void>>();
     const backend: DingtalkBotBackend = {
@@ -122,8 +143,15 @@ function world(opts: {
         postUserMessage: async (input) => {
             if (opts.governance) throw opts.governance;
             posted.push(input);
+            writes.push('message');
             return { seq: posted.length * 10 };
         },
+        postAttachments: async (input) => {
+            attached.push(input);
+            writes.push(`files:${input.files.length}`);
+            return { count: input.files.length };
+        },
+        listRecentSessions: async (accountId, limit) => recent.filter((entry) => (entry as BotRecentSession & { accountId?: string }).accountId === accountId).slice(0, limit),
         openSessionReader: async () => ({ decrypt: (ciphertext) => JSON.parse(ciphertext), close: () => { calls.readersClosed += 1; } }),
         subscribe: (sessionId, listener) => {
             const set = observers.get(sessionId) ?? new Set();
@@ -136,7 +164,25 @@ function world(opts: {
     const http: Array<{ url: string; method?: string; body: any }> = [];
     const fetchImpl: FetchLike = async (url, init) => {
         http.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
-        const status = url === DINGTALK_CARD_CREATE_URL ? (opts.dingtalk?.createStatus ?? 200) : 200;
+        if (url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL) {
+            const file = opts.files?.[JSON.parse(init?.body ?? '{}').downloadCode];
+            if (!file) return { status: 404, ok: false, json: async () => ({}) };
+            return { status: 200, ok: true, json: async () => ({ downloadUrl: file.url ?? `${MEDIA_HOST}${JSON.parse(init?.body ?? '{}').downloadCode}` }) };
+        }
+        if (url.startsWith(MEDIA_HOST)) {
+            const file = opts.files?.[url.slice(MEDIA_HOST.length)];
+            if (!file) return { status: 404, ok: false, json: async () => ({}) };
+            const bytes = file.bytes;
+            return {
+                status: 200, ok: true, json: async () => ({}),
+                headers: { get: (name: string) => (name.toLowerCase() === 'content-length' ? String(file.contentLength ?? bytes.byteLength) : null) },
+                arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+            };
+        }
+        const status = url === DINGTALK_CARD_CREATE_URL ? (opts.dingtalk?.createStatus ?? 200)
+            : url === WEBHOOK ? (opts.dingtalk?.webhookStatus ?? 200)
+            : url === DINGTALK_PROACTIVE_DM_URL ? (opts.dingtalk?.proactiveStatus ?? 200)
+            : 200;
         return { status, ok: status === 200, json: async () => ({ errcode: 0 }) };
     };
     const pending: Array<{ fn: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
@@ -197,7 +243,8 @@ function world(opts: {
     };
     return {
         runtime, bridge, backend, member, senders, liveStatus, calls, created, posted, usable, observers, http, replies, sessions, streams,
-        group, employees, departments,
+        group, employees, departments, attached, writes, recent,
+        proactive: () => http.filter((call) => call.url === DINGTALK_PROACTIVE_DM_URL).map((call) => call.body as { robotCode: string; userIds: string[]; msgKey: string; msgParam: string }),
         emit, activity, live, fireTimer, turn,
         advance: (ms: number) => { clock += ms; },
         now: () => clock,
@@ -395,10 +442,10 @@ describe('rule 4: source framing and model routing', () => {
         await w.turn(group('这个需求什么时候上线？'));
         const [direct, grouped] = w.posted.map((entry) => entry.record);
         expect(direct.role).toBe('user');
-        expect(direct.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: '帮我看下今天的安排', model: 'gemini-4-neon', effort: 'low', fastMode: true });
+        expect(direct.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: '帮我看下今天的安排', permissionMode: 'yolo', model: 'gemini-4-neon', effort: 'medium', fastMode: true });
         expect(direct.content).toEqual({ type: 'text', text: `${BOT_DM_PREFIX}帮我看下今天的安排` });
-        expect(direct.content.text.startsWith('[Yulor 消息来源：钉钉单聊 · 移动端即时通道]\n仅本条消息来自钉钉单聊：')).toBe(true);
-        expect(direct.content.text).toContain(`若后续消息不带此来源标记，说明用户已切回 Yulor 工作台，自动恢复完整深度与高质量专业交付模式。${BOT_COMPLETION_GUARD}\n---\n`);
+        expect(direct.content.text.startsWith('[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：')).toBe(true);
+        expect(direct.content.text).toContain(`若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。${BOT_COMPLETION_GUARD}\n---\n`);
         // A shared group session hears several people: the message says who is speaking.
         expect(grouped.meta).toMatchObject({ sentFrom: 'dingtalk-group', displayText: '[群成员：Alice] 这个需求什么时候上线？' });
         expect(grouped.content.text).toBe(`${BOT_GROUP_PREFIX}[群成员：Alice] 这个需求什么时候上线？`);
@@ -467,11 +514,11 @@ describe('rule 4: source framing and model routing', () => {
         w.advance(6_000);
         await w.turn(dm('second'));
         expect(w.created).toHaveLength(1);
-        expect(w.created[0]).toMatchObject({ accountId: sender.accountId, routing: { engine: 'agy', model: 'gemini-4-carbon', effort: 'low', fastMode: false }, botContext: { mode: 'dm', conversationId: 'cidDM0001' } });
+        expect(w.created[0]).toMatchObject({ accountId: sender.accountId, routing: { engine: 'agy', model: 'gemini-4-carbon', effort: 'medium', fastMode: false }, botContext: { mode: 'dm', conversationId: 'cidDM0001' } });
         expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-1']);
-        expect(w.posted[1].record.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: 'second', model: 'gemini-4-carbon', effort: 'low' });
+        expect(w.posted[1].record.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: 'second', permissionMode: 'yolo', model: 'gemini-4-carbon', effort: 'medium' });
         // The backend offers no way to change a stored session: routing travels in the message only.
-        expect(Object.keys(w.backend).sort()).toEqual(['createSession', 'findSender', 'getAppToken', 'isSessionUsable', 'lookupEmployee', 'memberStatus', 'openSessionReader', 'postUserMessage', 'resolveAccess', 'resolveDepartment', 'resolveGroupHost', 'subscribe', 'suspendForOffboarding', 'touchChecked']);
+        expect(Object.keys(w.backend).sort()).toEqual(['createSession', 'findSender', 'getAppToken', 'isSessionUsable', 'listRecentSessions', 'lookupEmployee', 'memberStatus', 'openSessionReader', 'postAttachments', 'postUserMessage', 'resolveAccess', 'resolveDepartment', 'resolveGroupHost', 'subscribe', 'suspendForOffboarding', 'touchChecked']);
         // A session that can no longer take messages is replaced, not revived by the robot.
         w.usable.delete('sess-1');
         w.advance(6_000);
@@ -543,8 +590,9 @@ describe('session memory and commands', () => {
     it('answers unsupported, empty and oversized messages without running a turn', async () => {
         const w = world();
         w.member('staff001');
-        await w.turn(dm('x', { msgtype: 'picture', text: undefined, content: { downloadCode: 'abc' } }));
+        await w.turn(dm('x', { msgtype: 'video', text: undefined, content: { downloadCode: 'abc' } }));
         expect(w.replies().pop()).toContain('只支持文字');
+        expect(w.http.some((call) => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toBe(false);
         await w.turn(dm('x'.repeat(8_001)));
         expect(w.replies().pop()).toContain('太长');
         expect(w.posted).toHaveLength(0);
@@ -928,5 +976,509 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         expect(botSpeakerTag(null)).toBe('');
         expect(botSpeakerTag('[]')).toBe('');
         expect(buildBotUserRecord({ isGroup: false, text: 'x', routing: { engine: 'agy', model: null, effort: null, fastMode: false }, localKey: 'k', speakerName: 'Alice' }).content.text).toBe(`${BOT_DM_PREFIX}x`);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
+// v2.10.51: single chat as the way to carry on working away from the desk
+// ---------------------------------------------------------------------------------------------
+
+const toolStart = (name = 'Bash') => ({ role: 'session', content: { id: 'e', time: 1, role: 'agent', ev: { t: 'tool-call-start', call: 'c', name, title: name, description: '', args: {} } } });
+const unifiedRuntime = { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 };
+const pngBytes = (width: number, height: number) => {
+    const bytes = new Uint8Array(32);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    new DataView(bytes.buffer).setUint32(16, width);
+    new DataView(bytes.buffer).setUint32(20, height);
+    return bytes;
+};
+const pdfBytes = () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
+const picture = (downloadCode: string, over: Record<string, unknown> = {}) => dm('', { msgtype: 'picture', text: undefined, content: { downloadCode }, ...over });
+
+describe('single chat runs unattended: autonomous permission mode, never in a group', () => {
+    it('maps each engine to its autonomous mode and gives a group nothing', () => {
+        expect(botAutonomousPermissionMode('agy')).toBe('yolo');
+        expect(botAutonomousPermissionMode('codex')).toBe('yolo');
+        expect(botAutonomousPermissionMode('claude')).toBe('bypassPermissions');
+        for (const engine of ['agy', 'codex', 'claude'] as const) {
+            expect(botPermissionMode(true, engine)).toBeUndefined();
+            const grouped = buildBotUserRecord({ isGroup: true, text: 'x', routing: { engine, model: null, effort: null, fastMode: false }, localKey: 'k' });
+            expect('permissionMode' in grouped.meta).toBe(false);
+            const direct = buildBotUserRecord({ isGroup: false, text: 'x', routing: { engine, model: null, effort: null, fastMode: false }, localKey: 'k' });
+            expect(direct.meta.permissionMode).toBe(botAutonomousPermissionMode(engine));
+        }
+    });
+
+    it('passes the engine-matched mode both when the session is created and with every message', async () => {
+        for (const [engine, mode] of [['agy', 'yolo'], ['codex', 'yolo'], ['claude', 'bypassPermissions']] as const) {
+            const w = world({ runtime: { botDefaultEngine: engine } });
+            w.member('staff001');
+            await w.turn(dm('first'));
+            w.advance(6_000);
+            await w.turn(dm('second'));
+            expect(w.created).toHaveLength(1);
+            expect(w.created[0].routing.engine).toBe(engine);
+            expect(w.created[0].permissionMode).toBe(mode);
+            expect(w.created[0].botContext.mode).toBe('dm');
+            expect(w.posted.map((entry) => entry.record.meta.permissionMode)).toEqual([mode, mode]);
+        }
+    });
+
+    it('never sets a permission mode on a group session or on any message sent into one', async () => {
+        for (const engine of ['agy', 'codex', 'claude'] as const) {
+            const w = world({ runtime: { ...unifiedRuntime, botDefaultEngine: engine } });
+            w.member('staff001');
+            // A silent ending, so the internal follow-up message is covered too.
+            await w.turn(group('群里的问题'), async (sessionId) => {
+                w.emit(sessionId, toolStart());
+                w.emit(sessionId, turnEnd);
+                await settle();
+                w.emit(sessionId, agentText('答复'));
+                w.emit(sessionId, turnEnd);
+            });
+            expect(w.created).toHaveLength(1);
+            expect(w.created[0].botContext.mode).toBe('group');
+            expect(w.created[0].permissionMode).toBeUndefined();
+            expect('permissionMode' in w.created[0]).toBe(false);
+            expect(w.posted).toHaveLength(2);
+            for (const entry of w.posted) expect('permissionMode' in entry.record.meta).toBe(false);
+        }
+    });
+});
+
+describe('a turn that ends in silence after tools is asked once for its answer', () => {
+    it('reports tool calls and whether text followed them, for every engine envelope', () => {
+        expect(extractAgentTurnProgress(toolStart())).toMatchObject({ toolCalls: 1, textAfterTool: false });
+        expect(extractAgentTurnProgress({ role: 'agent', content: { type: 'acp', data: { type: 'tool-call', name: 'search' } } })).toMatchObject({ toolCalls: 1, textAfterTool: false });
+        expect(extractAgentTurnProgress({ role: 'agent', content: { type: 'codex', data: { type: 'tool-call', name: 'shell' } } })).toMatchObject({ toolCalls: 1 });
+        // A tool whose name is not fit to show still counts as a tool call.
+        expect(extractAgentTurnProgress({ role: 'agent', content: { type: 'acp', data: { type: 'tool-call' } } })).toMatchObject({ toolCalls: 1, toolHints: [] });
+        const claude = (blocks: unknown[]) => ({ role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { content: blocks } } } });
+        expect(extractAgentTurnProgress(claude([{ type: 'text', text: 'let me check' }, { type: 'tool_use', name: 'Read' }]))).toMatchObject({ toolCalls: 1, textAfterTool: false });
+        expect(extractAgentTurnProgress(claude([{ type: 'tool_use', name: 'Read' }, { type: 'text', text: 'done' }]))).toMatchObject({ toolCalls: 1, textAfterTool: true });
+        expect(extractAgentTurnProgress(agentText('plain'))).toMatchObject({ toolCalls: 0, textAfterTool: false, texts: ['plain'] });
+    });
+
+    it('keeps the card open, nudges once on the same session and prefers the answer that follows', async () => {
+        const w = world({ runtime: { botCardTemplateId: 'tpl-1' } });
+        w.member('staff001');
+        await w.turn(dm('把报表跑一下'), async (sessionId) => {
+            w.emit(sessionId, agentText('我先跑一下脚本。'));
+            w.emit(sessionId, toolStart('Run report'));
+            w.emit(sessionId, turnEnd);
+            await settle();
+            // The card is still streaming: nothing has been finalised, and the nudge is on the session.
+            expect(w.http.filter((call) => call.url === DINGTALK_CARD_STREAM_URL && call.body.isFinalize)).toHaveLength(0);
+            expect(w.posted).toHaveLength(2);
+            expect(w.posted[1].sessionId).toBe(sessionId);
+            expect(w.posted[1].accountId).toBe('acct-staff001');
+            expect(w.posted[1].record.content.text).toBe(`${BOT_DM_PREFIX}${BOT_CONTINUATION_NUDGE}`);
+            expect(w.posted[1].record.meta.displayText).toBe(BOT_CONTINUATION_NUDGE_DISPLAY);
+            w.emit(sessionId, agentText('报表已生成，共 128 行。'));
+            w.emit(sessionId, turnEnd);
+        });
+        expect(w.posted).toHaveLength(2);
+        const finals = w.http.filter((call) => call.url === DINGTALK_CARD_STREAM_URL && call.body.isFinalize);
+        expect(finals).toHaveLength(1);
+        expect(finals[0].body.content).toContain('报表已生成，共 128 行。');
+        expect(finals[0].body.content).not.toContain('我先跑一下脚本');
+        expect(finals[0].body.content).not.toContain(BOT_SILENT_TURN_NOTE);
+        expect(w.live()).toHaveLength(0);
+    });
+
+    it('says so plainly when the nudge is answered with silence too, and never nudges twice', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('把报表跑一下'), async (sessionId) => {
+            w.emit(sessionId, agentText('我先跑一下脚本。'));
+            w.emit(sessionId, { role: 'agent', content: { type: 'acp', data: { type: 'tool-call', name: 'shell' } } });
+            w.emit(sessionId, { role: 'agent', content: { type: 'event', data: { type: 'ready' } } });
+            await settle();
+            expect(w.posted).toHaveLength(2);
+            // More tools, then silence again.
+            w.emit(sessionId, toolStart());
+            w.emit(sessionId, turnEnd);
+            await settle();
+        });
+        expect(w.posted).toHaveLength(2);
+        expect(w.replies()).toHaveLength(1);
+        expect(w.replies()[0]).toContain('我先跑一下脚本。');
+        expect(w.replies()[0]).toContain(BOT_SILENT_TURN_NOTE);
+        expect(w.replies()[0]).toContain('[在 Yulor 中查看]');
+    });
+
+    it('ends a nudged turn through the idle path as well, and falls back to the note when the nudge is refused', async () => {
+        const idle = world();
+        idle.member('staff001');
+        await idle.turn(dm('q'), async (sessionId) => {
+            idle.activity(sessionId, true);
+            idle.emit(sessionId, toolStart());
+            idle.activity(sessionId, false);
+            idle.fireTimer(1_200);
+            await settle();
+            expect(idle.posted).toHaveLength(2);
+            idle.emit(sessionId, agentText('最终结论'));
+            idle.emit(sessionId, turnEnd);
+        });
+        expect(idle.replies().pop()).toContain('最终结论');
+
+        const refused = world();
+        refused.member('staff001');
+        const { postUserMessage } = refused.backend;
+        refused.backend.postUserMessage = async (input) => {
+            if (refused.posted.length >= 1) throw new AccessError(403, 'prompt_policy_blocked', 'refused');
+            return postUserMessage(input);
+        };
+        await refused.turn(dm('q'), (sessionId) => {
+            refused.emit(sessionId, toolStart());
+            refused.emit(sessionId, turnEnd);
+        });
+        expect(refused.posted).toHaveLength(1);
+        expect(refused.replies().pop()).toContain(BOT_SILENT_TURN_NOTE);
+        expect(refused.live()).toHaveLength(0);
+    });
+
+    it('leaves ordinary turns alone: text after the last tool, no tool at all, or a timeout', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('a'), (sessionId) => {
+            w.emit(sessionId, toolStart());
+            w.emit(sessionId, agentText('结果在这里'));
+            w.emit(sessionId, turnEnd);
+        });
+        w.advance(6_000);
+        await w.turn(dm('b'), (sessionId) => { w.emit(sessionId, turnEnd); });
+        w.advance(6_000);
+        await w.turn(dm('c'), (sessionId) => {
+            w.emit(sessionId, toolStart());
+            w.fireTimer(BOT_TURN_TIMEOUT_MS);
+        });
+        expect(w.posted).toHaveLength(3);
+        expect(w.posted.every((entry) => !entry.record.content.text.includes(BOT_CONTINUATION_NUDGE))).toBe(true);
+        expect(w.replies()[0]).toContain('结果在这里');
+        expect(w.replies()[2]).toContain('还在处理中');
+    });
+});
+
+describe('single chat: continuation framing, effort and its own commands', () => {
+    it('tells the agent to finish the work and deliver everything in the chat, download links included', () => {
+        expect(BOT_DM_PREFIX).toContain('端到端做完');
+        expect(BOT_DM_PREFIX).toContain('不要让用户回网页端查看');
+        expect(BOT_DM_PREFIX).toContain('publish_file');
+        expect(BOT_DM_PREFIX).toContain('下载链接');
+        expect(BOT_DM_PREFIX.endsWith(`${BOT_COMPLETION_GUARD}\n---\n`)).toBe(true);
+        expect(BOT_GROUP_PREFIX).not.toContain('publish_file');
+    });
+
+    it('starts single chat at medium, keeps a group at low, and respects an admin default that asks for more', async () => {
+        const open = { role: 'member' as const, policy: policyOf(), allowedEngines: ['agy'] as DingtalkBotEngine[], defaultEngine: 'agy' as const, defaultModel: null };
+        expect(selectBotRouting({ ...open, defaultEffort: null, dm: {} })?.effort).toBe('medium');
+        expect(selectBotRouting({ ...open, defaultEffort: 'low', dm: {} })?.effort).toBe('medium');
+        expect(selectBotRouting({ ...open, defaultEffort: 'high', dm: {} })?.effort).toBe('high');
+        expect(selectBotRouting({ ...open, defaultEffort: 'low', dm: { effort: 'high' } })?.effort).toBe('high');
+        expect(selectBotRouting({ ...open, defaultEffort: 'low', dm: { effort: 'everything' } })?.effort).toBe('medium');
+        expect(selectBotRouting({ ...open, defaultEffort: null })?.effort).toBe('low');
+        // Still inside the member policy: a member held to `low` stays there.
+        expect(selectBotRouting({ ...open, defaultEffort: null, dm: { effort: 'high' }, policy: policyOf({ modelPolicy: { allowedEffortLevels: ['low'] } }) })?.effort).toBe('low');
+
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        await w.turn(dm('单聊'));
+        await w.turn(group('群聊'));
+        expect(w.created.map((entry) => [entry.botContext.mode, entry.routing.effort])).toEqual([['dm', 'medium'], ['group', 'low']]);
+    });
+
+    it('/effort changes, shows and resets the effort of the chat, inside the member policy', async () => {
+        const w = world({ runtime: { botUserCooldownSec: 0 }, policy: policyOf({ modelPolicy: { allowedEffortLevels: ['low', 'medium'] } }) });
+        w.member('staff001');
+        const command = async (text: string) => { w.advance(1_001); await w.turn(dm(text)); return w.replies().pop() ?? ''; };
+        expect(await command('/effort')).toContain('medium');
+        expect(await command('/effort high')).toContain('不能');
+        await w.turn(dm('q1'));
+        expect(w.posted[0].record.meta.effort).toBe('medium');
+        expect(await command('/EFFORT low')).toContain('low');
+        await w.turn(dm('q2'));
+        expect(w.posted[1].record.meta.effort).toBe('low');
+        expect(await command('/effort')).toContain('low');
+        expect(await command('/effort turbo')).toContain('用法');
+        expect(await command('/effort reset')).toContain('medium');
+        await w.turn(dm('q3'));
+        expect(w.posted[2].record.meta.effort).toBe('medium');
+        // Commands never reach the agent.
+        expect(w.posted).toHaveLength(3);
+
+        const free = world({ runtime: { botUserCooldownSec: 0 } });
+        free.member('staff001');
+        await free.turn(dm('/effort high'));
+        expect(free.replies().pop()).toContain('high');
+        await free.turn(dm('q'));
+        expect(free.created[0].routing.effort).toBe('high');
+        expect(free.posted[0].record.meta.effort).toBe('high');
+    });
+
+    it('/sessions lists the sender\'s own recent sessions, running and ended', async () => {
+        const w = world();
+        const sender = w.member('staff001');
+        const asked: Array<[string, number]> = [];
+        const { listRecentSessions } = w.backend;
+        w.backend.listRecentSessions = async (accountId, limit) => { asked.push([accountId, limit]); return listRecentSessions!(accountId, limit); };
+        await w.turn(dm('/sessions'));
+        expect(w.replies().pop()).toContain('还没有会话');
+        w.recent.push(
+            { sessionId: 'sess-live', title: '周报 [draft](https://evil.example.test)', active: true, updatedAt: Date.UTC(2026, 0, 2, 3, 4), accountId: sender.accountId } as BotRecentSession,
+            { sessionId: 'sess-done', title: null, active: false, updatedAt: Date.UTC(2026, 0, 1, 9, 30), accountId: sender.accountId } as BotRecentSession,
+            { sessionId: 'sess-other', title: '别人的会话', active: true, updatedAt: 1, accountId: 'acct-someone-else' } as BotRecentSession,
+        );
+        w.advance(1_001);
+        await w.turn(dm('/sessions'));
+        const list = w.replies().pop() ?? '';
+        expect(asked).toEqual([[sender.accountId, 8], [sender.accountId, 8]]);
+        expect(list).toContain(`(${ORIGIN}/session/sess-live) · 进行中 · 01-02 03:04`);
+        expect(list).toContain(`[未命名会话](${ORIGIN}/session/sess-done) · 已结束`);
+        expect(list).not.toContain('evil.example.test)');
+        expect(list).not.toContain('sess-other');
+        expect(w.posted).toHaveLength(0);
+
+        w.backend.listRecentSessions = async () => { throw new Error('db down'); };
+        w.advance(1_001);
+        await w.turn(dm('/sessions'));
+        expect(w.replies().pop()).toContain('暂时无法读取');
+    });
+
+    it('offers neither command in a group chat, and runs no turn for them', async () => {
+        expect(['/effort', '/effort high', '/sessions'].every(isDmOnlyCommand)).toBe(true);
+        expect(['/efforts', '/session', '/new', 'effort high', '/sessions now'].some(isDmOnlyCommand)).toBe(false);
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        const asked: string[] = [];
+        w.backend.listRecentSessions = async (accountId) => { asked.push(accountId); return []; };
+        await w.turn(group('/effort high'));
+        expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
+        w.advance(31_000);
+        await w.turn(group('/sessions'));
+        expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
+        expect(asked).toEqual([]);
+        expect(w.posted).toHaveLength(0);
+        expect(w.created).toHaveLength(0);
+        w.advance(1_001);
+        await w.turn(group('/help'));
+        expect(w.replies().pop()).not.toContain('/effort');
+        await w.turn(dm('/help'));
+        expect(w.replies().pop()).toContain('/effort');
+        // The choice made in single chat does not leak into the group session.
+        w.advance(1_001);
+        await w.turn(dm('/effort high'));
+        await w.turn(group('问题'));
+        expect(w.created[0].routing.effort).toBe('low');
+    });
+});
+
+describe('activity-aware watchdog', () => {
+    it('pushes the idle timeout back on thinking, text and tool activity, up to the hard cap in single chat', async () => {
+        const w = world();
+        w.member('staff001');
+        expect(BOT_DM_HARD_TIMEOUT_MS).toBe(15 * 60_000);
+        await w.turn(dm('long job'), (sessionId) => {
+            expect(w.live().map((entry) => entry.ms)).toEqual([BOT_TURN_TIMEOUT_MS]);
+            const first = w.live()[0];
+            w.advance(4 * 60_000);
+            w.activity(sessionId, true);
+            expect(w.live().map((entry) => entry.ms)).toEqual([BOT_TURN_TIMEOUT_MS]);
+            expect(w.live()[0]).not.toBe(first);
+            w.advance(4 * 60_000);
+            w.emit(sessionId, agentText('进度一'));
+            expect(w.live().map((entry) => entry.ms)).toEqual([BOT_TURN_TIMEOUT_MS]);
+            w.advance(4 * 60_000);
+            w.emit(sessionId, toolStart());
+            // 12 of 15 minutes used: only what is left of the hard cap.
+            expect(w.live().map((entry) => entry.ms)).toEqual([3 * 60_000]);
+            w.advance(2 * 60_000 + 50_000);
+            w.emit(sessionId, agentText('进度二'));
+            expect(w.live().map((entry) => entry.ms)).toEqual([10_000]);
+            w.advance(10_000);
+            w.fireTimer(10_000);
+        });
+        expect(w.replies().pop()).toContain('进度一\n\n进度二\n\n（这一轮还在处理中');
+        expect(w.live()).toHaveLength(0);
+    });
+
+    it('closes an idle single-chat turn after five minutes, and never extends a group turn', async () => {
+        const idle = world();
+        idle.member('staff001');
+        await idle.turn(dm('q'), (sessionId) => {
+            idle.emit(sessionId, agentText('half'));
+            idle.advance(BOT_TURN_TIMEOUT_MS);
+            idle.fireTimer(BOT_TURN_TIMEOUT_MS);
+        });
+        expect(idle.replies().pop()).toContain('还在处理中');
+
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        await w.turn(group('q'), (sessionId) => {
+            const first = w.live()[0];
+            expect(first.ms).toBe(BOT_TURN_TIMEOUT_MS);
+            w.advance(4 * 60_000);
+            w.activity(sessionId, true);
+            w.emit(sessionId, toolStart());
+            w.emit(sessionId, agentText('half'));
+            expect(w.live().filter((entry) => entry.ms !== 1_200)).toEqual([first]);
+            w.fireTimer(BOT_TURN_TIMEOUT_MS);
+        });
+        expect(w.replies().pop()).toContain('还在处理中');
+    });
+});
+
+describe('delivery: proactive single-chat messages and long answers', () => {
+    const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => `第${index + 1}段 ` + 'x'.repeat(990)).join('\n\n');
+
+    it('sends the answer as a robot message when card and webhook both fail in single chat', async () => {
+        const w = world({ runtime: { botCardTemplateId: 'tpl-1' }, dingtalk: { createStatus: 500, webhookStatus: 500 } });
+        w.member('staff001');
+        await w.turn(dm('q'), (sessionId) => { w.emit(sessionId, agentText('答案在此')); w.emit(sessionId, turnEnd); });
+        expect(w.proactive()).toHaveLength(1);
+        expect(w.proactive()[0]).toMatchObject({ robotCode: 'dingROBOT01', userIds: ['staff001'], msgKey: 'sampleMarkdown' });
+        const param = JSON.parse(w.proactive()[0].msgParam);
+        expect(param.title).toBe('Yulor');
+        expect(param.text).toContain('答案在此');
+        expect(param.text).toContain(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`);
+    });
+
+    it('does not use the robot message while the webhook works', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('q'), (sessionId) => { w.emit(sessionId, agentText('short')); w.emit(sessionId, turnEnd); });
+        expect(w.replies()).toHaveLength(1);
+        expect(w.proactive()).toHaveLength(0);
+    });
+
+    it('splits a long single-chat answer at paragraph breaks into up to four messages, the link on the last', async () => {
+        const w = world();
+        w.member('staff001');
+        const long = paragraphs(30);
+        await w.turn(dm('q'), (sessionId) => { w.emit(sessionId, agentText(long)); w.emit(sessionId, turnEnd); });
+        const rest = w.proactive().map((call) => JSON.parse(call.msgParam).text as string);
+        const all = [w.replies()[0], ...rest];
+        expect(w.replies()).toHaveLength(1);
+        expect(all).toHaveLength(3);
+        expect(all.every((chunk) => Array.from(chunk).length <= 12_000)).toBe(true);
+        expect(all.slice(0, -1).every((chunk) => !chunk.includes('[在 Yulor 中查看]') && /x{990}$/.test(chunk))).toBe(true);
+        expect(all[2].endsWith(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`)).toBe(true);
+        expect(all.join('\n\n').replace(`\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`, '')).toBe(long);
+        expect(w.proactive().every((call) => call.userIds.length === 1 && call.userIds[0] === 'staff001')).toBe(true);
+
+        const huge = world();
+        huge.member('staff001');
+        await huge.turn(dm('q'), (sessionId) => { huge.emit(sessionId, agentText(paragraphs(70))); huge.emit(sessionId, turnEnd); });
+        expect(huge.replies().length + huge.proactive().length).toBe(4);
+        const last = JSON.parse(huge.proactive()[2].msgParam).text as string;
+        expect(last).toContain('已截断');
+        expect(last.endsWith(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`)).toBe(true);
+    });
+
+    it('keeps a group at one message and never sends a robot message there, even when the reply fails', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        await w.turn(group('q'), (sessionId) => { w.emit(sessionId, agentText(paragraphs(30))); w.emit(sessionId, turnEnd); });
+        expect(w.replies()).toHaveLength(1);
+        expect(w.replies()[0]).toContain('已截断');
+        expect(w.proactive()).toHaveLength(0);
+
+        const failing = world({ runtime: { ...unifiedRuntime, botCardTemplateId: 'tpl-1' }, dingtalk: { createStatus: 500, webhookStatus: 500 } });
+        failing.member('staff001');
+        await failing.turn(group('q'), (sessionId) => { failing.emit(sessionId, agentText('答案')); failing.emit(sessionId, turnEnd); });
+        expect(failing.posted).toHaveLength(1);
+        expect(failing.http.some((call) => call.url === DINGTALK_PROACTIVE_DM_URL)).toBe(false);
+    });
+});
+
+describe('inbound pictures, files, rich text and voice', () => {
+    it('reads the downloadable parts and the recognised text of a voice message', () => {
+        expect(parseBotInbound(picture('codeA'))).toMatchObject({ text: null, media: [{ kind: 'picture', downloadCode: 'codeA', fileName: null }], mediaTruncated: false });
+        expect(parseBotInbound(dm('', { msgtype: 'file', text: undefined, content: { downloadCode: 'codeF', fileName: 'plan.pdf' } }))).toMatchObject({ media: [{ kind: 'file', downloadCode: 'codeF', fileName: 'plan.pdf' }] });
+        expect(parseBotInbound(dm('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '看图 ' }, { type: 'picture', downloadCode: 'c1' }, { type: 'picture' }, { type: 'picture', downloadCode: 'c2' }] } })))
+            .toMatchObject({ text: '看图', unsupported: false, media: [{ downloadCode: 'c1' }, { downloadCode: 'c2' }] });
+        expect(parseBotInbound(dm('', { msgtype: 'audio', text: undefined, content: { recognition: ' 帮我查一下日报 ', downloadCode: 'voice' } }))).toMatchObject({ text: '帮我查一下日报', unsupported: false, media: [] });
+        expect(parseBotInbound(dm('', { msgtype: 'audio', text: undefined, content: { downloadCode: 'voice' } }))).toMatchObject({ text: null, unsupported: false, media: [] });
+        const many = Array.from({ length: 9 }, (_, index) => ({ type: 'picture', downloadCode: `c${index}` }));
+        expect(parseBotInbound(dm('', { msgtype: 'richText', text: undefined, content: { richText: many } }))).toMatchObject({ mediaTruncated: true, media: { length: 6 } });
+        expect(parseBotInbound(dm('plain'))).toMatchObject({ media: [], mediaTruncated: false });
+    });
+
+    it('puts a picture into the session before the message that refers to it', async () => {
+        const w = world({ files: { codeA: { bytes: pngBytes(640, 480) } } });
+        const sender = w.member('staff001');
+        await w.turn(picture('codeA'));
+        const lookup = w.http.filter((call) => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL);
+        expect(lookup).toHaveLength(1);
+        expect(lookup[0].body).toEqual({ downloadCode: 'codeA', robotCode: 'dingROBOT01' });
+        expect(w.writes).toEqual(['files:1', 'message']);
+        expect(w.attached[0]).toMatchObject({ accountId: sender.accountId, sessionId: 'sess-1' });
+        expect(w.attached[0].files[0]).toMatchObject({ name: 'dingtalk-image-1.png', mimeType: 'image/png', image: { width: 640, height: 480 } });
+        expect(w.attached[0].files[0].bytes).toEqual(pngBytes(640, 480));
+        expect(w.posted[0].record.content.text).toBe(`${BOT_DM_PREFIX}${BOT_MEDIA_ONLY_TEXT}\n\n[随本条消息上传了 1 个附件：dingtalk-image-1.png]`);
+        expect(w.posted[0].record.meta.displayText).toBe(BOT_MEDIA_ONLY_TEXT);
+    });
+
+    it('takes rich text with pictures, a named file and a voice message', async () => {
+        const w = world({ runtime: { botUserCooldownSec: 0 }, files: { c1: { bytes: pngBytes(10, 20) }, c2: { bytes: pngBytes(30, 40) }, doc: { bytes: pdfBytes() } } });
+        w.member('staff001');
+        await w.turn(dm('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '对比这两张图' }, { type: 'picture', downloadCode: 'c1' }, { type: 'picture', downloadCode: 'c2' }] } }));
+        expect(w.attached[0].files.map((file) => file.name)).toEqual(['dingtalk-image-1.png', 'dingtalk-image-2.png']);
+        expect(w.posted[0].record.meta.displayText).toBe('对比这两张图');
+        expect(w.posted[0].record.content.text).toContain('对比这两张图\n\n[随本条消息上传了 2 个附件：');
+
+        await w.turn(dm('', { msgtype: 'file', text: undefined, content: { downloadCode: 'doc', fileName: '../../etc/计划 v2.pdf' } }));
+        expect(w.attached[1].files[0]).toMatchObject({ name: '计划 v2.pdf', mimeType: 'application/pdf' });
+
+        await w.turn(dm('', { msgtype: 'audio', text: undefined, content: { recognition: '帮我查一下日报', downloadCode: 'voice' } }));
+        expect(w.posted[2].record.meta.displayText).toBe('帮我查一下日报');
+        expect(w.attached).toHaveLength(2);
+        expect(w.http.filter((call) => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toHaveLength(3);
+        expect(w.writes).toEqual(['files:2', 'message', 'files:1', 'message', 'message']);
+    });
+
+    it('refuses oversized, missing and off-allowlist files without storing anything, and still answers the text', async () => {
+        const w = world({
+            runtime: { botUserCooldownSec: 0 },
+            files: {
+                big: { bytes: new Uint8Array(8), contentLength: BOT_MEDIA_MAX_FILE_BYTES + 1 },
+                evil: { bytes: pngBytes(1, 1), url: 'https://169.254.169.254/latest/meta-data' },
+                plain: { bytes: pngBytes(1, 1), url: 'http://down.dingtalk.com/media/plain' },
+                ok: { bytes: pngBytes(2, 2) },
+            },
+        });
+        w.member('staff001');
+        await w.turn(picture('big'));
+        expect(w.replies().pop()).toContain('20MB');
+        await w.turn(picture('evil'));
+        expect(w.replies().pop()).toContain('附件没有接收成功');
+        await w.turn(picture('plain'));
+        await w.turn(picture('missing'));
+        expect(w.attached).toHaveLength(0);
+        expect(w.posted).toHaveLength(0);
+        expect(w.http.some((call) => call.url.includes('169.254') || call.url.startsWith('http://'))).toBe(false);
+        expect(w.live()).toHaveLength(0);
+
+        // With text, the turn goes on with what did arrive and says what did not.
+        await w.turn(dm('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '看看' }, { type: 'picture', downloadCode: 'ok' }, { type: 'picture', downloadCode: 'big' }] } }),
+            (sessionId) => { w.emit(sessionId, agentText('看到了')); w.emit(sessionId, turnEnd); });
+        expect(w.attached).toHaveLength(1);
+        expect(w.attached[0].files).toHaveLength(1);
+        expect(w.replies().pop()).toContain('看到了\n\n> 附件提示：单个附件不能超过 20MB。');
+    });
+
+    it('never downloads anything in a group chat: a polite notice, and only the text goes on', async () => {
+        const w = world({ runtime: unifiedRuntime, files: { codeA: { bytes: pngBytes(1, 1) } } });
+        w.member('staff001');
+        await w.turn(group('', { msgtype: 'picture', text: undefined, content: { downloadCode: 'codeA' } }));
+        expect(w.replies().pop()).toBe(BOT_GROUP_MEDIA_TEXT);
+        expect(w.posted).toHaveLength(0);
+        await w.turn(group('', { msgtype: 'file', text: undefined, content: { downloadCode: 'codeA', fileName: 'a.pdf' }, senderStaffId: 'staff002' }));
+        w.member('staff003');
+        await w.turn(group('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '这张图是什么' }, { type: 'picture', downloadCode: 'codeA' }] }, senderStaffId: 'staff003' }));
+        expect(w.posted).toHaveLength(1);
+        expect(w.posted[0].record.content.text).toBe(`${BOT_GROUP_PREFIX}[群成员：Alice] 这张图是什么`);
+        expect(w.attached).toHaveLength(0);
+        expect(w.http.some((call) => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL || call.url.includes('down.dingtalk.com'))).toBe(false);
     });
 });

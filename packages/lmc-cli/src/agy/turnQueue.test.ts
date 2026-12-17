@@ -35,6 +35,13 @@ describe('Antigravity queue', () => {
         expect(f.state().queue).toBeUndefined();
         expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['b'] });
     });
+    it('upgrades a running session to yolo from the next message, and keeps it without a new pick', () => {
+        const restricted: AgyTurnMode = { ...initial, permissionMode: 'default' };
+        const upgraded = resolveAgyTurnMode({ permissionMode: 'yolo' }, restricted, catalog);
+        expect(upgraded).toEqual({ ...restricted, permissionMode: 'yolo' });
+        expect(resolveAgyTurnMode({}, upgraded, catalog).permissionMode).toBe('yolo');
+        expect(resolveAgyTurnMode({ permissionMode: 'made-up' }, restricted, catalog).permissionMode).toBe('default');
+    });
     it('withdraws one prompt and promotes another without duplicating or discarding the rest', async () => {
         const f = setup();
         f.queue.setQueueMode('sequential');

@@ -80,6 +80,23 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(bundle.aiPersonalization?.nickname).toBe('Ally');
     });
 
+    it('marks the group-safe bundle with groupSafeOnly, and leaves the mark off every other bundle', () => {
+        const safe = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(safe.groupSafeOnly).toBe(true);
+        expect(JSON.parse(JSON.stringify(safe)).groupSafeOnly).toBe(true);
+        for (const ordinary of [
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member'),
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, {}),
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: false }),
+            marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin'),
+        ]) {
+            expect('groupSafeOnly' in ordinary).toBe(false);
+        }
+        // The mark describes the bundle; it is not part of what makes a runner reload.
+        const before = marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true })).toEqual(before);
+    });
+
     it('keeps only the platform MCP and team MCPs without member data, and drops everything personal', () => {
         const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
         expect(bundle.builtinRequiredMcps).toEqual(['lmc']);

@@ -74,6 +74,8 @@ export interface DirectoryEntry {
     sessionId: string;
     descriptor: AgentDescriptor;
     updatedAt: string;
+    /** False for a session that has ended or been archived. Centers that predate the field list live ones only. */
+    active?: boolean;
 }
 
 /** Business identity, not ciphertext identity: encryption uses a fresh nonce on every retry. */
@@ -168,20 +170,24 @@ export class AgentMailClient {
         }
     }
 
-    async list(): Promise<DirectoryEntry[]> {
+    /** Live sessions only, unless `includeInactive` also asks for ended and archived ones. */
+    async list(options: { includeInactive?: boolean } = {}): Promise<DirectoryEntry[]> {
+        const includeInactive = options.includeInactive === true;
         const key = await this.channelKey();
         if (!key) return [];
         try {
-            const response = await axios.get<{ entries: { sessionId: string; body: string; updatedAt: string }[] }>(
-                `${configuration.serverUrl}/v1/lmc/agent/directory`,
+            const response = await axios.get<{ entries: { sessionId: string; body: string; updatedAt: string; active?: boolean }[] }>(
+                `${configuration.serverUrl}/v1/lmc/agent/directory${includeInactive ? '?includeInactive=1' : ''}`,
                 { headers: this.headers(), timeout: 15_000 },
             );
             return response.data.entries.flatMap((entry) => {
                 if (entry.sessionId === this.sessionId) return [];
+                const active = entry.active !== false;
+                if (!active && !includeInactive) return [];
                 const descriptor = decryptWithDataKey(decodeBase64(entry.body), key) as AgentDescriptor | null;
                 // An entry written under a key this agent cannot open is not an
                 // error worth failing the call for; it is simply not listed.
-                return descriptor ? [{ sessionId: entry.sessionId, descriptor, updatedAt: entry.updatedAt }] : [];
+                return descriptor ? [{ sessionId: entry.sessionId, descriptor, updatedAt: entry.updatedAt, active }] : [];
             });
         } catch (error) {
             logger.debug(`[agent-mail] Could not read the directory (${describeAgentMailError(error)})`);

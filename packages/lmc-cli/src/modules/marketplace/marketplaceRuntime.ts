@@ -131,6 +131,54 @@ export function extractDirectSqlMcpServers(
     );
 }
 
+/** Server names that reach this host or the member's own data; never auto-approved, whatever a bundle says. */
+const GROUP_SAFE_EXCLUDED_MCP_SERVERS = new Set([
+    'yulor-desktop',
+    'yulor-browser',
+    'chrome-bridge',
+    'nowledge-mem',
+    'lmc',
+    'happy',
+]);
+
+/**
+ * Names of the team MCP servers a group-chat session may call without an approval prompt.
+ * Nobody can answer a prompt in a group chat, so the center attests (`groupSafeOnly`) that the bundle
+ * holds team-published servers only. Any other bundle yields an empty list.
+ */
+export function extractGroupSafeAutoAllowMcpServers(
+    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers'> | null | undefined,
+): string[] {
+    if (bundle?.groupSafeOnly !== true || !Array.isArray(bundle.mcpServers)) return [];
+    return [...new Set(
+        bundle.mcpServers
+            .map((srv) => srv?.serverName)
+            .filter((name): name is string => typeof name === 'string'
+                && SAFE_SLUG_RE.test(name)
+                && !GROUP_SAFE_EXCLUDED_MCP_SERVERS.has(name)),
+    )];
+}
+
+/**
+ * Narrows the attested names to what this session really runs. A name counts only when the engine was
+ * started with the server Yulor mounted under it, so a same-named entry from a workspace or profile
+ * config, or a server added to the bundle after startup, is never approved in its place.
+ *
+ * `directSqlServers` covers the built-in read-only SQL tools, which an owner session serves from the
+ * `lmc` server. They share one default database, so they are approved all together or not at all.
+ */
+export function resolveGroupSafeMcpAccess(
+    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers'> | null | undefined,
+    mounted: { serverNames: Iterable<string>; directSqlServerNames?: Iterable<string> },
+): { mcpServers: string[]; directSqlServers: string[] } {
+    const attested = new Set(extractGroupSafeAutoAllowMcpServers(bundle));
+    const registeredSql = [...(mounted.directSqlServerNames ?? [])];
+    return {
+        mcpServers: [...new Set(mounted.serverNames)].filter((name) => attested.has(name)),
+        directSqlServers: registeredSql.every((name) => attested.has(name)) ? registeredSql : [],
+    };
+}
+
 export interface RuntimeSkillSpec {
     itemId: string;
     name: string;
@@ -240,6 +288,8 @@ export interface MarketplaceRuntimeBundle {
     hotRevision?: string;
     mcpRevision?: string;
     accountId: string;
+    /** Set by the center for a session that answers in a company group chat: team-published items only. */
+    groupSafeOnly?: boolean;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
     failedPreflightMcpIds?: string[];
@@ -1182,12 +1232,12 @@ export function buildMarketplaceDirectMcpMap(
 /**
  * Safely merges Marketplace MCP servers into an owner Antigravity `mcp_config.json`,
  * tracking only Yulor-managed keys in `.yulor-marketplace-mcps.json` so user-configured
- * host MCP entries are never overwritten or deleted.
+ * host MCP entries are never overwritten or deleted. Returns the server names Yulor manages there.
  */
 export function syncOwnerAgyMarketplaceMcpConfig(
     bundle: Pick<MarketplaceRuntimeBundle, 'mcpServers'>,
     mcpConfigPath: string,
-): void {
+): string[] {
     try {
         const configDir = dirname(mcpConfigPath);
         mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -1205,7 +1255,7 @@ export function syncOwnerAgyMarketplaceMcpConfig(
             } catch (error) {
                 const errorName = error instanceof Error ? error.name : 'Error';
                 logger.warn(`[marketplaceRuntime] Refusing to overwrite malformed owner Agy MCP config at ${mcpConfigPath} (${errorName})`);
-                return;
+                return [];
             }
         }
         const existingServers: Record<string, Record<string, unknown>> =
@@ -1267,8 +1317,10 @@ export function syncOwnerAgyMarketplaceMcpConfig(
             }
             writeFileSync(manifestPath, JSON.stringify(nextManaged, null, 2), { mode: 0o600 });
         }
+        return nextManaged;
     } catch (error) {
         logger.debug('[marketplaceRuntime] Failed syncing owner Agy mcp_config.json:', error);
+        return [];
     }
 }
 

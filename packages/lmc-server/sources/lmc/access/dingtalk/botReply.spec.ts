@@ -7,7 +7,10 @@ import {
     createBotReplySession,
     DINGTALK_CARD_CREATE_URL,
     DINGTALK_CARD_STREAM_URL,
+    DINGTALK_PROACTIVE_DM_URL,
     replyViaSessionWebhook,
+    sendProactiveDmMarkdown,
+    splitBotReplyChunks,
     streamAiCard,
     validateDingtalkWebhookUrl,
 } from './botReply';
@@ -17,7 +20,7 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 type Call = { url: string; method?: string; headers?: Record<string, string>; redirect?: string; body: any };
 
-function fakeDingtalk(opts: { createStatus?: number; streamStatus?: (call: number) => number; webhook?: { status: number; body: unknown } } = {}) {
+function fakeDingtalk(opts: { createStatus?: number; streamStatus?: (call: number) => number; webhook?: { status: number; body: unknown }; proactiveStatus?: number } = {}) {
     const calls: Call[] = [];
     let streamCalls = 0;
     const fetchImpl: FetchLike = async (url, init) => {
@@ -25,6 +28,7 @@ function fakeDingtalk(opts: { createStatus?: number; streamStatus?: (call: numbe
         const json = (status: number, body: unknown) => ({ status, ok: status === 200, json: async () => body });
         if (url === DINGTALK_CARD_CREATE_URL) return json(opts.createStatus ?? 200, { success: true });
         if (url === DINGTALK_CARD_STREAM_URL) return json(opts.streamStatus ? opts.streamStatus(++streamCalls) : 200, { success: true });
+        if (url === DINGTALK_PROACTIVE_DM_URL) return json(opts.proactiveStatus ?? 200, { processQueryKey: 'q' });
         return json(opts.webhook?.status ?? 200, opts.webhook?.body ?? { errcode: 0, errmsg: 'ok' });
     };
     return {
@@ -250,8 +254,8 @@ describe('reply session', () => {
         expect(await third.finish('answer three')).toBe('markdown');
         expect(lastFails.webhooks()).toHaveLength(1);
 
-        // 4. Both channels down: the caller is told, nothing throws.
-        const down = fakeDingtalk({ createStatus: 500, webhook: { status: 500, body: {} } });
+        // 4. Every channel down (in single chat that includes the robot's own message): the caller is told, nothing throws.
+        const down = fakeDingtalk({ createStatus: 500, webhook: { status: 500, body: {} }, proactiveStatus: 500 });
         const fourth = createBotReplySession({ fetch: down.fetch, getAppToken }, { ...target, isGroup: false, cardTemplateId: 'tpl-0001.schema' });
         await fourth.start('thinking');
         expect(await fourth.finish('answer four')).toBeNull();
@@ -266,5 +270,114 @@ describe('reply session', () => {
         expect(Array.from(bounded).length).toBeGreaterThan(BOT_REPLY_MAX_CHARS - 50);
         expect(bounded.endsWith(link)).toBe(true);
         expect(bounded).toContain('已截断');
+    });
+});
+
+describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
+    const link = '[在 Yulor 中查看](https://yulor.example.test/session/s1)';
+    const paragraphs = (count: number, size = 990) => Array.from({ length: count }, (_, index) => `P${index + 1} ` + 'y'.repeat(size)).join('\n\n');
+    const session = (fake: ReturnType<typeof fakeDingtalk>, over: Record<string, unknown> = {}) => createBotReplySession(
+        { fetch: fake.fetch, getAppToken: async () => 'TEST-app-token' },
+        { sessionWebhook: WEBHOOK, title: 'Yulor', isGroup: false, conversationId: 'cidDM0001', senderStaffId: 'staff001', robotCode: 'dingROBOT01', cardTemplateId: null, cardContentKey: 'content', suffix: link, ...over },
+    );
+    const proactiveTexts = (fake: ReturnType<typeof fakeDingtalk>) => fake.of(DINGTALK_PROACTIVE_DM_URL).map((call) => JSON.parse(call.body.msgParam).text as string);
+
+    it('splits at paragraph breaks, then line breaks, then mid-line, within the message and chunk limits', () => {
+        expect(splitBotReplyChunks('  short  ', link)).toEqual([`short\n\n${link}`]);
+        expect(splitBotReplyChunks('', link)).toEqual([boundBotReplyText('', link)]);
+        expect(splitBotReplyChunks('one message')).toEqual(['one message']);
+        const text = paragraphs(30);
+        const chunks = splitBotReplyChunks(text, link);
+        expect(chunks).toHaveLength(3);
+        expect(chunks.every((chunk) => Array.from(chunk).length <= BOT_REPLY_MAX_CHARS)).toBe(true);
+        expect(chunks.slice(0, -1).every((chunk) => chunk.endsWith('y') && !chunk.includes(link))).toBe(true);
+        expect(chunks.join('\n\n')).toBe(`${text}\n\n${link}`);
+        // Lines without blank lines between them break at a line end; one endless line breaks anywhere.
+        const lines = Array.from({ length: 300 }, (_, index) => `L${index} ` + 'z'.repeat(95)).join('\n');
+        expect(splitBotReplyChunks(lines).every((chunk) => /z{95}$/.test(chunk))).toBe(true);
+        expect(splitBotReplyChunks(lines).join('\n')).toBe(lines);
+        const endless = '字'.repeat(30_000);
+        expect(splitBotReplyChunks(endless).map((chunk) => Array.from(chunk).length)).toEqual([12_000, 12_000, 6_000]);
+        // More than four messages' worth is cut off in the last one, which still ends with the link.
+        const capped = splitBotReplyChunks('字'.repeat(80_000), link);
+        expect(capped).toHaveLength(4);
+        expect(capped[3]).toContain('已截断');
+        expect(capped[3].endsWith(link)).toBe(true);
+        expect(Array.from(capped[3]).length).toBeLessThanOrEqual(BOT_REPLY_MAX_CHARS);
+        expect(splitBotReplyChunks('字'.repeat(80_000), link, 1_000, 2)).toHaveLength(2);
+    });
+
+    it('sends one sampleMarkdown message to one member through oToMessages/batchSend, refusing redirects', async () => {
+        const fake = fakeDingtalk();
+        const deps = { fetch: fake.fetch, getAppToken: async () => 'TEST-app-token' };
+        expect(await sendProactiveDmMarkdown(deps, { robotCode: 'dingROBOT01', userId: 'staff001', title: 'Yulor', text: 'hello' })).toBe(true);
+        const [call] = fake.of(DINGTALK_PROACTIVE_DM_URL);
+        expect(DINGTALK_PROACTIVE_DM_URL).toBe('https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend');
+        expect(call.method).toBe('POST');
+        expect(call.redirect).toBe('error');
+        expect(call.headers?.['x-acs-dingtalk-access-token']).toBe('TEST-app-token');
+        expect(call.body).toEqual({ robotCode: 'dingROBOT01', userIds: ['staff001'], msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title: 'Yulor', text: 'hello' }) });
+
+        expect(await sendProactiveDmMarkdown({ ...deps, fetch: fakeDingtalk({ proactiveStatus: 403 }).fetch }, { robotCode: 'dingROBOT01', userId: 'staff001', title: 'Yulor', text: 'x' })).toBe(false);
+        expect(await sendProactiveDmMarkdown({ fetch: fake.fetch, getAppToken: async () => { throw new Error('no token'); } }, { robotCode: 'dingROBOT01', userId: 'staff001', title: 'Yulor', text: 'x' })).toBe(false);
+        expect(await sendProactiveDmMarkdown({ ...deps, fetch: async () => { throw new Error('network'); } }, { robotCode: 'dingROBOT01', userId: 'staff001', title: 'Yulor', text: 'x' })).toBe(false);
+        const untouched = fakeDingtalk();
+        expect(await sendProactiveDmMarkdown({ ...deps, fetch: untouched.fetch }, { robotCode: '', userId: 'staff001', title: 'Yulor', text: 'x' })).toBe(false);
+        expect(await sendProactiveDmMarkdown({ ...deps, fetch: untouched.fetch }, { robotCode: 'dingROBOT01', userId: '', title: 'Yulor', text: 'x' })).toBe(false);
+        expect(untouched.calls).toHaveLength(0);
+    });
+
+    it('single chat: first message on the webhook, the rest sent by the robot, the link on the last', async () => {
+        const fake = fakeDingtalk();
+        expect(await session(fake).finish(paragraphs(30))).toBe('markdown');
+        expect(fake.webhooks()).toHaveLength(1);
+        expect(fake.webhooks()[0].body.markdown.text).not.toContain(link);
+        expect(proactiveTexts(fake)).toHaveLength(2);
+        expect(proactiveTexts(fake)[1].endsWith(link)).toBe(true);
+        expect([fake.webhooks()[0].body.markdown.text, ...proactiveTexts(fake)].join('\n\n')).toBe(`${paragraphs(30)}\n\n${link}`);
+
+        // On a healthy card the first message finalises the card.
+        const carded = fakeDingtalk();
+        const reply = session(carded, { cardTemplateId: 'tpl-1' });
+        await reply.start('正在思考…');
+        expect(await reply.finish(paragraphs(30))).toBe('card');
+        expect(carded.webhooks()).toHaveLength(0);
+        expect(carded.of(DINGTALK_CARD_STREAM_URL).filter((call) => call.body.isFinalize)).toHaveLength(1);
+        expect(proactiveTexts(carded)).toHaveLength(2);
+
+        // When the robot cannot send a later message, the webhook carries it instead.
+        const blocked = fakeDingtalk({ proactiveStatus: 403 });
+        expect(await session(blocked).finish(paragraphs(30))).toBe('markdown');
+        expect(blocked.webhooks()).toHaveLength(3);
+    });
+
+    it('single chat: the robot sends the answer itself when card and webhook both fail', async () => {
+        const fake = fakeDingtalk({ createStatus: 500, webhook: { status: 500, body: {} } });
+        const reply = session(fake, { cardTemplateId: 'tpl-1' });
+        await reply.start('正在思考…');
+        expect(await reply.finish('the answer')).toBe('proactive');
+        expect(proactiveTexts(fake)).toEqual([`the answer\n\n${link}`]);
+
+        const rejected = fakeDingtalk({ webhook: { status: 200, body: { errcode: 310000, errmsg: 'expired' } } });
+        expect(await session(rejected).finish('late answer')).toBe('proactive');
+
+        const dead = fakeDingtalk({ webhook: { status: 500, body: {} }, proactiveStatus: 500 });
+        expect(await session(dead).finish(paragraphs(30))).toBeNull();
+        // Nothing got through, so the later messages are not attempted on their own.
+        expect(dead.of(DINGTALK_PROACTIVE_DM_URL)).toHaveLength(1);
+    });
+
+    it('group: exactly one message, cut to the limit, and never a robot-sent message', async () => {
+        const fake = fakeDingtalk();
+        expect(await session(fake, { isGroup: true, conversationId: 'cidGROUP0001' }).finish(paragraphs(30))).toBe('markdown');
+        expect(fake.webhooks()).toHaveLength(1);
+        expect(fake.webhooks()[0].body.markdown.text).toContain('已截断');
+        expect(fake.of(DINGTALK_PROACTIVE_DM_URL)).toHaveLength(0);
+
+        const failing = fakeDingtalk({ createStatus: 500, webhook: { status: 500, body: {} } });
+        const reply = session(failing, { isGroup: true, conversationId: 'cidGROUP0001', cardTemplateId: 'tpl-1' });
+        await reply.start('正在思考…');
+        expect(await reply.finish('answer')).toBeNull();
+        expect(failing.of(DINGTALK_PROACTIVE_DM_URL)).toHaveLength(0);
     });
 });

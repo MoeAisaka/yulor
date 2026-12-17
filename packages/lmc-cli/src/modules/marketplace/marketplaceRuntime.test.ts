@@ -9,12 +9,14 @@ import {
     buildMarketplaceDirectMcpMap,
     computeMarketplaceCatalogFingerprint,
     createMarketplaceCatalogFreshnessTracker,
+    extractGroupSafeAutoAllowMcpServers,
     formatMarketplaceCatalogDeltaNotice,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
+    resolveGroupSafeMcpAccess,
     syncManagedSshCredentials,
     syncOwnerAgyMarketplaceMcpConfig,
     type MarketplaceRuntimeBundle,
@@ -140,7 +142,9 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             },
         }));
 
-        syncOwnerAgyMarketplaceMcpConfig(sampleBundle, mcpConfigPath);
+        const managed = syncOwnerAgyMarketplaceMcpConfig(sampleBundle, mcpConfigPath);
+        expect(managed).toContain('yunxiao');
+        expect(managed).not.toContain('dingtalk-docs');
         const parsed = JSON.parse(readFileSync(mcpConfigPath, 'utf8'));
         expect(parsed.mcpServers['manual-host-mcp'].serverUrl).toBe('https://host.local/mcp');
         // Existing manual host dingtalk-docs was NOT clobbered
@@ -1040,5 +1044,44 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         const targetParsed = JSON.parse(readFileSync(realTarget, 'utf8'));
         expect(targetParsed.mcpServers['keep-me']).toEqual({ command: 'true' });
         expect(targetParsed.mcpServers['docs-http']).toEqual({ serverUrl: 'https://docs.example/mcp' });
+    });
+});
+
+describe('group-safe MCP auto-allow', () => {
+    const server = (serverName: string, transport: 'http' | 'stdio' | 'sql' = 'http') => ({
+        itemId: serverName, name: serverName, serverName, transport, locked: true, blindProxy: true,
+    });
+    const bundle = (groupSafeOnly: unknown, ...mcpServers: Array<ReturnType<typeof server>>) =>
+        ({ groupSafeOnly, mcpServers }) as Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers'>;
+
+    it.each([undefined, false, 'true', 1])('yields nothing when groupSafeOnly is %s', (flag) => {
+        expect(extractGroupSafeAutoAllowMcpServers(bundle(flag, server('team-data-query')))).toEqual([]);
+        expect(resolveGroupSafeMcpAccess(bundle(flag, server('orders-ro', 'sql')), { serverNames: ['orders-ro'], directSqlServerNames: ['orders-ro'] }))
+            .toEqual({ mcpServers: [], directSqlServers: [] });
+    });
+
+    it('yields nothing without a bundle', () => {
+        expect(extractGroupSafeAutoAllowMcpServers(null)).toEqual([]);
+        expect(extractGroupSafeAutoAllowMcpServers(undefined)).toEqual([]);
+    });
+
+    it('lists attested servers once and drops host, personal and malformed names', () => {
+        const names = ['yulor-desktop', 'yulor-browser', 'chrome-bridge', 'nowledge-mem', 'lmc', 'happy', 'LMC', 'bad name', ''];
+        expect(extractGroupSafeAutoAllowMcpServers(bundle(true,
+            server('team-data-query'), server('team-data-query'), server('orders-ro', 'sql'), ...names.map((name) => server(name)),
+        ))).toEqual(['team-data-query', 'orders-ro']);
+    });
+
+    it('approves only servers Yulor mounted, so a later addition or a same-named local server stays closed', () => {
+        const next = bundle(true, server('team-data-query'), server('added-later'));
+        expect(resolveGroupSafeMcpAccess(next, { serverNames: ['team-data-query', 'yulor-browser', 'revoked'] }))
+            .toEqual({ mcpServers: ['team-data-query'], directSqlServers: [] });
+    });
+
+    it('approves the shared SQL tools only while every registered database is attested', () => {
+        const registered = { serverNames: [], directSqlServerNames: ['orders-ro', 'users-ro'] };
+        expect(resolveGroupSafeMcpAccess(bundle(true, server('orders-ro', 'sql'), server('users-ro', 'sql')), registered).directSqlServers)
+            .toEqual(['orders-ro', 'users-ro']);
+        expect(resolveGroupSafeMcpAccess(bundle(true, server('users-ro', 'sql')), registered).directSqlServers).toEqual([]);
     });
 });

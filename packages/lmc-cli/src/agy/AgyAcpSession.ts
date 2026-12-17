@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { PermissionMode } from '@/api/types';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 import { buildSessionChildEnvironment } from '@/daemon/sessionEnvironment';
@@ -39,6 +40,7 @@ import {
   readAgyConversationStateSnapshot,
   type AgyConversationStateSnapshot,
 } from './contextUsage';
+import { SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
 import packageJson from '../../package.json';
 import {
   buildAgyInlineMediaBlocks,
@@ -466,6 +468,10 @@ export interface AgyAcpSessionOptions {
   closeSigtermMs?: number;
   closeSigkillMs?: number;
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
+  /** Server-attested team MCP servers whose tools are approved without a prompt. Empty by default. */
+  groupSafeMcpServers?: Iterable<string>;
+  /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools of `lmc`. */
+  groupSafeDirectSqlServers?: Iterable<string>;
 }
 
 export interface CloseProcessOptions {
@@ -763,6 +769,55 @@ export function isSafeReadonlyLmcPermissionRequest(params: Record<string, any>):
   return false;
 }
 
+const SQL_READONLY_TOOLS: ReadonlySet<string> = new Set(SQL_READONLY_TOOL_NAMES);
+const CALL_MCP_TOOL_KEYS = new Set(['ServerName', 'ToolName', 'Arguments']);
+const MCP_TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+function parseMcpToolCall(
+  toolCall: Record<string, any>,
+): { server: string; tool: string; args: Record<string, any> } | null {
+  // agy repeats the arguments as `args` and `rawInput`; anything but two equal objects is refused.
+  const payloads = [toolCall.args, toolCall.rawInput].filter((value) => value !== undefined);
+  if (!payloads.every(isPlainObject)) return null;
+  if (payloads.length === 2 && !isDeepStrictEqual(payloads[0], payloads[1])) return null;
+  const input = asPlainObject(payloads[0]);
+
+  if (toolCall.name === 'call_mcp_tool') {
+    if (!Object.keys(input).every((key) => CALL_MCP_TOOL_KEYS.has(key))) return null;
+    if (typeof input.ServerName !== 'string' || typeof input.ToolName !== 'string') return null;
+    if (input.Arguments !== undefined && !isPlainObject(input.Arguments)) return null;
+    return { server: input.ServerName, tool: input.ToolName, args: asPlainObject(input.Arguments) };
+  }
+  if (typeof toolCall.name !== 'string') return null;
+  // Exactly one separator: `mcp__a__b__c` could be server `a` or server `a__b`.
+  const parts = toolCall.name.split('__');
+  if (parts.length !== 3 || parts[0] !== 'mcp') return null;
+  return { server: parts[1], tool: parts[2], args: input };
+}
+
+/**
+ * Approves a tool call on one of the team MCP servers the center attested for a group-chat session.
+ * Everything else is refused here: shell, file tools, unlisted servers and malformed requests.
+ * The built-in read-only SQL tools are the only ones approved on `lmc` by this rule, and only for
+ * the databases in `directSqlServers`.
+ */
+export function isGroupSafeMcpPermissionRequest(
+  params: Record<string, any>,
+  allowedServers: ReadonlySet<string>,
+  directSqlServers: ReadonlySet<string> = new Set(),
+): boolean {
+  if (allowedServers.size === 0 && directSqlServers.size === 0) return false;
+  const call = parseMcpToolCall(asPlainObject(params.toolCall));
+  if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
+  if (call.server === 'lmc') {
+    const database = call.args.database;
+    return directSqlServers.size > 0
+      && SQL_READONLY_TOOLS.has(call.tool)
+      && (database === undefined || (typeof database === 'string' && directSqlServers.has(database.trim())));
+  }
+  return allowedServers.has(call.server);
+}
+
 function selectAuthorizedPermissionOption(
   rawOptions: unknown,
   allow: boolean,
@@ -856,6 +911,8 @@ export class AgyAcpSession {
   private appliedModeId: string | null = null;
 
   private currentPermissionMode: PermissionMode = 'default';
+  private groupSafeMcpServers: ReadonlySet<string> = new Set();
+  private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private pendingTurnCancel = false;
   private activeTurn: ActiveTurnState | null = null;
   private lastSettledAttemptTurn: ActiveTurnState | null = null;
@@ -911,10 +968,17 @@ export class AgyAcpSession {
     this.closeSigtermMs = opts.closeSigtermMs ?? DEFAULT_CLOSE_SIGTERM_MS;
     this.closeSigkillMs = opts.closeSigkillMs ?? DEFAULT_CLOSE_SIGKILL_MS;
     this.captureBinaryFingerprintFn = opts.captureBinaryFingerprint ?? captureAgyBinaryFingerprint;
+    this.setGroupSafeMcpServers(opts.groupSafeMcpServers ?? [], opts.groupSafeDirectSqlServers);
     const initialConvId = this.getConversationId();
     if (initialConvId) {
       this.getOrCreateLedger(initialConvId);
     }
+  }
+
+  /** Replaces the attested allowlist; applies from the next permission request on. */
+  setGroupSafeMcpServers(servers: Iterable<string>, directSqlServers: Iterable<string> = []): void {
+    this.groupSafeMcpServers = new Set(servers);
+    this.groupSafeDirectSqlServers = new Set(directSqlServers);
   }
 
   get isAlive(): boolean {
@@ -2698,7 +2762,8 @@ export class AgyAcpSession {
       const allow =
         isSkipPermissionsMode(this.currentPermissionMode) ||
         this.currentPermissionMode === 'safe-yolo' ||
-        isSafeReadonlyLmcPermissionRequest(params);
+        isSafeReadonlyLmcPermissionRequest(params) ||
+        isGroupSafeMcpPermissionRequest(params, this.groupSafeMcpServers, this.groupSafeDirectSqlServers);
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
       this.noteAutoReviewReason(

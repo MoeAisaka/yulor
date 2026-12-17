@@ -2,11 +2,24 @@ import fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lmcAgentMailRoutes } from './agentMail';
 
-const { rows, database, verifyTokenMock } = vi.hoisted(() => {
+const { rows, database, verifyTokenMock, directory, sessionRows } = vi.hoisted(() => {
     const rows = new Map<string, any>();
+    const directory: Array<{ accountId: string; sessionId: string; body: string; updatedAt: Date }> = [];
+    const sessionRows: Array<{ id: string; accountId: string; active: boolean }> = [];
     const verifyTokenMock = vi.fn(async (_token: string): Promise<any> => ({ kind: 'device', userId: 'account' }));
     const database = {
-        session: { findFirst: async ({ where }: any) => where.accountId === 'account' && ['hub', 'worker'].includes(where.id) ? { id: where.id } : null },
+        session: {
+            findFirst: async ({ where }: any) => where.accountId === 'account' && ['hub', 'worker'].includes(where.id) ? { id: where.id } : null,
+            findMany: async ({ where }: any) => sessionRows
+                .filter((row) => row.accountId === where.accountId && where.id.in.includes(row.id) && (where.active === undefined || row.active === where.active))
+                .map((row) => ({ id: row.id, active: row.active })),
+        },
+        agentDirectoryEntry: {
+            findMany: async ({ where }: any) => directory
+                .filter((entry) => entry.accountId === where.accountId)
+                .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+                .map(({ sessionId, body, updatedAt }) => ({ sessionId, body, updatedAt })),
+        },
         agentMail: {
             create: async ({ data }: any) => {
                 const id = data.id ?? `random-${rows.size}`;
@@ -30,7 +43,7 @@ const { rows, database, verifyTokenMock } = vi.hoisted(() => {
             },
         },
     };
-    return { rows, database, verifyTokenMock };
+    return { rows, database, verifyTokenMock, directory, sessionRows };
 });
 vi.mock('@/storage/db', () => ({ db: database }));
 vi.mock('./auth', () => ({ lmcAuth: { verifyToken: verifyTokenMock, agentChannelKey: async () => 'test-key' } }));
@@ -159,6 +172,62 @@ describe('v3 recipient acknowledgements', () => {
             headers: workerHeaders,
         })).statusCode).toBe(200);
 
+        verifyTokenMock.mockImplementation(async () => ({ kind: 'device', userId: 'account' }));
+    });
+});
+
+describe('agent directory: live sessions by default, ended ones on request (v2.10.51)', () => {
+    const list = (query = '') => app.inject({ method: 'GET', url: `/v1/lmc/agent/directory${query}` });
+    beforeEach(() => {
+        directory.length = 0;
+        sessionRows.length = 0;
+        directory.push(
+            { accountId: 'account', sessionId: 'live-1', body: 'cipher-live', updatedAt: new Date(3_000) },
+            { accountId: 'account', sessionId: 'ended-1', body: 'cipher-ended', updatedAt: new Date(2_000) },
+            { accountId: 'account', sessionId: 'deleted-1', body: 'cipher-deleted', updatedAt: new Date(1_500) },
+            { accountId: 'other-account', sessionId: 'foreign-1', body: 'cipher-foreign', updatedAt: new Date(4_000) },
+        );
+        sessionRows.push(
+            { id: 'live-1', accountId: 'account', active: true },
+            { id: 'ended-1', accountId: 'account', active: false },
+            { id: 'foreign-1', accountId: 'other-account', active: true },
+        );
+    });
+
+    it('returns only live sessions by default, each marked active', async () => {
+        const reply = await list();
+        expect(reply.statusCode).toBe(200);
+        expect(reply.json().entries).toEqual([{ sessionId: 'live-1', body: 'cipher-live', updatedAt: new Date(3_000).toISOString(), active: true }]);
+        for (const off of ['?includeInactive=0', '?includeInactive=false']) {
+            expect((await list(off)).json().entries.map((entry: any) => entry.sessionId)).toEqual(['live-1']);
+        }
+    });
+
+    it('adds the ended sessions of the same account with includeInactive=1, and nothing of anyone else', async () => {
+        for (const on of ['?includeInactive=1', '?includeInactive=true']) {
+            const entries = (await list(on)).json().entries;
+            expect(entries.map((entry: any) => [entry.sessionId, entry.active])).toEqual([['live-1', true], ['ended-1', false]]);
+            expect(entries.every((entry: any) => typeof entry.active === 'boolean')).toBe(true);
+            expect(JSON.stringify(entries)).not.toContain('foreign');
+            // A directory entry whose session no longer exists is never listed.
+            expect(JSON.stringify(entries)).not.toContain('deleted');
+        }
+        expect((await list('?includeInactive=yes')).statusCode).toBe(400);
+    });
+
+    it('serves a session credential of the account, and refuses a group-chat robot session outright', async () => {
+        verifyTokenMock.mockImplementation(async () => ({ kind: 'session', userId: 'account', extras: { sessionId: 'live-1', machineId: 'machine-1', botMode: 'dm' } }));
+        expect((await list('?includeInactive=1')).json().entries).toHaveLength(2);
+        for (const botMode of ['group', 'anything-unreadable']) {
+            verifyTokenMock.mockImplementation(async () => ({ kind: 'session', userId: 'account', extras: { sessionId: 'live-1', machineId: 'machine-1', botMode } }));
+            for (const query of ['', '?includeInactive=1']) {
+                const reply = await list(query);
+                expect(reply.statusCode).toBe(403);
+                expect(reply.body).not.toContain('cipher');
+            }
+        }
+        verifyTokenMock.mockImplementation(async () => null);
+        expect((await list('?includeInactive=1')).statusCode).toBe(401);
         verifyTokenMock.mockImplementation(async () => ({ kind: 'device', userId: 'account' }));
     });
 });

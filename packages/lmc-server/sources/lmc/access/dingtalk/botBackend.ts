@@ -3,6 +3,7 @@ import { db } from '@/storage/db';
 import { allocateSessionSeqBatch, allocateUserSeq } from '@/storage/seq';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { buildNewMessageUpdate, eventRouter } from '@/app/events/eventRouter';
+import { isLocalStorage, putLocalFile, s3bucket, s3client } from '@/storage/files';
 import { lmcAuth } from '../../auth';
 import { createClusterRun } from '../clusterDispatch';
 import { loadClusterNodes, resolveClusterAllowedEngines } from '../clusterRuntime';
@@ -17,8 +18,10 @@ import { memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolici
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
 import { AccessError, type AccountRole } from '../policy';
 import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
+import { botScopeFromSessionMetadata } from '../runtimeScope';
 import { accessTransaction } from '../transaction';
-import type { DingtalkBotBackend } from './botBridge';
+import { botPermissionMode, type BotRecentSession, type DingtalkBotBackend } from './botBridge';
+import { buildBotFileRecord, deriveSessionBlobKey, encryptSessionBlob, newSessionAttachmentRef } from './botMedia';
 import type { DingtalkClient } from './client';
 import type { DingtalkBotEngine } from './config';
 import { prismaDingtalkRepo } from './repo';
@@ -161,6 +164,11 @@ export function createDingtalkBotBackend(deps: {
                     ...(input.routing.model ? { modelMode: input.routing.model } : {}),
                     ...(input.routing.effort ? { effortLevel: input.routing.effort } : {}),
                     ...(input.routing.fastMode ? { fastMode: true } : {}),
+                    // Autonomous mode is derived here from the chat type, not taken on trust: a group
+                    // session never gets it, whatever the caller passed.
+                    ...(input.permissionMode && input.botContext.mode === 'dm' && !input.sharedGroup
+                        ? { permissionMode: botPermissionMode(false, input.routing.engine) }
+                        : {}),
                 },
                 botContext: input.botContext,
                 // Only a shared group session leaves the actor's own pool, and only for the shared one.
@@ -204,6 +212,89 @@ export function createDingtalkBotBackend(deps: {
                 recipientFilter: { type: 'all-interested-in-session', sessionId: input.sessionId },
             });
             return { seq: message.seq };
+        },
+        /**
+         * Stores the files of a single-chat message as session attachments, the way the web app
+         * does: encrypted with the session's blob key, kept at `sessions/<sid>/attachments/<uuid>.enc`
+         * and announced by an encrypted `file` event. The bytes are written outside any transaction.
+         */
+        async postAttachments(input) {
+            const session = await requireSession(input.accountId, input.sessionId);
+            // Same gate a web message passes: the member must still be allowed on that machine and engine.
+            await accessTransaction((tx) => authorizeDeviceRun(tx, input.sessionId));
+            const sealed = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                tx,
+                { accountId: input.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
+                (key) => {
+                    // Second lock on the group rule: a session marked as a group session takes no files,
+                    // and one whose marker cannot be read is treated as one.
+                    let scope: ReturnType<typeof botScopeFromSessionMetadata>;
+                    try {
+                        scope = botScopeFromSessionMetadata(decryptResourceJson(key, session.metadata));
+                    } catch {
+                        scope = { botMode: 'group' };
+                    }
+                    if (scope?.botMode !== 'dm') throw new AccessError(403, 'attachments_forbidden', '当前会话不能接收附件。');
+                    const blobKey = deriveSessionBlobKey(key);
+                    try {
+                        return input.files.map((file) => {
+                            const ref = newSessionAttachmentRef(input.sessionId);
+                            return {
+                                ref,
+                                blob: Buffer.from(encryptSessionBlob(file.bytes, blobKey)),
+                                ciphertext: encryptResourceJson(key, buildBotFileRecord({ ref, file, size: file.bytes.byteLength, now: Date.now() })),
+                            };
+                        });
+                    } finally {
+                        blobKey.fill(0);
+                    }
+                },
+            ));
+            for (const item of sealed) {
+                if (isLocalStorage()) await putLocalFile(item.ref, item.blob);
+                else await s3client.putObject(s3bucket, item.ref, item.blob, item.blob.length);
+                const message = await db.$transaction(async (tx) => {
+                    const [seq] = await allocateSessionSeqBatch(input.sessionId, 1, tx);
+                    return tx.sessionMessage.create({
+                        data: { sessionId: input.sessionId, localId: randomUUID(), seq, content: { t: 'encrypted', c: item.ciphertext } },
+                    });
+                });
+                eventRouter.emitUpdate({
+                    userId: input.accountId,
+                    payload: buildNewMessageUpdate(message, input.sessionId, await allocateUserSeq(input.accountId), randomKeyNaked(12)),
+                    recipientFilter: { type: 'all-interested-in-session', sessionId: input.sessionId },
+                });
+            }
+            return { count: sealed.length };
+        },
+        /** The account's own sessions only, running or ended, newest first; a title that cannot be read is null. */
+        async listRecentSessions(accountId, limit) {
+            const rows = await db.session.findMany({
+                where: { accountId },
+                orderBy: { updatedAt: 'desc' },
+                take: Math.max(1, Math.min(20, Math.floor(limit))),
+                select: { id: true, active: true, updatedAt: true, metadata: true, dataEncryptionKey: true },
+            });
+            const recent: BotRecentSession[] = [];
+            for (const row of rows) {
+                let title: string | null = null;
+                if (row.dataEncryptionKey) {
+                    const ownerKey = row.dataEncryptionKey;
+                    try {
+                        const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId, ownerKey, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, row.metadata),
+                        )) as { name?: unknown; summary?: { text?: unknown } } | null;
+                        const text = typeof meta?.summary?.text === 'string' && meta.summary.text ? meta.summary.text : meta?.name;
+                        title = typeof text === 'string' && text ? text.slice(0, 200) : null;
+                    } catch {
+                        title = null;
+                    }
+                }
+                recent.push({ sessionId: row.id, title, active: row.active, updatedAt: row.updatedAt.getTime() });
+            }
+            return recent;
         },
         async openSessionReader(accountId, sessionId) {
             const session = await requireSession(accountId, sessionId);

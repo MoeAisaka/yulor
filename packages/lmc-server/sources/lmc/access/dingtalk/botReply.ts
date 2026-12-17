@@ -17,7 +17,10 @@ import { DINGTALK_API_BASE, type FetchLike } from './client';
 
 export const DINGTALK_CARD_CREATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances/createAndDeliver`;
 export const DINGTALK_CARD_STREAM_URL = `${DINGTALK_API_BASE}/v1.0/card/streaming`;
+export const DINGTALK_PROACTIVE_DM_URL = `${DINGTALK_API_BASE}/v1.0/robot/oToMessages/batchSend`;
 export const BOT_REPLY_MAX_CHARS = 12_000;
+/** A single-chat answer longer than one message is split into at most this many messages. */
+export const BOT_REPLY_MAX_CHUNKS = 4;
 export const BOT_REPLY_THROTTLE_MS = 450;
 const WEBHOOK_HOSTS = new Set(['oapi.dingtalk.com', 'api.dingtalk.com']);
 const TRUNCATION_NOTE = '\n\n…（内容较长，已截断）';
@@ -50,6 +53,31 @@ export function boundBotReplyText(text: string, suffix = '', maxChars = BOT_REPL
     if (Array.from(body).length + tail.length <= maxChars) return body + tail;
     const room = Math.max(0, maxChars - tail.length - TRUNCATION_NOTE.length);
     return Array.from(body).slice(0, room).join('').trimEnd() + TRUNCATION_NOTE + tail;
+}
+
+/**
+ * Splits a long answer into at most `maxChunks` messages of at most `maxChars` characters each,
+ * cutting at a paragraph break when one is in reach, then at a line break, and only then mid-line.
+ * What does not fit in the last message is cut off with the truncation note. `suffix` (the web
+ * link) always ends the last message.
+ */
+export function splitBotReplyChunks(text: string, suffix = '', maxChars = BOT_REPLY_MAX_CHARS, maxChunks = BOT_REPLY_MAX_CHUNKS): string[] {
+    const tail = suffix ? `\n\n${suffix}` : '';
+    let rest = Array.from(text.trim());
+    const chunks: string[] = [];
+    while (chunks.length < maxChunks - 1 && rest.length + tail.length > maxChars) {
+        const window = rest.slice(0, maxChars).join('');
+        // A break in the second half of the window keeps messages reasonably full.
+        const floor = Math.floor(window.length / 2);
+        const paragraph = window.lastIndexOf('\n\n');
+        const line = window.lastIndexOf('\n');
+        const cutAt = paragraph >= floor ? paragraph : line >= floor ? line : -1;
+        const head = cutAt >= 0 ? window.slice(0, cutAt) : window;
+        chunks.push(head.trimEnd());
+        rest = Array.from(rest.join('').slice(head.length).trimStart());
+    }
+    chunks.push(boundBotReplyText(rest.join(''), suffix, maxChars));
+    return chunks.filter((chunk) => chunk.length > 0);
 }
 
 async function postJson(
@@ -98,6 +126,33 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
     if (!result || result.status !== 200) return false;
     const errcode = (result.body as { errcode?: unknown } | null)?.errcode;
     return errcode === undefined || errcode === null || errcode === 0 || errcode === '0';
+}
+
+/**
+ * One Markdown message sent by the robot to one member in single chat, without a `sessionWebhook`.
+ * It is the way out when a turn outlives its webhook, and it carries every message after the first
+ * of a long answer. Single chat only: nothing here can address a group.
+ */
+export async function sendProactiveDmMarkdown(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
+    robotCode: string;
+    userId: string;
+    title: string;
+    text: string;
+}): Promise<boolean> {
+    if (!input.robotCode || !input.userId) return false;
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        return false;
+    }
+    const result = await postJson(deps.fetch, DINGTALK_PROACTIVE_DM_URL, 'POST', {
+        robotCode: input.robotCode,
+        userIds: [input.userId],
+        msgKey: 'sampleMarkdown',
+        msgParam: JSON.stringify({ title: input.title, text: input.text }),
+    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
+    return Boolean(result && result.status === 200);
 }
 
 export type AiCardTarget = { isGroup: boolean; conversationId: string; senderStaffId: string; robotCode: string };
@@ -264,8 +319,15 @@ export function createBotReplySession(deps: {
             if (wait === 0) pushPending();
             else timer = timers.setTimeout(pushPending, wait);
         },
-        /** Delivers the final text once. Returns the channel that carried it, or null when both failed. */
-        async finish(finalText: string, options?: { isError?: boolean }): Promise<'card' | 'markdown' | null> {
+        /**
+         * Delivers the final text once. Returns the channel that carried it (its first message), or
+         * null when every channel failed.
+         *
+         * A group gets exactly one message, cut to the channel limit. Single chat gets up to
+         * `BOT_REPLY_MAX_CHUNKS` messages: the first on the card or the webhook, the rest sent by the
+         * robot itself; and when card and webhook both fail, the robot sends the first one too.
+         */
+        async finish(finalText: string, options?: { isError?: boolean }): Promise<'card' | 'markdown' | 'proactive' | null> {
             if (finished || closing) return null;
             closing = true;
             if (timer !== null) timers.clearTimeout(timer);
@@ -273,19 +335,31 @@ export function createBotReplySession(deps: {
             pendingText = null;
             await chain.catch(() => {});
             finished = true;
-            const text = bound(finalText);
-            if (mode === 'card' && outTrackId) {
-                const ok = await streamAiCard(card, { outTrackId, contentKey: input.cardContentKey, content: text, isFinalize: true, isError: options?.isError === true });
-                if (ok) return 'card';
-            }
-            const sent = await replyViaSessionWebhook({ fetch: deps.fetch, timeoutMs: deps.timeoutMs }, {
+            const chunks = input.isGroup ? [bound(finalText)] : splitBotReplyChunks(finalText, input.suffix ?? '');
+            const text = chunks[0] ?? bound(finalText);
+            const proactive = (chunk: string) => input.isGroup
+                ? Promise.resolve(false)
+                : sendProactiveDmMarkdown(card, { robotCode: input.robotCode, userId: input.senderStaffId, title: input.title, text: chunk });
+            const viaWebhook = (chunk: string) => replyViaSessionWebhook({ fetch: deps.fetch, timeoutMs: deps.timeoutMs }, {
                 sessionWebhook: input.sessionWebhook,
                 title: input.title,
-                text,
+                text: chunk,
                 isGroup: input.isGroup,
                 senderStaffId: input.senderStaffId,
             });
-            return sent ? 'markdown' : null;
+            let channel: 'card' | 'markdown' | 'proactive' | null = null;
+            if (mode === 'card' && outTrackId) {
+                const ok = await streamAiCard(card, { outTrackId, contentKey: input.cardContentKey, content: text, isFinalize: true, isError: options?.isError === true });
+                if (ok) channel = 'card';
+            }
+            if (!channel && await viaWebhook(text)) channel = 'markdown';
+            if (!channel && await proactive(text)) channel = 'proactive';
+            // The rest of a long single-chat answer, in order; a message that cannot be sent ends it.
+            for (const chunk of chunks.slice(1)) {
+                if (!channel) break;
+                if (!(await proactive(chunk) || await viaWebhook(chunk))) break;
+            }
+            return channel;
         },
     };
 }
