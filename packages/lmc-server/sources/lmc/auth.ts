@@ -86,9 +86,14 @@ export async function prepareLmcAccount(username: string, password: string, opts
 }
 export const lmcAuth = {
     async init() { masterKey(); },
-    async createSessionToken(tx: Prisma.TransactionClient, accountId: string, sessionId: string, machineId: string) {
+    /**
+     * `extraScope` adds server-decided restrictions (for example `botMode`) to the session credential.
+     * `sessionId` / `machineId` always win, so a caller can never widen or redirect the scope with it.
+     */
+    async createSessionToken(tx: Prisma.TransactionClient, accountId: string, sessionId: string, machineId: string, extraScope?: Record<string, unknown>) {
         const token = randomBytes(32).toString('base64url');
-        await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'session', extras: { sessionId, machineId }, expiresAt: PERMANENT_LOGIN_EXPIRES_AT } });
+        const extras = { ...(extraScope ?? {}), sessionId, machineId } as Prisma.InputJsonObject;
+        await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'session', extras, expiresAt: PERMANENT_LOGIN_EXPIRES_AT } });
         return token;
     },
     async resourcePublicKey(tx: Prisma.TransactionClient, accountId: string) {

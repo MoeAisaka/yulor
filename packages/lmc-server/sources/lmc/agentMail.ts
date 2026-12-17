@@ -20,7 +20,7 @@ import { AGENT_MAIL_RECEIPT_PROTOCOL } from 'lmc-wire';
  * cannot bill an account forever.
  */
 export const AGENT_MAIL_MAX_HOPS = 4;
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 128 * 1024;
 
 const bearer = (request: FastifyRequest) => request.headers.authorization?.replace(/^Bearer /, '') || '';
 

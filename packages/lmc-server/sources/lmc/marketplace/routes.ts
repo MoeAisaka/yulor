@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
+import { parseRuntimeScope } from '../access/runtimeScope';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
 import { probeMarketplaceMcpItem } from './probe';
@@ -34,7 +35,7 @@ export interface MarketplaceMemberSummary {
 
 export interface MarketplaceRouteDeps {
     origin: string;
-    verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
+    verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     loadAccountIdentity?: (userId: string) => Promise<MarketplaceRuntimeIdentity | null>;
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
@@ -167,8 +168,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             if (!account || !account.enabled) {
                 throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
             }
-            return { ...account, tokenKind: verified.kind };
+            return { ...account, tokenKind: verified.kind, tokenExtras: verified.extras };
         };
+        /** True for the credential of a session that answers in a company group chat. */
+        const isGroupBotSession = (actor: { tokenKind: string; tokenExtras?: unknown }): boolean =>
+            actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group';
 
         /**
          * Marketplace governance accepts browser ('web') and host-owner Agent ('device')
@@ -220,7 +224,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     identity = null;
                 }
             }
-            return marketplaceStore.getRevisions(actor.id, actor.role, identity);
+            return marketplaceStore.getRevisions(actor.id, actor.role, identity, isGroupBotSession(actor) ? { groupSafeOnly: true } : undefined);
         });
 
         scope.get('/v1/lmc/marketplace/personalization', async (req) => {
@@ -486,7 +490,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     identity = null;
                 }
             }
-            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity);
+            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, isGroupBotSession(actor) ? { groupSafeOnly: true } : undefined);
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {

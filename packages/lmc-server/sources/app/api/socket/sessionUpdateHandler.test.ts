@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from '@/lmc/access/memberPolicies';
 import {
+    assertBotScopeNotMutated,
     assertOrchestrationRoleNotForged,
+    validateSessionMetadataUpdateForConnection,
     validateUserScopedSessionMetadataUpdate,
 } from './sessionUpdateHandler';
 
@@ -315,5 +317,69 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
             storedMeta: { flavor: 'claude', orchestration: { role: 'hub', workers: [] } },
             nextMeta: { flavor: 'claude', orchestration: { role: 'worker', hub: { sessionId: 'hub-1' } } },
         })).toThrow(/执行节点/);
+    });
+
+    it('keeps dingtalkBot isolation marker immutable across admin, web/user-scoped, and session-scoped updates', () => {
+        const policy = resolveEffectiveMemberPolicy('acct-bot-member', 'member');
+        const storedGroup = {
+            flavor: 'agy',
+            name: 'Group Bot',
+            dingtalkBot: { mode: 'group', conversationId: 'cidGROUP0001' },
+        };
+        const storedDm = {
+            flavor: 'agy',
+            name: 'DM Bot',
+            dingtalkBot: { mode: 'dm', conversationId: 'cidDM0001' },
+        };
+
+        // Legitimate non-bot edits preserving the exact dingtalkBot marker succeed for every role/connection.
+        for (const role of ['admin', 'co_admin', 'member'] as const) {
+            for (const isWebOrUserScoped of [true, false]) {
+                expect(() => validateSessionMetadataUpdateForConnection({
+                    actorRole: role,
+                    isWebOrUserScoped,
+                    policy: role === 'admin' ? null : policy,
+                    trustedFlavor: 'agy',
+                    storedMeta: storedGroup,
+                    nextMeta: { ...storedGroup, name: 'Renamed Group Bot' },
+                })).not.toThrow();
+            }
+        }
+
+        // Stripping, downgrading, corrupting, or retargeting dingtalkBot is rejected for ALL roles & connections.
+        const tamperCases: Array<Record<string, unknown>> = [
+            { flavor: 'agy', name: 'Stripped' },
+            { ...storedGroup, dingtalkBot: null },
+            { ...storedGroup, dingtalkBot: { mode: 'dm', conversationId: 'cidGROUP0001' } },
+            { ...storedGroup, dingtalkBot: { mode: 'group', conversationId: 'cidOTHER999' } },
+            { ...storedGroup, dingtalkBot: { mode: 'invalid', conversationId: 'cidGROUP0001' } },
+        ];
+        for (const nextMeta of tamperCases) {
+            expect(() => assertBotScopeNotMutated({ storedMeta: storedGroup, nextMeta })).toThrow(/隔离标记/);
+            for (const role of ['admin', 'co_admin', 'member'] as const) {
+                for (const isWebOrUserScoped of [true, false]) {
+                    expect(() => validateSessionMetadataUpdateForConnection({
+                        actorRole: role,
+                        isWebOrUserScoped,
+                        policy: role === 'admin' ? null : policy,
+                        trustedFlavor: 'agy',
+                        storedMeta: storedGroup,
+                        nextMeta,
+                    })).toThrow(/隔离标记/);
+                }
+            }
+        }
+
+        // DM bot marker is also immutable once stamped.
+        expect(() => assertBotScopeNotMutated({
+            storedMeta: storedDm,
+            nextMeta: { flavor: 'agy', name: 'Stripped DM' },
+        })).toThrow(/隔离标记/);
+
+        // Ordinary sessions without a dingtalkBot marker remain unaffected.
+        expect(() => assertBotScopeNotMutated({
+            storedMeta: { flavor: 'agy', name: 'Regular' },
+            nextMeta: { flavor: 'agy', name: 'Regular Renamed' },
+        })).not.toThrow();
     });
 });

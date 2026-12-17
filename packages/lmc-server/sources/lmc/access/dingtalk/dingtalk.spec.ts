@@ -1,11 +1,11 @@
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDingtalkClient, sanitizeDingtalkDisplayName } from './client';
-import { dingtalkConfigView, resetDingtalkConfigCacheForTest, resolveDingtalkRuntime, updateDingtalkConfig } from './config';
-import { NONCE_COOKIE, dingtalkLoginOptions, registerDingtalkRoutes } from './routes';
+import { dingtalkConfigView, isDingtalkBotActive, resetDingtalkConfigCacheForTest, resolveDingtalkRuntime, updateDingtalkConfig } from './config';
+import { NONCE_COOKIE, dingtalkLoginOptions, registerDingtalkRoutes, type DingtalkBotControl, type DingtalkBotStatus } from './routes';
 import { CALLBACK_PATH, createDingtalkService, massOffboardingThreshold, pendingUsernameCandidates, sanitizeReturnPath, STATE_TTL_MS } from './service';
 import { createDingtalkSimulator, createMemoryRepo, TEST_SECRETS } from './testkit';
 
@@ -41,7 +41,7 @@ afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
 });
 
-async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; autoProvisionPending?: boolean } = {}) {
+async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; autoProvisionPending?: boolean; bot?: DingtalkBotControl } = {}) {
     const mem = createMemoryRepo();
     const sim = createDingtalkSimulator(CORP);
     const logs: string[] = [];
@@ -70,6 +70,7 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; a
         config: { view: dingtalkConfigView, update: updateDingtalkConfig },
         audit: async (e) => { mem.audits.push(e); },
         sessionCookie: (token) => `lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+        ...(opts.bot ? { bot: opts.bot } : {}),
     });
     await app.ready();
     const responses: LightMyRequestResponse[] = [];
@@ -650,5 +651,205 @@ describe('zero-permission pending self-onboarding (autoProvisionPending)', () =>
         expect(sanitizeDingtalkDisplayName('名'.repeat(100))).toBe('名'.repeat(64));
         expect(sanitizeDingtalkDisplayName('\n\t')).toBeNull();
         expect(sanitizeDingtalkDisplayName(42)).toBeNull();
+    });
+});
+
+describe('robot settings and status contract', () => {
+    const BOT_VIEW_DEFAULTS = {
+        botEnabled: false,
+        botActive: false,
+        botAllowGroup: false,
+        botAllowedGroups: [],
+        botCardTemplateId: null,
+        botCardContentKey: 'content',
+        botDefaultEngine: 'agy',
+        botDefaultModel: null,
+        botDefaultEffort: 'low',
+        botMaxConcurrent: 3,
+        botUserCooldownSec: 5,
+        botGroupRateLimitPerMin: 6,
+    };
+    const STATUS_KEYS = ['active', 'activeTurns', 'connectedAt', 'enabled', 'lastError', 'lastHeartbeatAt', 'lastMessageAt', 'maxConcurrent', 'recentBlockedGroups', 'state'];
+
+    function fakeBot(): DingtalkBotControl & { calls: string[]; state: DingtalkBotStatus } {
+        const calls: string[] = [];
+        const state: DingtalkBotStatus = {
+            enabled: true, active: true, state: 'connected',
+            connectedAt: '2026-01-02T03:04:05.000Z', lastHeartbeatAt: '2026-01-02T03:04:35.000Z', lastMessageAt: null, lastError: null,
+            activeTurns: 1, maxConcurrent: 3,
+            recentBlockedGroups: [{ conversationId: 'cidGROUP0001', title: 'Product Team', lastSeenAt: '2026-01-02T03:00:00.000Z', lastSenderName: 'Alice', hitCount: 2 }],
+        };
+        return { calls, state, status: () => state, reconcile: () => { calls.push('reconcile'); }, reconnect: () => { calls.push('reconnect'); } };
+    }
+
+    it('returns all twelve robot fields with defaults, also for a settings file written before the robot existed', async () => {
+        const h = await harness();
+        const fresh = (await h.call('GET', '/v1/lmc/dingtalk/config', { token: h.adminToken })).json().config;
+        expect(fresh).toMatchObject(BOT_VIEW_DEFAULTS);
+        expect(Object.keys(fresh).filter((key) => key.startsWith('bot')).sort()).toEqual(Object.keys(BOT_VIEW_DEFAULTS).sort());
+
+        writeFileSync(join(dataDir, 'lmc-dingtalk.json'), JSON.stringify({
+            schemaVersion: 1, enabled: false, allowPasswordLogin: true, appKey: APP_KEY, corpId: CORP,
+            appSecretSealed: null, secretUpdatedAt: null, syncIntervalMinutes: 45, updatedAt: 1, updatedBy: 'acct-admin',
+        }), { mode: 0o600 });
+        resetDingtalkConfigCacheForTest();
+        const legacy = (await h.call('GET', '/v1/lmc/dingtalk/config', { token: h.adminToken })).json().config;
+        expect(legacy).toMatchObject({ ...BOT_VIEW_DEFAULTS, appKey: APP_KEY, syncIntervalMinutes: 45 });
+        expect(resolveDingtalkRuntime()).toMatchObject({ ...BOT_VIEW_DEFAULTS, active: false });
+        expect(isDingtalkBotActive()).toBe(false);
+    });
+
+    it('switches the robot on only with sign-in enabled and complete credentials; botActive follows sign-in', async () => {
+        const h = await harness();
+        const refused = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { botEnabled: true } });
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().code).toBe('incomplete_config');
+        expect(dingtalkConfigView().botEnabled).toBe(false);
+        // Credentials without the sign-in switch are not enough either.
+        const half = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, botEnabled: true } });
+        expect(half.json().code).toBe('incomplete_config');
+
+        const on = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { enabled: true, appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, botEnabled: true } });
+        expect(on.statusCode).toBe(200);
+        expect(on.json().config).toMatchObject({ enabled: true, active: true, botEnabled: true, botActive: true });
+        expect(isDingtalkBotActive()).toBe(true);
+        expect(resolveDingtalkRuntime()).toMatchObject({ botEnabled: true, botActive: true });
+        expect(h.mem.audits.at(-1)).toMatchObject({ action: 'dingtalk.config.update', after: { botEnabled: true } });
+
+        // Turning sign-in off leaves the robot switch stored but inactive.
+        const off = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { enabled: false } });
+        expect(off.statusCode).toBe(200);
+        expect(off.json().config).toMatchObject({ enabled: false, active: false, botEnabled: true, botActive: false });
+        expect(isDingtalkBotActive()).toBe(false);
+        // With multi-account off the robot is inactive as well.
+        await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { enabled: true } });
+        process.env.LMC_MULTI_ACCOUNT_ENABLED = '0';
+        expect(resolveDingtalkRuntime().botActive).toBe(false);
+        assertNoSecretLeak(h);
+    });
+
+    it('validates, trims and de-duplicates robot settings, and accepts 100 allowlisted groups in one request', async () => {
+        const h = await harness({ enable: true });
+        const put = (body: unknown) => h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body });
+        const saved = await put({
+            botAllowGroup: true,
+            botAllowedGroups: [' cidGROUP0001 ', 'cidGROUP0002', 'cidGROUP0001', 'cid+/=.-_AZaz09'],
+            botCardTemplateId: ' 6f1e2d3c-0001.schema ',
+            botCardContentKey: ' answer ',
+            botDefaultEngine: 'claude',
+            botDefaultModel: '  claude-sonnet-5-5  ',
+            botDefaultEffort: 'medium',
+            botMaxConcurrent: 20,
+            botUserCooldownSec: 0,
+            botGroupRateLimitPerMin: 60,
+        });
+        expect(saved.statusCode).toBe(200);
+        expect(saved.json().config).toMatchObject({
+            botAllowGroup: true,
+            botAllowedGroups: ['cidGROUP0001', 'cidGROUP0002', 'cid+/=.-_AZaz09'],
+            botCardTemplateId: '6f1e2d3c-0001.schema',
+            botCardContentKey: 'answer',
+            botDefaultEngine: 'claude',
+            botDefaultModel: 'claude-sonnet-5-5',
+            botDefaultEffort: 'medium',
+            botMaxConcurrent: 20,
+            botUserCooldownSec: 0,
+            botGroupRateLimitPerMin: 60,
+        });
+        // Explicit nulls: automatic engine, automatic model, default effort.
+        const cleared = await put({ botDefaultEngine: null, botDefaultModel: '', botDefaultEffort: null, botCardTemplateId: null });
+        expect(cleared.json().config).toMatchObject({ botDefaultEngine: null, botDefaultModel: null, botDefaultEffort: null, botCardTemplateId: null });
+
+        for (const bad of [
+            { botAllowedGroups: Array.from({ length: 101 }, (_, i) => `cidGROUP${String(i).padStart(4, '0')}`) },
+            { botAllowedGroups: ['abc'] },
+            { botAllowedGroups: ['has space inside'] },
+            { botAllowedGroups: 'cidGROUP0001' },
+            { botCardTemplateId: 'bad template' },
+            { botCardTemplateId: 'abc' },
+            { botCardContentKey: '' },
+            { botCardContentKey: 'bad key!' },
+            { botDefaultEngine: 'gemini' },
+            { botDefaultEffort: 'xhigh' },
+            { botDefaultModel: 'm'.repeat(129) },
+            { botMaxConcurrent: 0 },
+            { botMaxConcurrent: 21 },
+            { botMaxConcurrent: 1.5 },
+            { botUserCooldownSec: -1 },
+            { botUserCooldownSec: 301 },
+            { botGroupRateLimitPerMin: 0 },
+            { botGroupRateLimitPerMin: 61 },
+            { botEnabled: 'yes' },
+            { botActive: true },
+            { botUnknown: 1 },
+        ]) {
+            const res = await put(bad);
+            expect(res.statusCode, JSON.stringify(bad).slice(0, 60)).toBe(400);
+            expect(res.json().code).toBe('invalid_input');
+        }
+        expect(dingtalkConfigView().botAllowedGroups).toEqual(['cidGROUP0001', 'cidGROUP0002', 'cid+/=.-_AZaz09']);
+
+        // 100 ids of the maximum length are about 13 KiB: over the old 4 KiB limit, inside the new 32 KiB one.
+        const hundred = Array.from({ length: 100 }, (_, i) => `cid${String(i).padStart(3, '0')}${'x'.repeat(122)}`);
+        expect(JSON.stringify({ botAllowedGroups: hundred }).length).toBeGreaterThan(4096);
+        const big = await put({ botAllowedGroups: hundred });
+        expect(big.statusCode).toBe(200);
+        expect(big.json().config.botAllowedGroups).toEqual(hundred);
+        expect(h.mem.audits.at(-1)).toMatchObject({ after: { botAllowedGroups: 100 } });
+        const tooBig = await put({ botDefaultModel: 'm'.repeat(40_000) });
+        expect(tooBig.statusCode).toBe(413);
+    });
+
+    it('status is admin-only and always carries every field, also without a running robot', async () => {
+        const h = await harness();
+        const member = h.mem.login(h.mem.addAccount('acct-m'));
+        const coAdmin = h.mem.login(h.mem.addAccount('acct-co', 'co_admin'));
+        for (const path of ['/v1/lmc/dingtalk/bot/status', '/v1/lmc/dingtalk/bot/reconnect']) {
+            const method = path.endsWith('status') ? 'GET' : 'POST';
+            expect((await h.call(method, path)).statusCode).toBe(401);
+            expect((await h.call(method, path, { token: member })).statusCode).toBe(403);
+            expect((await h.call(method, path, { token: coAdmin })).statusCode).toBe(403);
+            expect((await h.call(method, path, { token: h.adminToken, origin: 'https://evil.example.test' })).statusCode).toBe(403);
+        }
+        const res = await h.call('GET', '/v1/lmc/dingtalk/bot/status', { token: h.adminToken });
+        expect(res.statusCode).toBe(200);
+        expect(Object.keys(res.json())).toEqual(['status']);
+        expect(Object.keys(res.json().status).sort()).toEqual(STATUS_KEYS);
+        expect(res.json().status).toEqual({ enabled: false, active: false, state: 'stopped', connectedAt: null, lastHeartbeatAt: null, lastMessageAt: null, lastError: null, activeTurns: 0, maxConcurrent: 3, recentBlockedGroups: [] });
+        // Off or unavailable: reconnect is refused with a stable code.
+        const refused = await h.call('POST', '/v1/lmc/dingtalk/bot/reconnect', { token: h.adminToken });
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().code).toBe('bot_not_enabled');
+
+        process.env.LMC_MULTI_ACCOUNT_ENABLED = '0';
+        expect((await h.call('GET', '/v1/lmc/dingtalk/bot/status', { token: h.adminToken })).statusCode).toBe(404);
+        expect((await h.call('POST', '/v1/lmc/dingtalk/bot/reconnect', { token: h.adminToken })).statusCode).toBe(404);
+    });
+
+    it('reports the running robot, reconciles it after every settings change and audits a reconnect', async () => {
+        const bot = fakeBot();
+        const h = await harness({ enable: true, bot });
+        const status = await h.call('GET', '/v1/lmc/dingtalk/bot/status', { token: h.adminToken });
+        expect(status.json()).toEqual({ status: bot.state });
+        expect(Object.keys(status.json().status).sort()).toEqual(STATUS_KEYS);
+        expect(Object.keys(status.json().status.recentBlockedGroups[0]).sort()).toEqual(['conversationId', 'hitCount', 'lastSeenAt', 'lastSenderName', 'title']);
+
+        // Sign-in on, robot switch still off: no reconnect.
+        const early = await h.call('POST', '/v1/lmc/dingtalk/bot/reconnect', { token: h.adminToken });
+        expect(early.statusCode).toBe(409);
+        expect(early.json().code).toBe('bot_not_enabled');
+        expect(bot.calls).toEqual([]);
+
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { botEnabled: true } })).statusCode).toBe(200);
+        expect(bot.calls).toEqual(['reconcile']);
+        const done = await h.call('POST', '/v1/lmc/dingtalk/bot/reconnect', { token: h.adminToken });
+        expect(done.statusCode).toBe(200);
+        expect(done.json()).toEqual({ status: bot.state });
+        expect(bot.calls).toEqual(['reconcile', 'reconnect']);
+        expect(h.mem.audits.at(-1)).toMatchObject({ actorId: h.admin, targetId: 'dingtalk', action: 'dingtalk.bot.reconnect' });
+        // A refused settings change does not touch the robot.
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { botMaxConcurrent: 99 } })).statusCode).toBe(400);
+        expect(bot.calls).toEqual(['reconcile', 'reconnect']);
+        assertNoSecretLeak(h);
     });
 });

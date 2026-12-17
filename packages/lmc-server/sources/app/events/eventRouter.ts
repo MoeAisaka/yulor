@@ -233,12 +233,65 @@ export interface EphemeralPayload {
     [key: string]: any;
 }
 
+/** What an in-process session observer receives (ciphertext only; observers decrypt themselves). */
+export type SessionObserverEvent = {
+    type: 'new-message';
+    userId: string;
+    sessionId: string;
+    message: { id?: string; seq?: number; localId?: string | null; content?: { t?: string; c?: string } };
+} | {
+    type: 'activity';
+    userId: string;
+    sessionId: string;
+    active: boolean;
+    thinking: boolean;
+    activeAt: number;
+};
+export type SessionObserver = (event: SessionObserverEvent) => void;
+
 // === EVENT ROUTER CLASS ===
 
 class EventRouter {
     private static readonly MAX_SHARED_ACTIVITY_CACHE = 2048;
     private io!: Server;
     private lastSharedActivity = new Map<string, { active: boolean; thinking: boolean }>();
+    private sessionObservers = new Map<string, Set<SessionObserver>>();
+
+    // === INTERNAL SESSION OBSERVERS (same process only) ===
+
+    /**
+     * Server-side subscription to one session's new messages and activity, for in-process bridges.
+     * Costs one map-size check per emit while nobody subscribes. A throwing listener never affects
+     * delivery to clients or to other listeners. Returns the unsubscribe function (idempotent).
+     */
+    subscribeSessionObserver(sessionId: string, listener: SessionObserver): () => void {
+        let listeners = this.sessionObservers.get(sessionId);
+        if (!listeners) {
+            listeners = new Set();
+            this.sessionObservers.set(sessionId, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+            const current = this.sessionObservers.get(sessionId);
+            if (!current) return;
+            current.delete(listener);
+            if (current.size === 0) this.sessionObservers.delete(sessionId);
+        };
+    }
+
+    private notifySessionObservers(sessionId: unknown, build: () => SessionObserverEvent): void {
+        if (this.sessionObservers.size === 0 || typeof sessionId !== 'string') return;
+        const listeners = this.sessionObservers.get(sessionId);
+        if (!listeners || listeners.size === 0) return;
+        const event = build();
+        for (const listener of [...listeners]) {
+            try {
+                listener(event);
+            } catch {
+                // Observers are best-effort and isolated from each other.
+            }
+        }
+    }
 
     // === INITIALIZATION ===
 
@@ -285,6 +338,9 @@ class EventRouter {
         }
         const sharedId = body.t === 'new-message' ? body.sid : ['new-session', 'update-session'].includes(body.t) ? body.id : null;
         if (typeof sharedId === 'string') void notifySharedSession(params.userId, sharedId).catch(() => log({ module: 'sharing' }, 'Shared session notification failed'));
+        if (body.t === 'new-message') {
+            this.notifySessionObservers(body.sid, () => ({ type: 'new-message', userId: params.userId, sessionId: body.sid, message: body.message ?? {} }));
+        }
         this.emit({
             userId: params.userId,
             eventName: 'update',
@@ -314,6 +370,14 @@ class EventRouter {
                 }
                 void notifySharedSession(params.userId, params.payload.id).catch(() => log({ module: 'sharing' }, 'Shared activity notification failed'));
             }
+            this.notifySessionObservers(params.payload.id, () => ({
+                type: 'activity',
+                userId: params.userId,
+                sessionId: params.payload.id,
+                active,
+                thinking,
+                activeAt: typeof params.payload.activeAt === 'number' ? params.payload.activeAt : Date.now(),
+            }));
         }
         this.emit({
             userId: params.userId,

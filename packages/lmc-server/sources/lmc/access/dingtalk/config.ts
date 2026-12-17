@@ -25,6 +25,28 @@ export const DEFAULT_SYNC_MINUTES = 30;
 export const MIN_SYNC_MINUTES = 5;
 export const MAX_SYNC_MINUTES = 1440;
 
+// ---- Stream-mode robot (off by default; needs sign-in enabled with complete credentials) ----
+export const BOT_GROUP_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
+export const BOT_CARD_TEMPLATE_RE = /^[A-Za-z0-9._-]{4,128}$/;
+export const BOT_CARD_CONTENT_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+export const BOT_MAX_ALLOWED_GROUPS = 100;
+export const BOT_ENGINES = ['agy', 'claude', 'codex'] as const;
+export type DingtalkBotEngine = (typeof BOT_ENGINES)[number];
+export const BOT_EFFORTS = ['low', 'medium', 'high'] as const;
+export type DingtalkBotEffort = (typeof BOT_EFFORTS)[number];
+export const BOT_DEFAULTS = Object.freeze({
+    botEnabled: false,
+    botAllowGroup: false,
+    botCardTemplateId: null,
+    botCardContentKey: 'content',
+    botDefaultEngine: 'agy' as DingtalkBotEngine,
+    botDefaultModel: null,
+    botDefaultEffort: 'low' as DingtalkBotEffort,
+    botMaxConcurrent: 3,
+    botUserCooldownSec: 5,
+    botGroupRateLimitPerMin: 6,
+});
+
 const StoredSchema = z.object({
     schemaVersion: z.literal(1),
     enabled: z.boolean(),
@@ -36,6 +58,18 @@ const StoredSchema = z.object({
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable(),
     /** Unbound employees who scan in get a zero-permission account awaiting admin approval. */
     autoProvisionPending: z.boolean().optional(),
+    // Robot settings: every field is optional so files written before the robot existed keep loading.
+    botEnabled: z.boolean().optional(),
+    botAllowGroup: z.boolean().optional(),
+    botAllowedGroups: z.array(z.string().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
+    botCardContentKey: z.string().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
+    botDefaultEngine: z.enum(BOT_ENGINES).nullable().optional(),
+    botDefaultModel: z.string().min(1).max(128).nullable().optional(),
+    botDefaultEffort: z.enum(BOT_EFFORTS).nullable().optional(),
+    botMaxConcurrent: z.number().int().min(1).max(20).optional(),
+    botUserCooldownSec: z.number().int().min(0).max(300).optional(),
+    botGroupRateLimitPerMin: z.number().int().min(1).max(60).optional(),
     updatedAt: z.number().int().nullable(),
     updatedBy: z.string().max(191).nullable(),
 });
@@ -50,6 +84,17 @@ const EMPTY: Stored = {
     appSecretSealed: null,
     secretUpdatedAt: null,
     syncIntervalMinutes: null,
+    botEnabled: BOT_DEFAULTS.botEnabled,
+    botAllowGroup: BOT_DEFAULTS.botAllowGroup,
+    botAllowedGroups: [],
+    botCardTemplateId: BOT_DEFAULTS.botCardTemplateId,
+    botCardContentKey: BOT_DEFAULTS.botCardContentKey,
+    botDefaultEngine: BOT_DEFAULTS.botDefaultEngine,
+    botDefaultModel: BOT_DEFAULTS.botDefaultModel,
+    botDefaultEffort: BOT_DEFAULTS.botDefaultEffort,
+    botMaxConcurrent: BOT_DEFAULTS.botMaxConcurrent,
+    botUserCooldownSec: BOT_DEFAULTS.botUserCooldownSec,
+    botGroupRateLimitPerMin: BOT_DEFAULTS.botGroupRateLimitPerMin,
     updatedAt: null,
     updatedBy: null,
 };
@@ -63,8 +108,36 @@ export const DingtalkConfigPatchSchema = z.object({
     clearAppSecret: z.literal(true).optional(),
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable().optional(),
     autoProvisionPending: z.boolean().optional(),
+    botEnabled: z.boolean().optional(),
+    botAllowGroup: z.boolean().optional(),
+    botAllowedGroups: z.array(z.string().trim().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
+    botCardContentKey: z.string().trim().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
+    botDefaultEngine: z.enum(BOT_ENGINES).nullable().optional(),
+    botDefaultModel: z.string().trim().max(128).nullable().optional(),
+    botDefaultEffort: z.enum(BOT_EFFORTS).nullable().optional(),
+    botMaxConcurrent: z.number().int().min(1).max(20).optional(),
+    botUserCooldownSec: z.number().int().min(0).max(300).optional(),
+    botGroupRateLimitPerMin: z.number().int().min(1).max(60).optional(),
 }).strict().refine((patch) => !(patch.appSecret !== undefined && patch.clearAppSecret), 'appSecret and clearAppSecret are exclusive');
 export type DingtalkConfigPatch = z.infer<typeof DingtalkConfigPatchSchema>;
+
+/** Robot settings with defaults applied; shared by the runtime and the admin view. */
+export type DingtalkBotSettings = {
+    botEnabled: boolean;
+    /** Derived: sign-in active (switch on + complete credentials) and the robot switch on. */
+    botActive: boolean;
+    botAllowGroup: boolean;
+    botAllowedGroups: string[];
+    botCardTemplateId: string | null;
+    botCardContentKey: string;
+    botDefaultEngine: DingtalkBotEngine | null;
+    botDefaultModel: string | null;
+    botDefaultEffort: DingtalkBotEffort | null;
+    botMaxConcurrent: number;
+    botUserCooldownSec: number;
+    botGroupRateLimitPerMin: number;
+};
 
 export type DingtalkRuntime = {
     active: boolean;
@@ -73,7 +146,7 @@ export type DingtalkRuntime = {
     credentials: { appKey: string; appSecret: string; corpId: string } | null;
     syncIntervalMinutes: number;
     autoProvisionPending: boolean;
-};
+} & DingtalkBotSettings;
 
 /** Admin view: never contains the secret. */
 export type DingtalkConfigView = {
@@ -90,7 +163,7 @@ export type DingtalkConfigView = {
     autoProvisionPending: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
-};
+} & DingtalkBotSettings;
 
 export class DingtalkConfigError extends Error {
     constructor(readonly code: 'incomplete_config' | 'invalid_config') {
@@ -208,6 +281,25 @@ function syncMinutes(stored: Stored): { value: number; source: 'stored' | 'env' 
     return env ? { value: env, source: 'env' } : { value: DEFAULT_SYNC_MINUTES, source: 'default' };
 }
 
+function botSettings(stored: Stored, active: boolean): DingtalkBotSettings {
+    const botEnabled = stored.botEnabled === true;
+    return {
+        botEnabled,
+        botActive: active && botEnabled,
+        botAllowGroup: stored.botAllowGroup === true,
+        botAllowedGroups: [...(stored.botAllowedGroups ?? [])],
+        botCardTemplateId: stored.botCardTemplateId ?? BOT_DEFAULTS.botCardTemplateId,
+        botCardContentKey: stored.botCardContentKey ?? BOT_DEFAULTS.botCardContentKey,
+        // An explicit null means "pick the first engine the sender may use"; absent means the default.
+        botDefaultEngine: stored.botDefaultEngine === undefined ? BOT_DEFAULTS.botDefaultEngine : stored.botDefaultEngine,
+        botDefaultModel: stored.botDefaultModel ?? BOT_DEFAULTS.botDefaultModel,
+        botDefaultEffort: stored.botDefaultEffort === undefined ? BOT_DEFAULTS.botDefaultEffort : stored.botDefaultEffort,
+        botMaxConcurrent: stored.botMaxConcurrent ?? BOT_DEFAULTS.botMaxConcurrent,
+        botUserCooldownSec: stored.botUserCooldownSec ?? BOT_DEFAULTS.botUserCooldownSec,
+        botGroupRateLimitPerMin: stored.botGroupRateLimitPerMin ?? BOT_DEFAULTS.botGroupRateLimitPerMin,
+    };
+}
+
 /** Cheap check used on hot paths; never decrypts. */
 export function isDingtalkActive(): boolean {
     if (!multiAccountEnabled()) return false;
@@ -215,6 +307,11 @@ export function isDingtalkActive(): boolean {
     if (!stored.enabled) return false;
     const sources = resolveCredentialSources(stored);
     return Boolean(sources.appKey && sources.corpId && sources.secretSource);
+}
+
+/** Cheap check: the robot runs only while sign-in is active and its own switch is on. */
+export function isDingtalkBotActive(): boolean {
+    return isDingtalkActive() && readStored().botEnabled === true;
 }
 
 /** Server-only: includes the plaintext secret for the outbound client. */
@@ -227,13 +324,15 @@ export function resolveDingtalkRuntime(): DingtalkRuntime {
     const credentials = sources.appKey && sources.corpId && secret
         ? { appKey: sources.appKey, appSecret: secret, corpId: sources.corpId }
         : null;
+    const active = multiAccountEnabled() && stored.enabled && credentials !== null;
     return {
-        active: multiAccountEnabled() && stored.enabled && credentials !== null,
+        active,
         enabled: stored.enabled,
         allowPasswordLogin: stored.allowPasswordLogin,
         credentials,
         syncIntervalMinutes: syncMinutes(stored).value,
         autoProvisionPending: stored.autoProvisionPending === true,
+        ...botSettings(stored, active),
     };
 }
 
@@ -241,9 +340,10 @@ export function dingtalkConfigView(): DingtalkConfigView {
     const stored = readStored();
     const sources = resolveCredentialSources(stored);
     const interval = syncMinutes(stored);
+    const active = isDingtalkActive();
     return {
         enabled: stored.enabled,
-        active: isDingtalkActive(),
+        active,
         allowPasswordLogin: stored.allowPasswordLogin,
         appKey: sources.appKey,
         appKeySource: sources.appKeySource,
@@ -259,6 +359,7 @@ export function dingtalkConfigView(): DingtalkConfigView {
         autoProvisionPending: stored.autoProvisionPending === true,
         multiAccountEnabled: multiAccountEnabled(),
         updatedAt: stored.updatedAt,
+        ...botSettings(stored, active),
     };
 }
 
@@ -282,6 +383,31 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
     if (patch.autoProvisionPending !== undefined && patch.autoProvisionPending !== (before.autoProvisionPending === true)) {
         next.autoProvisionPending = patch.autoProvisionPending; changes.autoProvisionPending = patch.autoProvisionPending;
     }
+    const beforeBot = botSettings(before, false);
+    const setBot = <K extends keyof Omit<DingtalkBotSettings, 'botActive' | 'botAllowedGroups'>>(key: K, value: DingtalkBotSettings[K] | undefined) => {
+        if (value === undefined || value === beforeBot[key]) return;
+        (next as Record<string, unknown>)[key] = value;
+        changes[key] = value;
+    };
+    setBot('botEnabled', patch.botEnabled);
+    setBot('botAllowGroup', patch.botAllowGroup);
+    setBot('botCardTemplateId', patch.botCardTemplateId);
+    setBot('botCardContentKey', patch.botCardContentKey);
+    setBot('botDefaultEngine', patch.botDefaultEngine);
+    // An empty model string means "choose automatically".
+    setBot('botDefaultModel', patch.botDefaultModel === undefined ? undefined : (patch.botDefaultModel || null));
+    setBot('botDefaultEffort', patch.botDefaultEffort);
+    setBot('botMaxConcurrent', patch.botMaxConcurrent);
+    setBot('botUserCooldownSec', patch.botUserCooldownSec);
+    setBot('botGroupRateLimitPerMin', patch.botGroupRateLimitPerMin);
+    if (patch.botAllowedGroups !== undefined) {
+        const groups = Array.from(new Set(patch.botAllowedGroups));
+        if (groups.length !== beforeBot.botAllowedGroups.length || groups.some((id, index) => id !== beforeBot.botAllowedGroups[index])) {
+            next.botAllowedGroups = groups;
+            // Conversation ids are not secrets, but the audit row only needs the size.
+            changes.botAllowedGroups = groups.length;
+        }
+    }
     if (patch.appSecret !== undefined) {
         next.appSecretSealed = sealDingtalkSecret(patch.appSecret);
         next.secretUpdatedAt = now;
@@ -296,6 +422,9 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
         if (!sources.appKey || !sources.corpId || !sources.secretSource) throw new DingtalkConfigError('incomplete_config');
         if (next.appSecretSealed && openSecret(next.appSecretSealed) === null) throw new DingtalkConfigError('incomplete_config');
     }
+    // Switching the robot on needs sign-in on (checked above for complete credentials). Turning sign-in
+    // off later simply leaves the robot inactive (`botActive` is derived), so that path keeps working.
+    if (patch.botEnabled === true && !next.enabled) throw new DingtalkConfigError('incomplete_config');
     if (Object.keys(changes).length > 0) {
         next.updatedAt = now;
         next.updatedBy = actorId;

@@ -57,7 +57,8 @@ import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { trafficEgressStore } from './trafficEgress';
 import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
-import { parseRuntimeScope } from './runtimeScope';
+import { botScopeFromSessionMetadata, parseRuntimeScope, shouldSyncPortableSshForRun, type SharedRunBotContext } from './runtimeScope';
+export type { SharedRunBotContext } from './runtimeScope';
 import {
     buildShortBootstrapCommands,
     createLocalWinNodeZipStream,
@@ -848,6 +849,25 @@ async function cleanupFailedFreshSharedSession(sessionId: string): Promise<boole
  * bindings, and Companion metadata onto a target host right before spawning or
  * rebalancing a session. Idempotent no-op when the host already has the latest version.
  */
+async function isGroupBotSession(sessionId: string, accountId: string): Promise<boolean> {
+    try {
+        const session = await db.session.findUnique({
+            where: { id: sessionId },
+            select: { accountId: true, metadata: true, dataEncryptionKey: true },
+        });
+        if (!session || session.accountId !== accountId || !session.dataEncryptionKey) return false;
+        const botScope = await db.$transaction((tx) => lmcAuth.withResourceKey(
+            tx,
+            { accountId: session.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+            (key) => botScopeFromSessionMetadata(decryptResourceJson(key, session.metadata)),
+        ));
+        return botScope?.botMode === 'group';
+    } catch {
+        // Fail closed when group-bot status cannot be verified so personal SSH keys are never synced blindly.
+        return true;
+    }
+}
+
 export async function ensurePortableSshProfileOnHost(
     actorUserId: string,
     machineId: string,
@@ -917,6 +937,8 @@ export async function createAndDispatchSharedWorkerRun(input: {
     fastMode?: boolean;
     /** Authoritative session role (`'worker'` only when invoked by a verified Hub session/device token). */
     sessionRole?: PolicySessionRole;
+    /** Set only by the server-side chat robot; never taken from a client request. */
+    botContext?: SharedRunBotContext;
 }): Promise<{ sessionId: string }> {
     const safePermissionMode = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
         ? input.permissionMode
@@ -937,7 +959,16 @@ export async function createAndDispatchSharedWorkerRun(input: {
         sessionRole: effectiveSessionRole,
     });
     await sharedMachineTarget(access.machine.accountId, input.machineId);
-    await ensurePortableSshProfileOnHost(input.actorId, input.machineId).catch(() => {});
+    if (shouldSyncPortableSshForRun(input.botContext)) {
+        await ensurePortableSshProfileOnHost(input.actorId, input.machineId).catch(() => {});
+    }
+    const botContext: SharedRunBotContext | undefined = input.botContext
+        && (input.botContext.mode === 'group' || input.botContext.mode === 'dm')
+        && typeof input.botContext.conversationId === 'string'
+        ? { mode: input.botContext.mode, conversationId: input.botContext.conversationId.slice(0, 191) }
+        : undefined;
+    // A robot run without a readable marker would start as an ordinary, unrestricted session: refuse it.
+    if (input.botContext && !botContext) throw new AccessError(400, 'invalid_input', '输入无效');
     const created = await accessTransaction(async tx => {
         const current = await requireMachineExecution(tx, input.actorId, input.machineId, input.engine);
         const parentSession = input.hubSessionId
@@ -1020,6 +1051,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
                 } : {}),
                 ...(input.cluster ? { clusterManaged: true, clusterLeaseEpoch: input.cluster.leaseEpoch } : {}),
                 ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
+                ...(botContext ? { dingtalkBot: botContext } : {}),
             };
             const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, input.actorId, key));
             const session = await tx.session.create({
@@ -2818,7 +2850,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         // Best-effort poolId resolution for 3D cluster health telemetry.
                     }
                 }
-                const token = await lmcAuth.createSessionToken(tx, run.accountId, sessionId, run.machineId);
+                // The robot marker lives in the encrypted metadata, so read it before issuing the credential:
+                // a group-chat session's token must carry `botMode: 'group'` from its very first request.
+                const botScope = await lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: run.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                    (metaKey) => botScopeFromSessionMetadata(decryptResourceJson(metaKey, session.metadata)),
+                );
+                const token = await lmcAuth.createSessionToken(tx, run.accountId, sessionId, run.machineId, botScope);
                 await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'claimed' } });
                 return lmcAuth.withResourceKey(tx, { accountId: run.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' }, async key => {
                     const rawDecryptedMeta = decryptResourceJson(key, session.metadata) as Record<string, unknown>;
@@ -2977,7 +3016,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 sessionId,
                 dispatch: (id) => dispatchSharedDeviceRun(id),
                 patchMetadata: patchSharedSessionRefreshMetadata,
-                syncPortableSsh: ensurePortableSshProfileOnHost,
+                syncPortableSsh: async (accountId, targetMachineId) => {
+                    if (await isGroupBotSession(sessionId, accountId)) return;
+                    await ensurePortableSshProfileOnHost(accountId, targetMachineId);
+                },
             }).catch((error) => {
                 // Rebalance is best-effort: fall through on machine/engine revocation so the
                 // revocation drain handler below can seamlessly relocate onto a remaining authorized host.
@@ -3513,7 +3555,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         }
                     }
 
+                    let isGroupBot = false;
                     rollbackPatch = await transformSharedSessionMetadata(sessionId, prepared.runAccountId, (currentMeta) => {
+                        isGroupBot = botScopeFromSessionMetadata(currentMeta)?.botMode === 'group';
                         const built = buildSharedSwitchMetadataPatch(currentMeta, {
                             fromEngine: prepared.fromEngine,
                             toEngine: body.engine,
@@ -3536,7 +3580,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         throw new AccessError(409, 'metadata_conflict', '更新会话切换状态失败，请重试');
                     }
 
-                    if (prepared.relocated) {
+                    if (prepared.relocated && !isGroupBot) {
                         await ensurePortableSshProfileOnHost(prepared.runAccountId, prepared.targetMachineId).catch(() => {});
                     }
 

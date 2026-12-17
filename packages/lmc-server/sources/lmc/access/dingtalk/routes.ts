@@ -6,6 +6,37 @@ import { CALLBACK_PATH, type CallbackResult, type DingtalkService } from './serv
 
 export const NONCE_COOKIE = 'lmc_dingtalk_nonce';
 
+export type DingtalkBotState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+export type DingtalkBlockedGroupEntry = {
+    conversationId: string;
+    title: string | null;
+    /** ISO 8601 */
+    lastSeenAt: string;
+    lastSenderName: string | null;
+    hitCount: number;
+};
+/** Admin status of the robot. Every field is always present, also while the robot is off. */
+export type DingtalkBotStatus = {
+    enabled: boolean;
+    active: boolean;
+    state: DingtalkBotState;
+    connectedAt: string | null;
+    lastHeartbeatAt: string | null;
+    lastMessageAt: string | null;
+    lastError: string | null;
+    activeTurns: number;
+    maxConcurrent: number;
+    recentBlockedGroups: DingtalkBlockedGroupEntry[];
+};
+/** The running robot, when this process hosts one. */
+export type DingtalkBotControl = {
+    status: () => DingtalkBotStatus;
+    /** Starts, retunes or stops the robot after a settings change. */
+    reconcile: () => void;
+    /** Drops the current connection and connects again. */
+    reconnect: () => Promise<void> | void;
+};
+
 type Deps = {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
@@ -18,6 +49,8 @@ type Deps = {
     audit: (entry: { actorId: string; targetId: string; action: string; after?: Record<string, unknown> }) => Promise<void>;
     /** Exactly the cookie the password login sets. */
     sessionCookie: (token: string) => string;
+    /** Absent when this process does not host the robot: status then reports `stopped`. */
+    bot?: DingtalkBotControl;
 };
 
 const accountParams = z.object({ accountId: z.string().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/) }).strict();
@@ -109,7 +142,8 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             await deps.service.assertAdmin(userId);
             return { config: deps.config.view(), callbackUrl: deps.origin + CALLBACK_PATH };
         });
-        scope.put('/v1/lmc/dingtalk/config', { bodyLimit: 4096 }, async (req) => {
+        // 32 KiB: the group allowlist alone may carry 100 conversation ids of up to 128 characters.
+        scope.put('/v1/lmc/dingtalk/config', { bodyLimit: 32768 }, async (req) => {
             requireMultiAccount();
             const { userId } = await webUser(req);
             await deps.service.assertAdmin(userId);
@@ -127,7 +161,42 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
                 await deps.audit({ actorId: userId, targetId: 'dingtalk', action: 'dingtalk.config.update', after: result.changes });
             }
             deps.service.reconcileScheduler();
+            deps.bot?.reconcile();
             return { config: result.view, callbackUrl: deps.origin + CALLBACK_PATH };
+        });
+
+        // ---- Robot (admin only; reachable while it is off, so its state can always be read) ----
+        const botStatus = (): DingtalkBotStatus => {
+            if (deps.bot) return deps.bot.status();
+            const view = deps.config.view();
+            return {
+                enabled: view.botEnabled,
+                active: view.botActive,
+                state: 'stopped',
+                connectedAt: null,
+                lastHeartbeatAt: null,
+                lastMessageAt: null,
+                lastError: null,
+                activeTurns: 0,
+                maxConcurrent: view.botMaxConcurrent,
+                recentBlockedGroups: [],
+            };
+        };
+        scope.get('/v1/lmc/dingtalk/bot/status', async (req) => {
+            requireMultiAccount();
+            const { userId } = await webUser(req);
+            await deps.service.assertAdmin(userId);
+            return { status: botStatus() };
+        });
+        scope.post('/v1/lmc/dingtalk/bot/reconnect', { bodyLimit: 1024 }, async (req) => {
+            requireMultiAccount();
+            const { userId } = await webUser(req);
+            await deps.service.assertAdmin(userId);
+            if (!deps.bot || !deps.config.view().botActive) throw new AccessError(409, 'bot_not_enabled', '钉钉机器人尚未启用');
+            if (!allow('bot-reconnect:' + userId, 20)) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            await deps.bot.reconnect();
+            await deps.audit({ actorId: userId, targetId: 'dingtalk', action: 'dingtalk.bot.reconnect' });
+            return { status: deps.bot.status() };
         });
 
         // ---- Sign-in ----

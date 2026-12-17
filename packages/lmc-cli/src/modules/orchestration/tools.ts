@@ -7,7 +7,7 @@ import type { BoardEntry, Metadata, SpawnRequest } from '@/api/types';
 import type { TranscriptEntry } from '@/utils/sessionTranscript';
 import type { TaskMeter } from './meter';
 import { renderTranscript } from '@/utils/sessionTranscript';
-import { ENVELOPE_LIMITS, formatReportEnvelope, formatReviewEnvelope, formatTaskEnvelope, parseEnvelope, type ReportStatus, type ReviewStatus, type TaskEnvelope } from './envelope';
+import { ENVELOPE_LIMITS, formatReportEnvelope, formatReviewEnvelope, formatTaskEnvelope, measureTaskEnvelope, parseEnvelope, type ReportStatus, type ReviewStatus, type TaskEnvelope } from './envelope';
 import { boardUpdate, boardOf } from './board';
 import { relationTo } from './roles';
 import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
@@ -623,6 +623,12 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     // Stable for a retry, new for a changed phase/spec. An explicit dispatch ID
     // permits intentionally repeating an otherwise identical assignment.
     task.fields.dispatch = createHash('sha256').update(JSON.stringify([args.dispatch_id ?? null, task])).digest('hex');
+    const previewNow = port.now?.() ?? Date.now();
+    const previewBudget = `${args.budget_minutes! * 60000} ms total; deadline=${previewNow + args.budget_minutes! * 60000}; one return maximum; report once at a safe boundary, never kill active work.`;
+    const measured = measureTaskEnvelope({ id: task.id, attempt: task.attempt, fields: { ...task.fields, budget: previewBudget } });
+    if (measured.exceeds) {
+        return fail(`Task envelope exceeds size limit (${measured.chars}/${ENVELOPE_LIMITS.taskTotal} chars, ${measured.utf8Bytes}/${ENVELOPE_LIMITS.taskMaxUtf8Bytes} UTF-8 bytes). Shorten goal/acceptance or write the detailed spec to a workspace file and reference its path instead of risking truncation.`);
+    }
     // Persist the reservation before mail. Strict CAS re-runs these checks on
     // the latest metadata; unknown delivery can retry only the same identity.
     try {

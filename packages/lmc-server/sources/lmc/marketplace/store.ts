@@ -444,6 +444,9 @@ function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
     };
 }
 
+/** The one built-in MCP a group-chat robot session keeps: the platform's own tools. */
+const GROUP_SAFE_BUILTIN_MCP = 'lmc';
+
 interface UnifiedCatalogEntry {
     id: string;
     kind: MarketplaceKind;
@@ -2742,13 +2745,28 @@ export const marketplaceStore = {
 
     // ── Agent Runtime Resolution (Strictly Device/Session Tokens ONLY) ───────
 
+    /**
+     * `groupSafeOnly` is for sessions that answer in a company group chat. Nothing personal takes part:
+     * the only built-in MCP is the platform one, the only other MCPs are team-published ones the
+     * member has not attached secrets or overrides to, personal items, the member's secret vault,
+     * managed SSH hosts and AI personalisation are left out, and team policy alone decides what is on.
+     */
     resolveRuntimeBundle(
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
+        options?: { groupSafeOnly?: boolean },
     ): MarketplaceRuntimeBundle {
+        const groupSafeOnly = options?.groupSafeOnly === true;
         const state = readState();
-        const acct = state.accounts[accountId];
+        const storedAcct = state.accounts[accountId];
+        const acct = groupSafeOnly ? undefined : storedAcct;
+        const hasAccountProvidedData = (itemId: string): boolean => {
+            const sub = storedAcct?.subscriptions?.[itemId];
+            const managed = storedAcct?.managedItemOverrides?.[itemId];
+            return [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
+                .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
+        };
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const vault = openSecretVault(accountId, acct);
@@ -2792,6 +2810,17 @@ export const marketplaceStore = {
 
         for (const entry of entries) {
             if (entry.policy === 'disabled') continue;
+            if (groupSafeOnly) {
+                if (entry.scope === 'personal') continue;
+                if (entry.kind === 'mcp') {
+                    const isPlatformBuiltin = entry.scope === 'builtin'
+                        && entry.mcp?.transport === 'builtin'
+                        && entry.mcp.serverName === GROUP_SAFE_BUILTIN_MCP;
+                    const isTeamManaged = entry.scope === 'team' && entry.mcp?.transport !== 'builtin';
+                    if (!isPlatformBuiltin && !isTeamManaged) continue;
+                    if (isTeamManaged && hasAccountProvidedData(entry.id)) continue;
+                }
+            }
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
             const view = buildResolvedItemView(entry, sub, managed, role, accountId);
@@ -2803,7 +2832,7 @@ export const marketplaceStore = {
                 .slice(0, 120);
             // Built-in memory (`nowledge-mem`) is managed directly under Settings → Personalization
             // rather than Marketplace cards, so omit it from the Marketplace catalog digest.
-            if (entry.id !== 'nowledge-mem') {
+            if (entry.id !== 'nowledge-mem' && (!groupSafeOnly || digestEnabled)) {
                 catalogDigest.push({
                     id: entry.id,
                     kind: entry.kind,
@@ -2854,7 +2883,8 @@ export const marketplaceStore = {
                         seenFingerprintServerNames.add(fpMcp.serverName);
                     }
                     const isRestrictedNonAdminStdio = entry.scope === 'personal' && entry.mcp.transport === 'stdio' && role !== 'admin';
-                    if (view.enabled && !locallyActive && !isRestrictedNonAdminStdio) {
+                    // A group-safe bundle drops what it cannot resolve; that is not a launch failure.
+                    if (!groupSafeOnly && view.enabled && !locallyActive && !isRestrictedNonAdminStdio) {
                         const badSpec = !view.configured
                             || view.missingRequiredFields.length > 0
                             || !fpMcp
@@ -2951,8 +2981,12 @@ export const marketplaceStore = {
         catalogDigest.sort((a, b) => (kindRank[a.kind] - kindRank[b.kind]) || a.name.localeCompare(b.name));
         const boundedCatalogDigest = catalogDigest.slice(0, 100);
 
-        const managedEnv: Record<string, string> = { ...vault.envEntries };
-        const managedSshHosts = vault.sshHosts;
+        const managedEnv: Record<string, string> = groupSafeOnly ? {} : { ...vault.envEntries };
+        const managedSshHosts = groupSafeOnly ? [] : vault.sshHosts;
+        if (groupSafeOnly) {
+            builtinRequiredMcps.length = 0;
+            builtinRequiredMcps.push(GROUP_SAFE_BUILTIN_MCP);
+        }
 
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
@@ -3015,7 +3049,7 @@ export const marketplaceStore = {
             managedEnv,
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
-            aiPersonalization: normalizedAi,
+            ...(groupSafeOnly ? {} : { aiPersonalization: normalizedAi }),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -3035,8 +3069,9 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
+        options?: { groupSafeOnly?: boolean },
     ): MarketplaceRevisionsResponse {
-        const bundle = this.resolveRuntimeBundle(accountId, role, identity);
+        const bundle = this.resolveRuntimeBundle(accountId, role, identity, options);
         return {
             revision: bundle.revision,
             hotRevision: bundle.hotRevision,

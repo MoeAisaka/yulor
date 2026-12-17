@@ -17,6 +17,9 @@ export type DingtalkMe = {
     canSelfUnbind: boolean;
 };
 
+export type DingtalkBotEngine = 'agy' | 'claude' | 'codex';
+export type DingtalkBotEffort = 'low' | 'medium' | 'high';
+
 export type DingtalkConfig = {
     enabled: boolean;
     active: boolean;
@@ -32,6 +35,19 @@ export type DingtalkConfig = {
     autoProvisionPending: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
+    /** Robot (Stream mode) settings. Servers without the robot omit all of them. */
+    botEnabled?: boolean;
+    botActive?: boolean;
+    botAllowGroup?: boolean;
+    botAllowedGroups?: string[];
+    botCardTemplateId?: string | null;
+    botCardContentKey?: string;
+    botDefaultEngine?: DingtalkBotEngine | null;
+    botDefaultModel?: string | null;
+    botDefaultEffort?: DingtalkBotEffort | null;
+    botMaxConcurrent?: number;
+    botUserCooldownSec?: number;
+    botGroupRateLimitPerMin?: number;
 };
 
 export type DingtalkConfigPatch = {
@@ -42,6 +58,38 @@ export type DingtalkConfigPatch = {
     appSecret?: string;
     syncIntervalMinutes?: number | null;
     autoProvisionPending?: boolean;
+    botEnabled?: boolean;
+    botAllowGroup?: boolean;
+    botAllowedGroups?: string[];
+    botCardTemplateId?: string | null;
+    botCardContentKey?: string;
+    botDefaultEngine?: DingtalkBotEngine | null;
+    botDefaultModel?: string | null;
+    botDefaultEffort?: DingtalkBotEffort | null;
+    botMaxConcurrent?: number;
+    botUserCooldownSec?: number;
+    botGroupRateLimitPerMin?: number;
+};
+
+export type DingtalkBlockedGroupEntry = {
+    conversationId: string;
+    title: string | null;
+    lastSeenAt: string;
+    lastSenderName: string | null;
+    hitCount: number;
+};
+
+export type DingtalkBotStatus = {
+    enabled: boolean;
+    active: boolean;
+    state: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+    connectedAt: string | null;
+    lastHeartbeatAt: string | null;
+    lastMessageAt: string | null;
+    lastError: string | null;
+    activeTurns: number;
+    maxConcurrent: number;
+    recentBlockedGroups: DingtalkBlockedGroupEntry[];
 };
 
 export type DingtalkBindingRow = {
@@ -76,6 +124,7 @@ export function dingtalkMessage(code: string | null | undefined): string {
     switch (code) {
         case 'incomplete_config': return t('dingtalk.error.incomplete_config');
         case 'unbind_requires_admin': return t('dingtalk.error.unbind_requires_admin');
+        case 'bot_not_enabled': return t('dingtalk.error.bot_not_enabled');
         case 'not_offboarded': return t('dingtalk.error.not_offboarded');
         case 'password_login_disabled': return t('dingtalk.login.passwordLoginDisabled');
         default: break;
@@ -132,6 +181,10 @@ export const dingtalkUnbindSelf = () => dingtalkRequest<{ bound: false }>('/v1/l
 export const dingtalkConfigGet = () => dingtalkRequest<{ config: DingtalkConfig; callbackUrl: string }>('/v1/lmc/dingtalk/config');
 export const dingtalkConfigPut = (patch: DingtalkConfigPatch) =>
     dingtalkRequest<{ config: DingtalkConfig; callbackUrl: string }>('/v1/lmc/dingtalk/config', { method: 'PUT', body: JSON.stringify(patch) });
+
+export const dingtalkBotStatus = () => dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/bot/status');
+export const dingtalkBotReconnect = () =>
+    dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/bot/reconnect', { method: 'POST' });
 
 export const dingtalkBindings = () => dingtalkRequest<{ bindings: DingtalkBindingRow[] }>('/v1/lmc/dingtalk/bindings');
 export const dingtalkAdminBind = (accountId: string, userId: string) =>

@@ -43,6 +43,9 @@ import { dingtalkConfigView, resolveDingtalkRuntime, updateDingtalkConfig } from
 import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
+import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
+import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
+import { onShutdown } from '@/utils/shutdown';
 import { createOidcClient, type OidcClient, type FetchLike as OidcFetchLike } from './access/oidc/client';
 import { oidcConfigView, resolveOidcRuntime, updateOidcConfig, type OidcCredentials } from './access/oidc/config';
 import { prismaOidcRepo } from './access/oidc/repo';
@@ -655,24 +658,40 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
     // DingTalk sign-in: off unless an admin switches it on with complete credentials.
     let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
+    const dingtalkClientFor = (credentials: DingtalkCredentials) => {
+        const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}\u0000${credentials.corpId}`);
+        if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
+        return dingtalkClient.client;
+    };
     const dingtalk = createDingtalkService({
         repo: prismaDingtalkRepo,
         runtime: resolveDingtalkRuntime,
-        clientFor: (credentials: DingtalkCredentials) => {
-            const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}\u0000${credentials.corpId}`);
-            if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
-            return dingtalkClient.client;
-        },
+        clientFor: dingtalkClientFor,
         origin,
         onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
         onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
         log: (message: string) => console.log(message),
     });
+    // DingTalk robot (Stream Mode): off unless sign-in is active and an admin switches the robot on.
+    const dingtalkBot = createDingtalkBotBridge({
+        runtime: resolveDingtalkRuntime,
+        backend: createDingtalkBotBackend({
+            client: () => {
+                const credentials = resolveDingtalkRuntime().credentials;
+                return credentials ? dingtalkClientFor(credentials) : null;
+            },
+            onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
+        }),
+        fetch: fetch as unknown as FetchLike,
+        origin,
+        log: (message: string) => console.log(message),
+    });
     registerDingtalkRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         service: dingtalk,
+        bot: dingtalkBot,
         multiAccountEnabled,
         config: { view: dingtalkConfigView, update: updateDingtalkConfig },
         audit: async (entry) => {
@@ -681,6 +700,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
     });
     dingtalk.reconcileScheduler();
+    dingtalkBot.reconcile();
+    onShutdown('lmc-dingtalk-bot', async () => dingtalkBot.stop());
+    app.addHook('onClose', async () => dingtalkBot.stop());
     // Generic OIDC / OAuth2 SSO: off unless enabled via admin UI or LMC_OIDC_ENABLED=true.
     let oidcClientCache: { key: string; client: OidcClient } | null = null;
     const oidc = createOidcService({

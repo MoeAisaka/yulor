@@ -140,3 +140,44 @@ describe('EventRouter.emitEphemeral shared-session heartbeat deduplication', () 
         expect(notifySharedSessionMock).toHaveBeenCalledTimes(4);
     });
 });
+
+describe('EventRouter.subscribeSessionObserver', () => {
+    const message = { id: 'm1', seq: 7, localId: null, content: { t: 'encrypted', c: 'cipher' }, createdAt: 1, updatedAt: 1 };
+    const newMessage = (sid: string) => ({ id: 'u1', seq: 1, createdAt: 1, body: { t: 'new-message' as const, sid, message } });
+
+    beforeEach(() => {
+        eventRouter.init(stubIo([]));
+    });
+
+    it('delivers new messages and activity of the subscribed session only, and stops after unsubscribe', () => {
+        const seen: unknown[] = [];
+        const unsubscribe = eventRouter.subscribeSessionObserver('sess-a', (event) => seen.push(event));
+        eventRouter.emitUpdate({ userId: 'owner', payload: newMessage('sess-a') });
+        eventRouter.emitUpdate({ userId: 'owner', payload: newMessage('sess-b') });
+        eventRouter.emitUpdate({ userId: 'owner', payload: { id: 'u2', seq: 2, createdAt: 1, body: { t: 'update-session', id: 'sess-a' } } });
+        eventRouter.emitEphemeral({ userId: 'owner', payload: buildSessionActivityEphemeral('sess-a', true, 123, true) });
+        eventRouter.emitEphemeral({ userId: 'owner', payload: buildSessionActivityEphemeral('sess-b', true, 124, true) });
+        eventRouter.emitEphemeral({ userId: 'owner', payload: { type: 'usage', id: 'sess-a', key: 'k', tokens: {}, cost: {}, timestamp: 1 } });
+        expect(seen).toEqual([
+            { type: 'new-message', userId: 'owner', sessionId: 'sess-a', message },
+            { type: 'activity', userId: 'owner', sessionId: 'sess-a', active: true, thinking: true, activeAt: 123 },
+        ]);
+        unsubscribe();
+        unsubscribe();
+        eventRouter.emitUpdate({ userId: 'owner', payload: newMessage('sess-a') });
+        expect(seen).toHaveLength(2);
+        expect((eventRouter as unknown as { sessionObservers: Map<string, unknown> }).sessionObservers.size).toBe(0);
+    });
+
+    it('isolates a throwing listener from other listeners and from client delivery', () => {
+        const seen: string[] = [];
+        const off1 = eventRouter.subscribeSessionObserver('sess-a', () => { throw new Error('observer failed'); });
+        const off2 = eventRouter.subscribeSessionObserver('sess-a', (event) => seen.push(event.type));
+        expect(() => eventRouter.emitUpdate({ userId: 'owner', payload: newMessage('sess-a') })).not.toThrow();
+        expect(seen).toEqual(['new-message']);
+        off1();
+        expect((eventRouter as unknown as { sessionObservers: Map<string, Set<unknown>> }).sessionObservers.get('sess-a')?.size).toBe(1);
+        off2();
+        expect((eventRouter as unknown as { sessionObservers: Map<string, unknown> }).sessionObservers.has('sess-a')).toBe(false);
+    });
+});

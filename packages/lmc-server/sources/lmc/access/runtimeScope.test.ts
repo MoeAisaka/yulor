@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { db } from '@/storage/db';
-import { allowsRuntimeHttp, allowsRuntimePacket, parseRuntimeScope } from './runtimeScope';
+import { lmcAuth } from '../auth';
+import { allowsRuntimeHttp, allowsRuntimePacket, botScopeFromSessionMetadata, parseRuntimeScope, shouldSyncPortableSshForRun } from './runtimeScope';
 
 describe('scoped runtime socket boundary', () => {
     const scope = { sessionId: 'session-one', machineId: 'machine-one' };
@@ -119,5 +120,86 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-missing/messages', undefined, undefined, 'acct-member-a')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/session-same-owner/messages')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v3/sessions/..%2Fsession-same-owner/messages', undefined, undefined, 'acct-member-a')).toBe(false);
+    });
+});
+
+describe('group-chat robot session isolation', () => {
+    const group = { sessionId: 'session-one', machineId: 'machine-one', botMode: 'group' as const };
+    const dm = { sessionId: 'session-one', machineId: 'machine-one', botMode: 'dm' as const };
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('parses botMode and falls back to the most restricted mode for an unreadable marker', () => {
+        expect(parseRuntimeScope(group)).toEqual(group);
+        expect(parseRuntimeScope(dm)?.botMode).toBe('dm');
+        expect(parseRuntimeScope({ sessionId: 'session-one', machineId: 'machine-one' })?.botMode).toBeUndefined();
+        expect(parseRuntimeScope({ sessionId: 'session-one', machineId: 'machine-one', botMode: 'everything' })?.botMode).toBe('group');
+    });
+
+    it('denies cross-session transcripts, SSH, KV, personal usage/marketplace, run/worker spawn and agent directory/mail for group sessions only', async () => {
+        vi.spyOn(db.session, 'findUnique').mockResolvedValue({ accountId: 'acct-member-a' } as never);
+        const denied: Array<[string, string, unknown?]> = [
+            ['GET', '/v3/sessions/session-same-owner/messages'],
+            ['GET', '/v1/lmc/sessions/session-same-owner/transcript'],
+            ['GET', '/v1/lmc/ssh/profile'],
+            ['GET', '/v1/lmc/machines/machine-one/ssh'],
+            ['POST', '/v1/lmc/machines/machine-one/ssh/test'],
+            ['DELETE', '/v1/lmc/machines/machine-one/ssh/my-pc'],
+            ['POST', '/v1/lmc/machines/machine-one/ssh/my-pc/companion/install'],
+            ['GET', '/v1/kv/lmc%3Aroutines%3Av1'],
+            ['POST', '/v1/kv', { mutations: [{ key: 'lmc:routines:v1', value: 'x', version: 1 }] }],
+            ['POST', '/v1/usage/query', { groupBy: 'day' }],
+            ['GET', '/v1/lmc/marketplace'],
+            ['GET', '/v1/lmc/marketplace/prompt-suggestions'],
+            ['POST', '/v1/lmc/marketplace/custom'],
+            ['PUT', '/v1/lmc/marketplace/items/github/subscription'],
+            ['POST', '/v1/lmc/marketplace/items/github/probe'],
+            ['PATCH', '/v1/lmc/marketplace/custom/item-1'],
+            ['DELETE', '/v1/lmc/marketplace/custom/item-1'],
+            ['POST', '/v1/lmc/marketplace/workflows/daily-recap/render'],
+            ['POST', '/v1/lmc/orchestration/spawn-worker', { hubSessionId: 'session-one' }],
+            ['POST', '/v1/lmc/cluster/runs', { hubSessionId: 'session-one' }],
+            ['POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-one' }],
+            ['GET', '/v1/lmc/agent/channel-key'],
+            ['GET', '/v1/lmc/agent/directory'],
+            ['PUT', '/v1/lmc/agent/directory', { sessionId: 'session-one' }],
+            ['POST', '/v1/lmc/agent/mail', { fromSessionId: 'session-one' }],
+            ['POST', '/v1/lmc/agent/mail/ack', { sessionId: 'session-one' }],
+        ];
+        for (const [method, path, body] of denied) {
+            expect(await allowsRuntimeHttp(group, method, path, body, undefined, 'acct-member-a'), `${method} ${path} (group)`).toBe(false);
+            // The same request stays allowed for an ordinary session and for a direct-chat robot session.
+            expect(await allowsRuntimeHttp(dm, method, path, body, undefined, 'acct-member-a'), `${method} ${path} (dm)`).toBe(true);
+        }
+        // A group session still works on its own session and reads its own (group-safe) runtime bundle & revisions.
+        expect(await allowsRuntimeHttp(group, 'GET', '/v3/sessions/session-one/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v3/sessions/session-one/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/sessions/session-one/transcript', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/marketplace/runtime')).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/marketplace/revisions')).toBe(true);
+    });
+
+    it('derives the credential scope from the stored robot marker and keeps personal SSH off group runs', () => {
+        expect(botScopeFromSessionMetadata({ dingtalkBot: { mode: 'group', conversationId: 'cidGROUP1' } })).toEqual({ botMode: 'group' });
+        expect(botScopeFromSessionMetadata({ dingtalkBot: { mode: 'dm', conversationId: 'cidDM1' } })).toEqual({ botMode: 'dm' });
+        expect(botScopeFromSessionMetadata({ dingtalkBot: { mode: 'admin' } })).toBeUndefined();
+        expect(botScopeFromSessionMetadata({ flavor: 'claude' })).toBeUndefined();
+        expect(botScopeFromSessionMetadata(null)).toBeUndefined();
+        expect(shouldSyncPortableSshForRun({ mode: 'group', conversationId: 'cidGROUP1' })).toBe(false);
+        expect(shouldSyncPortableSshForRun({ mode: 'dm', conversationId: 'cidDM1' })).toBe(true);
+        expect(shouldSyncPortableSshForRun(undefined)).toBe(true);
+    });
+
+    it('stamps botMode into the session credential and never lets extra scope redirect it', async () => {
+        const created: Array<{ extras: Record<string, unknown>; kind: string }> = [];
+        const tx = { lmcLogin: { create: async ({ data }: { data: { extras: Record<string, unknown>; kind: string } }) => { created.push(data); } } };
+        const token = await lmcAuth.createSessionToken(tx as never, 'acct-member-a', 'session-one', 'machine-one', { botMode: 'group', sessionId: 'session-other', machineId: 'machine-other' });
+        expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(created[0].kind).toBe('session');
+        expect(created[0].extras).toEqual({ botMode: 'group', sessionId: 'session-one', machineId: 'machine-one' });
+        expect(parseRuntimeScope(created[0].extras)).toEqual({ botMode: 'group', sessionId: 'session-one', machineId: 'machine-one' });
+        await lmcAuth.createSessionToken(tx as never, 'acct-member-a', 'session-two', 'machine-one');
+        expect(created[1].extras).toEqual({ sessionId: 'session-two', machineId: 'machine-one' });
     });
 });

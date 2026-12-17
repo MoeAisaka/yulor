@@ -345,6 +345,40 @@ describe('orchestration tools', () => {
         expect(nextAttempt(undefined)).toBe(1);
     });
 
+    it('rejects oversized task envelopes before reserving the ledger instead of silently truncating', async () => {
+        const p = port({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', duty: 'build', boundAt: 1 }] } } as unknown as Metadata);
+        const huge = await assignTask(p, {
+            sessionId: 'W',
+            id: 'too-big',
+            goal: 'x'.repeat(35000),
+            scope: 'packages/lmc-server/**',
+            acceptance: 'all green',
+            model: 'claude-fable-5-2',
+            effort: 'xhigh',
+            budget_minutes: 30,
+        });
+        expect(huge.isError).toBe(true);
+        expect(huge.text).toContain('exceeds size limit');
+        expect(p.mails).toHaveLength(0);
+        expect(p.metadataNow().delegationLedger).toBeUndefined();
+
+        // A 15k-char task (previously truncated at 12k) dispatches cleanly with acceptance & budget intact.
+        const largeOk = await assignTask(p, {
+            sessionId: 'W',
+            id: 'large-ok',
+            goal: 'y'.repeat(15000),
+            scope: 'packages/lmc-server/**',
+            acceptance: 'must survive intact',
+            model: 'claude-fable-5-2',
+            effort: 'xhigh',
+            budget_minutes: 30,
+        });
+        expect(largeOk.isError).toBe(false);
+        expect(p.mails).toHaveLength(1);
+        expect(p.mails[0].text).toContain('must survive intact');
+        expect(p.mails[0].text).toContain('1800000 ms total');
+    });
+
     it('reports to the hub with transcript evidence attached when something needs a look', async () => {
         const p = port({ orchestration: { role: 'worker', hub: { sessionId: 'H', boundAt: 1, by: 'auto' }, board: [{ id: 't1', title: 'x', state: 'dispatched', attempt: 3, counterpart: 'H', firstAt: 1, updatedAt: 2 }] } } as unknown as Metadata);
         const r = await reportTask(p, { id: 't1', status: 'failed', summary: 'still red' });

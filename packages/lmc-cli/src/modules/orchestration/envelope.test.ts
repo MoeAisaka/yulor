@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEnvelope } from './board';
-import { formatReportEnvelope, formatTaskEnvelope, looksLikeEnvelope, parseEnvelope, taskIsComplete } from './envelope';
+import { ENVELOPE_LIMITS, formatReportEnvelope, formatTaskEnvelope, looksLikeEnvelope, measureTaskEnvelope, parseEnvelope, taskIsComplete } from './envelope';
 
 const TASK = `[task lmc-42 · attempt 1]
 goal        给 SessionRefreshBanner 加"放弃刷新"按钮
@@ -85,6 +85,62 @@ describe('envelope', () => {
         const e = parseEnvelope('[task big]\ngoal  ' + 'x'.repeat(5000) + '\nacceptance  y');
         if (e?.kind !== 'task') throw new Error();
         expect(e.fields.goal!.length).toBe(1200);
+    });
+
+    it('preserves long task specifications up to 32k chars without truncating trailing fields', () => {
+        const longGoal = Array.from({ length: 140 }, (_, i) => `requirement line ${i + 1}: ` + 'detail '.repeat(16)).join('\n');
+        const text = formatTaskEnvelope({
+            id: 'large-task',
+            attempt: 1,
+            fields: {
+                dispatch: 'd'.repeat(64),
+                stage: 'build',
+                goal: longGoal,
+                scope: 'packages/lmc-server/**',
+                acceptance: '1. typecheck passes\n2. vitest passes',
+                constraints: 'no commits',
+                deliver: 'branch task/large-task',
+                run: 'model=claude-fable-5-2 effort=xhigh',
+                budget: '2400000 ms total; deadline=9999999999999',
+            },
+        });
+        expect(text.length).toBeGreaterThan(12000);
+        expect(text.length).toBeLessThanOrEqual(ENVELOPE_LIMITS.taskTotal);
+        expect(text).toContain('packages/lmc-server/**');
+        expect(text).toContain('2. vitest passes');
+        expect(text).toContain('branch task/large-task');
+        expect(text).toContain('deadline=9999999999999');
+        const parsed = parseEnvelope(text, false);
+        expect(parsed?.kind).toBe('task');
+        if (parsed?.kind === 'task') {
+            expect(parsed.fields.scope).toBe('packages/lmc-server/**');
+            expect(parsed.fields.acceptance).toContain('2. vitest passes');
+            expect(parsed.fields.budget).toContain('deadline=9999999999999');
+        }
+    });
+
+    it('trims prose fields instead of slicing off trailing structural fields when a task exceeds taskTotal', () => {
+        const hugeGoal = 'G'.repeat(40000);
+        const text = formatTaskEnvelope({
+            id: 'huge-task',
+            attempt: 1,
+            fields: {
+                dispatch: 'd'.repeat(64),
+                stage: 'build',
+                goal: hugeGoal,
+                scope: 'packages/lmc-server/**',
+                acceptance: 'all tests green',
+                deliver: 'branch task/huge',
+                budget: '1200000 ms total',
+            },
+        });
+        expect(text.length).toBeLessThanOrEqual(ENVELOPE_LIMITS.taskTotal);
+        expect(text).toContain('... [truncated]');
+        expect(text).toContain('packages/lmc-server/**');
+        expect(text).toContain('all tests green');
+        expect(text).toContain('branch task/huge');
+        expect(text).toContain('1200000 ms total');
+        expect(measureTaskEnvelope({ id: 'huge-task', attempt: 1, fields: { goal: hugeGoal, acceptance: 'ok' } }).exceeds).toBe(true);
     });
 });
 

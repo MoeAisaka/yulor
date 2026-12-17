@@ -69,10 +69,19 @@ export interface ReviewEnvelope {
 export type Envelope = TaskEnvelope | ReportEnvelope | ReviewEnvelope;
 
 /**
- * Bound the hub's context. Evidence and the automatic trace may run longer;
- * business identity is computed before these display limits are applied.
+ * Bound the hub's context for reports/reviews (`total: 12000`) while giving
+ * hub-to-worker task dispatches room for full multi-file specs (`taskTotal: 32000`,
+ * UTF-8 budget `taskMaxUtf8Bytes: 64000`, well inside the 128 KB agent-mail body cap).
+ * Evidence and automatic traces may run longer; business identity is computed
+ * before display limits are applied.
  */
-export const ENVELOPE_LIMITS = { field: 1200, evidence: 4000, total: 12000 } as const;
+export const ENVELOPE_LIMITS = {
+    field: 1200,
+    evidence: 4000,
+    total: 12000,
+    taskTotal: 32000,
+    taskMaxUtf8Bytes: 64000,
+} as const;
 
 // Written by a model, so read generously. The head may share its line with
 // the first field, the parts may be separated by ·, |, - or a comma, "attempt"
@@ -163,8 +172,65 @@ function formatFields(order: readonly string[], fields: Record<string, string | 
     return out;
 }
 
+export function renderTaskEnvelopeUnbounded(task: Omit<TaskEnvelope, 'kind'>): string {
+    return [`[task ${task.id} · attempt ${task.attempt}]`, ...formatFields(TASK_FIELDS, task.fields)].join('\n');
+}
+
+export function measureTaskEnvelope(task: Omit<TaskEnvelope, 'kind'>): {
+    chars: number;
+    utf8Bytes: number;
+    exceeds: boolean;
+} {
+    const rendered = renderTaskEnvelopeUnbounded(task);
+    const chars = rendered.length;
+    const utf8Bytes = Buffer.byteLength(rendered, 'utf8');
+    return {
+        chars,
+        utf8Bytes,
+        exceeds: chars > ENVELOPE_LIMITS.taskTotal || utf8Bytes > ENVELOPE_LIMITS.taskMaxUtf8Bytes,
+    };
+}
+
+function truncateFieldPreservingTail(value: string, maxChars: number): string {
+    if (value.length <= maxChars) return value;
+    const suffix = '\n... [truncated]';
+    if (maxChars <= suffix.length + 8) return value.slice(0, Math.max(0, maxChars));
+    return value.slice(0, maxChars - suffix.length).trimEnd() + suffix;
+}
+
+/**
+ * Formats a task envelope up to `ENVELOPE_LIMITS.taskTotal`. Unlike reports,
+ * trailing structural fields (`scope`, `acceptance`, `deliver`, `run`, `budget`)
+ * are never silently sliced off at the end: if a caller passes an oversized
+ * payload directly, prose fields (`goal`, then `constraints`, then `acceptance`)
+ * are trimmed with an explicit marker first.
+ */
 export function formatTaskEnvelope(task: Omit<TaskEnvelope, 'kind'>): string {
-    return [`[task ${task.id} · attempt ${task.attempt}]`, ...formatFields(TASK_FIELDS, task.fields)].join('\n').slice(0, ENVELOPE_LIMITS.total);
+    const raw = renderTaskEnvelopeUnbounded(task);
+    if (raw.length <= ENVELOPE_LIMITS.taskTotal) return raw;
+    const fields: Partial<Record<TaskField, string>> = { ...task.fields };
+    for (const trimKey of ['goal', 'constraints', 'acceptance'] as const) {
+        const currentVal = fields[trimKey]?.trim();
+        if (!currentVal) continue;
+        const withoutKey = renderTaskEnvelopeUnbounded({ id: task.id, attempt: task.attempt, fields: { ...fields, [trimKey]: undefined } });
+        const spare = ENVELOPE_LIMITS.taskTotal - withoutKey.length - 32;
+        if (spare >= currentVal.length) continue;
+        let cap = Math.max(80, spare);
+        let candidate = truncateFieldPreservingTail(currentVal, cap);
+        fields[trimKey] = candidate;
+        let rendered = renderTaskEnvelopeUnbounded({ id: task.id, attempt: task.attempt, fields });
+        // Account for per-line indentation padding when shrinking multiline fields.
+        let guard = 0;
+        while (rendered.length > ENVELOPE_LIMITS.taskTotal && cap > 80 && guard < 8) {
+            const overshoot = rendered.length - ENVELOPE_LIMITS.taskTotal;
+            cap = Math.max(80, cap - Math.max(overshoot, Math.ceil(cap * 0.2)));
+            fields[trimKey] = truncateFieldPreservingTail(currentVal, cap);
+            rendered = renderTaskEnvelopeUnbounded({ id: task.id, attempt: task.attempt, fields });
+            guard += 1;
+        }
+        if (rendered.length <= ENVELOPE_LIMITS.taskTotal) return rendered;
+    }
+    return renderTaskEnvelopeUnbounded({ id: task.id, attempt: task.attempt, fields }).slice(0, ENVELOPE_LIMITS.taskTotal);
 }
 
 export function formatReportEnvelope(report: Omit<ReportEnvelope, 'kind'>): string {

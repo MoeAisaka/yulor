@@ -21,6 +21,7 @@ import {
     type EffectiveMemberPolicy,
 } from "@/lmc/access/memberPolicies";
 import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
+import { botScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
 
 function extractSharedLaunchRecord(meta: Record<string, unknown> | null): Record<string, unknown> {
     const raw = meta?.sharedLaunch;
@@ -45,6 +46,39 @@ function extractCurrentModelCode(meta: Record<string, unknown> | null): string |
     return typeof meta.currentModelCode === 'string' && meta.currentModelCode.trim()
         ? meta.currentModelCode.trim()
         : null;
+}
+
+/**
+ * Authoritative anti-tampering check enforced for ALL roles (including `admin`) and ALL
+ * connection types (including `session-scoped` runtime tokens): once a session carries a
+ * server-stamped `dingtalkBot` marker, client/agent `update-metadata` writes may NEVER
+ * remove, downgrade, or retarget it (otherwise a group-chat session could strip
+ * `botMode: 'group'` and escape group-chat privacy isolation on the next claim/rebalance).
+ */
+export function assertBotScopeNotMutated(input: {
+    storedMeta: Record<string, unknown> | null;
+    nextMeta: Record<string, unknown>;
+}): void {
+    const storedScope = botScopeFromSessionMetadata(input.storedMeta);
+    if (!storedScope) return;
+    const nextScope = botScopeFromSessionMetadata(input.nextMeta);
+    const storedMarker = input.storedMeta?.dingtalkBot;
+    const nextMarker = input.nextMeta.dingtalkBot;
+    const storedConv = storedMarker && typeof storedMarker === 'object' && !Array.isArray(storedMarker)
+        && typeof (storedMarker as Record<string, unknown>).conversationId === 'string'
+        ? (storedMarker as Record<string, unknown>).conversationId
+        : null;
+    const nextConv = nextMarker && typeof nextMarker === 'object' && !Array.isArray(nextMarker)
+        && typeof (nextMarker as Record<string, unknown>).conversationId === 'string'
+        ? (nextMarker as Record<string, unknown>).conversationId
+        : null;
+    if (!nextScope || nextScope.botMode !== storedScope.botMode || (storedConv !== null && nextConv !== storedConv)) {
+        throw new AccessError(
+            403,
+            'bot_scope_immutable',
+            '机器人会话隔离标记不可通过元数据更新移除或修改',
+        );
+    }
 }
 
 /**
@@ -82,6 +116,7 @@ export function validateUserScopedSessionMetadataUpdate(input: {
     nextMeta: Record<string, unknown>;
 }): void {
     const { actorRole, policy, trustedFlavor, storedMeta, nextMeta } = input;
+    assertBotScopeNotMutated({ storedMeta, nextMeta });
     if (actorRole === 'admin') return;
 
     assertOrchestrationRoleNotForged({ actorRole, storedMeta, nextMeta });
@@ -191,6 +226,39 @@ export function validateUserScopedSessionMetadataUpdate(input: {
         }
     }
 }
+/**
+ * Single authoritative entry point invoked by the `update-metadata` socket handler for
+ * every connection type and every account role (including `admin`).
+ */
+export function validateSessionMetadataUpdateForConnection(input: {
+    actorRole: AccountRole;
+    isWebOrUserScoped: boolean;
+    policy: EffectiveMemberPolicy | null;
+    trustedFlavor: string | null;
+    storedMeta: Record<string, unknown> | null;
+    nextMeta: Record<string, unknown>;
+}): void {
+    assertBotScopeNotMutated({ storedMeta: input.storedMeta, nextMeta: input.nextMeta });
+    if (input.actorRole === 'admin') {
+        return;
+    }
+    if (input.isWebOrUserScoped) {
+        validateUserScopedSessionMetadataUpdate({
+            actorRole: input.actorRole,
+            policy: input.policy!,
+            trustedFlavor: input.trustedFlavor,
+            storedMeta: input.storedMeta,
+            nextMeta: input.nextMeta,
+        });
+    } else {
+        assertOrchestrationRoleNotForged({
+            actorRole: input.actorRole,
+            storedMeta: input.storedMeta,
+            nextMeta: input.nextMeta,
+        });
+    }
+}
+
 import { enforceEncryptedUserMessageGovernance } from "@/lmc/access/messageGovernance";
 import { AccessError } from "@/lmc/access/policy";
 import { clearSessionTelemetrySample, recordAccountTraffic, recordSessionActivitySample, recordSessionMemorySample } from "@/lmc/access/userTelemetry";
@@ -224,83 +292,76 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 return null;
             }
 
-            // Enforce per-user model/effort/fastMode policy on direct user-scoped AND web-token metadata
-            // writes (fail-closed), and enforce orchestration.role anti-forgery across ALL non-admin
-            // connection types (including session-scoped runtime tokens).
+            // Enforce dingtalkBot immutability across ALL roles & connection types (including admin
+            // and session-scoped runners), per-user model/effort/fastMode policy on direct
+            // user-scoped AND web-token writes (fail-closed), and orchestration.role anti-forgery
+            // across all non-admin connection types.
             if (multiAccountEnabled()) {
                 const isWebOrUserScoped = connection.connectionType === 'user-scoped'
                     || socket.data?.authKind === 'web';
                 const actorRecord = await db.account.findUnique({ where: { id: userId }, select: { role: true } });
-                const actorRole = actorRecord?.role ?? 'member';
-                if (actorRole !== 'admin') {
-                    const policy = resolveEffectiveMemberPolicy(userId, actorRole);
-                    const hasRestrictions = hasModelPolicyRestrictions(policy);
-                    if (isWebOrUserScoped && hasRestrictions && !session.dataEncryptionKey) {
-                        callback?.({ result: 'error', code: 'policy_unverifiable', error: '此旧会话使用账号级密钥，无法校验账号模型权限' });
-                        return;
-                    }
-                    if (session.dataEncryptionKey) {
-                        const deviceRun = isWebOrUserScoped
-                            ? await db.lmcDeviceRun.findUnique({
-                                where: { sessionId: sid },
-                                select: { engine: true },
-                            })
-                            : null;
-                        try {
-                            await db.$transaction(tx => lmcAuth.withResourceKey(
-                                tx,
-                                { accountId: userId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
-                                key => {
-                                    let nextMeta: Record<string, unknown>;
-                                    try {
-                                        const parsedNext = decryptResourceJson(key, metadata);
-                                        if (!parsedNext || typeof parsedNext !== 'object' || Array.isArray(parsedNext)) {
-                                            throw new AccessError(400, 'invalid_message', '会话元数据格式无效');
-                                        }
-                                        nextMeta = parsedNext as Record<string, unknown>;
-                                    } catch (e) {
-                                        if (e instanceof AccessError) throw e;
-                                        throw new AccessError(400, 'invalid_message', '会话元数据解密失败，无法校验模型权限');
+                const actorRole = (actorRecord?.role as AccountRole) ?? 'member';
+                const isAdmin = actorRole === 'admin';
+                const policy = isAdmin ? null : resolveEffectiveMemberPolicy(userId, actorRole);
+                const hasRestrictions = policy ? hasModelPolicyRestrictions(policy) : false;
+                if (!isAdmin && isWebOrUserScoped && hasRestrictions && !session.dataEncryptionKey) {
+                    callback?.({ result: 'error', code: 'policy_unverifiable', error: '此旧会话使用账号级密钥，无法校验账号模型权限' });
+                    return;
+                }
+                if (session.dataEncryptionKey) {
+                    const deviceRun = (!isAdmin && isWebOrUserScoped)
+                        ? await db.lmcDeviceRun.findUnique({
+                            where: { sessionId: sid },
+                            select: { engine: true },
+                        })
+                        : null;
+                    try {
+                        await db.$transaction(tx => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: userId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                            key => {
+                                let storedMeta: Record<string, unknown> | null = null;
+                                try {
+                                    const parsedStored = decryptResourceJson(key, session.metadata);
+                                    if (parsedStored && typeof parsedStored === 'object' && !Array.isArray(parsedStored)) {
+                                        storedMeta = parsedStored as Record<string, unknown>;
                                     }
-                                    let storedMeta: Record<string, unknown> | null = null;
-                                    try {
-                                        const parsedStored = decryptResourceJson(key, session.metadata);
-                                        if (parsedStored && typeof parsedStored === 'object' && !Array.isArray(parsedStored)) {
-                                            storedMeta = parsedStored as Record<string, unknown>;
-                                        }
-                                    } catch {
-                                        storedMeta = null;
+                                } catch {
+                                    storedMeta = null;
+                                }
+                                let nextMeta: Record<string, unknown>;
+                                try {
+                                    const parsedNext = decryptResourceJson(key, metadata);
+                                    if (!parsedNext || typeof parsedNext !== 'object' || Array.isArray(parsedNext)) {
+                                        throw new AccessError(400, 'invalid_message', '会话元数据格式无效');
                                     }
-                                    if (isWebOrUserScoped) {
-                                        // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
-                                        let trustedFlavor: string | null = deviceRun?.engine ?? null;
-                                        if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
-                                            trustedFlavor = storedMeta.flavor;
-                                        }
-                                        validateUserScopedSessionMetadataUpdate({
-                                            actorRole,
-                                            policy,
-                                            trustedFlavor,
-                                            storedMeta,
-                                            nextMeta,
-                                        });
-                                    } else {
-                                        assertOrchestrationRoleNotForged({
-                                            actorRole,
-                                            storedMeta,
-                                            nextMeta,
-                                        });
-                                    }
-                                },
-                            ));
-                        } catch (err) {
-                            if (err instanceof AccessError) {
-                                callback?.({ result: 'error', code: err.code, error: err.message });
-                                return;
-                            }
-                            callback?.({ result: 'error', code: 'policy_unverifiable', error: '无法校验账号模型权限' });
+                                    nextMeta = parsedNext as Record<string, unknown>;
+                                } catch (e) {
+                                    if (e instanceof AccessError) throw e;
+                                    throw new AccessError(400, 'invalid_message', '会话元数据解密失败，无法校验会话安全策略');
+                                }
+                                // Resolve authoritative engine from deviceRun or stored session metadata (never trust client-changed flavor).
+                                let trustedFlavor: string | null = deviceRun?.engine ?? null;
+                                if (!trustedFlavor && storedMeta && typeof storedMeta.flavor === 'string') {
+                                    trustedFlavor = storedMeta.flavor;
+                                }
+                                validateSessionMetadataUpdateForConnection({
+                                    actorRole,
+                                    isWebOrUserScoped,
+                                    policy,
+                                    trustedFlavor,
+                                    storedMeta,
+                                    nextMeta,
+                                });
+                            },
+                        ));
+                    } catch (err) {
+                        if (err instanceof AccessError) {
+                            callback?.({ result: 'error', code: err.code, error: err.message });
                             return;
                         }
+                        callback?.({ result: 'error', code: 'policy_unverifiable', error: '无法校验账号模型权限' });
+                        return;
                     }
                 }
             }

@@ -54,6 +54,15 @@ describe('mail idempotency and atomic take', () => {
         expect(rows.size).toBe(2);
     });
 
+    it('accepts encrypted task envelopes up to 128 KiB and rejects oversized bodies', async () => {
+        const withinLimit = 'A'.repeat(88 * 1024);
+        const atLimit = 'B'.repeat(128 * 1024);
+        const overLimit = 'C'.repeat(128 * 1024 + 1);
+        expect((await post(withinLimit, 'c'.repeat(64))).statusCode).toBe(200);
+        expect((await post(atLimit, 'd'.repeat(64))).statusCode).toBe(200);
+        expect((await post(overLimit, 'e'.repeat(64))).statusCode).toBe(400);
+    });
+
     it('hands a row to only one concurrent receiver', async () => {
         await post();
         const replies = await Promise.all(Array.from({ length: 4 }, () => app.inject({ method: 'GET', url: '/v1/lmc/agent/mail?sessionId=hub' })));

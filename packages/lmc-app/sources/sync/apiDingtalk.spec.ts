@@ -4,7 +4,7 @@ vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'http://127.0.0.1:41
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
 vi.mock('./sync', () => ({ sync: { getCredentials: () => ({ token: 't'.repeat(43), secret: 's' }) } }));
 
-import { consumeDingtalkResult, dingtalkMessage, startDingtalkLogin } from './apiDingtalk';
+import { consumeDingtalkResult, dingtalkBotReconnect, dingtalkBotStatus, dingtalkMessage, startDingtalkLogin } from './apiDingtalk';
 import { lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
 
 function fakeWindow(href: string) {
@@ -34,12 +34,30 @@ describe('DingTalk client helpers', () => {
     });
 
     it('maps every server code to a localized message and unknown codes to a generic one', () => {
-        for (const code of ['bound', 'not_bound', 'corp_mismatch', 'state_invalid', 'status_unknown', 'identity_taken', 'incomplete_config', 'unbind_requires_admin', 'password_login_disabled']) {
+        for (const code of ['bound', 'not_bound', 'corp_mismatch', 'state_invalid', 'status_unknown', 'identity_taken', 'incomplete_config', 'unbind_requires_admin', 'password_login_disabled', 'bot_not_enabled']) {
             const text = dingtalkMessage(code);
             expect(text).toBeTruthy();
             expect(text).not.toContain('dingtalk.');
         }
         expect(dingtalkMessage('something_else')).toBe(dingtalkMessage(null));
+        expect(dingtalkMessage('bot_not_enabled')).not.toBe(dingtalkMessage(null));
+    });
+
+    it('reads and restarts the robot connection, and keeps the status of a failure', async () => {
+        const calls: string[] = [];
+        vi.stubGlobal('fetch', async (url: string, init: { method?: string }) => {
+            calls.push(`${init.method ?? 'GET'} ${url}`);
+            return new Response('{"status":{"state":"connected"}}', { status: 200 });
+        });
+        expect((await dingtalkBotStatus()).status.state).toBe('connected');
+        await dingtalkBotReconnect();
+        expect(calls).toEqual([
+            'GET http://127.0.0.1:4193/v1/lmc/dingtalk/bot/status',
+            'POST http://127.0.0.1:4193/v1/lmc/dingtalk/bot/reconnect',
+        ]);
+
+        vi.stubGlobal('fetch', async () => new Response('{"code":"bot_not_enabled"}', { status: 409 }));
+        await expect(dingtalkBotReconnect()).rejects.toMatchObject({ message: dingtalkMessage('bot_not_enabled'), code: 'bot_not_enabled', status: 409 });
     });
 
     it('sends the current page as returnPath and leaves for the authorize URL', async () => {

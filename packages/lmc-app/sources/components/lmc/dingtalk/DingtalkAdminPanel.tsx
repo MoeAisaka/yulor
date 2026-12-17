@@ -5,8 +5,6 @@ import { ItemGroup } from '@/components/ItemGroup';
 import { usePaneInset } from '../settings/flatSettings';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
-import { Text } from '@/components/StyledText';
-import { Typography } from '@/constants/Typography';
 import {
     SettingsBadge,
     SettingsBanner,
@@ -25,25 +23,18 @@ import {
 } from '@/sync/apiDingtalk';
 import { invalidateAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-    const tokens = useSettingsTokens();
-    return (
-        <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12.5, lineHeight: 17, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>{label}</Text>
-            {children}
-            {hint ? <Text style={{ fontSize: 11.5, lineHeight: 16, color: tokens.theme.colors.textSecondary }}>{hint}</Text> : null}
-        </View>
-    );
-}
+import { DingtalkBotSection } from './DingtalkBotSection';
+import { Field, useFieldInputStyle } from './DingtalkField';
 
 /**
  * Admin-only DingTalk settings: master switch, password switch, app credentials
- * (secret is write-only), redirect URL to register, and a manual membership check.
+ * (secret is write-only), redirect URL to register, a manual membership check, and
+ * the DingTalk robot.
  */
 export function DingtalkAdminPanel() {
     const inset = usePaneInset();
     const tokens = useSettingsTokens();
+    const input = useFieldInputStyle();
     const [config, setConfig] = React.useState<DingtalkConfig | null>(null);
     const [callbackUrl, setCallbackUrl] = React.useState('');
     const [appKey, setAppKey] = React.useState('');
@@ -84,6 +75,19 @@ export function DingtalkAdminPanel() {
         }
     };
 
+    /** Robot settings save on their own: the credentials being typed above stay, and errors surface next to the control. */
+    const saveBot = async (patch: DingtalkConfigPatch): Promise<DingtalkConfig> => {
+        setBusy(true);
+        try {
+            const next = await dingtalkConfigPut(patch);
+            setConfig(next.config);
+            setCallbackUrl(next.callbackUrl);
+            return next.config;
+        } finally {
+            setBusy(false);
+        }
+    };
+
     const saveCredentials = () => {
         const patch: DingtalkConfigPatch = {
             appKey: appKey.trim() || null,
@@ -116,19 +120,6 @@ export function DingtalkAdminPanel() {
             setBusy(false);
         }
     };
-
-    const input = {
-        borderWidth: 1,
-        borderColor: tokens.borderStrong,
-        borderRadius: tokens.radius.control,
-        backgroundColor: tokens.inputBg,
-        paddingHorizontal: 12,
-        paddingVertical: 9,
-        fontSize: 14,
-        color: tokens.theme.colors.text,
-        minWidth: 0,
-        width: '100%',
-    } as const;
 
     if (!config) {
         return (
@@ -300,6 +291,8 @@ export function DingtalkAdminPanel() {
                     />
                 </ItemGroup>
             )}
+
+            <DingtalkBotSection config={config} busy={busy} onSave={saveBot} />
         </ItemList>
     );
 }

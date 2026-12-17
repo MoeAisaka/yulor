@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '@/storage/db';
@@ -11,7 +10,6 @@ import {
     CLUSTER_HEALTH_SIGNAL_KINDS,
     engineBreakerKey,
     machineBreakerKey,
-    selectClusterHost,
     type ClusterEngine,
 } from './clusterScheduler';
 import {
@@ -19,15 +17,12 @@ import {
     ClusterSyncPushBodySchema,
     pullClusterSyncChunks,
     pushClusterSyncChunk,
-    readVaultMeta,
     SAFE_SESSION_ID,
 } from './clusterSessionSync';
-import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
-import {
-    createAndDispatchSharedWorkerRun,
-    dispatchSharedDeviceRun,
-} from './deviceRuns';
-import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
+import { loadClusterNodes, resolveClusterAllowedEngines } from './clusterRuntime';
+import { createClusterRun } from './clusterDispatch';
+import { dispatchSharedDeviceRun } from './deviceRuns';
+import { memberPolicyStore, type PolicySessionRole } from './memberPolicies';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
@@ -74,12 +69,6 @@ const ClusterRunBodySchema = z.object({
 }).strict();
 const RebalanceBodySchema = z.object({ targetMachineId: z.string().regex(/^[\w-]{1,191}$/).optional() }).strict();
 const PullQuerySchema = z.object({ sinceSeq: z.coerce.number().int().nonnegative().max(1_000_000).optional() }).strict();
-
-function deterministicFallbackRequestId(baseRequestId: string, attemptIdx: number): string {
-    if (attemptIdx <= 0) return baseRequestId;
-    const h = createHash('sha256').update(`${baseRequestId}:cluster-fallback:${attemptIdx}`).digest('hex');
-    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
 
 export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
     const vaultCleanupTimer = setInterval(() => {
@@ -364,117 +353,14 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             } else if (actor.role !== 'admin' && actor.kind === 'web' && body.hubSessionId) {
                 throw new AccessError(403, 'hub_scope_mismatch', '仅中枢会话凭据可创建集群执行单元');
             }
-            const allowed = await resolveClusterAllowedEngines(actor.userId);
-            if (allowed.length === 0) throw new AccessError(403, 'cluster_forbidden', '当前账号未开通动态算力集群');
-            if (!allowed.includes(body.engine)) throw new AccessError(403, 'engine_forbidden', '你没有在动态算力集群上使用该 CLI 引擎的权限');
             const sessionRole: PolicySessionRole = (actor.kind === 'session' && Boolean(body.hubSessionId))
                 ? 'worker'
                 : 'interactive';
-            assertModelSelectionAllowed({
-                role: actor.role as AccountRole,
-                policy: resolveEffectiveMemberPolicy(actor.userId, actor.role as AccountRole),
-                engine: body.engine,
-                modelMode: body.modelMode ?? null,
-                effortLevel: body.effortLevel ?? null,
-                fastMode: body.fastMode ?? null,
+            return createClusterRun({
+                actor: { userId: actor.userId, role: actor.role as AccountRole },
                 sessionRole,
+                request: body,
             });
-
-            // Idempotency check BEFORE host selection so retries never trip breakers or duplicate sessions.
-            const candidateReqIds = [0, 1, 2].map((i) => deterministicFallbackRequestId(body.requestId, i));
-            const existingRun = typeof db.lmcDeviceRun?.findFirst === 'function'
-                ? await db.lmcDeviceRun.findFirst({
-                    where: { accountId: actor.userId, requestId: { in: candidateReqIds } },
-                })
-                : null;
-            if (existingRun) {
-                if (existingRun.engine !== body.engine) {
-                    throw new AccessError(409, 'request_conflict', '创建请求已用于另一引擎');
-                }
-                const nodesForName = await loadClusterNodes();
-                const matchedNode = nodesForName.find((n) => n.machineId === existingRun.machineId);
-                let existingEpoch = 1;
-                try {
-                    existingEpoch = Math.max(1, readVaultMeta(existingRun.sessionId)?.leaseEpoch ?? 1);
-                } catch {
-                    existingEpoch = 1;
-                }
-                return {
-                    sessionId: existingRun.sessionId,
-                    state: existingRun.state,
-                    machineId: existingRun.machineId,
-                    machineName: matchedNode?.name ?? existingRun.machineId,
-                    leaseEpoch: existingEpoch,
-                };
-            }
-
-            const nodes = (await loadClusterNodes()).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
-            const candidates = await buildClusterCandidates(nodes, body.engine, actor.userId);
-            const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
-            const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
-            const selection = selectClusterHost({
-                engine: body.engine,
-                candidates,
-                activeBreakers: clusterBreakers.activeKeys(),
-                settings: clusterStore.getSettings(),
-                modelMode: body.modelMode ?? null,
-                preferredMachineId: actor.role === 'admin' ? (body.preferredMachineId ?? null) : null,
-                requiredTags: actor.role === 'admin' ? (body.requiredTags ?? null) : null,
-                preferredTags: mergedPreferredTags.length > 0 ? mergedPreferredTags : null,
-            });
-            if (selection.ranked.length === 0) {
-                const reasons = Object.values(selection.excluded);
-                const egressBlocked = reasons.length > 0 && reasons.every((r) => (
-                    r === 'egress_unreachable' || r === 'egress_region_restricted' || r === 'engine_breaker' || r === 'offline' || r === 'cli_missing'
-                )) && reasons.some((r) => r === 'egress_unreachable' || r === 'egress_region_restricted');
-                throw new AccessError(
-                    503,
-                    egressBlocked ? 'cluster_egress_unavailable' : 'no_cluster_node',
-                    egressBlocked
-                        ? '当前集群节点的该引擎网络出口均不可达或地区受限，请检查出口状态后重试'
-                        : '暂无可用的健康集群节点，请稍后重试',
-                    actor.role === 'admin' || actor.role === 'co_admin' ? { excluded: selection.excluded } : undefined,
-                );
-            }
-            let lastError: unknown = null;
-            const attempts = selection.ranked.slice(0, 3);
-            for (let idx = 0; idx < attempts.length; idx += 1) {
-                const choice = attempts[idx];
-                try {
-                    const { sessionId } = await createAndDispatchSharedWorkerRun({
-                        actorId: actor.userId,
-                        machineId: choice.machineId,
-                        engine: body.engine,
-                        requestId: deterministicFallbackRequestId(body.requestId, idx),
-                        cluster: { leaseEpoch: 1 },
-                        ...(body.title ? { title: body.title } : {}),
-                        ...(body.project ? { project: body.project } : {}),
-                        ...(body.modelMode ? { modelMode: body.modelMode } : {}),
-                        ...(body.effortLevel ? { effortLevel: body.effortLevel } : {}),
-                        ...(body.permissionMode ? { permissionMode: body.permissionMode } : {}),
-                        ...(body.fastMode !== undefined ? { fastMode: body.fastMode } : {}),
-                        ...(body.hubSessionId ? { hubSessionId: body.hubSessionId } : {}),
-                        sessionRole,
-                    });
-                    const node = nodes.find((n) => n.machineId === choice.machineId);
-                    return { sessionId, state: 'active', machineId: choice.machineId, machineName: node?.name ?? choice.machineId, leaseEpoch: 1 };
-                } catch (error) {
-                    lastError = error;
-                    // Policy and idempotency refusals are not node faults: stop immediately without tripping any breaker.
-                    if (error instanceof AccessError && ([400, 403, 404].includes(error.status) || error.code === 'request_conflict')) {
-                        throw error;
-                    }
-                    if (error instanceof AccessError && error.code === 'concurrency_limit') {
-                        const scopeKind = (error.details as { concurrency?: { scope?: unknown } } | undefined)?.concurrency?.scope;
-                        if (scopeKind === 'machine') {
-                            clusterBreakers.record({ kind: 'concurrency_limit', machineId: choice.machineId });
-                        }
-                    } else {
-                        clusterBreakers.record({ kind: 'start_failed', machineId: choice.machineId });
-                    }
-                }
-            }
-            throw lastError ?? new AccessError(503, 'no_cluster_node', '暂无可用的健康集群节点，请稍后重试');
         });
 
         scope.post('/v1/lmc/runtime/:id/rebalance', { bodyLimit: 1024 }, async req => {

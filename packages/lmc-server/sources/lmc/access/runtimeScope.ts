@@ -11,10 +11,60 @@ export const SESSION_WRITABLE_KV_KEYS = new Set<string>([
     'lmc:review-queue:v1',
 ]);
 
-export type RuntimeScope = { sessionId: string; machineId: string };
+/** `botMode` marks a session driven by the chat robot; `'group'` replies land in a company group chat. */
+export type RuntimeBotMode = 'dm' | 'group';
+export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode };
 export function parseRuntimeScope(value: unknown): RuntimeScope | null {
-    const scope = value as Partial<RuntimeScope> | null;
-    return scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId) ? scope as RuntimeScope : null;
+    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown }) | null;
+    if (!(scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId))) return null;
+    if (scope.botMode === undefined || scope.botMode === null) return scope as RuntimeScope;
+    // The server alone writes this marker. An unreadable value gets the most restricted mode.
+    return { ...scope, botMode: scope.botMode === 'dm' ? 'dm' : 'group' } as RuntimeScope;
+}
+
+/** Where a chat-robot session answers. Stored in the session's encrypted metadata as `dingtalkBot`. */
+export type SharedRunBotContext = { mode: 'dm' | 'group'; conversationId: string };
+
+/**
+ * Reads the robot marker back from decrypted session metadata and turns it into the extra scope of
+ * the session credential. Anything malformed yields no marker rather than a guessed one.
+ */
+export function botScopeFromSessionMetadata(meta: unknown): { botMode: 'dm' | 'group' } | undefined {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+    const marker = (meta as Record<string, unknown>).dingtalkBot;
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return undefined;
+    const mode = (marker as Record<string, unknown>).mode;
+    return mode === 'group' || mode === 'dm' ? { botMode: mode } : undefined;
+}
+
+/** A group-chat robot session never gets the member's personal SSH keys or PC bindings. */
+export function shouldSyncPortableSshForRun(botContext?: SharedRunBotContext | null): boolean {
+    return botContext?.mode !== 'group';
+}
+
+/**
+ * Group-chat robot sessions answer in a company group, so the server refuses every path that
+ * reaches personal or cross-session data, whatever the agent on the host is asked to do:
+ * other sessions' transcripts, SSH, the account key-value store, personal usage history,
+ * personal Marketplace catalog/mutations (only group-safe `/runtime` & `/revisions` stay open),
+ * starting further runs or workers, and agent directory/mail.
+ */
+function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string): boolean {
+    const transcript = pathname.match(/^\/v3\/sessions\/([^/]+)\/messages$/) ?? pathname.match(/^\/v1\/lmc\/sessions\/([^/]+)\/transcript$/);
+    if (transcript && transcript[1] !== encodeURIComponent(scope.sessionId)) return true;
+    if (pathname === '/v1/lmc/ssh/profile' || /^\/v1\/lmc\/machines\/[^/]+\/ssh(?:\/|$)/.test(pathname)) return true;
+    if (pathname === '/v1/kv' || pathname.startsWith('/v1/kv/')) return true;
+    if (pathname === '/v1/usage/query') return true;
+    if (
+        pathname === '/v1/lmc/marketplace'
+        || (
+            pathname.startsWith('/v1/lmc/marketplace/')
+            && !(method === 'GET' && (pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/revisions'))
+        )
+    ) return true;
+    if (pathname === '/v1/lmc/orchestration/spawn-worker' || pathname === '/v1/lmc/cluster/runs' || /^\/v1\/lmc\/machines\/[^/]+\/runs$/.test(pathname)) return true;
+    if (pathname.startsWith('/v1/lmc/agent/')) return true;
+    return false;
 }
 
 /** Default deny: a session runner can only access its own session, read-only transcripts of same-account sessions, own account Marketplace, same-host SSH/worker launch, and session-bound agent mail. */
@@ -28,6 +78,7 @@ export async function allowsRuntimeHttp(
 ): Promise<boolean> {
     const sid = encodeURIComponent(scope.sessionId);
     const mid = encodeURIComponent(scope.machineId);
+    if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
     if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
     // Allow read-only transcript fetch (`read_session_transcript` / `recall_interactive_block`)

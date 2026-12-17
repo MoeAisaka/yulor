@@ -22,6 +22,7 @@ export type FetchLike = (input: string, init?: {
     headers?: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: 'error' | 'follow' | 'manual';
 }) => Promise<{ status: number; ok: boolean; json: () => Promise<unknown> }>;
 
 export type DingtalkCredentials = { appKey: string; appSecret: string; corpId: string };
@@ -161,6 +162,8 @@ export function createDingtalkClient(options: {
     }
 
     return {
+        /** Cached enterprise internal app token (server-side callers only; never log or return it to clients). */
+        getAppToken,
         /** POST /v1.0/oauth2/userAccessToken then GET /v1.0/contact/users/me. */
         async identify(authCode: string): Promise<DingtalkUserIdentity> {
             const tokenRes = await request(`${DINGTALK_API_BASE}/v1.0/oauth2/userAccessToken`, {

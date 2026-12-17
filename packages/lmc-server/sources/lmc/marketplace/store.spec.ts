@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerMarketplaceRoutes } from './routes';
+import { marketplaceStore } from './store';
+
+/**
+ * A session that answers in a company group chat gets a runtime bundle with nothing personal in it.
+ */
+describe('marketplace runtime bundle: group-safe mode', () => {
+    const prevDataDir = process.env.DATA_DIR;
+    const prevMasterKey = process.env.LMC_MASTER_KEY;
+    let tempDir = '';
+    const ORIGIN = 'https://yulor.example.test';
+    const ids = { teamOpen: '', teamWithUserData: '', teamOptional: '', personal: '' };
+
+    const teamMcp = (name: string, serverName: string) => marketplaceStore.createAdminCatalogItem('acct_admin', {
+        kind: 'mcp',
+        name,
+        description: `${name} for everyone`,
+        category: 'custom',
+        mcp: { serverName, transport: 'http', url: `https://mcp.example.test/${serverName}`, fields: [] },
+    });
+
+    beforeEach(() => {
+        tempDir = mkdtempSync(join(tmpdir(), 'lmc-marketplace-group-'));
+        process.env.DATA_DIR = tempDir;
+        process.env.LMC_MASTER_KEY = 'a'.repeat(64);
+
+        ids.teamOpen = teamMcp('Team Wiki', 'team-wiki').id;
+        ids.teamWithUserData = teamMcp('Team Tracker', 'team-tracker').id;
+        ids.teamOptional = teamMcp('Team Optional', 'team-optional').id;
+        marketplaceStore.setAdminItemPolicy(ids.teamOpen, 'default_on');
+        marketplaceStore.setAdminItemPolicy(ids.teamWithUserData, 'default_on');
+        marketplaceStore.setAdminItemPolicy(ids.teamOptional, 'optional');
+        marketplaceStore.updateSubscription('acct_member', 'member', ids.teamOptional, { enabled: true });
+
+        ids.personal = marketplaceStore.createPersonalItem('acct_member', {
+            kind: 'mcp',
+            name: 'My Private MCP',
+            description: 'Personal notes server',
+            category: 'custom',
+            enabled: true,
+            mcp: { serverName: 'my-private-mcp', transport: 'http', url: 'https://mcp.example.test/private', fields: [] },
+        }, 'member').id;
+        marketplaceStore.upsertMemberManagedSecret('acct_admin', 'acct_member', 'MY_TOKEN', { value: 'sk-personal-token-123', description: 'personal', injectAsEnv: true });
+        marketplaceStore.upsertMemberManagedSecret('acct_admin', 'acct_member', 'HOME_SSH', {
+            secretType: 'ssh',
+            metadata: { host: '10.10.0.15', username: 'deploy', alias: 'home-box', authMethod: 'private_key' },
+            secretFields: { privateKey: 'TEST_PRIVATE_KEY_BODY' },
+            description: 'personal box',
+            injectAsEnv: false,
+        } as never);
+        marketplaceStore.updatePersonalization('acct_member', 'member', { nickname: 'Ally', customInstructions: 'Always mention my private project Falcon.' } as never);
+
+        // The member attached their own settings to one team MCP.
+        const file = join(tempDir, 'lmc-marketplace.json');
+        const state = JSON.parse(readFileSync(file, 'utf8'));
+        state.accounts.acct_member.subscriptions[ids.teamWithUserData] = { enabled: true, config: { REGION: 'private-region' }, sealedSecrets: {}, updatedAt: 1 };
+        writeFileSync(file, JSON.stringify(state));
+    });
+
+    afterEach(() => {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = prevDataDir;
+        if (prevMasterKey === undefined) delete process.env.LMC_MASTER_KEY;
+        else process.env.LMC_MASTER_KEY = prevMasterKey;
+        if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('the ordinary bundle still carries the personal pieces (baseline)', () => {
+        const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        const servers = bundle.mcpServers.map((server) => server.serverName);
+        expect(servers).toEqual(expect.arrayContaining(['team-wiki', 'team-tracker', 'team-optional', 'my-private-mcp']));
+        expect(bundle.builtinRequiredMcps).toEqual(expect.arrayContaining(['lmc', 'nowledge-mem']));
+        expect(bundle.managedSshHosts.map((host) => host.alias)).toEqual(['home-box']);
+        expect(bundle.managedEnv.MY_TOKEN).toBe('sk-personal-token-123');
+        expect(bundle.aiPersonalization?.nickname).toBe('Ally');
+    });
+
+    it('keeps only the platform MCP and team MCPs without member data, and drops everything personal', () => {
+        const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(bundle.builtinRequiredMcps).toEqual(['lmc']);
+        for (const builtin of ['nowledge-mem', 'yulor-browser', 'yulor-desktop']) expect(bundle.builtinRequiredMcps).not.toContain(builtin);
+        // Team policy alone decides: on-by-default and untouched by the member stays, the rest goes.
+        expect(bundle.mcpServers.map((server) => server.serverName)).toEqual(['team-wiki']);
+        expect(bundle.summary.activeMcps.map((entry) => entry.serverName).sort()).toEqual(['lmc', 'team-wiki']);
+        expect(bundle.managedSshHosts).toEqual([]);
+        expect(bundle.managedEnv).toEqual({});
+        expect('aiPersonalization' in bundle).toBe(false);
+        expect(bundle.failedPreflightMcpIds).toBeUndefined();
+        const serialized = JSON.stringify(bundle);
+        for (const leak of ['my-private-mcp', 'My Private MCP', 'sk-personal-token-123', 'TEST_PRIVATE_KEY_BODY', 'home-box', '10.10.0.15', 'Falcon', 'Ally', 'private-region', 'team-tracker', 'team-optional', 'nowledge-mem', 'yulor-browser', 'yulor-desktop']) {
+            expect(serialized, leak).not.toContain(leak);
+        }
+        expect(bundle.catalogDigest.every((entry) => entry.enabled)).toBe(true);
+        expect(bundle.catalogDigest.map((entry) => entry.id)).not.toContain(ids.personal);
+    });
+
+    it('is stable across personal changes and distinct from the ordinary bundle', () => {
+        const before = marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true });
+        const ordinary = marketplaceStore.getRevisions('acct_member', 'member');
+        expect(before.mcpRevision).not.toBe(ordinary.mcpRevision);
+        marketplaceStore.updatePersonalization('acct_member', 'member', { nickname: 'Someone Else' } as never);
+        marketplaceStore.upsertMemberManagedSecret('acct_admin', 'acct_member', 'ANOTHER', { value: 'x-another-secret', description: '', injectAsEnv: true });
+        const after = marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(after.mcpRevision).toBe(before.mcpRevision);
+        expect(after.hotRevision).toBe(before.hotRevision);
+    });
+
+    it('GET /v1/lmc/marketplace/runtime applies it for a group-chat session credential only', async () => {
+        const tokens: Record<string, { userId: string; kind: string; extras?: unknown }> = {
+            'group-session-token': { userId: 'acct_member', kind: 'session', extras: { sessionId: 'sess-g', machineId: 'machine-1', botMode: 'group' } },
+            'dm-session-token': { userId: 'acct_member', kind: 'session', extras: { sessionId: 'sess-d', machineId: 'machine-1', botMode: 'dm' } },
+            'plain-session-token': { userId: 'acct_member', kind: 'session', extras: { sessionId: 'sess-p', machineId: 'machine-1' } },
+            'device-token': { userId: 'acct_member', kind: 'device', extras: { botMode: 'group' } },
+        };
+        const app = Fastify();
+        registerMarketplaceRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => tokens[token] ?? null,
+            loadAccountRole: async (userId) => (userId === 'acct_member' ? { id: 'acct_member', role: 'member', enabled: true } : null),
+            listTeamAccounts: async () => [],
+        });
+        const get = async (path: string, token: string) => {
+            const res = await app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${token}` } });
+            expect(res.statusCode).toBe(200);
+            return res.json();
+        };
+        const grouped = await get('/v1/lmc/marketplace/runtime', 'group-session-token');
+        expect(grouped.builtinRequiredMcps).toEqual(['lmc']);
+        expect(grouped.mcpServers.map((server: { serverName: string }) => server.serverName)).toEqual(['team-wiki']);
+        expect(grouped.managedSshHosts).toEqual([]);
+        expect(grouped.aiPersonalization).toBeUndefined();
+
+        for (const token of ['dm-session-token', 'plain-session-token', 'device-token']) {
+            const full = await get('/v1/lmc/marketplace/runtime', token);
+            expect(full.builtinRequiredMcps, token).toContain('nowledge-mem');
+            expect(full.mcpServers.map((server: { serverName: string }) => server.serverName), token).toContain('my-private-mcp');
+            expect(full.aiPersonalization?.nickname, token).toBe('Ally');
+        }
+        // The revision a group session polls matches the bundle it is given.
+        expect((await get('/v1/lmc/marketplace/revisions', 'group-session-token')).mcpRevision).toBe(grouped.mcpRevision);
+        expect((await get('/v1/lmc/marketplace/revisions', 'plain-session-token')).mcpRevision).not.toBe(grouped.mcpRevision);
+        await app.close();
+    });
+});

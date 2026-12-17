@@ -65,6 +65,7 @@ const SETTINGS_SURFACES = [
     'components/lmc/ResourceSharingDialog.tsx',
     'components/lmc/OnboardingWorkbench.tsx',
     'components/lmc/dingtalk/DingtalkAdminPanel.tsx',
+    'components/lmc/dingtalk/DingtalkBotSection.tsx',
     'components/lmc/oidc/OidcAdminPanel.tsx',
 ];
 
