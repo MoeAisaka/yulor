@@ -582,6 +582,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let marketplaceBundle = lkgMcpSnapshot
         ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
         : rawMarketplaceBundle;
+    let lkgSnapshotSaved = false;
+    const saveClaudeLkgAfterReady = () => {
+        if (lkgSnapshotSaved || rolledBackToLkg || !marketplaceBundle) return;
+        saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
+        lkgSnapshotSaved = true;
+    };
     let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
     if (policyAccountId) {
         try {
@@ -657,9 +663,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
-    if (!rolledBackToLkg && marketplaceBundle) {
-        saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
-    }
     if (rolledBackToLkg) {
         process.env.HAPPY_MCP_USE_LKG_SNAPSHOT = '1';
     }
@@ -913,6 +916,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // *future* JSONL writes from a parallel `claude --resume`
             // terminal, which the file watcher will pick up.
             remoteScanner.onNewSession(sessionId, { treatExistingAsProcessed: true });
+            if (currentSession && currentRunMode !== 'remote') saveClaudeLkgAfterReady();
 
             // Update session ID in the Session instance
             if (currentSession) {
@@ -1499,6 +1503,23 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         onSessionReady: (sessionInstance) => {
             // Store reference for hook server callback
             currentSession = sessionInstance;
+            sessionInstance.onMcpStartupReady = (servers) => {
+                const configuredServers = marketplaceBundle?.mcpServers ?? [];
+                if (configuredServers.length === 0) {
+                    saveClaudeLkgAfterReady();
+                    return;
+                }
+                const statusByName = new Map<string, string>();
+                for (const srv of servers) {
+                    statusByName.set(srv.name.toLowerCase(), srv.status.toLowerCase());
+                }
+                const allReady = configuredServers.every((srv) => {
+                    const st = statusByName.get((srv.serverName ?? '').toLowerCase())
+                        ?? statusByName.get((srv.itemId ?? '').toLowerCase());
+                    return typeof st === 'string' && st !== 'failed' && st !== 'error' && st !== 'pending';
+                });
+                if (allReady) saveClaudeLkgAfterReady();
+            };
             sessionInstance.prepareGoalMessage = (input, commands) => prepareClaudeAutomaticGoal(input, {
                 commands,
                 policy: automaticGoals,

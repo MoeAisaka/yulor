@@ -4,6 +4,7 @@ import {
     type MarketplaceRuntimeFetchResult,
 } from '@/modules/marketplace/marketplaceRuntime';
 import { readAutoReloadRequest, type AutoReloadRequest } from './engineSwitchRequest';
+import { logger } from '@/ui/logger';
 
 export type AutoReloadSkipReason =
     | 'already_current'
@@ -26,6 +27,8 @@ export interface AutoReloadGuardContext {
     isWorkerSession?: boolean;
     /** Current appliedMcpRevision stamped in session metadata. */
     appliedMcpRevision?: string | null;
+    /** MCP item IDs present in the last successfully applied bundle. */
+    preExistingFailedMcpIds?: readonly string[];
     /** Last mcpRevision whose auto-reload failed and rolled back to LKG (server/CLI loop latch). */
     lastFailedAutoReloadMcpRevision?: string | null;
     /** Auth token used to fetch the latest Marketplace runtime bundle for Gate A preflight. */
@@ -89,13 +92,17 @@ export async function evaluateAutoReloadGuard(
             env: ctx.env,
             platform: ctx.platform,
         });
-        if (!preflight.ok) {
+        const appliedIds = new Set(ctx.preExistingFailedMcpIds ?? []);
+        const newFailures = preflight.failedMcpIds.filter((id) => !appliedIds.has(id));
+        const preExistingFailures = preflight.failedMcpIds.filter((id) => appliedIds.has(id));
+        if (preExistingFailures.length > 0) logger.warn(`[autoReloadGuard] Skipping pre-existing incomplete MCP items during auto-reload: ${preExistingFailures.join(', ')}`);
+        if (newFailures.length > 0) {
             return {
                 decision: 'skip',
                 response: {
                     status: 'skipped',
                     reason: 'preflight_failed',
-                    failedMcpIds: preflight.failedMcpIds,
+                    failedMcpIds: newFailures,
                 },
             };
         }

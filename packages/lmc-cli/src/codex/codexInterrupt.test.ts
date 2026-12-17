@@ -2,8 +2,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock('cross-spawn', () => ({ spawn }));
+const { spawn, sync } = vi.hoisted(() => ({ spawn: vi.fn(), sync: vi.fn(() => ({ status: 0, stdout: 'codex-cli 0.156.1' })) }));
+vi.mock('cross-spawn', () => ({ spawn, sync }));
 vi.mock('node:child_process', async original => ({
     ...await original<typeof import('node:child_process')>(),
     execFileSync: () => 'codex-cli 0.156.1',

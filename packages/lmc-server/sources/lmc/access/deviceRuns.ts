@@ -3074,6 +3074,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(409, 'start_in_progress', '会话正在刷新启动中，请稍候再试');
                 }
                 if (autoReload) {
+                    let preExistingFailedMcpIds: string[] = [];
                     if (!session.active && run.state !== 'active') {
                         return { kind: 'skip', status: 'skipped', reason: 'session_busy' };
                     }
@@ -3094,6 +3095,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                                     };
                                 },
                             );
+                            preExistingFailedMcpIds = Array.isArray(currentMeta?.preExistingFailedMcpIds)
+                                ? currentMeta!.preExistingFailedMcpIds.filter((id): id is string => typeof id === 'string')
+                                : [];
                             const orch = currentMeta?.orchestration && typeof currentMeta.orchestration === 'object'
                                 ? currentMeta.orchestration as { role?: unknown; board?: Array<{ state?: unknown }> }
                                 : null;
@@ -3123,7 +3127,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     }
                     const runAcct = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
                     const runRole = (runAcct?.role === 'admin' || runAcct?.role === 'co_admin' ? runAcct.role : 'member') as AccountRole;
-                    const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole);
+                    const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole, preExistingFailedMcpIds);
                     if (!preflight.ok) {
                         return { kind: 'skip', status: 'skipped', reason: 'preflight_failed', failedMcpIds: preflight.failedMcpIds };
                     }

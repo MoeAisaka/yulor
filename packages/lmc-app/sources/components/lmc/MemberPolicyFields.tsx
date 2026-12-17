@@ -63,6 +63,30 @@ export function normalizeWorkerOnlyEngines(raw?: readonly string[] | null): Poli
 }
 
 /**
+ * Union of CLI engines authorized via either dynamic cluster access or direct machine grants.
+ * Used by the policy UI to make unauthorized engines visually unmistakable instead of looking
+ * "all models allowed" when their allowlist is empty.
+ */
+export function collectAuthorizedPolicyEngines(input: {
+    clusterAccess?: MemberClusterAccess | null;
+    machineActions: Record<string, readonly string[]>;
+    resolveMachineEngines: (actions: readonly string[]) => readonly PolicyEngine[];
+}): PolicyEngine[] {
+    const set = new Set<PolicyEngine>();
+    if (input.clusterAccess?.enabled) {
+        for (const eng of input.clusterAccess.engines) {
+            if (POLICY_ENGINES.includes(eng)) set.add(eng);
+        }
+    }
+    for (const actions of Object.values(input.machineActions)) {
+        for (const eng of input.resolveMachineEngines(actions)) {
+            if (POLICY_ENGINES.includes(eng)) set.add(eng);
+        }
+    }
+    return POLICY_ENGINES.filter((eng) => set.has(eng));
+}
+
+/**
  * What one model row shows. A model reserved for Workers reads `worker` even
  * when an allowlist is active, since the reservation is the stronger statement;
  * on a worker-only engine every model that is not disabled is `worker`.
@@ -239,6 +263,7 @@ export function MemberPolicyFields({
     workerOnlyModelsByEngine,
     onChangeWorkerOnlyModelsByEngine,
     machines,
+    authorizedEngines,
     disabled = false,
     testIDPrefix,
 }: {
@@ -261,6 +286,8 @@ export function MemberPolicyFields({
     workerOnlyModelsByEngine: WorkerOnlyModelsByEngine;
     onChangeWorkerOnlyModelsByEngine: (next: WorkerOnlyModelsByEngine) => void;
     machines: readonly Machine[];
+    /** When provided, engines absent from this list are flagged as unauthorized/inactive in the model tab bar and panel. */
+    authorizedEngines?: readonly PolicyEngine[];
     disabled?: boolean;
     testIDPrefix?: string;
 }) {
@@ -288,6 +315,9 @@ export function MemberPolicyFields({
             workerAllow: '允许',
             disabled: '禁用',
             modelAccessLabel: '模型权限',
+            unauthorizedTabSuffix: '未授权',
+            unauthorizedBanner: (label: string) =>
+                `未授权 ${label} 引擎：成员当前完全无法使用（含主会话与执行节点）。下方模型规则暂不生效，仅在上方重新勾选此引擎后启用。`,
         }
         : {
             engineToggleLabel: (label: string) => `Restrict entire ${label} CLI to Workers only`,
@@ -301,7 +331,15 @@ export function MemberPolicyFields({
             workerAllow: 'Allow',
             disabled: 'Disabled',
             modelAccessLabel: 'Model access',
+            unauthorizedTabSuffix: 'Off',
+            unauthorizedBanner: (label: string) =>
+                `${label} is not authorized: blocked for both interactive sessions and Workers. Model rules below are inactive until this engine is enabled above.`,
         };
+    const authorizedEngineSet = React.useMemo(
+        () => (authorizedEngines ? new Set<PolicyEngine>(authorizedEngines) : null),
+        [authorizedEngines],
+    );
+    const activeEngineUnauthorized = authorizedEngineSet !== null && !authorizedEngineSet.has(activeModelEngine);
     const selectedModelsForActive = allowedModelsByEngine[activeModelEngine] ?? [];
     const workerOnlyModelsForActive = workerOnlyModelsByEngine[activeModelEngine] ?? [];
     const activeEngineWorkerOnly = workerOnlyEngines.includes(activeModelEngine);
@@ -518,6 +556,12 @@ export function MemberPolicyFields({
     ]), []);
 
     const engineTabOptions = React.useMemo(() => POLICY_ENGINES.map((eng) => {
+        if (authorizedEngineSet !== null && !authorizedEngineSet.has(eng)) {
+            return {
+                value: eng,
+                label: `${SHARED_ENGINE_LABELS[eng]} · ${accessCopy.unauthorizedTabSuffix}`,
+            };
+        }
         const modelCount = allowedModelsByEngine[eng]?.length ?? 0;
         const effortRuleCount = Object.values(modelEffortLevelsByEngine[eng] ?? {})
             .filter((list) => Array.isArray(list) && list.length > 0).length;
@@ -528,7 +572,7 @@ export function MemberPolicyFields({
             value: eng,
             label: `${SHARED_ENGINE_LABELS[eng]}${totalMarkers > 0 ? ` (${totalMarkers})` : ''}`,
         };
-    }), [allowedModelsByEngine, modelEffortLevelsByEngine, workerOnlyEngines, workerOnlyModelsByEngine]);
+    }), [accessCopy.unauthorizedTabSuffix, allowedModelsByEngine, authorizedEngineSet, modelEffortLevelsByEngine, workerOnlyEngines, workerOnlyModelsByEngine]);
 
     return (
         <View style={{ gap: 14, width: '100%', minWidth: 0 }}>
@@ -643,6 +687,28 @@ export function MemberPolicyFields({
                             testIDPrefix={testIDPrefix ? `${testIDPrefix}-model-tab` : undefined}
                         />
                     </View>
+                    {activeEngineUnauthorized && (
+                        <View
+                            testID={tid(`engine-unauthorized-${activeModelEngine}`)}
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                                paddingHorizontal: 10,
+                                paddingVertical: 8,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: tokens.tones.neutral.border,
+                                backgroundColor: tokens.tones.neutral.bg,
+                            }}
+                        >
+                            <Ionicons name="ban-outline" size={14} color={theme.colors.textSecondary} style={{ marginTop: 1 }} />
+                            <Text style={{ flex: 1, minWidth: 0, fontSize: 11.5, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                {accessCopy.unauthorizedBanner(SHARED_ENGINE_LABELS[activeModelEngine])}
+                            </Text>
+                        </View>
+                    )}
+                    <View style={{ gap: 8, width: '100%', minWidth: 0, opacity: activeEngineUnauthorized ? 0.52 : 1 }}>
                     {/* Independent whole-CLI worker-only lock switch, visually distinct from per-model 3-state controls */}
                     <View
                         style={{
@@ -849,6 +915,7 @@ export function MemberPolicyFields({
                                 </View>
                             );
                         })}
+                    </View>
                     </View>
                 </View>
             </View>

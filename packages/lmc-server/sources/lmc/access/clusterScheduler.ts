@@ -147,6 +147,7 @@ export interface ClusterHealthSignal {
     /** For `recovered`: which scope to clear (defaults to the narrowest derivable). */
     scope?: ClusterBreakerScope;
 }
+export interface ClusterHealthReporter { kind: 'session' | 'device'; accountId?: string; admin?: boolean }
 
 /** Resolve the breaker key a signal targets; null when required dimensions are missing/unsafe. */
 export function breakerKeyForSignal(signal: ClusterHealthSignal): { key: string; scope: ClusterBreakerScope } | null {
@@ -169,6 +170,8 @@ export function breakerKeyForSignal(signal: ClusterHealthSignal): { key: string;
 /** In-memory 3D breaker registry. Expired breakers auto-clear (half-open on next probe). */
 export function createClusterBreakerRegistry(now: () => number = Date.now) {
     const breakers = new Map<string, ClusterBreakerEntry>();
+    const sessionReports = new Map<string, Map<string, number>>();
+    const sessionReportAt = new Map<string, number>();
     const prune = () => {
         const t = now();
         for (const [key, entry] of breakers) {
@@ -176,16 +179,43 @@ export function createClusterBreakerRegistry(now: () => number = Date.now) {
         }
     };
     return {
-        record(signal: ClusterHealthSignal): ClusterBreakerEntry | null {
+        record(signal: ClusterHealthSignal, reporter?: ClusterHealthReporter): ClusterBreakerEntry | null {
             const target = breakerKeyForSignal(signal);
             if (!target) return null;
             if (signal.kind === 'recovered') {
                 breakers.delete(target.key);
+                sessionReports.delete(target.key);
+                sessionReportAt.delete(target.key);
                 return null;
             }
             const t = now();
             const cooldown = SIGNAL_SCOPE[signal.kind].cooldownMs;
             const prev = breakers.get(target.key);
+            if (reporter?.kind === 'session' && !reporter.admin) {
+                if ((target.scope !== 'engine' && target.scope !== 'pool') || !reporter.accountId) return null;
+                const last = sessionReportAt.get(target.key) ?? 0;
+                if (t - last > 120_000) sessionReports.delete(target.key);
+                sessionReportAt.set(target.key, t);
+                const reports = sessionReports.get(target.key) ?? new Map<string, number>();
+                for (const [id, at] of reports) if (t - at > 120_000) reports.delete(id);
+                const isNewReporter = !reports.has(reporter.accountId);
+                if (isNewReporter) reports.set(reporter.accountId, t);
+                sessionReports.set(target.key, reports);
+                const rawPrior = breakers.get(target.key);
+                const activePrior = rawPrior && rawPrior.until > t ? rawPrior : null;
+                if (reports.size < 2) {
+                    if (!isNewReporter) return activePrior;
+                    if (activePrior && activePrior.until - t > 30_000) return activePrior;
+                    const entry = {
+                        key: target.key,
+                        scope: target.scope,
+                        reason: signal.kind,
+                        trippedAt: activePrior?.trippedAt ?? t,
+                        until: Math.max(activePrior?.until ?? 0, t + Math.min(30_000, cooldown)),
+                    };
+                    breakers.set(target.key, entry); return entry;
+                }
+            }
             const entry: ClusterBreakerEntry = {
                 key: target.key,
                 scope: target.scope,
@@ -209,8 +239,12 @@ export function createClusterBreakerRegistry(now: () => number = Date.now) {
             if (key === undefined) {
                 const n = breakers.size;
                 breakers.clear();
+                sessionReports.clear();
+                sessionReportAt.clear();
                 return n;
             }
+            sessionReports.delete(key);
+            sessionReportAt.delete(key);
             return breakers.delete(key) ? 1 : 0;
         },
         /** Clears a breaker when a newer healthy probe (`freshAt > trippedAt`) supersedes an earlier fault. */
@@ -219,6 +253,8 @@ export function createClusterBreakerRegistry(now: () => number = Date.now) {
             if (!entry) return false;
             if (reasons && !reasons.includes(entry.reason)) return false;
             if (freshAt <= entry.trippedAt) return false;
+            sessionReports.delete(key);
+            sessionReportAt.delete(key);
             return breakers.delete(key);
         },
         list(): ClusterBreakerEntry[] {

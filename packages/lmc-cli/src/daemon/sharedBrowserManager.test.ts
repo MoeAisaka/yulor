@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import {
     buildIsolatedChromeLaunchArgs,
+    buildManagedBrowserMcpServer,
     closeBrowserViaCdp,
     ensureIsolatedBrowser,
     reapIdleIsolatedBrowsers,
@@ -28,6 +29,17 @@ describe('sharedBrowserManager idle reaper', () => {
         while (tempDirs.length > 0) {
             rmSync(tempDirs.pop()!, { recursive: true, force: true });
         }
+    });
+
+    it('selects browserUrl for HTTP and wsEndpoint for lazy WebSocket endpoints', () => {
+        const hostHome = makeTempDir('lmc-browser-mcp-');
+        const script = join(hostHome, '.lmc', 'tools', 'chrome-devtools-mcp-test', 'node_modules', 'chrome-devtools-mcp', 'build', 'src', 'bin', 'chrome-devtools-mcp.js');
+        mkdirSync(join(script, '..'), { recursive: true });
+        writeFileSync(script, '// fixture');
+        const http = buildManagedBrowserMcpServer('http://127.0.0.1:1234/cdp/token', { hostHomeDir: hostHome, nodeExecutable: 'node-test' });
+        const ws = buildManagedBrowserMcpServer('ws://127.0.0.1:1234/cdp-ws/token/devtools/browser/lazy', { hostHomeDir: hostHome, nodeExecutable: 'node-test' });
+        expect(http?.args.slice(1, 3)).toEqual(['--browserUrl', 'http://127.0.0.1:1234/cdp/token']);
+        expect(ws?.args.slice(1, 3)).toEqual(['--wsEndpoint', 'ws://127.0.0.1:1234/cdp-ws/token/devtools/browser/lazy']);
     });
 
     it('reaps idle browsers while preserving disk profiles and sparing active or handoff-locked browsers', async () => {

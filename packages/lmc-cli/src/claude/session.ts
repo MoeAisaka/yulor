@@ -8,6 +8,7 @@ import type { ArmedHandoffPort } from '@/utils/handoffPort';
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
 
 export class Session {
+    onMcpStartupReady?: (mcpServers: { name: string; status: string }[]) => void;
     readonly path: string;
     readonly logPath: string;
     readonly api: ApiClient;

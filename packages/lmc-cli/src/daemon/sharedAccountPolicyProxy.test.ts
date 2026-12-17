@@ -888,18 +888,33 @@ describe('sharedAccountPolicyProxy', () => {
             // Lazy launch invariant: starting the session MUST NOT touch or probe Chrome eagerly!
             expect(versionHits).toBe(0);
             expect(rt.proxyBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-            expect(rt.env.LMC_ISOLATED_BROWSER_URL).toBe(rt.proxyBaseUrl);
+            const isolatedBrowserUrl = rt.env.LMC_ISOLATED_BROWSER_URL!;
+            expect(isolatedBrowserUrl).toMatch(new RegExp(`^${rt.proxyBaseUrl}/cdp/[a-f0-9]{48}$`));
             expect(rt.mcpServers['yulor-browser']).toBeDefined();
             const browserMcp = rt.mcpServers['yulor-browser'] as { command: string; args: string[] };
-            expect(browserMcp.args).toContain(rt.proxyBaseUrl);
+            const lazyWsEndpoint = browserMcp.args[browserMcp.args.indexOf('--wsEndpoint') + 1];
+            expect(lazyWsEndpoint).toMatch(new RegExp(`^ws://127\\.0\\.0\\.1:\\d+/cdp-ws/[a-f0-9]{48}/devtools/browser/lazy$`));
+            expect(browserMcp.args).not.toContain('--browserUrl');
 
             // Origin-bearing cross-site requests must be rejected
-            const originRes = await fetch(`${rt.proxyBaseUrl}/json/version`, { headers: { Origin: 'https://evil.example' } });
+            const originRes = await fetch(`${isolatedBrowserUrl}/json/version`, { headers: { Origin: 'https://evil.example' } });
             expect(originRes.status).toBe(403);
             expect(versionHits).toBe(0);
 
+            // chrome-devtools-mcp connects directly to the scoped lazy endpoint; that first upgrade wakes Chrome.
+            const lazyReply = await new Promise<string>((resolveWs, rejectWs) => {
+                const ws = new WebSocket(lazyWsEndpoint);
+                ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Browser.getVersion' })));
+                ws.once('message', (data) => { ws.close(); resolveWs(String(data)); });
+                ws.once('error', rejectWs);
+            });
+            expect(JSON.parse(lazyReply)).toEqual({ id: 1, result: { ok: true } });
+            expect(versionHits).toBeGreaterThanOrEqual(1);
+
             // First real /json/version call wakes/attaches Chrome and rewrites webSocketDebuggerUrl through /cdp-ws/<token>/
-            const verRes = await fetch(`${rt.proxyBaseUrl}/json/version`);
+            expect((await fetch(`${rt.proxyBaseUrl}/json/version`)).status).toBe(401);
+            expect((await fetch(`${rt.proxyBaseUrl}/cdp/${'0'.repeat(48)}/json/version`)).status).toBe(401);
+            const verRes = await fetch(`${isolatedBrowserUrl}/json/version`);
             expect(verRes.status).toBe(200);
             expect(versionHits).toBeGreaterThanOrEqual(1);
             const verJson = await verRes.json() as { webSocketDebuggerUrl: string };
@@ -932,7 +947,7 @@ describe('sharedAccountPolicyProxy', () => {
                 ws.once('error', rejectWs);
             });
             expect(JSON.parse(reply)).toEqual({ id: 1, result: { ok: true } });
-            expect(cdpMessages).toHaveLength(1);
+            expect(cdpMessages).toHaveLength(2);
         } finally {
             if (rt) await rt.stop();
             await new Promise<void>((r) => fakeChromeWss.close(() => r()));

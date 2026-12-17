@@ -1623,6 +1623,8 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             const preflight = marketplaceStore.validateEnabledMcpsForPreflight('acct_admin', 'admin');
             expect(preflight.ok).toBe(false);
             expect(preflight.failedMcpIds).toContain(brokenId);
+            expect(marketplaceStore.validateEnabledMcpsForPreflight('acct_admin', 'admin', [brokenId])).toEqual({ ok: true, failedMcpIds: [] });
+            expect(marketplaceStore.validateEnabledMcpsForPreflight('acct_admin', 'admin', [])).toMatchObject({ ok: false, failedMcpIds: [brokenId] });
             const rtWithBroken = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin');
             expect(rtWithBroken.failedPreflightMcpIds).toContain(brokenId);
         } finally {

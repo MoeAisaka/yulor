@@ -530,6 +530,8 @@ export type Metadata = {
   sessionConfigErrorKind?: 'auth' | 'preflight' | 'relaunch' | 'verify' | 'auto_reload_rolled_back';
   /** Revision hash of enabled MCP servers & built-ins currently loaded by this running process. */
   appliedMcpRevision?: string;
+  /** IDs enabled in the successfully applied bundle, used to distinguish legacy incomplete MCPs during auto-reload. */
+  preExistingFailedMcpIds?: string[];
   /** Server/CLI-side rollback latch: last mcpRevision whose auto-reload failed and rolled back to LKG. */
   lastFailedAutoReloadMcpRevision?: string;
   /** When the refresh was asked for — set as it enters `queued`, kept until it ends, so its duration can be measured on any device. */

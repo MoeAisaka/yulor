@@ -1826,8 +1826,10 @@ export async function startSharedAccountPolicyRuntime(
     const mcpToken = randomBytes(32).toString('hex');
     const captureToken = randomBytes(32).toString('hex');
     const browserWsToken = randomBytes(24).toString('hex');
+    const browserHttpToken = randomBytes(24).toString('hex');
     let proxyListenPort = 0;
     let activeBrowserPort: number | null = null;
+    let stopped = false;
     const activeCdpSockets = new Set<net.Socket>();
 
     const fetchLocalBrowserJson = (port: number, reqPath: string): Promise<unknown> =>
@@ -1902,11 +1904,15 @@ export async function startSharedAccountPolicyRuntime(
             const rawUrl = req.url ?? '/';
             const pathOnly = rawUrl.split('?')[0];
 
-            if (
-                lazyIsolatedBrowser
-                && req.method === 'GET'
-                && (pathOnly === '/json/version' || pathOnly === '/json/list' || pathOnly === '/json')
-            ) {
+            const scopedBrowserJson = /^\/cdp\/([a-f0-9]{48})(\/json(?:\/(?:version|list))?)$/.exec(pathOnly);
+            const bareBrowserJson = pathOnly === '/json/version' || pathOnly === '/json/list' || pathOnly === '/json';
+            if (bareBrowserJson || scopedBrowserJson) {
+                if (req.method !== 'GET' || !scopedBrowserJson || !safeTokenEqual(scopedBrowserJson[1], browserHttpToken)) {
+                    sendJson(res, 401, { error: 'unauthorized' });
+                    return;
+                }
+            }
+            if (lazyIsolatedBrowser && req.method === 'GET' && scopedBrowserJson && safeTokenEqual(scopedBrowserJson[1], browserHttpToken)) {
                 const browserCfg = lazyIsolatedBrowser;
                 void (async () => {
                     const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
@@ -1924,7 +1930,7 @@ export async function startSharedAccountPolicyRuntime(
                         force: true,
                         supportsAutoWake: true,
                     });
-                    const rawJson = await fetchLocalBrowserJson(inst.port, pathOnly);
+                    const rawJson = await fetchLocalBrowserJson(inst.port, scopedBrowserJson[2]);
                     const rewritten = rewriteBrowserCdpPayload(rawJson, inst.port);
                     if (!res.headersSent) {
                         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1997,9 +2003,14 @@ export async function startSharedAccountPolicyRuntime(
 
     server.on('upgrade', (req, clientSocket, head) => {
         const rejectUpgrade = (statusLine: string) => {
+            activeCdpSockets.delete(clientSocket as net.Socket);
             try { clientSocket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`); } catch {}
             clientSocket.destroy();
         };
+        if (stopped) {
+            rejectUpgrade('503 Service Unavailable');
+            return;
+        }
         if (req.headers.origin) {
             rejectUpgrade('403 Forbidden');
             return;
@@ -2030,7 +2041,7 @@ export async function startSharedAccountPolicyRuntime(
             rejectUpgrade('401 Unauthorized');
             return;
         }
-        const cdpPath = rest.slice(slashIdx);
+        let cdpPath = rest.slice(slashIdx);
         if (
             !cdpPath.startsWith('/devtools/')
             || cdpPath.includes('..')
@@ -2039,16 +2050,44 @@ export async function startSharedAccountPolicyRuntime(
             rejectUpgrade('400 Bad Request');
             return;
         }
-        const targetPort = activeBrowserPort;
-        if (!targetPort || !Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
-            rejectUpgrade('503 Service Unavailable');
-            return;
-        }
-
         const browserCfg = lazyIsolatedBrowser;
+        const lazyBrowserRoute = cdpPath === '/devtools/browser/lazy';
+        // Track and attach error/close listeners synchronously before any await so a
+        // client reset or proxy stop() during lazy Chrome launch never throws unhandled.
+        activeCdpSockets.add(clientSocket as net.Socket);
+        const cleanupPreConnect = () => {
+            activeCdpSockets.delete(clientSocket as net.Socket);
+            if (!clientSocket.destroyed) clientSocket.destroy();
+        };
+        clientSocket.on('error', cleanupPreConnect);
+        clientSocket.on('close', cleanupPreConnect);
+        void (async () => {
+        let targetPort = activeBrowserPort;
+        if (lazyBrowserRoute) {
+            const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
+                lmcHomeDir: browserCfg.lmcHomeDir, hostHomeDir: browserCfg.hostHomeDir,
+                accountUsername: browserCfg.accountUsername, executablePath: browserCfg.executablePath, supportsAutoWake: true,
+            });
+            if (stopped || clientSocket.destroyed) { cleanupPreConnect(); return; }
+            targetPort = inst.port;
+            activeBrowserPort = inst.port;
+            touchIsolatedBrowser(browserCfg.accountId, { lmcHomeDir: browserCfg.lmcHomeDir, hostHomeDir: browserCfg.hostHomeDir,
+                accountUsername: browserCfg.accountUsername, force: true, supportsAutoWake: true });
+            const version = await fetchLocalBrowserJson(targetPort, '/json/version') as { webSocketDebuggerUrl?: unknown };
+            if (stopped || clientSocket.destroyed) { cleanupPreConnect(); return; }
+            const wsUrl = typeof version?.webSocketDebuggerUrl === 'string' ? version.webSocketDebuggerUrl : null;
+            const parsed = wsUrl ? /^wss?:\/\/[^/]+(\/devtools\/[^\s]+)$/.exec(wsUrl) : null;
+            if (!parsed) { rejectUpgrade('503 Service Unavailable'); return; }
+            cdpPath = parsed[1];
+        }
+        if (stopped || clientSocket.destroyed) { cleanupPreConnect(); return; }
+        if (!targetPort || !Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
+            rejectUpgrade('503 Service Unavailable'); return;
+        }
+        clientSocket.off('error', cleanupPreConnect);
+        clientSocket.off('close', cleanupPreConnect);
         const upstreamSocket = net.connect(targetPort, '127.0.0.1');
         let upstreamConnected = false;
-        activeCdpSockets.add(clientSocket as net.Socket);
         activeCdpSockets.add(upstreamSocket);
 
         const cleanupSockets = () => {
@@ -2106,6 +2145,7 @@ export async function startSharedAccountPolicyRuntime(
         clientSocket.on('error', cleanupSockets);
         upstreamSocket.on('close', cleanupSockets);
         clientSocket.on('close', cleanupSockets);
+        })().catch(() => rejectUpgrade('503 Service Unavailable'));
     });
 
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -2127,8 +2167,10 @@ export async function startSharedAccountPolicyRuntime(
     const appHeader = defaultAppNameForEngine(opts.engine);
     const mcpServers: Record<string, ManagedSharedMcpServer> = { ...stdioMcpServers };
     if (lazyIsolatedBrowser) {
-        env.LMC_ISOLATED_BROWSER_URL = proxyBaseUrl;
-        const mcpSpec = buildManagedBrowserMcpServer(proxyBaseUrl, { hostHomeDir });
+        const browserBaseUrl = `${proxyBaseUrl}/cdp/${browserHttpToken}`;
+        env.LMC_ISOLATED_BROWSER_URL = browserBaseUrl;
+        const browserWsEndpoint = `ws://127.0.0.1:${address.port}/cdp-ws/${browserWsToken}/devtools/browser/lazy`;
+        const mcpSpec = buildManagedBrowserMcpServer(browserWsEndpoint, { hostHomeDir });
         if (mcpSpec) {
             mcpServers['yulor-browser'] = mcpSpec;
         }
@@ -2159,7 +2201,6 @@ export async function startSharedAccountPolicyRuntime(
         env.NMEM_API_KEY = '';
     }
 
-    let stopped = false;
     const stop = async () => {
         if (stopped) return;
         stopped = true;

@@ -1503,11 +1503,16 @@ export async function publishMarketplaceSummaryToSession(
         ...bundle.summary,
         syncedAt: Date.now(),
     };
-    const stampMcpRevision = opts.stampMcpRevision !== false && typeof bundle.mcpRevision === 'string' && bundle.mcpRevision.length > 0;
+    const applyBaseline = opts.stampMcpRevision !== false;
+    const stampMcpRevision = applyBaseline && typeof bundle.mcpRevision === 'string' && bundle.mcpRevision.length > 0;
+    const baselineFailedIds = applyBaseline
+        ? validateMarketplaceMcpsForHostPreflight(bundle).failedMcpIds
+        : undefined;
     try {
         await session.updateMetadata((m) => ({
             ...m,
             marketplaceSummary: summary,
+            ...(applyBaseline ? { preExistingFailedMcpIds: baselineFailedIds } : {}),
             ...(stampMcpRevision ? { appliedMcpRevision: bundle.mcpRevision } : {}),
         }));
     } catch (error) {

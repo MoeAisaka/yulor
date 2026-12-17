@@ -51,6 +51,7 @@ import {
     buildMemberGovernancePolicyPatch,
     cloneModelEffortLevelsByEngine,
     cloneWorkerOnlyModelsByEngine,
+    collectAuthorizedPolicyEngines,
     normalizeWorkerOnlyEngines,
     type WorkerOnlyModelsByEngine,
     type ModelEffortLevelsByEngine,
@@ -85,6 +86,7 @@ export function MemberGovernanceEditor({
     const tokens = useSettingsTokens();
     const zh = isChineseLanguage(getCurrentLanguage());
     const [loading, setLoading] = React.useState(true);
+    const [loadFailed, setLoadFailed] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState('');
 
@@ -137,6 +139,7 @@ export function MemberGovernanceEditor({
     React.useEffect(() => {
         let alive = true;
         setLoading(true);
+        setLoadFailed(false);
         setError('');
         void Promise.all([
             getMemberPolicy(member.id),
@@ -180,6 +183,7 @@ export function MemberGovernanceEditor({
             })
             .catch((e) => {
                 if (!alive) return;
+                setLoadFailed(true);
                 setError(e instanceof Error ? e.message : t('lmc.sharing.actionFailed'));
             })
             .finally(() => {
@@ -189,6 +193,17 @@ export function MemberGovernanceEditor({
             alive = false;
         };
     }, [member.id, isSelf]);
+
+    const authorizedEngines = React.useMemo(
+        () => (isSelf || member.role === 'admin' || loading || loadFailed)
+            ? undefined
+            : collectAuthorizedPolicyEngines({
+                clusterAccess,
+                machineActions,
+                resolveMachineEngines: resolveAllowedMachineEngines,
+            }),
+        [clusterAccess, isSelf, loadFailed, loading, machineActions, member.role],
+    );
 
     const toggleMachine = (machineId: string) => {
         setMachineActions((prev) => {
@@ -725,6 +740,7 @@ export function MemberGovernanceEditor({
                 workerOnlyModelsByEngine={workerOnlyModelsByEngine}
                 onChangeWorkerOnlyModelsByEngine={setWorkerOnlyModelsByEngine}
                 machines={machines}
+                authorizedEngines={authorizedEngines}
                 disabled={saving}
                 testIDPrefix="member-policy"
             />

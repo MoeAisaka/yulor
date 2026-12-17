@@ -53,7 +53,7 @@ describe('Poe local configuration and routing', () => {
     it('excludes community bots and Claude bots without the native Messages endpoint', () => {
         const model = { id: 'claude-test', owned_by: 'Anthropic', supported_endpoints: ['/v1/messages'], parameters: [{ name: 'output_effort', schema: { enum: ['low', 'high', 'none'] }, default_value: 'high' }] };
         expect(normalizePoeModels({ data: [model, { ...model, id: 'community', owned_by: 'someone' }, { ...model, id: 'chat-only', supported_endpoints: ['/v1/chat/completions'] }] })).toEqual([
-            { id: 'claude-test', name: 'claude-test', efforts: ['low', 'high'], defaultEffort: 'high' },
+            { id: 'claude-test', name: 'claude-test', efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: false },
         ]);
     });
 });

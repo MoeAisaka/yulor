@@ -16,16 +16,55 @@ on:
     paths:
       - 'packages/lmc-cli/**'
       - 'packages/lmc-wire/**'
+      - 'packages/lmc-agent/**'
       - '.github/workflows/cli-smoke-test.yml'
   pull_request:
     branches: [ main ]
     paths:
       - 'packages/lmc-cli/**'
       - 'packages/lmc-wire/**'
+      - 'packages/lmc-agent/**'
       - '.github/workflows/cli-smoke-test.yml'
   workflow_dispatch:
 
 jobs:
+  unit-tests-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install pnpm
+      uses: pnpm/action-setup@v4
+
+    - name: Setup Node.js 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: 'pnpm'
+
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+
+    - name: Build and test lmc-wire
+      run: pnpm --filter lmc-wire --fail-if-no-match test
+
+    - name: Typecheck and build link-my-cli
+      run: |
+        pnpm --filter link-my-cli --fail-if-no-match typecheck
+        pnpm --filter link-my-cli --fail-if-no-match build
+
+    - name: Run link-my-cli unit tests
+      run: |
+        TMP_LMC_HOME="$(mktemp -d)"
+        trap 'rm -rf "$TMP_LMC_HOME"' EXIT
+        LMC_HOME_DIR="$TMP_LMC_HOME" pnpm --filter link-my-cli --fail-if-no-match exec vitest run --project unit
+
+    - name: Build and test lmc-agent
+      run: pnpm --filter lmc-agent --fail-if-no-match test
+
   smoke-test-linux:
     runs-on: ubuntu-latest
     strategy:

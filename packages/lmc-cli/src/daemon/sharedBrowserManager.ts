@@ -1084,11 +1084,13 @@ export function buildManagedBrowserMcpServer(
     const script = discoverChromeDevtoolsMcpScript(opts.hostHomeDir);
     if (!script) return null;
     const nodeBin = opts.nodeExecutable ?? resolveNodeExecutable();
+    const websocketEndpoint = /^wss?:\/\//i.test(browserUrl);
+    if (!websocketEndpoint && !/^https?:\/\//i.test(browserUrl)) return null;
     return {
         command: nodeBin,
         args: [
             script,
-            '--browserUrl',
+            websocketEndpoint ? '--wsEndpoint' : '--browserUrl',
             browserUrl,
             '--no-usage-statistics',
             '--no-performance-crux',

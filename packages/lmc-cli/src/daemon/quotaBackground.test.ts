@@ -29,7 +29,7 @@ describe('quota isolation', () => {
         dashboard.providers[0].windows[0].remaining = 69;
         const credits = vi.fn(() => new Promise<null>(r => { creditsDone = r; }));
         const agy = vi.fn(() => new Promise<ReturnType<typeof unavailableAgy>>(r => { agyDone = r; }));
-        const read = createDashboardQuotaReader(async () => ({ providers: { claude: { enabled: false }, agy: { enabled: true } } }),
+        const read = createDashboardQuotaReader(async () => ({ configPath: '/tmp/quota-dashboard.json', providers: { claude: { enabled: false }, agy: { enabled: true } } }),
             vi.fn().mockResolvedValue(dashboard), credits, agy);
         const first = read();
         await vi.advanceTimersByTimeAsync(200);
@@ -61,11 +61,18 @@ describe('quota isolation', () => {
         expect(await cache(probe)).toEqual({ value: { balance: 0, stale: true }, refreshing: false });
         expect(probe).toHaveBeenCalledTimes(2);
     });
-    it('does not start disabled optional providers', async () => {
+    it('does not start disabled optional providers when dashboard connector is configured', async () => {
+        const credits = vi.fn(), agy = vi.fn();
+        const read = createDashboardQuotaReader(async () => ({ configPath: '/tmp/quota-dashboard.json', providers: { codex: { enabled: false } } }),
+            async () => projectAccountQuota(null), credits, agy);
+        expect((await read()).providers.map(p => p.engine)).toEqual(['claude']);
+        expect(credits).not.toHaveBeenCalled(); expect(agy).not.toHaveBeenCalled();
+    });
+    it('rejects a quota config with no dashboard connector and no enabled provider', async () => {
         const credits = vi.fn(), agy = vi.fn();
         const read = createDashboardQuotaReader(async () => ({ providers: { codex: { enabled: false } } }),
             async () => projectAccountQuota(null), credits, agy);
-        expect((await read()).providers.map(p => p.engine)).toEqual(['claude']);
+        await expect(read()).rejects.toThrow('Invalid quota configuration');
         expect(credits).not.toHaveBeenCalled(); expect(agy).not.toHaveBeenCalled();
     });
 });

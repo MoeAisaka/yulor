@@ -7,6 +7,7 @@ import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole } from './policy'
 import { clusterStore, ClusterMachineTagsSchema, ClusterSettingsPatchSchema, MACHINE_CLUSTER_MODES } from './clusterStore';
 import {
     clusterBreakers,
+    breakerKeyForSignal,
     CLUSTER_HEALTH_SIGNAL_KINDS,
     engineBreakerKey,
     machineBreakerKey,
@@ -326,8 +327,9 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 if (!rtScope || rtScope.machineId !== body.machineId) {
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可上报所属宿主机的健康信号');
                 }
-                if (body.kind === 'recovered' && (body.scope === 'machine' || !body.engine)) {
-                    throw new AccessError(403, 'device_token_required', '仅宿主机守护进程可重置主机级熔断状态');
+                const target = breakerKeyForSignal({ kind: body.kind as (typeof CLUSTER_HEALTH_SIGNAL_KINDS)[number], machineId: body.machineId, ...(body.engine ? { engine: body.engine } : {}), ...(body.poolId ? { poolId: body.poolId } : {}), ...(body.scope ? { scope: body.scope } : {}) });
+                if (target?.scope === 'machine' || (body.kind === 'recovered' && actor.role !== 'admin')) {
+                    throw new AccessError(403, 'device_token_required', '仅宿主机守护进程可操作主机级熔断或重置熔断状态');
                 }
                 if ((body.kind === 'egress_unreachable' || body.kind === 'region_restricted') && !body.engine) {
                     throw new AccessError(403, 'device_token_required', '会话凭据上报网络出口异常必须指定所属引擎');
@@ -347,7 +349,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 ...(body.engine ? { engine: body.engine } : {}),
                 ...(body.poolId ? { poolId: body.poolId } : {}),
                 ...(body.scope ? { scope: body.scope } : {}),
-            });
+            }, actor.kind === 'session' ? { kind: 'session', accountId: actor.userId, admin: actor.role === 'admin' } : { kind: 'device' });
             return { ok: true, breaker: entry };
         });
 

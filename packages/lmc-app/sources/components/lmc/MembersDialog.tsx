@@ -76,6 +76,7 @@ import {
     buildMemberGovernancePolicyPatch,
     cloneModelEffortLevelsByEngine,
     cloneWorkerOnlyModelsByEngine,
+    collectAuthorizedPolicyEngines,
     normalizeWorkerOnlyEngines,
     type WorkerOnlyModelsByEngine,
     summarizeOnboardingPolicyBadges,
@@ -234,6 +235,15 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             presetWorkerOnlyEngines,
             presetWorkerOnlyModelsByEngine,
         ],
+    );
+
+    const presetAuthorizedEngines = React.useMemo(
+        () => collectAuthorizedPolicyEngines({
+            clusterAccess: presetClusterAccess,
+            machineActions: machinePresetActions,
+            resolveMachineEngines: resolveAllowedMachineEngines,
+        }),
+        [machinePresetActions, presetClusterAccess],
     );
 
     const presetSummaryBadges = React.useMemo(() => {
@@ -1096,6 +1106,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                             setPresetWorkerOnlyModelsByEngine(next);
                                         }}
                                         machines={sortedMachines}
+                                        authorizedEngines={presetAuthorizedEngines}
                                         disabled={busy}
                                         testIDPrefix="onboarding-policy"
                                     />

@@ -3047,9 +3047,11 @@ export const marketplaceStore = {
     validateEnabledMcpsForPreflight(
         accountId: string,
         role: AccountRole,
+        preExistingFailedMcpIds: readonly string[] = [],
     ): { ok: boolean; failedMcpIds: string[] } {
         const bundle = this.resolveRuntimeBundle(accountId, role);
-        const failedMcpIds = bundle.failedPreflightMcpIds ?? [];
+        const baseline = new Set(preExistingFailedMcpIds);
+        const failedMcpIds = (bundle.failedPreflightMcpIds ?? []).filter((id) => !baseline.has(id));
         return { ok: failedMcpIds.length === 0, failedMcpIds };
     },
 

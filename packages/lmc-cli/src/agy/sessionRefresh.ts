@@ -5,6 +5,7 @@ import { EngineAuthPreflightError } from '@/utils/refreshErrors';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { isRefreshCliRequest, readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
 import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
+import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
 import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 
@@ -80,6 +81,9 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
                 isIdle: boundary.idle,
                 isWorkerSession: session.getMetadata?.()?.orchestration?.role === 'worker',
                 appliedMcpRevision: session.getMetadata?.()?.appliedMcpRevision ?? null,
+                preExistingFailedMcpIds: session.getMetadata?.()?.preExistingFailedMcpIds
+                    ?? loadLastKnownGoodMcpSnapshot(session.sessionId)?.preExistingFailedMcpIds
+                    ?? [],
                 lastFailedAutoReloadMcpRevision: session.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
                 getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
             });

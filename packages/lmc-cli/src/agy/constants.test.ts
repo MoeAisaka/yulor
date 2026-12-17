@@ -8,8 +8,11 @@ const mockedExecSync = vi.mocked(execSync);
 
 describe('resolveAgyBin', () => {
   const orig = process.env.HAPPY_AGY_PATH;
+  const origLmc = process.env.LMC_AGY_PATH;
 
   beforeEach(() => {
+    delete process.env.HAPPY_AGY_PATH;
+    delete process.env.LMC_AGY_PATH;
     mockedExecSync.mockReset();
     mockedExecSync.mockReturnValue(Buffer.alloc(0));
   });
@@ -20,6 +23,8 @@ describe('resolveAgyBin', () => {
     } else {
       process.env.HAPPY_AGY_PATH = orig;
     }
+    if (origLmc === undefined) delete process.env.LMC_AGY_PATH;
+    else process.env.LMC_AGY_PATH = origLmc;
   });
 
   it('uses HAPPY_AGY_PATH when it points at an existing file', () => {

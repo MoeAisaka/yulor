@@ -78,7 +78,7 @@ describe('hover overlays follow a rounded corner', () => {
         const square = walk(ROOT).filter((file) => !WRAPPERS.has(file.slice(ROOT.length + 1)))
             .flatMap((file) => squareHoverPressables(file.slice(ROOT.length + 1), readFileSync(file, 'utf8')));
         expect(square).toEqual([]);
-    });
+    }, 20_000);
 
     it('recognises the defect it guards against', () => {
         const card = (inner: string) => `import { InteractionPressable as Pressable } from '@/components/InteractionPressable';

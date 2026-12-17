@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evaluateAutoReloadGuard } from './autoReloadGuard';
@@ -10,7 +10,10 @@ import {
     loadLastKnownGoodMcpSnapshot,
     saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/mcpLkgSnapshot';
-import type { MarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
+import {
+    publishMarketplaceSummaryToSession,
+    type MarketplaceRuntimeBundle,
+} from '@/modules/marketplace/marketplaceRuntime';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -218,7 +221,17 @@ describe('evaluateAutoReloadGuard & LKG MCP rollback', () => {
         });
     });
 
-    it('saves secret-free LKG MCP allowlists, preserves revoked builtins on rollback, and cleans up on session exit', () => {
+    it('does not let an already-applied incomplete MCP block unrelated reloads, but blocks newly enabled broken items', async () => {
+        const request = { refreshCli: true, autoReload: true, expectedMcpRevision: 'new-rev' };
+        const fetchBundle = async () => ({ bundle: makeBundle({ failedPreflightMcpIds: ['old-incomplete', 'new-broken'] }), fetchFailed: false });
+        const prior = await evaluateAutoReloadGuard(request, { isIdle: () => true, preExistingFailedMcpIds: ['old-incomplete'], fetchBundle });
+        expect(prior.decision).toBe('skip');
+        if (prior.decision === 'skip') expect(prior.response.failedMcpIds).toEqual(['new-broken']);
+        const onlyOld = await evaluateAutoReloadGuard(request, { isIdle: () => true, preExistingFailedMcpIds: ['old-incomplete'], fetchBundle: async () => ({ bundle: makeBundle({ failedPreflightMcpIds: ['old-incomplete'] }), fetchFailed: false }) });
+        expect(onlyOld.decision).toBe('proceed');
+    });
+
+    it('saves secret-free LKG MCP allowlists, preserves revoked builtins on rollback, and cleans up on session exit', async () => {
         const home = mkdtempSync(join(tmpdir(), 'yulor-lkg-'));
         tempDirs.push(home);
         const goodBundle = makeBundle({
@@ -249,6 +262,8 @@ describe('evaluateAutoReloadGuard & LKG MCP rollback', () => {
         const loaded = loadLastKnownGoodMcpSnapshot('sess-123', { lmcHomeDir: home });
         expect(loaded?.mcpRevision).toBe('rev-good-0001');
         expect(loaded?.healthyMcpItemIds).toEqual(['remote-ok']);
+        expect(loaded?.configFingerprints?.['remote-ok']).toMatch(/^[a-f0-9]{64}$/);
+        expect(statSync(snapshotPath).mode & 0o777).toBe(0o600);
 
         // Rollback filters fresh bundle to healthy item IDs while keeping revoked builtins (no yulor-desktop!) and updated style
         const brokenNext = makeBundle({
@@ -278,10 +293,98 @@ describe('evaluateAutoReloadGuard & LKG MCP rollback', () => {
         const rolledBack = applyLastKnownGoodMcpSnapshot(brokenNext, loaded);
         expect(rolledBack?.mcpRevision).toBe('rev-good-0001');
         expect(rolledBack?.mcpServers.map((s) => s.serverName)).toEqual(['remote-ok']);
+        expect(applyLastKnownGoodMcpSnapshot(makeBundle({ mcpServers: [{ ...goodBundle.mcpServers[0], url: 'https://changed.example/sse' }] }), loaded)?.mcpServers).toEqual([]);
         expect(rolledBack?.builtinRequiredMcps).toEqual(['lmc']);
         expect(rolledBack?.aiPersonalization?.customInstructions).toBe('Keep updated style even after MCP rollback.');
 
         expect(clearLastKnownGoodMcpSnapshot('sess-123', { lmcHomeDir: home })).toBe(true);
         expect(existsSync(snapshotPath)).toBe(false);
+    });
+
+    it('keeps healthy team MCPs on LKG rollback when only per-fetch identityToken or display metadata changes', () => {
+        const home = mkdtempSync(join(tmpdir(), 'yulor-lkg-idtok-'));
+        tempDirs.push(home);
+        const tokenA = 'yulor_id_v1.eyJpYXQiOjE3MDAwMDAwMDF9.sigAAA_111';
+        const tokenB = 'yulor_id_v1.eyJpYXQiOjE3MDAwMDA5OTl9.sigBBB_222';
+        const goodBundle = makeBundle({
+            mcpRevision: 'rev-team-1',
+            mcpServers: [
+                {
+                    itemId: 'team-docs',
+                    name: 'Team Docs',
+                    serverName: 'team-docs',
+                    transport: 'http',
+                    url: 'https://mcp.example.com/docs',
+                    headers: { 'X-Yulor-Identity': `Bearer ${tokenA}` },
+                    locked: false,
+                    blindProxy: false,
+                },
+            ],
+        });
+        expect(saveLastKnownGoodMcpSnapshot('sess-team', goodBundle, { lmcHomeDir: home })).toBe(true);
+        const rawText = readFileSync(join(home, 'mcp-lkg', 'sess-team.json'), 'utf8');
+        expect(rawText).not.toContain('yulor_id_v1');
+        expect(rawText).not.toContain('mcp.example.com');
+        const loaded = loadLastKnownGoodMcpSnapshot('sess-team', { lmcHomeDir: home });
+
+        const rotatedBundle = makeBundle({
+            mcpRevision: 'rev-team-2',
+            mcpServers: [
+                {
+                    ...goodBundle.mcpServers[0],
+                    name: 'Team Docs Renamed',
+                    locked: true,
+                    headers: { 'X-Yulor-Identity': `Bearer ${tokenB}` },
+                },
+            ],
+        });
+        expect(applyLastKnownGoodMcpSnapshot(rotatedBundle, loaded)?.mcpServers.map((s) => s.itemId)).toEqual(['team-docs']);
+
+        const mutatedUrlBundle = makeBundle({
+            mcpRevision: 'rev-team-3',
+            mcpServers: [
+                {
+                    ...goodBundle.mcpServers[0],
+                    url: 'https://broken.example.com/docs',
+                    headers: { 'X-Yulor-Identity': `Bearer ${tokenB}` },
+                },
+            ],
+        });
+        expect(applyLastKnownGoodMcpSnapshot(mutatedUrlBundle, loaded)?.mcpServers).toEqual([]);
+    });
+
+    it('preserves preExistingFailedMcpIds during hot summary sync (stampMcpRevision:false) and records host-side preflight failures on apply', async () => {
+        let meta: Record<string, unknown> = { preExistingFailedMcpIds: ['legacy-bad'] };
+        const fakeSession = {
+            updateMetadata: (fn: (m: any) => any) => {
+                meta = fn(meta);
+            },
+        };
+        const hotBundle = makeBundle({
+            mcpRevision: 'rev-new-broken',
+            failedPreflightMcpIds: ['legacy-bad', 'newly-broken'],
+        });
+        await publishMarketplaceSummaryToSession(fakeSession, hotBundle, { stampMcpRevision: false });
+        expect(meta.preExistingFailedMcpIds).toEqual(['legacy-bad']);
+        expect(meta.appliedMcpRevision).toBeUndefined();
+
+        const appliedBundle = makeBundle({
+            mcpRevision: 'rev-applied',
+            failedPreflightMcpIds: ['legacy-bad'],
+            mcpServers: [
+                {
+                    itemId: 'missing-bin-mcp',
+                    name: 'Missing Bin',
+                    serverName: 'missing-bin',
+                    transport: 'stdio',
+                    command: 'definitely-nonexistent-yulor-test-bin-xyz',
+                    locked: false,
+                    blindProxy: false,
+                },
+            ],
+        });
+        await publishMarketplaceSummaryToSession(fakeSession, appliedBundle);
+        expect(meta.appliedMcpRevision).toBe('rev-applied');
+        expect(meta.preExistingFailedMcpIds).toEqual(['legacy-bad', 'missing-bin-mcp']);
     });
 });

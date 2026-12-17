@@ -238,20 +238,29 @@ describe('cluster routes fail-closed', () => {
         expect(clusterBreakers.list()).toHaveLength(0);
     });
 
-    it('rejects rogue health signals (mismatched poolId / session machine recovery) and member overview never exposes node details', async () => {
+    it('rejects member-triggered host and pool cooldowns while device signals remain authoritative', async () => {
         const a = app();
         expect((await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('other-device'), payload: { kind: 'host_unreachable', machineId: 'node1' } })).statusCode).toBe(403);
         expect((await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'host_unreachable', machineId: 'node2' } })).statusCode).toBe(403);
         expect((await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-web'), payload: { kind: 'host_unreachable', machineId: 'node1' } })).statusCode).toBe(401);
-        // Session token cannot clear a host-wide machine breaker or report an unowned poolId.
+        // Session token cannot clear any breaker (machine, engine, or pool) or report an unowned poolId.
         const badRecover = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'recovered', machineId: 'node1', scope: 'machine' } });
         expect(badRecover.statusCode).toBe(403);
         expect(badRecover.json().code).toBe('device_token_required');
+        const badEngineRecover = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'recovered', machineId: 'node1', engine: 'claude', scope: 'engine' } });
+        expect(badEngineRecover.statusCode).toBe(403);
+        expect(badEngineRecover.json().code).toBe('device_token_required');
+        const badPoolRecover = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'recovered', machineId: 'node1', engine: 'claude', poolId: 'p1', scope: 'pool' } });
+        expect(badPoolRecover.statusCode).toBe(403);
+        expect(badPoolRecover.json().code).toBe('device_token_required');
         const badPool = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'quota_exhausted', machineId: 'node1', engine: 'claude', poolId: 'other-pool' } });
         expect(badPool.statusCode).toBe(403);
         expect(badPool.json().code).toBe('pool_scope_mismatch');
-        const ok = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'quota_exhausted', machineId: 'node1', engine: 'claude', poolId: 'p1' } });
-        expect(ok.statusCode).toBe(200);
+        const repeated = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('member-session'), payload: { kind: 'quota_exhausted', machineId: 'node1', engine: 'claude', poolId: 'p1' } });
+        expect(repeated.statusCode).toBe(200);
+        expect(clusterBreakers.list().find((b) => b.key === 'pool:claude:p1')?.until).toBeLessThanOrEqual(Date.now() + 30_000);
+        const deviceReport = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth('admin-device'), payload: { kind: 'quota_exhausted', machineId: 'node1', engine: 'claude', poolId: 'p1' } });
+        expect(deviceReport.statusCode).toBe(200);
         expect(clusterBreakers.list().map((b) => b.key)).toContain('pool:claude:p1');
         // Member 503 no_cluster_node must not leak excluded machine IDs.
         memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');

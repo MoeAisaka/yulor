@@ -4,6 +4,7 @@ import { engineCapabilities } from '@/runtime/managedRuntime';
 import { SafeSessionRefresh } from '@/utils/safeSessionRefresh';
 import { isRefreshCliRequest, readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
 import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
+import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { checkEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
 import { EngineAuthPreflightError } from '@/utils/refreshErrors';
@@ -267,6 +268,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 isIdle: () => safeIdle && !pending && !exitReason && session.queue.size() === 0 && !permissionHandler.hasPendingRequests() && backgroundTasks.size === 0,
                 isWorkerSession: session.client.getMetadata?.()?.orchestration?.role === 'worker',
                 appliedMcpRevision: session.client.getMetadata?.()?.appliedMcpRevision ?? null,
+                preExistingFailedMcpIds: session.client.getMetadata?.()?.preExistingFailedMcpIds
+                    ?? (session.client.sessionId ? loadLastKnownGoodMcpSnapshot(session.client.sessionId)?.preExistingFailedMcpIds : undefined)
+                    ?? [],
                 lastFailedAutoReloadMcpRevision: session.client.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
                 getAuthToken: () => (typeof session.client.getAuthToken === 'function' ? session.client.getAuthToken() : null),
             });
@@ -668,6 +672,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     prepareGoalMessage: session.prepareGoalMessage,
                     onSDKMetadata: (metadata) => {
                         logger.debug('[remote] SDK metadata received, updating session:', metadata);
+                        session.onMcpStartupReady?.(metadata.mcpServers ?? []);
                         session.client.updateMetadata((currentMetadata) => ({
                             ...currentMetadata,
                             tools: metadata.tools,

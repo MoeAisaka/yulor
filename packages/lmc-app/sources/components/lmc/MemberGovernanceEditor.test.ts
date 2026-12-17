@@ -203,8 +203,110 @@ describe('MemberGovernanceEditor worker-only hydration and decoupled CLI toggle'
                 byId('member-policy-model-tab-codex')[0].props.onPress();
             });
             expect(byId('member-policy-engine-worker-only-codex')[0].props.accessibilityState.checked).toBe(true);
+            // With neither cluster access nor machine grants enabling Codex, the unauthorized banner is shown.
+            expect(tree.root.findAllByProps({ testID: 'member-policy-engine-unauthorized-codex' })).toHaveLength(1);
         } finally {
             await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('flags unauthorized CLIs in the model tabs and panel while hiding the notice for authorized engines and admins', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const machines: any[] = [{
+            id: 'm-1',
+            active: true,
+            metadata: {
+                displayName: 'Host A',
+                modelCatalogs: {
+                    agy: { models: [{ id: 'model-alpha', name: 'Model Alpha', efforts: ['low', 'high'] }] },
+                    codex: { models: [{ id: 'codex-a', name: 'Codex A', efforts: ['medium', 'high'] }] },
+                    claude: { models: [{ id: 'claude-a', name: 'Claude A', efforts: ['medium', 'high'] }] },
+                },
+            },
+        }];
+
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname.replace(/^\/+/, '/');
+            const method = init?.method ?? 'GET';
+            if (path.endsWith('/policy') && method === 'GET') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        policy: {
+                            promptReviewLevel: 'strict',
+                            modelPolicy: {
+                                allowFastMode: true,
+                                allowedEffortLevels: [],
+                                allowedModels: { claude: [], codex: [], agy: [] },
+                                modelEffortLevels: { claude: {}, codex: {}, agy: {} },
+                                workerOnlyEngines: ['claude'],
+                                workerOnlyModels: { claude: [], codex: [], agy: [] },
+                            },
+                            clusterAccess: { enabled: true, engines: ['agy', 'claude'] },
+                        },
+                    }),
+                };
+            }
+            if (path.endsWith('/machine-grants') && method === 'GET') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        grants: [{ machineId: 'm-1', actions: ['read', 'execute', 'execute:agy', 'execute:claude'] }],
+                    }),
+                };
+            }
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        let memberTree: any;
+        let adminTree: any;
+        try {
+            await act(async () => {
+                memberTree = create(React.createElement(MemberGovernanceEditor, {
+                    member: { id: 'u-member', username: 'MemberB', role: 'member', enabled: true, accessVersion: 1 } as any,
+                    isSelf: false,
+                    machines,
+                    machineRoles: {},
+                    onSaved: vi.fn(),
+                }));
+            });
+            await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+            const textOf = (node: any) => node.findAllByType('Text').map((n: any) => n.children.join('')).join('');
+            const codexTab = memberTree.root.findByProps({ testID: 'member-policy-model-tab-codex' });
+            const agyTab = memberTree.root.findByProps({ testID: 'member-policy-model-tab-agy' });
+            expect(textOf(codexTab)).toContain('未授权');
+            expect(textOf(agyTab)).not.toContain('未授权');
+            expect(memberTree.root.findAllByProps({ testID: 'member-policy-engine-unauthorized-agy' })).toHaveLength(0);
+
+            await act(async () => {
+                codexTab.props.onPress();
+            });
+            const banner = memberTree.root.findByProps({ testID: 'member-policy-engine-unauthorized-codex' });
+            expect(textOf(banner)).toContain('未授权');
+
+            // Admin accounts bypass engine restrictions and never show the unauthorized notice.
+            await act(async () => {
+                adminTree = create(React.createElement(MemberGovernanceEditor, {
+                    member: { id: 'u-admin', username: 'AdminA', role: 'admin', enabled: true, accessVersion: 1 } as any,
+                    isSelf: false,
+                    machines,
+                    machineRoles: {},
+                    onSaved: vi.fn(),
+                }));
+            });
+            await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+            const adminCodexTab = adminTree.root.findByProps({ testID: 'member-policy-model-tab-codex' });
+            expect(textOf(adminCodexTab)).not.toContain('未授权');
+            await act(async () => {
+                adminCodexTab.props.onPress();
+            });
+            expect(adminTree.root.findAllByProps({ testID: 'member-policy-engine-unauthorized-codex' })).toHaveLength(0);
+        } finally {
+            await act(async () => memberTree?.unmount());
+            await act(async () => adminTree?.unmount());
             vi.unstubAllGlobals();
         }
     });

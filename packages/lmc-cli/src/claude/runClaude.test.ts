@@ -296,7 +296,7 @@ describe('runClaude remote JSONL scanner', () => {
         originalListeners.clear();
     });
 
-    it.each(['SIGTERM', 'SIGINT', 'uncaughtException', 'unhandledRejection'] as const)('keeps the session unarchived after %s', async (event) => {
+    it.each(['SIGTERM', 'SIGINT', 'uncaughtException', 'unhandledRejection'] as const)('archives an empty session after %s shutdown', async (event) => {
         const harness = await startRemoteRunClaudeHarness({ metadata: { lifecycleState: 'running' } });
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
         try {
@@ -304,7 +304,7 @@ describe('runClaude remote JSONL scanner', () => {
             const listener = (process.listeners(event as any) as Array<(...args: any[]) => void>).at(-1)!;
             listener(new Error('simulated shutdown'));
             await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
-            expect(harness.sessionClient.getMetadata().lifecycleState).toBe('running');
+            expect(harness.sessionClient.getMetadata().lifecycleState).toBe('archived');
             expect(harness.sessionClient.sendSessionDeath).toHaveBeenCalled();
             expect(harness.api.deactivateSession).toHaveBeenCalledWith('happy-session-1');
         } finally {

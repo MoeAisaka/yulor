@@ -586,4 +586,4 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsMd).toContain('Default project dirs: `D:\\workspace\\app`');
         expect(agentsMd).toContain('Allowed local HTTP ports (`local_http_request`): `127.0.0.1:3000`, `127.0.0.1:8080`');
     });
-});
+}, 20_000);

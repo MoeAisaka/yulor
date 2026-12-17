@@ -6,6 +6,7 @@ import { NativeExitRefusedError } from './exitGuard';
 import { isRefreshCliRequest, readAutoReloadRequest, readBackgroundWorkChoice, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest, type BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
 export type { BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
 import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
+import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from '../utils/claudeCheckSession';
@@ -97,6 +98,9 @@ export function nativeRefresh(session: Session, boundary: {
                 isIdle: () => boundary.blocker(backgroundWork) === null,
                 isWorkerSession: session.client.getMetadata?.()?.orchestration?.role === 'worker',
                 appliedMcpRevision: session.client.getMetadata?.()?.appliedMcpRevision ?? null,
+                preExistingFailedMcpIds: session.client.getMetadata?.()?.preExistingFailedMcpIds
+                    ?? (session.client.sessionId ? loadLastKnownGoodMcpSnapshot(session.client.sessionId)?.preExistingFailedMcpIds : undefined)
+                    ?? [],
                 lastFailedAutoReloadMcpRevision: session.client.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
                 getAuthToken: () => (typeof session.client.getAuthToken === 'function' ? session.client.getAuthToken() : null),
             });

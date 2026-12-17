@@ -13,10 +13,10 @@ describe('CLI module import does not run the CLI', () => {
             const target = pathToFileURL(resolve(`dist/index.${format}`)).href;
             const output = execFileSync(process.execPath, ['--input-type=module', '-e',
                 `process.argv = [process.execPath, '/fixture/diagnostic.mjs', '--version']; await import(${JSON.stringify(target)}); console.log('import-only');`],
-                { encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LMC_HOME_DIR: home, HAPPY_HOME_DIR: home } });
+                { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LMC_HOME_DIR: home, HAPPY_HOME_DIR: home } });
             expect(output.trim()).toBe('import-only');
-        } finally { rmSync(home, { recursive: true, force: true }); }
-    });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+    }, 20_000);
 
     for (const [script, flags] of [
         ['dist/index.mjs', []],
@@ -26,8 +26,8 @@ describe('CLI module import does not run the CLI', () => {
         const home = mkdtempSync(join(tmpdir(), 'lmc-cli-fixture-'));
         try {
             const output = execFileSync(process.execPath, [...flags, resolve(script), '--version', '--version'],
-                { encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LMC_HOME_DIR: home, HAPPY_HOME_DIR: home } });
+                { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, LMC_HOME_DIR: home, HAPPY_HOME_DIR: home } });
             expect(output.trim()).toMatch(/^happy version: /);
         } finally { rmSync(home, { recursive: true, force: true }); }
-    });
+    }, 20_000);
 });

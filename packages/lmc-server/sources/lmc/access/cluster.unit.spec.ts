@@ -71,6 +71,19 @@ describe('clusterStore', () => {
 });
 
 describe('3D circuit breaker', () => {
+    it('caps a single session reporter, ignores repeats, and escalates after a second account', () => {
+        let now = 10_000;
+        const reg = createClusterBreakerRegistry(() => now);
+        const signal = { kind: 'region_restricted' as const, machineId: 'm1', engine: 'claude' as const };
+        const first = reg.record(signal, { kind: 'session', accountId: 'acct-a' });
+        expect(first?.until).toBeLessThanOrEqual(now + 30_000);
+        now += 5_000;
+        expect(reg.record(signal, { kind: 'session', accountId: 'acct-a' })?.until).toBe(first?.until);
+        const escalated = reg.record(signal, { kind: 'session', accountId: 'acct-b' });
+        expect(escalated?.until).toBeGreaterThan(now + 30_000);
+        const device = reg.record({ kind: 'cli_unavailable', machineId: 'm2', engine: 'claude' }, { kind: 'device' });
+        expect(device?.until).toBeGreaterThan(now + 30_000);
+    });
     it('isolates machine, engine and pool scopes with cooldowns and recovery', () => {
         let now = 1_000_000;
         const reg = createClusterBreakerRegistry(() => now);
@@ -668,5 +681,17 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             currentMachineId: 'm-tight-cpu',
         });
         expect(blockedByQuota.rebalance).toBe(false);
+    });
+
+    it('does not inherit stale trippedAt from an expired unpruned breaker on subsequent session report', () => {
+        let now = 1_000_000;
+        const reg = createClusterBreakerRegistry(() => now);
+        const first = reg.record({ kind: 'region_restricted', machineId: 'm1', engine: 'claude' }, { kind: 'session', accountId: 'u1', admin: false });
+        expect(first?.trippedAt).toBe(1_000_000);
+        // Advance past both the 30s cooldown and the 120s dedup window without calling list()/prune()
+        now += 150_000;
+        const second = reg.record({ kind: 'region_restricted', machineId: 'm1', engine: 'claude' }, { kind: 'session', accountId: 'u1', admin: false });
+        expect(second?.trippedAt).toBe(1_150_000);
+        expect(second?.until).toBe(1_180_000);
     });
 });

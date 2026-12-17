@@ -4,18 +4,21 @@ on:
     pull_request:
         paths:
             - 'packages/lmc-app/**'
+            - 'packages/lmc-wire/**'
             - '.github/workflows/typecheck.yml'
     push:
         branches:
             - main
         paths:
             - 'packages/lmc-app/**'
+            - 'packages/lmc-wire/**'
             - '.github/workflows/typecheck.yml'
+    workflow_dispatch:
 
 jobs:
     typecheck:
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        timeout-minutes: 20
         steps:
             - name: Checkout
               uses: actions/checkout@v4
@@ -26,11 +29,17 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  node-version: 20
+                  node-version: 22
                   cache: pnpm
 
             - name: Install dependencies
               run: pnpm install --frozen-lockfile
 
+            - name: Build lmc-wire
+              run: pnpm --filter lmc-wire --fail-if-no-match build
+
             - name: TypeScript typecheck
-              run: pnpm --filter lmc-app typecheck
+              run: pnpm --filter lmc-app --fail-if-no-match typecheck
+
+            - name: Unit tests
+              run: pnpm --filter lmc-app --fail-if-no-match exec vitest run

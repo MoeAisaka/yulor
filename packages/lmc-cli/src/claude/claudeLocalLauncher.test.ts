@@ -80,6 +80,7 @@ describe('claudeLocalLauncher', () => {
                 closeClaudeSessionTurn: vi.fn(),
                 rpcHandlerManager: {
                     registerHandler: vi.fn(),
+                unregisterHandler: vi.fn(),
                 },
             },
             queue: {
@@ -155,6 +156,7 @@ describe('claudeLocalLauncher', () => {
                 closeClaudeSessionTurn: vi.fn(),
                 rpcHandlerManager: {
                     registerHandler: vi.fn(),
+                    unregisterHandler: vi.fn(),
                 },
             },
             queue: {
@@ -227,6 +229,7 @@ describe('claudeLocalLauncher', () => {
                 sendSessionEvent: vi.fn(),
                 rpcHandlerManager: {
                     registerHandler: vi.fn(),
+                    unregisterHandler: vi.fn(),
                 },
             },
             queue: {

@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
 import type { MarketplaceRuntimeBundle } from './marketplaceRuntime';
+type BundleMcpServer = MarketplaceRuntimeBundle['mcpServers'][number];
 
 /**
  * Secret-free allowlist of last-known-good MCP item IDs for a session.
@@ -14,6 +17,45 @@ export interface LastKnownGoodMcpSnapshot {
     mcpRevision?: string;
     savedAt: number;
     healthyMcpItemIds: string[];
+    /** SHA-256 of each resolved config; never stores the config itself. */
+    configFingerprints?: Record<string, string>;
+    preExistingFailedMcpIds?: string[];
+}
+
+const IDENTITY_TOKEN_RE = /yulor_id_v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+
+function normalizeForFingerprint(value: unknown): unknown {
+    if (typeof value === 'string') return value.replace(IDENTITY_TOKEN_RE, '__YULOR_IDENTITY_TOKEN__');
+    if (Array.isArray(value)) return value.map(normalizeForFingerprint);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+                .filter(([, v]) => v !== undefined)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([k, v]) => [k, normalizeForFingerprint(v)]),
+        );
+    }
+    return value;
+}
+
+/**
+ * Deterministic SHA-256 fingerprint over connection-defining MCP fields only.
+ * Ignores display/admin metadata (`name`, `locked`, `adminManaged`) and replaces
+ * per-fetch signed `${yulor:identityToken}` values (`yulor_id_v1.*`) with a fixed
+ * sentinel so healthy team MCPs survive LKG rollback across fetches.
+ */
+function fingerprint(item: Partial<BundleMcpServer>): string {
+    const connectionSpec = {
+        itemId: item.itemId,
+        serverName: item.serverName,
+        transport: item.transport,
+        url: item.url,
+        command: item.command,
+        args: item.args,
+        env: item.env,
+        headers: item.headers,
+    };
+    return createHash('sha256').update(JSON.stringify(normalizeForFingerprint(connectionSpec))).digest('hex');
 }
 
 function lkgSnapshotFilePath(sessionId: string, lmcHomeDir = configuration.lmcHomeDir): string | null {
@@ -24,7 +66,7 @@ function lkgSnapshotFilePath(sessionId: string, lmcHomeDir = configuration.lmcHo
 
 export function saveLastKnownGoodMcpSnapshot(
     sessionId: string,
-    bundle: Pick<MarketplaceRuntimeBundle, 'mcpRevision' | 'mcpServers'> | null | undefined,
+    bundle: Pick<MarketplaceRuntimeBundle, 'mcpRevision' | 'mcpServers' | 'catalogDigest' | 'failedPreflightMcpIds'> | null | undefined,
     opts: { lmcHomeDir?: string } = {},
 ): boolean {
     if (!bundle || !Array.isArray(bundle.mcpServers)) return false;
@@ -43,8 +85,11 @@ export function saveLastKnownGoodMcpSnapshot(
             ...(bundle.mcpRevision ? { mcpRevision: bundle.mcpRevision } : {}),
             savedAt: Date.now(),
             healthyMcpItemIds,
+            configFingerprints: Object.fromEntries(bundle.mcpServers.filter((srv) => typeof srv?.itemId === 'string' && srv.itemId.trim()).map((srv) => [srv.itemId, fingerprint(srv)])),
+            preExistingFailedMcpIds: [...(bundle.failedPreflightMcpIds ?? [])],
         };
         writeFileSync(target, JSON.stringify(payload), { mode: 0o600 });
+        chmodSync(target, 0o600);
         return true;
     } catch {
         return false;
@@ -64,6 +109,10 @@ export function loadLastKnownGoodMcpSnapshot(
             ...(typeof parsed.mcpRevision === 'string' && parsed.mcpRevision ? { mcpRevision: parsed.mcpRevision } : {}),
             savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
             healthyMcpItemIds: parsed.healthyMcpItemIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+            ...(parsed.configFingerprints && typeof parsed.configFingerprints === 'object' && !Array.isArray(parsed.configFingerprints)
+                ? { configFingerprints: Object.fromEntries(Object.entries(parsed.configFingerprints).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && /^[a-f0-9]{64}$/.test(entry[1]))) }
+                : {}),
+            ...(Array.isArray(parsed.preExistingFailedMcpIds) ? { preExistingFailedMcpIds: parsed.preExistingFailedMcpIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0) } : {}),
         };
     } catch {
         return null;
@@ -95,7 +144,11 @@ export function applyLastKnownGoodMcpSnapshot(
 ): MarketplaceRuntimeBundle | null {
     if (!snapshot || !bundle) return bundle;
     const allowedIds = new Set(snapshot.healthyMcpItemIds);
-    const filteredServers = bundle.mcpServers.filter((srv) => allowedIds.has(srv.itemId));
+    const filteredServers = bundle.mcpServers.filter((srv) => {
+        if (!allowedIds.has(srv.itemId)) return false;
+        const saved = snapshot.configFingerprints?.[srv.itemId];
+        return !saved || saved === fingerprint(srv); // Old snapshots remain ID-compatible.
+    });
     return {
         ...bundle,
         mcpRevision: snapshot.mcpRevision,

@@ -26,7 +26,7 @@ describe('current execution policy in both role briefings', () => {
         expect(hub).toContain('Configuration/review receipts require no extra acknowledgement');
     });
     it('empowers the Hub to autonomously select CLI, model, effort, and host concurrency from live machine capabilities and quotas', () => {
-        expect(hub).toContain('Autonomous CLI, model, effort & concurrency selection');
+        expect(hub).toContain('Autonomous CLI, model, effort, concurrency & hardware selection');
         expect(hub).toContain('list_machines');
         expect(hub).toContain('get_quota_status');
         expect(hub).toContain('quota headroom');

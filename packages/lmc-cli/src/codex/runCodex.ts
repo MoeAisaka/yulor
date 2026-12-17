@@ -689,6 +689,9 @@ export async function runCodex(opts: {
                 isIdle: () => !thinking && client.turnId === null && messageQueue.size() === 0 && !permissionHandler?.hasPendingRequests?.(),
                 isWorkerSession: session.getMetadata?.()?.orchestration?.role === 'worker',
                 appliedMcpRevision: session.getMetadata?.()?.appliedMcpRevision ?? null,
+                preExistingFailedMcpIds: session.getMetadata?.()?.preExistingFailedMcpIds
+                    ?? loadLastKnownGoodMcpSnapshot(session.sessionId)?.preExistingFailedMcpIds
+                    ?? [],
                 lastFailedAutoReloadMcpRevision: session.getMetadata?.()?.lastFailedAutoReloadMcpRevision ?? null,
                 getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
             });
