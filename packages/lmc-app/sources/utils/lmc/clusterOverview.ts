@@ -6,6 +6,7 @@
 import type { ClusterOverviewResponse, ClusterSettings, MachineClusterMode } from '@/sync/apiCluster';
 import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
 import type { ClusterBreakerCopyReason, V290Copy } from './v290Copy';
+import { DEFAULT_CLUSTER_POOL_ID, normalizeClusterPools, readClusterPoolId, type ClusterPoolView } from './clusterPools';
 
 export type ClusterEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
 export type ClusterEgressOverall = 'ok' | 'degraded' | 'unreachable' | 'unknown';
@@ -34,6 +35,8 @@ export type ClusterNodeView = {
     egress: ClusterNodeEgressView | null;
     /** Network-affinity tags set by an admin; empty when none or unsupported. */
     tags: string[];
+    /** Compute pool this host serves; `default` when unset or unsupported. */
+    poolId: string;
 };
 
 export type ClusterBreakerView = {
@@ -50,6 +53,10 @@ export type ClusterOverviewView = {
     nodes: ClusterNodeView[];
     breakers: ClusterBreakerView[];
     settings: ClusterSettings | null;
+    /** Every pool, for admins and co-admins; empty when the server has no pools. */
+    pools: ClusterPoolView[];
+    /** The one pool a member's sessions are scheduled in; null for admins and older servers. */
+    memberPool: { id: string; name: string } | null;
 };
 
 type Raw = Record<string, unknown>;
@@ -154,7 +161,15 @@ function readNode(raw: unknown): ClusterNodeView | null {
         engines: SHARED_MACHINE_ENGINES.filter((engine) => availability[engine] === true),
         egress: readNodeEgress(raw.egress),
         tags: readTags(raw.tags),
+        poolId: readClusterPoolId(raw.poolId) ?? DEFAULT_CLUSTER_POOL_ID,
     };
+}
+
+function readMemberPool(raw: unknown): { id: string; name: string } | null {
+    if (!isRecord(raw)) return null;
+    const id = readClusterPoolId(raw.id);
+    if (!id) return null;
+    return { id, name: text(raw.name)?.trim().slice(0, 48) || id };
 }
 
 function readBreaker(raw: unknown): ClusterBreakerView | null {
@@ -183,6 +198,8 @@ export function normalizeClusterOverview(raw: ClusterOverviewResponse | null | u
         settings: settings && typeof settings.rebalanceIdleSessions === 'boolean'
             ? settings as ClusterSettings
             : null,
+        pools: normalizeClusterPools(raw?.pools),
+        memberPool: readMemberPool(raw?.pool),
     };
 }
 

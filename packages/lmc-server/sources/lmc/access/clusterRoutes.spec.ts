@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
     createRun: vi.fn(),
     migrateSession: vi.fn(),
     nodes: [] as unknown[],
+    loadCalls: [] as Array<{ poolId?: string | null }>,
+    audits: [] as Array<Record<string, any>>,
+    bindings: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@/storage/db', () => ({
@@ -33,7 +36,9 @@ vi.mock('@/storage/db', () => ({
                 return null;
             },
         },
-        lmcAccessAudit: { create: async () => ({}) },
+        lmcAccessAudit: { create: async ({ data }: any) => { mocks.audits.push(data); return {}; } },
+        lmcDingtalkBinding: { findMany: async ({ where }: any) => mocks.bindings.filter((row) => !where?.accountId?.in || where.accountId.in.includes(row.accountId)) },
+        lmcDingtalkDepartment: { findMany: async () => [] },
     },
 }));
 vi.mock('../auth', () => ({
@@ -59,7 +64,11 @@ vi.mock('./clusterRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./clusterRuntime')>();
     return {
         ...actual,
-        loadClusterNodes: async () => mocks.nodes,
+        // Same contract as production: a string poolId keeps only that pool's machines.
+        loadClusterNodes: async (opts: { poolId?: string | null } = {}) => {
+            mocks.loadCalls.push(opts);
+            return (mocks.nodes as any[]).filter((n) => typeof opts.poolId !== 'string' || (n.clusterPoolId ?? 'default') === opts.poolId);
+        },
         buildClusterCandidates: async (nodes: any[], engine: string) => nodes.map((n) => ({
             machineId: n.machineId, mode: 'cluster', active: true, cliAvailability: { claude: true, codex: true, agy: true },
             poolId: n.pools?.[engine]?.poolId ?? null,
@@ -72,6 +81,7 @@ vi.mock('./clusterRuntime', async (importOriginal) => {
 import { registerClusterRoutes } from './clusterRoutes';
 import { memberPolicyStore } from './memberPolicies';
 import { clusterBreakers } from './clusterScheduler';
+import { clusterStore } from './clusterStore';
 
 const ORIGIN = 'https://yulor.example';
 function app() {
@@ -88,6 +98,7 @@ beforeEach(() => {
     mocks.tokens.clear(); mocks.accounts.clear(); mocks.machines.clear(); mocks.sessions.clear(); mocks.runs.clear();
     mocks.createRun.mockReset();
     mocks.migrateSession.mockReset();
+    mocks.loadCalls.length = 0; mocks.audits.length = 0; mocks.bindings.length = 0;
     mocks.nodes = [{ machineId: 'node1', ownerId: 'admin', name: 'Node 1', active: true, cliAvailability: { claude: true, codex: true, agy: true }, modelCatalogs: {}, pools: { claude: { poolId: 'p1' } }, activeRuns: 0, platform: 'linux', lastActiveAt: 0 }];
     clusterBreakers.reset();
     mocks.accounts.set('admin', { id: 'admin', enabled: true, role: 'admin' });
@@ -413,5 +424,141 @@ describe('cluster routes fail-closed', () => {
         });
         expect(autoRes.statusCode).toBe(200);
         expect(autoRes.json()).toMatchObject({ type: 'success', reason: 'auto', machineId: 'node2' });
+    });
+});
+
+describe('department-isolated compute pools (v2.10.50)', () => {
+    const node = (machineId: string, clusterPoolId?: string) => ({
+        machineId, ownerId: 'admin', name: machineId, active: true, cliAvailability: { claude: true, codex: true, agy: true },
+        modelCatalogs: { claude: [`model-on-${machineId}`] }, pools: {}, activeRuns: 0, platform: 'linux', lastActiveAt: 0,
+        ...(clusterPoolId ? { clusterPoolId } : {}),
+    });
+    const runBody = (n: number) => ({ requestId: `0b7c3a64-6b0e-4d55-9d7f-2c3d2d1f0b${String(n).padStart(2, '0')}`, engine: 'claude' });
+    beforeEach(() => {
+        mocks.accounts.set('coadmin', { id: 'coadmin', enabled: true, role: 'co_admin' });
+        mocks.tokens.set('coadmin-web', { userId: 'coadmin', kind: 'web' });
+        mocks.tokens.set('other-web', { userId: 'other', kind: 'web' });
+        for (const id of ['node1', 'node-eng', 'node-design']) {
+            mocks.machines.set(id, { id, accountId: 'admin', account: { role: 'admin', enabled: true } });
+            clusterStore.setMachineMode(id, 'cluster', 'admin');
+        }
+    });
+
+    it('lets only full admins change pools, lets co-admins read them, and audits every change', async () => {
+        const a = app();
+        const post = (token: string, payload: unknown) => a.inject({ method: 'POST', url: '/v1/lmc/cluster/pools', headers: auth(token), payload: payload as any });
+        for (const token of ['member-web', 'coadmin-web']) {
+            expect((await post(token, { name: 'Nope' })).statusCode, token).toBe(403);
+            expect((await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/pools/eng', headers: auth(token), payload: { name: 'x' } })).statusCode).toBe(403);
+            expect((await a.inject({ method: 'DELETE', url: '/v1/lmc/cluster/pools/eng', headers: auth(token) })).statusCode).toBe(403);
+            expect((await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/machines/node-eng/pool', headers: auth(token), payload: { poolId: 'default' } })).statusCode).toBe(403);
+        }
+        expect((await a.inject({ method: 'GET', url: '/v1/lmc/cluster/pools', headers: auth('member-web') })).statusCode).toBe(403);
+        expect((await a.inject({ method: 'POST', url: '/v1/lmc/cluster/pools', headers: auth('admin-device'), payload: { name: 'Device token' } })).statusCode).toBe(401);
+        expect(mocks.audits).toHaveLength(0);
+
+        const created = await post('admin-web', { id: 'eng', name: 'Engineering', departmentIds: ['100'] });
+        expect(created.statusCode).toBe(200);
+        expect(created.json().pool).toMatchObject({ id: 'eng', name: 'Engineering', isDefault: false, departmentIds: ['100'], machineIds: [], clusterMachineCount: 0 });
+        expect((await post('admin-web', { id: 'eng', name: 'Twice' })).json().code).toBe('cluster_pool_exists');
+        expect((await post('admin-web', { id: 'default', name: 'Reserved' })).json()).toMatchObject({ code: 'cluster_pool_reserved' });
+        expect((await post('admin-web', { name: 'Unknown field', machines: [] })).statusCode).toBe(400);
+        const clash = await post('admin-web', { id: 'design', name: 'Design', departmentIds: ['100'] });
+        expect(clash.statusCode).toBe(409);
+        expect(clash.json()).toMatchObject({ code: 'department_already_bound', deptId: '100', poolId: 'eng' });
+        expect((await post('admin-web', { id: 'design', name: 'Design', departmentIds: ['200'] })).statusCode).toBe(200);
+
+        const assigned = await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/machines/node-eng/pool', headers: auth('admin-web'), payload: { poolId: 'eng' } });
+        expect(assigned.json()).toEqual({ machineId: 'node-eng', poolId: 'eng' });
+        expect((await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/machines/node-eng/pool', headers: auth('admin-web'), payload: { poolId: 'missing' } })).json().code).toBe('cluster_pool_not_found');
+        expect((await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/machines/ghost/pool', headers: auth('admin-web'), payload: { poolId: 'eng' } })).json().code).toBe('machine_not_found');
+
+        const updated = await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/pools/eng', headers: auth('admin-web'), payload: { name: 'Engineering 2', departmentIds: ['100', '110'] } });
+        expect(updated.json().pool).toMatchObject({ name: 'Engineering 2', departmentIds: ['100', '110'], machineIds: ['node-eng'], clusterMachineCount: 1 });
+        expect((await a.inject({ method: 'PUT', url: '/v1/lmc/cluster/pools/default', headers: auth('admin-web'), payload: { name: 'x' } })).json().code).toBe('cluster_pool_reserved');
+        expect((await a.inject({ method: 'DELETE', url: '/v1/lmc/cluster/pools/default', headers: auth('admin-web') })).json().code).toBe('cluster_pool_reserved');
+
+        const listed = await a.inject({ method: 'GET', url: '/v1/lmc/cluster/pools', headers: auth('coadmin-web') });
+        expect(listed.statusCode).toBe(200);
+        expect(listed.json().pools.map((p: any) => [p.id, p.isDefault, p.machineIds])).toEqual([
+            ['default', true, ['node-design', 'node1']],
+            ['design', false, []],
+            ['eng', false, ['node-eng']],
+        ]);
+
+        const deleted = await a.inject({ method: 'DELETE', url: '/v1/lmc/cluster/pools/eng', headers: auth('admin-web') });
+        expect(deleted.json()).toEqual({ deleted: true, reassignedMachineIds: ['node-eng'] });
+        expect(clusterStore.getMachinePoolId('node-eng')).toBe('default');
+        expect((await a.inject({ method: 'DELETE', url: '/v1/lmc/cluster/pools/eng', headers: auth('admin-web') })).statusCode).toBe(404);
+        expect(mocks.audits.map((row) => row.action)).toEqual([
+            'cluster.pool.create', 'cluster.pool.create', 'machine.cluster_pool.update', 'cluster.pool.update', 'cluster.pool.delete',
+        ]);
+        expect(mocks.audits[2]).toMatchObject({ actorId: 'admin', kind: 'machine', targetId: 'node-eng', before: { poolId: 'default' }, after: { poolId: 'eng' } });
+        expect(mocks.audits[4].after).toEqual({ poolId: 'eng', reassignedMachineIds: ['node-eng'] });
+    });
+
+    it('scopes the member overview to the member\'s own pool and shows managers every pool', async () => {
+        clusterStore.createPool({ id: 'eng', name: 'Engineering', departmentIds: ['100'] }, 'admin');
+        clusterStore.setMachinePool('node-eng', 'eng', 'admin');
+        mocks.nodes = [node('node1'), node('node-eng', 'eng')];
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');
+        memberPolicyStore.set('other', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');
+        // `member` belongs to department 100 (bound to the Engineering pool); `other` has no department.
+        mocks.bindings.push({ accountId: 'member', corpId: 'dingTESTCORP01', primaryDeptId: '100', topDeptId: '100', topDeptName: 'Engineering', leafDeptId: '100', leafDeptName: 'Engineering', deptPath: 'Engineering', deptAncestorIds: ['100'] });
+        const a = app();
+
+        const mine = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
+        expect(mocks.loadCalls.pop()).toEqual({ poolId: 'eng' });
+        expect(mine).toMatchObject({ role: 'member', enabled: true, onlineNodeCount: 1, totalNodeCount: 1, pool: { id: 'eng', name: 'Engineering' } });
+        expect(mine.modelCatalogs).toEqual({ claude: ['model-on-node-eng'] });
+        expect(mine.nodes).toBeUndefined();
+
+        const theirs = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('other-web') })).json();
+        expect(mocks.loadCalls.pop()).toEqual({ poolId: 'default' });
+        expect(theirs).toMatchObject({ onlineNodeCount: 1, totalNodeCount: 1, pool: { id: 'default', name: '通用算力池' } });
+        expect(theirs.modelCatalogs).toEqual({ claude: ['model-on-node1'] });
+
+        for (const token of ['admin-web', 'coadmin-web']) {
+            const all = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth(token) })).json();
+            expect(mocks.loadCalls.pop()).toEqual({ poolId: null });
+            expect(all.nodes.map((n: any) => [n.machineId, n.poolId])).toEqual([['node1', 'default'], ['node-eng', 'eng']]);
+            expect(all.pools.map((p: any) => p.id)).toEqual(['default', 'eng']);
+        }
+    });
+
+    it('dispatches a member only inside their pool and never spills into another one', async () => {
+        clusterStore.createPool({ id: 'eng', name: 'Engineering' }, 'admin');
+        clusterStore.createPool({ id: 'design', name: 'Design' }, 'admin');
+        mocks.nodes = [node('node1'), node('node-eng', 'eng')];
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'], poolId: 'eng' } }, 'admin');
+        memberPolicyStore.set('other', { clusterAccess: { enabled: true, engines: ['claude'], poolId: 'design' } }, 'admin');
+        const a = app();
+
+        mocks.createRun.mockResolvedValue({ sessionId: 'new-eng' });
+        const inPool = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/runs', headers: auth('member-web'), payload: runBody(1) });
+        expect(inPool.statusCode).toBe(200);
+        expect(inPool.json()).toMatchObject({ machineId: 'node-eng' });
+        expect(mocks.createRun).toHaveBeenCalledTimes(1);
+        expect(mocks.createRun.mock.calls[0][0]).toMatchObject({ actorId: 'member', machineId: 'node-eng' });
+
+        // The Design pool has no node: healthy machines of other pools are never used instead.
+        mocks.createRun.mockClear();
+        const emptyPool = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/runs', headers: auth('other-web'), payload: runBody(2) });
+        expect(emptyPool.statusCode).toBe(503);
+        expect(emptyPool.json().code).toBe('no_cluster_node');
+        expect(mocks.createRun).not.toHaveBeenCalled();
+
+        // Clearing the override sends the member back to the default pool.
+        memberPolicyStore.set('other', { clusterAccess: { enabled: true, engines: ['claude'], poolId: null } }, 'admin');
+        mocks.createRun.mockResolvedValue({ sessionId: 'new-default' });
+        const fallback = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/runs', headers: auth('other-web'), payload: runBody(3) });
+        expect(fallback.json()).toMatchObject({ machineId: 'node1' });
+
+        // An admin is scheduled across every pool.
+        mocks.createRun.mockClear();
+        mocks.createRun.mockResolvedValue({ sessionId: 'new-admin' });
+        mocks.loadCalls.length = 0;
+        expect((await a.inject({ method: 'POST', url: '/v1/lmc/cluster/runs', headers: auth('admin-web'), payload: runBody(4) })).statusCode).toBe(200);
+        expect(mocks.loadCalls).toContainEqual({ poolId: null });
     });
 });

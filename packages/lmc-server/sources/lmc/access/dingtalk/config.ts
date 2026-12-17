@@ -188,11 +188,12 @@ function deriveKey(): Buffer {
     }
 }
 
-export function sealDingtalkSecret(plaintext: string): string {
+/** `aad` binds the ciphertext to its owner: a sealed value copied under another AAD never opens. */
+export function sealDingtalkSecret(plaintext: string, aad: string = SECRET_AAD): string {
     const key = deriveKey();
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, nonce);
-    cipher.setAAD(Buffer.from(SECRET_AAD, 'utf8'));
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
     const input = Buffer.from(plaintext, 'utf8');
     try {
         return Buffer.concat([Buffer.from([1]), nonce, cipher.update(input), cipher.final(), cipher.getAuthTag()]).toString('base64');
@@ -202,14 +203,15 @@ export function sealDingtalkSecret(plaintext: string): string {
     }
 }
 
-function openSecret(sealed: string): string | null {
+/** Server-only. Null for anything that does not open (wrong key, wrong AAD, damaged value). */
+export function openDingtalkSecret(sealed: string, aad: string = SECRET_AAD): string | null {
     try {
         const raw = Buffer.from(sealed, 'base64');
         if (raw.length < 30 || raw[0] !== 1) return null;
         const key = deriveKey();
         try {
             const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(1, 13));
-            decipher.setAAD(Buffer.from(SECRET_AAD, 'utf8'));
+            decipher.setAAD(Buffer.from(aad, 'utf8'));
             decipher.setAuthTag(raw.subarray(-16));
             return Buffer.concat([decipher.update(raw.subarray(13, -16)), decipher.final()]).toString('utf8');
         } finally {
@@ -219,6 +221,8 @@ function openSecret(sealed: string): string | null {
         return null;
     }
 }
+
+const openSecret = (sealed: string): string | null => openDingtalkSecret(sealed);
 
 let cache: Stored | null = null;
 

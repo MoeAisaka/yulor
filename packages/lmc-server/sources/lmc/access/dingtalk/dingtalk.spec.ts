@@ -349,6 +349,8 @@ describe('binding', () => {
         h.sim.members.set('user-m', { unionId: 'union-m' });
         expect((await h.call('GET', '/v1/lmc/dingtalk/me', { token })).json()).toEqual({
             enabled: true, bound: false, boundAt: null, allowPasswordLogin: true, passwordLoginBlocked: false, canSelfUnbind: false,
+            // Robot permissions are fail-closed for members until an admin grants them.
+            botAccess: { companyBot: false, personalBot: false },
         });
         const s = await h.startBind(token, '/session/abc');
         const out = await h.callback({ authCode: h.sim.issueCode('union-m'), state: s.state }, s.nonce);

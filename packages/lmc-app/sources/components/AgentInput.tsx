@@ -247,6 +247,22 @@ const MOBILE_PRIMARY_ACTION_GEOMETRY = resolveMobileComposerActionGeometry('prim
 const CONTAINER_TOP_PADDING = 8;
 const CONTAINER_BOTTOM_PADDING = 8;
 
+/**
+ * Web only. The transcript above scrolls with `scrollbar-gutter: stable` (see
+ * `uiStableGutter` on ChatList), so its cards are laid out in a column that is
+ * one scrollbar lane narrower than the pane. The dock does not scroll, so it
+ * reserves the same lane on its right before centring the composer: cards and
+ * composer then share both edges, in the wide and the centred narrow layout.
+ * Overlay scrollbars (phones) measure 0px and change nothing.
+ */
+const WEB_SCROLLBAR_LANE = { paddingRight: 'var(--lmc-scrollbar-lane, 0px)' } as object;
+
+/** Wraps the dock on the web only; native keeps its tree exactly as it was. */
+function ComposerScrollbarLane({ children }: { children: React.ReactNode }) {
+    if (Platform.OS !== 'web') return <>{children}</>;
+    return <View style={WEB_SCROLLBAR_LANE}>{children}</View>;
+}
+
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         alignItems: 'center',
@@ -2072,6 +2088,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
 
     return (
+        <ComposerScrollbarLane>
         <View ref={transferScopeRef} style={[
             styles.container,
             // Wide mode centres nothing, so this gutter would sit the composer
@@ -2499,6 +2516,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 </View>
             </View>
         </View>
+        </ComposerScrollbarLane>
     );
 }));
 

@@ -34,6 +34,7 @@ import {
     resolveClusterAllowedEngines,
 } from './clusterRuntime';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
+import { clusterPoolForbidden, isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
 import { memberPolicyStore } from './memberPolicies';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import { getSessionThinkingDurationMs, isSessionCurrentlyThinking } from './userTelemetry';
@@ -457,7 +458,9 @@ export async function selectAuthorizedDrainTargets(input: {
     const clusterAllowed = await resolveClusterAllowedEngines(input.accountId);
     const offlineClusterFallbacks: DrainTargetCandidate[] = [];
     if (clusterAllowed.includes(input.engine)) {
-        const nodes = (await loadClusterNodes()).filter((n) => !excluded.has(n.machineId));
+        // v2.10.50: only nodes of the account's own compute pool can take over (admins: every pool).
+        const poolId = await resolveAccountClusterPoolId(account.id, account.role);
+        const nodes = (await loadClusterNodes({ poolId })).filter((n) => !excluded.has(n.machineId));
         if (nodes.length > 0) {
             const candidates = await buildClusterCandidates(nodes, input.engine as ClusterEngine, input.accountId);
             const selection = selectClusterHost({
@@ -1544,7 +1547,21 @@ export async function migrateSharedDeviceSession(
         const targetId = input.targetMachineId;
         const targetAccess = await accessTransaction(tx =>
             requireMachineExecution(tx, run.accountId, targetId, engine),
-        );
+        ).catch(async (error) => {
+            // v2.10.50: a manual switch never leaves the session owner's compute pool, whoever asks for it.
+            // Name that reason instead of the generic "no access" the machine gate answers with.
+            if (
+                error instanceof AccessError
+                && error.status === 403
+                && error.code === 'device_forbidden'
+                && clusterStore.getMachineMode(targetId) === 'cluster'
+            ) {
+                const owner = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
+                const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, owner?.role ?? 'member').catch(() => undefined);
+                if (ownerPoolId !== undefined && !isMachineInAccountPool(targetId, ownerPoolId)) throw clusterPoolForbidden();
+            }
+            throw error;
+        });
         const targetMachine = targetAccess.machine;
         if (!targetMachine.active || now - targetMachine.lastActiveAt.getTime() >= MACHINE_HEARTBEAT_FRESH_MS) {
             throw new AccessError(409, 'target_unavailable', '目标设备当前离线或未就绪所选引擎');

@@ -28,7 +28,7 @@ describe('cluster overview', () => {
             ],
         });
         expect(summarizeClusterNodes(view.nodes)).toEqual({ total: 2, online: 1, activeSessions: 3, busyRequests: 1 });
-        expect(normalizeClusterOverview(undefined)).toEqual({ nodes: [], breakers: [], settings: null });
+        expect(normalizeClusterOverview(undefined)).toEqual({ nodes: [], breakers: [], settings: null, pools: [], memberPool: null });
     });
 
     it('reads host affinity tags defensively and defaults to none', () => {

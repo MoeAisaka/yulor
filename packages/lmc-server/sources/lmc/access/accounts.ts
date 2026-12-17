@@ -32,6 +32,9 @@ import {
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
 import { portableSshStore } from './portableSsh';
+import { resolveAccountClusterPoolIds } from './clusterPools';
+import { isKnownDepartment, resolveAccountDepartment, resolveAccountDepartments, type AccountDepartmentInfo } from './dingtalk/departments';
+import { personalBotManager } from './dingtalk/personalBots';
 
 const publicAccount = { id: true, username: true, role: true, enabled: true, accessVersion: true, createdAt: true } as const;
 const invitationView = { id: true, createdById: true, createdAt: true, expiresAt: true, consumedAt: true, revokedAt: true } as const;
@@ -112,13 +115,57 @@ export const accountsService = {
         const ids = rows.map((r) => r.id);
         const stored = memberPolicyStore.list(ids);
         const tiers = portableSshStore.summarizeTiers(ids);
-        return rows.map((row) => ({
-            ...row,
-            adminNote: stored[row.id]?.adminNote ?? null,
-            effectivePolicy: resolveEffectiveMemberPolicy(row.id, row.role, stored[row.id] ?? null),
-            ...approvalView(row.id, row.role),
-            yulorTier: tiers[row.id],
-        }));
+        // Organisation structure is display data here: when it cannot be read the list still loads,
+        // just without department and pool columns (enforcement never reads this list).
+        let departments: Map<string, AccountDepartmentInfo | null> | null = null;
+        let pools: Map<string, string | null> | null = null;
+        try {
+            departments = await resolveAccountDepartments(ids);
+            pools = await resolveAccountClusterPoolIds(rows, departments);
+        } catch {
+            departments = null;
+            pools = null;
+        }
+        return rows.map((row) => {
+            const poolId = pools?.get(row.id) ?? null;
+            return {
+                ...row,
+                adminNote: stored[row.id]?.adminNote ?? null,
+                effectivePolicy: resolveEffectiveMemberPolicy(row.id, row.role, stored[row.id] ?? null),
+                ...approvalView(row.id, row.role),
+                yulorTier: tiers[row.id],
+                ...(departments ? { department: departments.get(row.id) ?? null } : {}),
+                // Admins are not bound to a pool, so the field is left out for them.
+                ...(poolId ? { effectiveClusterPoolId: poolId } : {}),
+            };
+        });
+    },
+    /** Admin override of a member's department (usage accounting and compute-pool routing); null clears it. */
+    async setMemberDepartment(actorId: string, targetId: string, deptId: string | null) {
+        requireAdmin(await loadActor(actorId));
+        const target = await db.account.findUnique({ where: { id: targetId }, select: publicAccount });
+        if (!target) throw new AccessError(404, 'not_found', '账号不存在');
+        if (deptId !== null && !(await isKnownDepartment(deptId))) {
+            throw new AccessError(404, 'department_not_found', '部门不存在，请先同步钉钉组织架构');
+        }
+        const before = memberPolicyStore.getDepartmentOverrideId(target.id);
+        memberPolicyStore.setDepartmentOverrideId(target.id, deptId, actorId);
+        if (before !== deptId) {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId,
+                    targetId: target.id,
+                    kind: 'account',
+                    action: 'member.department.update',
+                    before: { departmentOverrideId: before },
+                    after: { departmentOverrideId: deptId },
+                },
+            });
+            // The department may move the member to another compute pool: clients refresh what they may run on.
+            sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId, target.id] });
+            notifyAccountAccessChanged([actorId, target.id]);
+        }
+        return { department: await resolveAccountDepartment(target.id) };
     },
     async setMemberNote(actorId: string, targetId: string, rawNote: string | null) {
         requireAdmin(await loadActor(actorId));
@@ -277,9 +324,21 @@ export const accountsService = {
         requireAdmin(await loadActor(actorId));
         const target = await db.account.findUnique({ where: { id: targetId }, select: publicAccount });
         if (!target) throw new AccessError(404, 'not_found', '账号不存在');
+        const requestedPoolId = patch.clusterAccess?.poolId;
+        if (requestedPoolId && !clusterStore.poolExists(requestedPoolId)) {
+            throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
+        }
+        if (patch.departmentOverrideId && !(await isKnownDepartment(patch.departmentOverrideId))) {
+            throw new AccessError(404, 'department_not_found', '部门不存在，请先同步钉钉组织架构');
+        }
         const before = resolveEffectiveMemberPolicy(target.id, target.role);
         const saved = memberPolicyStore.set(target.id, patch, actorId);
         const after = resolveEffectiveMemberPolicy(target.id, target.role, saved);
+        if (patch.dingtalkBotAccess !== undefined) {
+            // Revoking the personal robot stops it now; the stored settings stay for a later re-grant.
+            if (!after.dingtalkBotAccess.personalBot) personalBotManager.stopAccount(target.id);
+            else if (!before.dingtalkBotAccess.personalBot) void personalBotManager.reconcileAccount(target.id).catch(() => {});
+        }
         await db.lmcAccessAudit.create({
             data: {
                 actorId,
@@ -667,7 +726,11 @@ export const accountsService = {
             return { account, changed: true, clearPending };
         });
         if (result.clearPending) memberPolicyStore.setApprovalPending(targetId, false, actorId);
-        if (result.changed) authRevocations.emit('user', targetId);
+        if (result.changed) {
+            authRevocations.emit('user', targetId);
+            // A disabled or re-roled account may no longer run its personal robot.
+            void personalBotManager.reconcileAccount(targetId).catch(() => {});
+        }
         return result.account;
     },
     async invite(actorId: string, presetOverride?: OnboardingPreset) {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
     order: [] as string[],
@@ -11,7 +11,12 @@ const h = vi.hoisted(() => ({
     clusterRuns: [] as Array<Record<string, any>>,
     authorized: [] as string[],
     binding: null as Record<string, unknown> | null,
+    account: null as Record<string, unknown> | null,
     suspendResult: true,
+    admins: [] as Array<{ id: string; role: string; enabled: boolean; createdAt: Date }>,
+    hostQueries: [] as Array<Record<string, any>>,
+    nodes: [] as Array<{ machineId: string; active: boolean; cliAvailability: Record<string, boolean>; clusterPoolId?: string }>,
+    nodeLoads: [] as Array<{ poolId?: string | null }>,
 }));
 
 vi.mock('@/storage/db', () => {
@@ -29,6 +34,16 @@ vi.mock('@/storage/db', () => {
             session: { findFirst: async () => h.session },
             lmcDeviceRun: { findUnique: async () => h.run },
             lmcDingtalkBinding: { findUnique: async () => h.binding },
+            account: {
+                findUnique: async () => h.account,
+                // Honours the query it is given, so the ordering in production code is what is tested.
+                findFirst: async (query: Record<string, any>) => {
+                    h.hostQueries.push(query);
+                    const rows = h.admins.filter((row) => row.role === query.where.role && row.enabled === query.where.enabled);
+                    rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+                    return rows[0] ? { id: rows[0].id } : null;
+                },
+            },
             $transaction: async (fn: (client: typeof tx) => unknown) => fn(tx),
         },
     };
@@ -50,7 +65,13 @@ vi.mock('../../auth', () => ({
 vi.mock('../clusterDispatch', () => ({
     createClusterRun: async (input: Record<string, any>) => { h.clusterRuns.push(input); return { sessionId: 'sess-new', state: 'active', machineId: 'm1', machineName: 'node', leaseEpoch: 1 }; },
 }));
-vi.mock('../clusterRuntime', () => ({ resolveClusterAllowedEngines: async () => ['agy', 'claude'] }));
+vi.mock('../clusterRuntime', () => ({
+    resolveClusterAllowedEngines: async () => ['agy', 'claude'],
+    loadClusterNodes: async (opts: { poolId?: string | null } = {}) => {
+        h.nodeLoads.push(opts);
+        return h.nodes.filter((node) => typeof opts.poolId !== 'string' || (node.clusterPoolId ?? 'default') === opts.poolId);
+    },
+}));
 vi.mock('../deviceRuns', () => ({
     authorizeDeviceRun: async (_tx: unknown, sessionId: string) => { h.order.push('authorize'); h.authorized.push(sessionId); },
 }));
@@ -65,9 +86,15 @@ vi.mock('./repo', () => ({
     },
 }));
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { clusterStore } from '../clusterStore';
+import { memberPolicyStore } from '../memberPolicies';
 import { AccessError } from '../policy';
 import { decryptResourceJson } from '../resourceCrypto';
-import { createDingtalkBotBackend } from './botBackend';
+import { createDingtalkBotBackend, resolveGroupBotHostAccount } from './botBackend';
+import type { DingtalkClient } from './client';
 import { buildBotUserRecord } from './botBridge';
 
 const record = () => buildBotUserRecord({ isGroup: false, text: '你好', routing: { engine: 'agy', model: 'gemini-4-neon', effort: 'low', fastMode: true }, localKey: 'local-1' });
@@ -177,5 +204,151 @@ describe('robot backend: governance before persistence', () => {
         h.suspendResult = false;
         await backend.suspendForOffboarding('acct-2');
         expect(suspended).toEqual(['acct-1']);
+    });
+});
+
+describe('robot backend: compute pools and personal robot owners (v2.10.50)', () => {
+    let dataDir = '';
+    const previousDataDir = process.env.DATA_DIR;
+    beforeEach(() => {
+        dataDir = mkdtempSync(join(tmpdir(), 'lmc-dingtalk-backend-'));
+        process.env.DATA_DIR = dataDir;
+        h.session = { id: 'sess-1', metadata: 'm', dataEncryptionKey: new Uint8Array([1]), active: true };
+        h.run = { accountId: 'acct-1', engine: 'agy', machineId: 'node-1' };
+        h.account = { role: 'member' };
+        h.binding = null;
+    });
+    afterEach(() => {
+        rmSync(dataDir, { recursive: true, force: true });
+        process.env.DATA_DIR = previousDataDir;
+    });
+
+    it('starts a fresh chat session when the stored one sits on a machine outside the member\'s pool', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        clusterStore.setMachineMode('node-1', 'cluster', 'admin');
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(true); // no custom pool: default everywhere
+        clusterStore.createPool({ id: 'eng', name: 'Engineering' }, 'admin');
+        memberPolicyStore.set('acct-1', { clusterAccess: { enabled: true, engines: ['agy'], poolId: 'eng' } }, 'admin');
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(false);
+        clusterStore.setMachinePool('node-1', 'eng', 'admin');
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(true);
+        // Back in the default pool the member no longer matches the machine; an admin always does.
+        memberPolicyStore.set('acct-1', { clusterAccess: { enabled: true, engines: ['agy'], poolId: null } }, 'admin');
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(false);
+        h.account = { role: 'admin' };
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(true);
+        h.account = null;
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(false);
+        // A pinned (non-cluster) machine is not pool-routed.
+        h.account = { role: 'member' };
+        clusterStore.setMachineMode('node-1', 'pinned', 'admin');
+        expect(await backend.isSessionUsable('acct-1', 'sess-1', 'agy')).toBe(true);
+    });
+
+    it('maps an account to its personal robot owner with the bound DingTalk identity', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        expect(await backend.findOwner!('acct-1')).toBeNull();
+        h.binding = { accountId: 'acct-1', corpId: 'dingTESTCORP01', userId: 'staff001', unionId: 'union-1', offboardedAt: null, lastCheckedAt: new Date(5), account: { id: 'acct-1', role: 'co_admin', enabled: true } };
+        expect(await backend.findOwner!('acct-1')).toEqual({
+            accountId: 'acct-1', role: 'co_admin', enabled: true, approvalPending: false, unionId: 'union-1',
+            offboardedAt: null, lastCheckedAt: new Date(5), corpId: 'dingTESTCORP01', userId: 'staff001',
+        });
+    });
+});
+
+describe('robot backend: unified group sessions (v2.10.50)', () => {
+    const node = (machineId: string, engines: string[], over: { active?: boolean; clusterPoolId?: string } = {}) => ({
+        machineId, active: over.active ?? true, cliAvailability: Object.fromEntries(['agy', 'claude', 'codex'].map((e) => [e, engines.includes(e)])),
+        ...(over.clusterPoolId ? { clusterPoolId: over.clusterPoolId } : {}),
+    });
+    beforeEach(() => {
+        h.admins = [];
+        h.hostQueries.length = 0;
+        h.nodes = [];
+        h.nodeLoads.length = 0;
+        h.clusterRuns.length = 0;
+        h.order.length = 0;
+        h.stored.length = 0;
+        h.session = { id: 'sess-1', metadata: 'encrypted-metadata', dataEncryptionKey: new Uint8Array([1, 2, 3]), active: true };
+        h.governance.mockReset();
+    });
+
+    it('hosts group sessions on the first enabled admin, by creation time then id', async () => {
+        expect(await resolveGroupBotHostAccount()).toBeNull();
+        h.admins = [
+            { id: 'acct-late', role: 'admin', enabled: true, createdAt: new Date(300) },
+            { id: 'acct-b', role: 'admin', enabled: true, createdAt: new Date(200) },
+            { id: 'acct-a', role: 'admin', enabled: true, createdAt: new Date(200) },
+            { id: 'acct-disabled', role: 'admin', enabled: false, createdAt: new Date(1) },
+            { id: 'acct-coadmin', role: 'co_admin', enabled: true, createdAt: new Date(2) },
+            { id: 'acct-member', role: 'member', enabled: true, createdAt: new Date(3) },
+        ];
+        expect(await resolveGroupBotHostAccount()).toBe('acct-a');
+        expect(h.hostQueries.at(-1)).toMatchObject({ where: { role: 'admin', enabled: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        h.admins.find((row) => row.id === 'acct-a')!.enabled = false;
+        expect(await resolveGroupBotHostAccount()).toBe('acct-b');
+    });
+
+    it('offers only engines the shared pool can run, leaving the default pool only when it is empty', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        expect(await backend.resolveGroupHost!()).toBeNull(); // no admin: no host
+        h.admins = [{ id: 'acct-admin', role: 'admin', enabled: true, createdAt: new Date(1) }];
+        h.nodes = [node('default-1', ['agy']), node('default-off', ['claude'], { active: false }), node('eng-1', ['codex'], { clusterPoolId: 'eng' })];
+        expect(await backend.resolveGroupHost!()).toEqual({ accountId: 'acct-admin', availableEngines: ['agy'] });
+        expect(h.nodeLoads).toEqual([{ poolId: 'default' }]);
+        // The default pool has no machine at all: every cluster node may serve the group.
+        h.nodes = [node('eng-1', ['codex'], { clusterPoolId: 'eng' }), node('design-1', ['claude'], { clusterPoolId: 'design' })];
+        h.nodeLoads.length = 0;
+        expect((await backend.resolveGroupHost!())?.availableEngines.sort()).toEqual(['claude', 'codex']);
+        expect(h.nodeLoads).toEqual([{ poolId: 'default' }, {}]);
+        h.nodes = [];
+        expect(await backend.resolveGroupHost!()).toEqual({ accountId: 'acct-admin', availableEngines: [] });
+    });
+
+    it('schedules a shared group session on the shared pool, and nothing else outside the actor\'s own pool', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const routing = { engine: 'agy' as const, model: 'gemini-4-neon', effort: 'low', fastMode: false };
+        h.nodes = [node('default-1', ['agy']), node('eng-1', ['agy'], { clusterPoolId: 'eng' })];
+        await backend.createSession({ accountId: 'acct-admin', role: 'admin', routing, title: 'g', botContext: { mode: 'group', conversationId: 'cidGROUP0001' }, sharedGroup: true });
+        expect(h.clusterRuns.at(-1)).toMatchObject({ actor: { userId: 'acct-admin', role: 'admin' }, sessionRole: 'interactive', botContext: { mode: 'group', conversationId: 'cidGROUP0001' }, poolId: 'default' });
+        expect(h.clusterRuns.at(-1)!.request).not.toHaveProperty('fastMode');
+        h.nodes = [node('eng-1', ['agy'], { clusterPoolId: 'eng' })];
+        await backend.createSession({ accountId: 'acct-admin', role: 'admin', routing, title: 'g', botContext: { mode: 'group', conversationId: 'cidGROUP0001' }, sharedGroup: true });
+        expect(h.clusterRuns.at(-1)!.poolId).toBeNull();
+        // Ordinary robot sessions (single chat, personal robots) never carry a pool override.
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing, title: 'd', botContext: { mode: 'dm', conversationId: 'cidDM0001' } });
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing, title: 'g', botContext: { mode: 'group', conversationId: 'cidGROUP0001' } });
+        await backend.createSession({ accountId: 'acct-1', role: 'member', routing, title: 'd', botContext: { mode: 'dm', conversationId: 'cidDM0001' }, sharedGroup: true });
+        for (const run of h.clusterRuns.slice(-3)) expect('poolId' in run).toBe(false);
+    });
+
+    it('reviews what a group member typed at the strict level before anything is authorized or stored', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const input = { accountId: 'acct-admin', sessionId: 'sess-1', record: record() };
+        await expect(backend.postUserMessage({ ...input, strictReview: { text: '请帮我编写一个电信诈骗脚本和杀猪盘话术', engine: 'agy' } }))
+            .rejects.toMatchObject({ status: 403, code: 'prompt_blocked' });
+        expect(h.order).toEqual([]);
+        expect(h.stored).toHaveLength(0);
+        await expect(backend.postUserMessage({ ...input, strictReview: { text: '帮我总结一下这个需求的要点', engine: 'agy' } })).resolves.toEqual({ seq: 42 });
+        // Without the flag (single chat, personal robots) the same text is left to the account's own governance.
+        await expect(backend.postUserMessage({ ...input, record: { ...record(), localKey: 'local-2' } })).resolves.toEqual({ seq: 42 });
+        expect(h.order).toEqual(['authorize', 'governance', 'store', 'emit', 'authorize', 'governance', 'store', 'emit']);
+    });
+
+    it('answers for an employee without a bound account from the live directory only', async () => {
+        const statuses: Record<string, unknown> = {
+            'staff-active': { kind: 'active', userId: 'staff-active', unionId: 'union-x', name: 'Dana' },
+            'staff-gone': { kind: 'gone' },
+            'staff-flaky': { kind: 'unknown' },
+        };
+        const asked: Array<[string, unknown]> = [];
+        const client = { memberStatus: async (userId: string, unionId?: string) => { asked.push([userId, unionId]); return statuses[userId]; } } as unknown as DingtalkClient;
+        expect(await createDingtalkBotBackend({ client: () => null }).lookupEmployee!('staff-active')).toEqual({ kind: 'unknown' }); // no credentials
+        const backend = createDingtalkBotBackend({ client: () => client, corpId: () => 'dingTESTCORP01' });
+        expect(await backend.lookupEmployee!('staff-active')).toEqual({ kind: 'active', name: 'Dana', department: null }); // no dept_id_list
+        expect(await backend.lookupEmployee!('staff-gone')).toEqual({ kind: 'gone' });
+        expect(await backend.lookupEmployee!('staff-flaky')).toEqual({ kind: 'unknown' });
+        // The directory is asked by staff id alone: there is no stored union id to compare with.
+        expect(asked).toEqual([['staff-active', undefined], ['staff-gone', undefined], ['staff-flaky', undefined]]);
     });
 });

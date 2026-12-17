@@ -3,7 +3,18 @@ import { z } from 'zod';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole } from './policy';
-import { clusterStore, ClusterMachineTagsSchema, ClusterSettingsPatchSchema, MACHINE_CLUSTER_MODES } from './clusterStore';
+import {
+    clusterStore,
+    CLUSTER_POOL_ID_RE,
+    ClusterMachineTagsSchema,
+    ClusterPoolCreateSchema,
+    ClusterPoolUpdateSchema,
+    ClusterSettingsPatchSchema,
+    DEFAULT_CLUSTER_POOL_ID,
+    MACHINE_CLUSTER_MODES,
+    type ClusterPoolView,
+} from './clusterStore';
+import { resolveAccountClusterPoolId } from './clusterPools';
 import {
     clusterBreakers,
     breakerKeyForSignal,
@@ -68,6 +79,31 @@ const ClusterRunBodySchema = z.object({
     preferredTags: ClusterMachineTagsSchema.optional(),
 }).strict();
 const RebalanceBodySchema = z.object({ targetMachineId: z.string().regex(/^[\w-]{1,191}$/).optional() }).strict();
+const poolParams = z.object({ poolId: z.string().regex(CLUSTER_POOL_ID_RE) }).strict();
+const machineParams = z.object({ machineId: z.string().regex(/^[\w-]{1,191}$/) }).strict();
+const MachinePoolBodySchema = z.object({ poolId: z.string().regex(CLUSTER_POOL_ID_RE) }).strict();
+
+export interface ClusterPoolOverview extends ClusterPoolView {
+    /** Machines assigned to the pool, in `cluster` mode or not. */
+    machineIds: string[];
+    /** Of those, the ones currently in `cluster` mode. */
+    clusterMachineCount: number;
+}
+
+/** Every pool (`default` first) with the machines assigned to it. */
+export function buildClusterPoolOverviews(): ClusterPoolOverview[] {
+    const modes = clusterStore.listMachineModes();
+    const poolByMachine = clusterStore.listMachinePoolIds();
+    const clusterIds = new Set(clusterStore.listClusterMachineIds());
+    return clusterStore.listPools().map((pool) => {
+        // `default` lists its cluster machines; a custom pool lists everything assigned to it.
+        const machineIds = Object.keys(modes)
+            .filter((id) => poolByMachine[id] === pool.id && (pool.id !== DEFAULT_CLUSTER_POOL_ID || clusterIds.has(id)))
+            .sort();
+        return { ...pool, machineIds, clusterMachineCount: machineIds.filter((id) => clusterIds.has(id)).length };
+    });
+}
+
 const PullQuerySchema = z.object({ sinceSeq: z.coerce.number().int().nonnegative().max(1_000_000).optional() }).strict();
 
 export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
@@ -123,7 +159,10 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
 
         scope.get('/v1/lmc/cluster/overview', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device']);
-            const nodes = await loadClusterNodes();
+            const isManager = actor.role === 'admin' || actor.role === 'co_admin';
+            // v2.10.50: managers see every pool; a member only ever sees the nodes of their own pool.
+            const memberPoolId = isManager ? null : await resolveAccountClusterPoolId(actor.userId, actor.role);
+            const nodes = await loadClusterNodes({ poolId: memberPoolId });
             const allowedEngines = await resolveClusterAllowedEngines(actor.userId);
             const online = nodes.filter((n) => n.active);
             const activeBreakerKeys = clusterBreakers.activeKeys();
@@ -144,8 +183,10 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                     onlineNodeCount: online.length,
                     totalNodeCount: nodes.length,
                     availableEngines,
+                    pools: buildClusterPoolOverviews(),
                     nodes: nodes.map((n) => ({
                         machineId: n.machineId,
+                        poolId: n.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID,
                         name: n.name,
                         platform: n.platform,
                         clusterMode: 'cluster' as const,
@@ -175,7 +216,93 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 totalNodeCount: allowedEngines.length > 0 ? nodes.length : 0,
                 availableEngines: allowedEngines.length > 0 ? availableEngines.filter((e) => allowedEngines.includes(e)) : [],
                 ...(allowedEngines.length > 0 ? { modelCatalogs } : {}),
+                pool: {
+                    id: memberPoolId ?? DEFAULT_CLUSTER_POOL_ID,
+                    name: clusterStore.getPool(memberPoolId ?? DEFAULT_CLUSTER_POOL_ID)?.name ?? clusterStore.getPool(DEFAULT_CLUSTER_POOL_ID)!.name,
+                },
             };
+        });
+
+        // ---- Compute pools (v2.10.50): read for admin/co_admin, every change for full admins only ----
+        /** Pool membership decides what every member may run on: tell all clients to refresh. */
+        const notifyPoolChange = async () => {
+            const accounts = await db.account.findMany({ where: { enabled: true }, select: { id: true } }).catch(() => [] as Array<{ id: string }>);
+            notifyAccountAccessChanged(accounts.map((a) => a.id));
+        };
+        const auditPool = (actorId: string, action: string, targetId: string, before: unknown, after: unknown) => db.lmcAccessAudit.create({
+            data: {
+                actorId,
+                kind: action.startsWith('machine.') ? 'machine' : 'account',
+                targetId,
+                action,
+                ...(before !== undefined ? { before: before as object } : {}),
+                ...(after !== undefined ? { after: after as object } : {}),
+            },
+        }).catch(() => {});
+
+        scope.get('/v1/lmc/cluster/pools', async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            if (actor.role !== 'admin' && actor.role !== 'co_admin') throw new AccessError(403, 'admin_required', '仅管理员可执行此操作');
+            return { pools: buildClusterPoolOverviews() };
+        });
+
+        scope.post('/v1/lmc/cluster/pools', { bodyLimit: 8192 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            requireAdmin(actor.role);
+            const body = ClusterPoolCreateSchema.parse(req.body);
+            const pool = clusterStore.createPool(body, actor.userId);
+            await auditPool(actor.userId, 'cluster.pool.create', actor.userId, undefined, { poolId: pool.id, name: pool.name, departmentIds: pool.departmentIds });
+            await notifyPoolChange();
+            return { pool: buildClusterPoolOverviews().find((p) => p.id === pool.id) ?? { ...pool, machineIds: [], clusterMachineCount: 0 } };
+        });
+
+        scope.put('/v1/lmc/cluster/pools/:poolId', { bodyLimit: 8192 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            requireAdmin(actor.role);
+            const { poolId } = poolParams.parse(req.params);
+            const body = ClusterPoolUpdateSchema.parse(req.body);
+            const before = clusterStore.getPool(poolId);
+            const pool = clusterStore.updatePool(poolId, body, actor.userId);
+            await auditPool(
+                actor.userId,
+                'cluster.pool.update',
+                actor.userId,
+                before ? { poolId, name: before.name, departmentIds: before.departmentIds } : undefined,
+                { poolId, name: pool.name, departmentIds: pool.departmentIds },
+            );
+            await notifyPoolChange();
+            return { pool: buildClusterPoolOverviews().find((p) => p.id === pool.id) ?? { ...pool, machineIds: [], clusterMachineCount: 0 } };
+        });
+
+        scope.delete('/v1/lmc/cluster/pools/:poolId', async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            requireAdmin(actor.role);
+            const { poolId } = poolParams.parse(req.params);
+            const before = clusterStore.getPool(poolId);
+            const { reassignedMachineIds } = clusterStore.deletePool(poolId, actor.userId);
+            await auditPool(
+                actor.userId,
+                'cluster.pool.delete',
+                actor.userId,
+                before ? { poolId, name: before.name, departmentIds: before.departmentIds } : undefined,
+                { poolId, reassignedMachineIds },
+            );
+            await notifyPoolChange();
+            return { deleted: true as const, reassignedMachineIds };
+        });
+
+        scope.put('/v1/lmc/cluster/machines/:machineId/pool', { bodyLimit: 1024 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            requireAdmin(actor.role);
+            const { machineId } = machineParams.parse(req.params);
+            const { poolId } = MachinePoolBodySchema.parse(req.body);
+            const machine = await db.machine.findUnique({ where: { id: machineId }, select: { id: true } });
+            if (!machine) throw new AccessError(404, 'machine_not_found', '设备不存在');
+            const before = clusterStore.getMachinePoolId(machineId);
+            const result = clusterStore.setMachinePool(machineId, poolId, actor.userId);
+            await auditPool(actor.userId, 'machine.cluster_pool.update', machineId, { poolId: before }, { poolId: result.poolId });
+            await notifyPoolChange();
+            return result;
         });
 
         scope.put('/v1/lmc/machines/:id/cluster-mode', { bodyLimit: 1024 }, async req => {

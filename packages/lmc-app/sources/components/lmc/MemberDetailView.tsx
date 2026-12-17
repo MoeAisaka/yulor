@@ -29,6 +29,8 @@ import { MemberDingtalkControls } from './dingtalk/MemberDingtalkControls';
 import { MemberOidcControls } from './oidc/MemberOidcControls';
 import { currentOidcCopy } from '@/sync/apiOidc';
 import { UsernameEditor } from './settings/UsernameEditor';
+import { MemberDepartmentRow } from './dingtalk/MemberDepartmentRow';
+import { MemberPersonalBotAdminSection } from './dingtalk/MemberPersonalBotAdminSection';
 
 export function memberRoleLabel(role: LmcAccount['role']): string {
     return role === 'admin'
@@ -392,6 +394,17 @@ export function MemberDetailView({
                             </DetailRow>
                         ) : null}
 
+                        {dingtalkRows ? (
+                            <DetailRow label={t('orgAccess.department.label')}>
+                                <MemberDepartmentRow
+                                    accountId={member.id}
+                                    department={member.department ?? null}
+                                    disabled={busy}
+                                    onChanged={onReload}
+                                />
+                            </DetailRow>
+                        ) : null}
+
                         {oidcRows ? (
                             <DetailRow label={currentOidcCopy().members.label}>
                                 <MemberOidcControls
@@ -414,8 +427,12 @@ export function MemberDetailView({
                         machines={machines}
                         machineRoles={machineRoles}
                         defaultPreset={savedDefaultPreset}
+                        dingtalkEnabled={dingtalkRows !== null}
                         onSaved={onReload}
                     />
+                    {dingtalkRows && (member.role === 'admin' || member.effectivePolicy?.dingtalkBotAccess?.personalBot === true) ? (
+                        <MemberPersonalBotAdminSection accountId={member.id} disabled={busy} />
+                    ) : null}
                     <Pressable
                         testID="member-detail-shared-resources"
                         accessibilityRole="button"

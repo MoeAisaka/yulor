@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { accountsService } from './accounts';
 import { OnboardingMachineGrantPresetSchema, OnboardingPresetSchema } from './onboarding';
-import { MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from './memberPolicies';
+import { MEMBER_DEPARTMENT_ID_RE, MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from './memberPolicies';
 
 /** Approve a pending member: every field optional, unknown keys refused. */
 export const ApproveMemberBodySchema = z.object({
@@ -21,6 +21,8 @@ type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof a
     /** Optional feature flags; an empty object keeps the response byte-identical. */
     extraCapabilities?: () => Record<string, true> };
 const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
+const memberParams = z.object({ accountId: z.string().min(1).max(191) }).strict();
+const departmentBody = z.object({ deptId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable() }).strict();
 const role = z.enum(['admin', 'co_admin', 'member']);
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
@@ -108,6 +110,23 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const patch = parse(MemberGovernancePolicyPatchSchema, req.body);
             return deps.accounts.setMemberPolicy(actorId, id, patch);
         });
+        // v2.10.50 member governance paths. They share the handlers above: the list carries each
+        // member's department and compute pool, and the policy patch takes robot permissions.
+        scope.get('/v1/lmc/access/members', async req => ({ members: await deps.accounts.list(await user(req)) }));
+        const patchMemberPolicy = async (req: FastifyRequest) => {
+            const actorId = await user(req);
+            const { accountId } = parse(memberParams, req.params);
+            const patch = parse(MemberGovernancePolicyPatchSchema, req.body);
+            return deps.accounts.setMemberPolicy(actorId, accountId, patch);
+        };
+        scope.patch('/v1/lmc/access/members/:accountId/policy', { bodyLimit: 16 * 1024 }, patchMemberPolicy);
+        scope.put('/v1/lmc/access/members/:accountId/policy', { bodyLimit: 16 * 1024 }, patchMemberPolicy);
+        const putMemberDepartment = async (actorId: string, accountId: string, body: unknown) =>
+            deps.accounts.setMemberDepartment(actorId, accountId, parse(departmentBody, body).deptId);
+        scope.put('/v1/lmc/access/members/:accountId/department', { bodyLimit: 1024 }, async req =>
+            putMemberDepartment(await user(req), parse(memberParams, req.params).accountId, req.body));
+        scope.put('/v1/lmc/accounts/:id/department', { bodyLimit: 1024 }, async req =>
+            putMemberDepartment(await user(req), parse(idParams, req.params).id, req.body));
         scope.get('/v1/lmc/accounts/:id/machine-grants', async req => {
             const actorId = await user(req);
             const { id } = parse(idParams, req.params);

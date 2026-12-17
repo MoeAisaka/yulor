@@ -2,7 +2,7 @@ import { AuthCredentials } from '@/auth/tokenStorage';
 import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { getLmcClientId } from './apiSocket';
-import { accountRequest } from './apiAccounts';
+import { accountRequest, type AccountDepartmentInfo } from './apiAccounts';
 
 export interface UsageDataPoint {
     timestamp: number;
@@ -139,6 +139,8 @@ export interface TeamUserUsageRow {
     /** First/last name fallback when there is no admin note. */
     displayName?: string;
     dingtalkBound?: boolean;
+    /** Effective DingTalk department; null when unassigned, absent on older servers. */
+    department?: AccountDepartmentInfo | null;
     role: 'admin' | 'co_admin' | 'member';
     enabled: boolean;
     totals: {
@@ -184,8 +186,42 @@ export interface TeamUserUsageRow {
     };
 }
 
+export interface TeamSubDepartmentUsageRow {
+    deptId: string;
+    name: string;
+    deptPath: string;
+    memberCount: number;
+    activeMemberCount: number;
+    totals: TeamUserUsageRow['totals'];
+    aiTrafficBytes: number;
+    /** 0..100 with one decimal, of the whole team. */
+    sharePct: number;
+    accountIds: string[];
+}
+
+/** One top-level department; every account is counted in exactly one row, so the rows add up to the team. */
+export interface TeamDepartmentUsageRow {
+    /** `__unassigned__` for accounts without a department. */
+    deptId: string;
+    name: string;
+    isUnassigned?: boolean;
+    memberCount: number;
+    activeMemberCount: number;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+    models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
+    aiTrafficBytes: number;
+    sharePct: number;
+    subDepartments: TeamSubDepartmentUsageRow[];
+    accountIds: string[];
+    /** Optional usage from active org members who used a whitelisted group bot without a team account. */
+    guestTotals?: TeamUserUsageRow['totals'];
+}
+
 export interface TeamUsageBreakdownResponse {
     users: TeamUserUsageRow[];
+    /** Top-level department rollup. Older servers omit it; the client then derives it from `users`. */
+    departments?: TeamDepartmentUsageRow[];
     range: { start: number; end: number };
     generatedAt: number;
     truncated?: boolean;

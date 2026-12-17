@@ -259,6 +259,7 @@ export function createDingtalkStreamClient(options: {
                     subscriptions: [{ type: 'CALLBACK', topic: DINGTALK_BOT_MESSAGE_TOPIC }],
                 }),
                 signal: AbortSignal.timeout(openTimeoutMs),
+                redirect: 'error',
             });
         } catch (error) {
             const name = (error as { name?: string } | null)?.name;

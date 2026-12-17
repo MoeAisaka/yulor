@@ -286,6 +286,31 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
         }
     });
 
+    it('keeps the composer dock on the transcript column by reserving the same scrollbar lane', () => {
+        const agentInput = stripComments(src('components/AgentInput.tsx'));
+        // The transcript scrolls with a stable gutter, so its cards sit one lane inside the pane...
+        expect(stripComments(src('components/ChatList.tsx'))).toContain("Platform.OS === 'web' && uiStableGutter");
+        expect(src('components/ui/tokens.ts')).toContain("uiStableGutter = { scrollbarGutter: 'stable' }");
+        // ...and the dock reserves exactly that lane, once, on the right only (0px with overlay scrollbars).
+        expect(agentInput.match(/var\(--lmc-scrollbar-lane, 0px\)/g) ?? []).toHaveLength(1);
+        expect(agentInput).toContain("const WEB_SCROLLBAR_LANE = { paddingRight: 'var(--lmc-scrollbar-lane, 0px)' } as object;");
+        expect(agentInput).not.toMatch(/paddingLeft: 'var\(--lmc-scrollbar-lane/);
+        // The lane wraps the centring container, so wide and centred-narrow layouts both keep their own side padding;
+        // native renders the dock without the wrapper.
+        expect(agentInput).toContain("if (Platform.OS !== 'web') return <>{children}</>;");
+        expect(agentInput).toContain('return <View style={WEB_SCROLLBAR_LANE}>{children}</View>;');
+        const wrapper = agentInput.lastIndexOf('<ComposerScrollbarLane>');
+        const dock = agentInput.indexOf('<View ref={transferScopeRef} style={[');
+        expect(wrapper).toBeGreaterThan(-1);
+        expect(dock).toBeGreaterThan(wrapper);
+        expect(agentInput.slice(wrapper, dock).trim()).toBe('<ComposerScrollbarLane>');
+        expect(agentInput.match(/<\/ComposerScrollbarLane>/g) ?? []).toHaveLength(1);
+        expect(agentInput.slice(dock, dock + 400)).toContain('styles.container');
+        expect(agentInput.slice(dock, dock + 900)).toContain('{ maxWidth: chatMaxWidth }');
+        // The lane is measured once at startup and published for every consumer.
+        expect(src('components/lmc/PersonalizationRuntime.tsx')).toContain("setProperty('--lmc-scrollbar-lane', `${measureScrollbarLane()}px`)");
+    });
+
     it('holds the scrollbar lane open wherever growing content could start to overflow', () => {
         for (const file of [
             'components/ItemList.tsx', 'components/ChatList.tsx', 'components/lmc/AccountMenu.tsx', 'components/lmc/DeviceEngineSessionList.tsx',

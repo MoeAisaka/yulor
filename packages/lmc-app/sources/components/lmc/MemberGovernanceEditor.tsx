@@ -13,6 +13,7 @@ import {
     putMemberPolicy,
     type EffortLevelName,
     type MemberClusterAccess,
+    type MemberDingtalkBotAccess,
     type LmcAccount,
     type MachineDeviceRole,
     type MemberMachineMigrationResult,
@@ -63,6 +64,9 @@ import { ClusterAccessSection } from './cluster/ClusterAccessSection';
 import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 import { buildPresetMachineSelection, presetIsEmpty } from './dingtalk/PendingApprovalPanel';
 import type { OnboardingPreset } from '@/sync/apiAccounts';
+import { fetchClusterPools } from '@/sync/apiCluster';
+import { normalizeClusterPools, type ClusterPoolView } from '@/utils/lmc/clusterPools';
+import { MemberBotAccessSection, normalizeBotAccess, sameBotAccess } from './dingtalk/MemberBotAccessSection';
 
 export function MemberGovernanceEditor({
     member,
@@ -70,6 +74,7 @@ export function MemberGovernanceEditor({
     machines,
     machineRoles,
     defaultPreset,
+    dingtalkEnabled = false,
     onSaved,
     onClose,
 }: {
@@ -78,6 +83,8 @@ export function MemberGovernanceEditor({
     machines: readonly Machine[];
     machineRoles?: Record<string, MachineDeviceRole>;
     defaultPreset?: OnboardingPreset | null;
+    /** DingTalk sign-in is on, so the robot permissions apply. */
+    dingtalkEnabled?: boolean;
     onSaved: () => Promise<void> | void;
     /** Omit when the editor is embedded inline (member detail page): no collapse action is shown. */
     onClose?: () => void;
@@ -98,6 +105,22 @@ export function MemberGovernanceEditor({
     );
     const savedClusterAccess = React.useRef(clusterAccess);
     const showClusterAccess = !isSelf && member.role !== 'admin';
+    // DingTalk robot permissions; only written back when the admin changes them.
+    const [botAccess, setBotAccess] = React.useState<MemberDingtalkBotAccess>(
+        () => normalizeBotAccess(member.effectivePolicy?.dingtalkBotAccess),
+    );
+    const savedBotAccess = React.useRef(botAccess);
+    const showBotAccess = dingtalkEnabled && member.role !== 'admin';
+    // Compute pools for the member-level override; stays empty on servers without pools.
+    const [clusterPools, setClusterPools] = React.useState<ClusterPoolView[]>([]);
+    React.useEffect(() => {
+        if (!showClusterAccess) return;
+        let alive = true;
+        void fetchClusterPools()
+            .then((res) => { if (alive) setClusterPools(normalizeClusterPools(res.pools)); })
+            .catch(() => { if (alive) setClusterPools([]); });
+        return () => { alive = false; };
+    }, [showClusterAccess]);
     // Prompt review level state
     const [promptReviewLevel, setPromptReviewLevel] = React.useState<PromptReviewLevel>(
         member.effectivePolicy?.promptReviewLevel ?? (member.role === 'admin' ? 'none' : 'strict'),
@@ -150,6 +173,9 @@ export function MemberGovernanceEditor({
                 const loadedClusterAccess = normalizeClusterAccess(policyRes.policy.clusterAccess);
                 savedClusterAccess.current = loadedClusterAccess;
                 setClusterAccess(loadedClusterAccess);
+                const loadedBotAccess = normalizeBotAccess(policyRes.policy.dingtalkBotAccess);
+                savedBotAccess.current = loadedBotAccess;
+                setBotAccess(loadedBotAccess);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
                 setAllowedEffortLevels(policyRes.policy.modelPolicy.allowedEffortLevels ?? []);
@@ -286,6 +312,7 @@ export function MemberGovernanceEditor({
             const prevClusterEngines = savedClusterAccess.current.enabled ? savedClusterAccess.current.engines : [];
             const nextClusterEngines = clusterAccess.enabled ? clusterAccess.engines : [];
             const expandingCluster = clusterChanged && nextClusterEngines.some((eng) => !prevClusterEngines.includes(eng));
+            const botAccessChanged = showBotAccess && !sameBotAccess(botAccess, savedBotAccess.current);
 
             const savePolicy = () =>
                 putMemberPolicy(
@@ -298,7 +325,8 @@ export function MemberGovernanceEditor({
                         modelEffortLevelsByEngine,
                         workerOnlyEngines,
                         workerOnlyModelsByEngine,
-                        ...(clusterChanged ? { clusterAccess } : {}),
+                        ...(clusterChanged ? { clusterAccess, previousClusterAccess: savedClusterAccess.current } : {}),
+                        ...(botAccessChanged ? { dingtalkBotAccess: botAccess } : {}),
                     }),
                 );
             const saveGrants = () => {
@@ -323,6 +351,7 @@ export function MemberGovernanceEditor({
                 policyRes = await savePolicy();
             }
             savedClusterAccess.current = clusterAccess;
+            savedBotAccess.current = botAccess;
             await onSaved();
             const mergedDrain = mergeClientDrainSummaries(policyRes?.drainSummary, grantsRes?.drainSummary);
             const drainToast = formatMachineRevocationDrainNotice(mergedDrain);
@@ -443,7 +472,22 @@ export function MemberGovernanceEditor({
                     onChange={setClusterAccess}
                     disabled={saving}
                     testIDPrefix={`member-cluster-${member.id}`}
+                    pools={clusterPools}
+                    resolvedPoolId={member.effectiveClusterPoolId ?? null}
                 />
+            )}
+
+            {showBotAccess && (
+                <MemberBotAccessSection
+                    value={botAccess}
+                    onChange={setBotAccess}
+                    disabled={saving}
+                    testIDPrefix={`member-bot-access-${member.id}`}
+                />
+            )}
+
+            {dingtalkEnabled && member.role === 'admin' && (
+                <SettingsBanner tone="neutral" icon="chatbubbles-outline" message={t('orgAccess.botAccess.adminNote')} />
             )}
 
             {/* 1. Machine & CLI Access (for existing non-self members) */}

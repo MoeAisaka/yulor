@@ -30,7 +30,22 @@ export type ClusterMachineOverview = {
     clusterMode?: MachineClusterMode;
     /** Lowercase `a-z0-9_-`, 1..32 chars each, at most 12. */
     tags?: string[];
+    /** Compute pool the host serves; servers without pools omit it (`default`). */
+    poolId?: string;
     [key: string]: unknown;
+};
+
+/** A named compute pool. `default` always exists and cannot be renamed, bound or deleted. */
+export type ClusterPoolOverview = {
+    id: string;
+    name: string;
+    isDefault?: boolean;
+    /** DingTalk departments whose members land in this pool. */
+    departmentIds: string[];
+    machineIds?: string[];
+    clusterMachineCount?: number;
+    machineCount?: number;
+    updatedAt?: string | null;
 };
 
 export type ClusterOverviewResponse = Partial<SharedMachinesClusterSummary> & {
@@ -39,6 +54,10 @@ export type ClusterOverviewResponse = Partial<SharedMachinesClusterSummary> & {
     nodes?: unknown;
     breakers?: unknown;
     settings?: Partial<ClusterSettings>;
+    /** Admins and co-admins: every pool. Read defensively by `normalizeClusterOverview`. */
+    pools?: unknown;
+    /** Members: the one pool their sessions are scheduled in. */
+    pool?: unknown;
 };
 
 export type ClusterRunRequest = {
@@ -92,6 +111,37 @@ export const updateClusterMachineTags = (machineId: string, tags: string[]) =>
     accountRequest<{ machineId: string; tags: string[]; mode: MachineClusterMode }>(
         '/v1/lmc/cluster/machines/' + encodeURIComponent(machineId) + '/tags',
         { method: 'PUT', signal: AbortSignal.timeout(20_000), body: JSON.stringify({ tags }) },
+    );
+
+export const fetchClusterPools = () =>
+    accountRequest<{ pools: ClusterPoolOverview[] }>('/v1/lmc/cluster/pools');
+
+/** Admin only. Omit `id` to let the server derive one from the name. */
+export const createClusterPool = (payload: { id?: string; name: string; departmentIds?: string[] }) =>
+    accountRequest<{ pool: ClusterPoolOverview }>('/v1/lmc/cluster/pools', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+
+/** Admin only: rename a pool and/or replace its bound departments. */
+export const updateClusterPool = (poolId: string, patch: { name?: string; departmentIds?: string[] }) =>
+    accountRequest<{ pool: ClusterPoolOverview }>('/v1/lmc/cluster/pools/' + encodeURIComponent(poolId), {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+    });
+
+/** Admin only. Hosts in the deleted pool fall back to the default pool. */
+export const deleteClusterPool = (poolId: string) =>
+    accountRequest<{ deleted: true; reassignedMachineIds: string[] }>(
+        '/v1/lmc/cluster/pools/' + encodeURIComponent(poolId),
+        { method: 'DELETE', signal: AbortSignal.timeout(30_000) },
+    );
+
+/** Admin only: moves one host into a pool. */
+export const updateClusterMachinePool = (machineId: string, poolId: string) =>
+    accountRequest<{ machineId: string; poolId: string }>(
+        '/v1/lmc/cluster/machines/' + encodeURIComponent(machineId) + '/pool',
+        { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify({ poolId }) },
     );
 
 export const updateClusterSettings = (patch: Partial<ClusterSettings>) =>

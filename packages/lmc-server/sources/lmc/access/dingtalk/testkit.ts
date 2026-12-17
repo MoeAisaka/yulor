@@ -4,6 +4,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { FetchLike } from './client';
+import type { BindingDepartmentFields, BindingDepartmentRow, DepartmentRow, DepartmentStore } from './departments';
 import type { AuditEntry, DingtalkAccount, DingtalkBinding, DingtalkRepo, DingtalkStateRow } from './service';
 
 export const TEST_SECRETS = {
@@ -15,10 +16,19 @@ export const TEST_SECRETS = {
 type Mode = 'ok' | 'timeout' | 'http5xx' | 'http429' | 'ratelimit' | 'missing' | 'malformed' | 'network' | 'unauthorized' | 'bad_unionid';
 
 export function createDingtalkSimulator(corpId: string) {
-    const members = new Map<string, { unionId: string; name?: string }>();
+    const members = new Map<string, { unionId: string; name?: string; deptIds?: Array<number | string> }>();
+    /** Organisation tree: dept id -> name and parent id (the root is "1"). */
+    const departments = new Map<string, { name: string; parentId: string | null }>();
+    /** `redirect` option of every outbound call, in order (each must be 'error'). */
+    const redirects: Array<string | undefined> = [];
     const codes = new Map<string, { unionId: string; corpId: string | null }>();
     const lastIdentity = new Map<string, string>();
-    const sim: { memberMode: Mode; oauthMode: Mode; calls: string[] } = {
+    const sim: { memberMode: Mode; oauthMode: Mode; calls: string[]; deptMode: 'ok' | 'fail'; deptOrder: 'leaf-first' | 'top-first'; deptCalls: string[] } = {
+        /** 'fail' makes every department call answer ambiguously. */
+        deptMode: 'ok',
+        /** Order of `parent_id_list`; the sync must cope with either. */
+        deptOrder: 'leaf-first',
+        deptCalls: [],
         /** Failure injected into membership/lookup calls (topapi). */
         memberMode: 'ok',
         /** Failure injected into the OAuth token exchange. */
@@ -28,6 +38,7 @@ export function createDingtalkSimulator(corpId: string) {
     const fetchImpl: FetchLike = async (url, init) => {
             const u = new URL(url);
             sim.calls.push(`${init?.method ?? 'GET'} ${u.host}${u.pathname}`);
+            redirects.push(init?.redirect);
             const body = init?.body ? JSON.parse(init.body) as Record<string, string> : {};
             const json = (status: number, payload: unknown) => ({ status, ok: status >= 200 && status < 300, json: async () => payload });
             const failure = async (mode: Mode) => {
@@ -69,13 +80,28 @@ export function createDingtalkSimulator(corpId: string) {
             if (u.pathname === '/topapi/v2/user/get') {
                 const m = members.get(body.userid);
                 if (!m) return json(200, { errcode: 60121, errmsg: '找不到该用户' });
-                return json(200, { errcode: 0, errmsg: 'ok', result: { userid: body.userid, unionid: sim.memberMode === 'bad_unionid' ? 'someone-else' : m.unionId, active: true, ...(m.name !== undefined ? { name: m.name } : {}) } });
+                return json(200, { errcode: 0, errmsg: 'ok', result: { userid: body.userid, unionid: sim.memberMode === 'bad_unionid' ? 'someone-else' : m.unionId, active: true, ...(m.name !== undefined ? { name: m.name } : {}), ...(m.deptIds ? { dept_id_list: m.deptIds } : {}) } });
+            }
+            if (u.pathname === '/topapi/v2/department/get' || u.pathname === '/topapi/v2/department/listparentbydept') {
+                const deptId = String((body as Record<string, unknown>).dept_id);
+                sim.deptCalls.push(`${u.pathname.split('/').pop()}:${deptId}`);
+                if (sim.deptMode === 'fail') return json(200, { errcode: 90018, errmsg: 'rate limited' });
+                const dept = departments.get(deptId);
+                if (!dept) return json(200, { errcode: 60003, errmsg: '部门不存在' });
+                if (u.pathname.endsWith('/get')) {
+                    return json(200, { errcode: 0, errmsg: 'ok', result: { dept_id: Number(deptId), name: dept.name, ...(dept.parentId ? { parent_id: Number(dept.parentId) } : {}) } });
+                }
+                const chain: number[] = [];
+                for (let cursor: string | null = deptId; cursor && chain.length < 32; cursor = departments.get(cursor)?.parentId ?? null) chain.push(Number(cursor));
+                return json(200, { errcode: 0, errmsg: 'ok', result: { parent_id_list: sim.deptOrder === 'top-first' ? chain.reverse() : chain } });
             }
             return json(404, {});
     };
     return Object.assign(sim, {
         corpId,
         members,
+        departments,
+        redirects,
         codes,
         lastIdentity,
         fetch: fetchImpl,
@@ -185,6 +211,43 @@ export function createMemoryRepo() {
         },
         bind(accountId: string, unionId: string, userId: string, corpId: string) {
             bindings.set(accountId, { accountId, unionId, userId, corpId, boundById: accountId, createdAt: new Date(), lastCheckedAt: null, offboardedAt: null });
+        },
+    };
+}
+
+/** In-memory DepartmentStore with the same contract as the Prisma one in departments.ts. */
+export function createMemoryDepartmentStore() {
+    const departments = new Map<string, DepartmentRow>();
+    const bindings = new Map<string, BindingDepartmentRow & Partial<Pick<BindingDepartmentFields, 'deptIds' | 'deptSyncedAt'>>>();
+    const writes = { departments: 0, bindings: 0 };
+    const store: DepartmentStore = {
+        async upsertDepartments(rows) {
+            for (const row of rows) {
+                writes.departments += 1;
+                departments.set(`${row.corpId}:${row.deptId}`, { ...row });
+            }
+        },
+        async saveBindingDepartment(accountId, fields) {
+            const existing = bindings.get(accountId);
+            if (!existing) return; // like updateMany on a removed binding
+            writes.bindings += 1;
+            bindings.set(accountId, { ...existing, ...fields });
+        },
+        async listBindingDepartments(accountIds) {
+            return [...bindings.values()].filter((row) => !accountIds || accountIds.includes(row.accountId));
+        },
+        async listDepartments() {
+            return [...departments.values()].sort((a, b) => a.deptId.localeCompare(b.deptId));
+        },
+    };
+    return {
+        store,
+        departments,
+        bindings,
+        writes,
+        /** A binding with no department synced yet. */
+        addBinding(accountId: string, corpId: string) {
+            bindings.set(accountId, { accountId, corpId, primaryDeptId: null, topDeptId: null, topDeptName: null, leafDeptId: null, leafDeptName: null, deptPath: null, deptAncestorIds: null });
         },
     };
 }

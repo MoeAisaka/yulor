@@ -18,6 +18,26 @@ declare global {
                 total: number;
                 [key: string]: number;
             };
+            /**
+             * Who caused this usage when it ran in a shared robot session hosted by another account
+             * (unified DingTalk group sessions). Absent everywhere else.
+             */
+            attribution?: {
+                /** Absent for an employee without a bound account. */
+                speakerAccountId?: string;
+                speakerStaffId: string;
+                speakerName?: string;
+                department: {
+                    primaryDeptId: string;
+                    topDeptId: string;
+                    topDeptName: string;
+                    leafDeptId: string;
+                    leafDeptName: string;
+                    deptPath: string;
+                    ancestorIds: string[];
+                    overridden?: boolean;
+                } | null;
+            };
         };
 
         // Update content types

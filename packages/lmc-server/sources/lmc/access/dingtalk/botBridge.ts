@@ -3,9 +3,14 @@
  * Yulor account and streams the answer back.
  *
  * Four rules are enforced here, on the server, before any agent sees a message:
- *   1. Sender: a bound, enabled, approved member of the configured organisation, still employed.
- *   2. Group: a group chat is served only when groups are allowed and that group is allowlisted.
- *   3. Load: one turn per user at a time, a per-user cooldown, a per-group rate window and a global cap.
+ *   1. Sender: in single chat, a bound, enabled, approved member of the configured organisation, still
+ *      employed and holding the company robot permission. In an allowlisted group of the company robot,
+ *      any current employee of the organisation, bound to a Yulor account or not.
+ *   2. Group: a group chat is served only when groups are allowed and that group is allowlisted. The
+ *      company robot keeps one shared session per group, hosted on an admin account, always sandboxed
+ *      as a group session and routed by the robot's own defaults; usage is attributed to each speaker.
+ *   3. Load: one turn per user (per group for shared sessions) at a time, a per-user cooldown, a
+ *      per-group rate window and a global cap.
  *   4. Source: every message carries where it came from, and the model is chosen inside the
  *      member's own interactive policy.
  *
@@ -23,6 +28,8 @@ import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from '
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
 import { createBotReplySession, replyViaSessionWebhook, type BotReplyTimers } from './botReply';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
+import { markBotTurnAttributionEnded, setActiveBotTurnAttribution } from './botTurnAttribution';
+import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_USER_ID_RE } from './service';
 import { createDingtalkStreamClient, type DingtalkStreamClient, type DingtalkStreamStatus } from './streamClient';
 
@@ -34,13 +41,27 @@ export const BOT_BLOCKED_GROUPS_MAX = 20;
 export const BOT_TURN_TIMEOUT_MS = 5 * 60_000;
 export const BOT_FLUSH_GRACE_MS = 1_200;
 export const BOT_MAX_INBOUND_CHARS = 8_000;
+export const BOT_PERMISSION_NOTICE_COOLDOWN_MS = 5 * 60_000;
+export const BOT_GROUP_BUSY_TEXT = '本群上一条消息还在处理中，请稍后再试。';
+export const BOT_GROUP_NOT_EMPLOYEE_TEXT = '仅限本企业当前在职同事使用群机器人。';
+export const BOT_GROUP_UNVERIFIED_TEXT = '暂时无法确认你的企业成员身份，请稍后再试。';
+export const BOT_GROUP_HOST_UNAVAILABLE_TEXT = '群机器人暂时不可用，请联系管理员。';
+/** Live directory answers for employees without a bound account are reused for this long. */
+export const BOT_EMPLOYEE_CACHE_TTL_MS = 15 * 60_000;
+export const BOT_EMPLOYEE_CACHE_MAX = 500;
+export const BOT_COMPANY_ACCESS_DENIED_TEXT = '你的账号尚未开通公司钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。';
+export const BOT_PERSONAL_ACCESS_DENIED_TEXT = '你的账号尚未开通个人钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。';
+export const BOT_PERSONAL_NOT_OWNER_TEXT = '这是一位成员的个人专属机器人，仅限绑定者本人使用。';
+export const BOT_PERSONAL_GROUP_BLOCKED_TEXT = '这个群还没有开通这个个人机器人，请联系管理员在 Yulor 后台将本群加入该机器人的群白名单。';
 const NOTICE_INTERVAL_MS = 30_000;
 const CONVERSATION_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
 const MAX_TRACKED_KEYS = 5_000;
 
+/** Keeps a turn from ending on a transition sentence after tools ran. */
+export const BOT_COMPLETION_GUARD = '若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。';
 /** Per-turn framing. It tells the agent where this one message came from and how to answer there. */
-export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 移动端即时通道]\n仅本条消息来自钉钉单聊：请先给结论、响应快、高情商自然得体且保持专业，避免冗长堆砌，适合手机快速阅读；如需展开长方案或复杂文件，先给核心要点并提示可在 Yulor 网页端继续查看。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台，自动恢复完整深度与高质量专业交付模式。\n---\n';
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置，仅基于本条提问与公司公共只读能力作答。\n---\n';
+export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 移动端即时通道]\n仅本条消息来自钉钉单聊：请先给结论、响应快、高情商自然得体且保持专业，避免冗长堆砌，适合手机快速阅读；如需展开长方案或复杂文件，先给核心要点并提示可在 Yulor 网页端继续查看。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台，自动恢复完整深度与高质量专业交付模式。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置，仅基于本条提问与公司公共只读能力作答。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -127,19 +148,46 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
 export type BotRouting = { engine: DingtalkBotEngine; model: string | null; effort: string | null; fastMode: boolean };
 
 /** The encrypted user record of one robot turn. `displayText` is exactly what the person typed. */
-export function buildBotUserRecord(input: { isGroup: boolean; text: string; routing: BotRouting; localKey: string }) {
+export function buildBotUserRecord(input: { isGroup: boolean; text: string; routing: BotRouting; localKey: string; speakerName?: string | null }) {
+    // A shared group session hears several people: every message says who is speaking.
+    const speaker = input.isGroup ? botSpeakerTag(input.speakerName) : '';
     return {
         role: 'user' as const,
         localKey: input.localKey,
-        content: { type: 'text' as const, text: (input.isGroup ? BOT_GROUP_PREFIX : BOT_DM_PREFIX) + input.text },
+        content: { type: 'text' as const, text: (input.isGroup ? BOT_GROUP_PREFIX : BOT_DM_PREFIX) + speaker + input.text },
         meta: {
             sentFrom: input.isGroup ? BOT_SENT_FROM_GROUP : BOT_SENT_FROM_DM,
-            displayText: input.text,
+            displayText: speaker + input.text,
             ...(input.routing.model ? { model: input.routing.model } : {}),
             ...(input.routing.effort ? { effort: input.routing.effort } : {}),
             ...(input.routing.fastMode ? { fastMode: true } : {}),
         },
     };
+}
+
+/** `[群成员：name] ` with anything that could fake another tag or a new line removed; empty without a usable name. */
+export function botSpeakerTag(name: string | null | undefined): string {
+    const clean = (sanitizeDingtalkDisplayName(name) ?? '').replace(/[\[\]【】［］：:]/g, ' ').replace(/\s+/g, ' ').trim();
+    return clean ? `[群成员：${clean}] ` : '';
+}
+
+/**
+ * Routing of a unified group session. Nobody in the group chooses anything: it is always the
+ * robot's configured default engine / model / effort, falling back to the fast preferred model of
+ * the first engine the cluster can run. Fast Mode stays off. Null when no engine is available.
+ */
+export function selectGroupBotRouting(input: {
+    availableEngines: readonly DingtalkBotEngine[];
+    defaultEngine: DingtalkBotEngine | null;
+    defaultModel: string | null;
+    defaultEffort: string | null;
+}): BotRouting | null {
+    const engine = Array.from(new Set<DingtalkBotEngine>([...(input.defaultEngine ? [input.defaultEngine] : []), ...BOT_ENGINES]))
+        .find((candidate) => input.availableEngines.includes(candidate));
+    if (!engine) return null;
+    const model = input.defaultModel && engine === input.defaultEngine ? input.defaultModel : (BOT_PREFERRED_MODELS[engine][0] ?? null);
+    const effort = (EFFORT_FALLBACK as readonly string[]).includes(input.defaultEffort ?? '') ? input.defaultEffort : 'low';
+    return { engine, model, effort, fastMode: false };
 }
 
 /**
@@ -257,7 +305,10 @@ export function extractAgentTurnSignal(decrypted: unknown): AgentTurnSignal {
 export type BotSessionEntry = { sessionId: string; engine: DingtalkBotEngine; updatedAt: number };
 
 export const dmSessionKey = (accountId: string) => `dm:${accountId}`;
+/** Per-speaker group key: personal robots only (their owner is the only speaker). */
 export const groupSessionKey = (conversationId: string, accountId: string) => `group:${conversationId}:${accountId}`;
+/** Company robot: one shared session per allowlisted group. */
+export const unifiedGroupSessionKey = (conversationId: string) => `group:${conversationId}`;
 
 /** `DATA_DIR/lmc-dingtalk-bot-sessions.json`, mode 0600, replaced atomically. Holds ids only. */
 export function createBotSessionStore(filePath: string = join(process.env.DATA_DIR || './data', 'lmc-dingtalk-bot-sessions.json')) {
@@ -328,8 +379,30 @@ export type BotSender = {
     lastCheckedAt: Date | null;
 };
 
+export type BotEmployeeLookup =
+    | { kind: 'active'; name: string | null; department: AccountDepartmentInfo | null }
+    | { kind: 'gone' }
+    | { kind: 'unknown' };
+
+/** Who spoke in a unified group turn; `accountId` is null for an employee without a bound account. */
+export type BotGroupSpeaker = { accountId: string | null; staffId: string; name: string | null; department: AccountDepartmentInfo | null };
+
+/** The account a personal robot belongs to, with the DingTalk identity bound to it. */
+export type BotOwner = BotSender & { corpId: string; userId: string };
+
 /** Everything the bridge needs from the rest of the server. Production: botBackend.ts. */
 export interface DingtalkBotBackend {
+    /**
+     * Company robot, unified group sessions: the admin account that hosts them and the engines the
+     * group's compute pool can run right now. Null when there is no enabled admin.
+     */
+    resolveGroupHost?(): Promise<{ accountId: string; availableEngines: DingtalkBotEngine[] } | null>;
+    /** Live directory answer for an employee without a bound account, with their department when active. */
+    lookupEmployee?(staffId: string): Promise<BotEmployeeLookup>;
+    /** Effective department of a bound account (override first, then the synced one). */
+    resolveDepartment?(accountId: string): Promise<AccountDepartmentInfo | null>;
+    /** Personal robots only: the owning account and its DingTalk binding, or null when it has none. */
+    findOwner?(accountId: string): Promise<BotOwner | null>;
     /** Binding looked up by organisation + staff id, joined with its account. */
     findSender(corpId: string, userId: string): Promise<BotSender | null>;
     memberStatus(userId: string, unionId: string): Promise<MemberLookup>;
@@ -345,9 +418,17 @@ export interface DingtalkBotBackend {
         routing: BotRouting;
         title: string;
         botContext: { mode: 'dm' | 'group'; conversationId: string };
+        /** Unified group session: scheduled on the shared pool, not on the host's own. */
+        sharedGroup?: true;
     }): Promise<{ sessionId: string }>;
     /** Encrypts, runs message governance, then stores and announces the message. Throws AccessError when refused. */
-    postUserMessage(input: { accountId: string; sessionId: string; record: ReturnType<typeof buildBotUserRecord> }): Promise<{ seq: number }>;
+    postUserMessage(input: {
+        accountId: string;
+        sessionId: string;
+        record: ReturnType<typeof buildBotUserRecord>;
+        /** Unified group session: the typed text passes the strict prompt review whatever the host account's own level is. */
+        strictReview?: { text: string; engine: DingtalkBotEngine };
+    }): Promise<{ seq: number }>;
     /** Decrypts this session's messages for the length of one turn. */
     openSessionReader(accountId: string, sessionId: string): Promise<{ decrypt: (ciphertext: string) => unknown; close: () => void }>;
     subscribe(sessionId: string, listener: (event: SessionObserverEvent) => void): () => void;
@@ -369,6 +450,16 @@ export function createDingtalkBotBridge(deps: {
     log?: (message: string) => void;
     turnTimeoutMs?: number;
     flushGraceMs?: number;
+    /**
+     * Personal robot of one account (v2.10.50). Only that account's own bound DingTalk user is
+     * served, in single chat and in groups alike, and every turn runs as that account. Absent:
+     * the company shared robot.
+     */
+    personal?: { ownerAccountId: string };
+    /** Keeps this robot's chat -> session memory apart from other robots sharing the store. */
+    sessionKeyPrefix?: string;
+    /** A chat idle for longer starts a fresh session. Null / absent: no limit. */
+    sessionTtlMs?: () => number | null;
 }): DingtalkBotControl & {
     handleMessage: (payload: Record<string, unknown>) => Promise<void>;
     stop: () => void;
@@ -389,11 +480,17 @@ export function createDingtalkBotBridge(deps: {
     const turnTimeoutMs = deps.turnTimeoutMs ?? BOT_TURN_TIMEOUT_MS;
     const flushGraceMs = deps.flushGraceMs ?? BOT_FLUSH_GRACE_MS;
     const origin = deps.origin.replace(/\/+$/, '');
+    const personal = deps.personal ?? null;
+    const sessionKeyOf = (inbound: BotInbound, accountId: string): string =>
+        (deps.sessionKeyPrefix ?? '') + (inbound.isGroup ? groupSessionKey(inbound.conversationId, accountId) : dmSessionKey(accountId));
 
     let stream: DingtalkStreamClient | null = null;
     let streamKey: string | null = null;
     let streamStatus: DingtalkStreamStatus = { state: 'stopped', connectedAt: null, lastHeartbeatAt: null, lastMessageAt: null, lastError: null };
     const activeUsers = new Set<string>();
+    /** Unified group turns in flight, by conversation: one at a time per group. */
+    const activeGroups = new Set<string>();
+    const employees = new Map<string, { at: number; name: string | null; department: AccountDepartmentInfo | null }>();
     const lastTurnAt = new Map<string, number>();
     const groupWindows = new Map<string, number[]>();
     const noticeAt = new Map<string, number>();
@@ -453,6 +550,29 @@ export function createDingtalkBotBridge(deps: {
             await notice(inbound, `unbound:${inbound.senderStaffId}`, '你的钉钉账号还没有绑定 Yulor 账号，请先在 Yulor 网页端完成钉钉绑定后再试。', BOT_GROUP_REJECTION_COOLDOWN_MS);
             return null;
         }
+        return verifySender(inbound, sender);
+    }
+
+    /**
+     * Personal robot: the message must come from the owning account's own bound DingTalk user
+     * (same staff id, same organisation, and the configured organisation when one is set).
+     * Anyone else gets one polite notice per cooldown and nothing more: no session, no turn.
+     */
+    async function authenticateOwner(inbound: BotInbound, ownerAccountId: string, configuredCorpId: string): Promise<BotSender | null> {
+        const owner = deps.backend.findOwner ? await deps.backend.findOwner(ownerAccountId) : null;
+        const isOwner = owner !== null
+            && inbound.senderStaffId === owner.userId
+            && inbound.senderCorpId === owner.corpId
+            && (!configuredCorpId || inbound.senderCorpId === configuredCorpId);
+        if (!owner || !isOwner) {
+            await notice(inbound, `not-owner:${inbound.senderCorpId}:${inbound.senderStaffId}`, BOT_PERSONAL_NOT_OWNER_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
+            return null;
+        }
+        return verifySender(inbound, owner);
+    }
+
+    /** Account state and live membership of an identified sender. */
+    async function verifySender(inbound: BotInbound, sender: BotSender): Promise<BotSender | null> {
         const unavailable = async () => {
             await notice(inbound, `unavailable:${sender.accountId}`, '你的 Yulor 账号当前不可用，请联系管理员。', BOT_GROUP_REJECTION_COOLDOWN_MS);
             return null;
@@ -479,8 +599,9 @@ export function createDingtalkBotBridge(deps: {
         return texts.join('\n\n');
     }
 
-    async function runTurn(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string): Promise<void> {
-        const access = await deps.backend.resolveAccess(sender.accountId, sender.role);
+    type BotAccess = Awaited<ReturnType<DingtalkBotBackend['resolveAccess']>>;
+
+    async function runTurn(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<void> {
         const routing = selectBotRouting({
             role: sender.role,
             policy: access.policy,
@@ -493,9 +614,46 @@ export function createDingtalkBotBridge(deps: {
             await say(inbound, '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。');
             return;
         }
+        await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, sessionKeyOf(inbound, sender.accountId), null);
+    }
 
-        const key = inbound.isGroup ? groupSessionKey(inbound.conversationId, sender.accountId) : dmSessionKey(sender.accountId);
-        const stored = sessions.get(key);
+    /**
+     * One turn of the company robot's shared group session. It runs on the host admin account,
+     * always as a `botMode: 'group'` session, with the robot's own default routing: the speaker
+     * decides nothing but the text, and the usage of the turn is attributed to the speaker.
+     */
+    async function runGroupTurn(inbound: BotInbound, speaker: BotGroupSpeaker, runtime: DingtalkRuntime, text: string): Promise<void> {
+        const host = deps.backend.resolveGroupHost ? await deps.backend.resolveGroupHost() : null;
+        if (!host) {
+            await say(inbound, BOT_GROUP_HOST_UNAVAILABLE_TEXT);
+            return;
+        }
+        const routing = selectGroupBotRouting({
+            availableEngines: host.availableEngines,
+            defaultEngine: runtime.botDefaultEngine,
+            defaultModel: runtime.botDefaultModel,
+            defaultEffort: runtime.botDefaultEffort,
+        });
+        if (!routing) {
+            await say(inbound, '当前没有可用的算力引擎，请稍后再试或联系管理员。');
+            return;
+        }
+        await runRoutedTurn(inbound, { accountId: host.accountId, role: 'admin' }, runtime, text, routing, unifiedGroupSessionKey(inbound.conversationId), speaker);
+    }
+
+    async function runRoutedTurn(
+        inbound: BotInbound,
+        sender: { accountId: string; role: AccountRole },
+        runtime: DingtalkRuntime,
+        text: string,
+        routing: BotRouting,
+        key: string,
+        /** Set for a unified group turn: who is speaking. */
+        speaker: BotGroupSpeaker | null,
+    ): Promise<void> {
+        const ttlMs = deps.sessionTtlMs?.() ?? null;
+        const remembered = sessions.get(key);
+        const stored = remembered && (ttlMs === null || now() - remembered.updatedAt < ttlMs) ? remembered : null;
         let sessionId = stored && stored.engine === routing.engine && await deps.backend.isSessionUsable(sender.accountId, stored.sessionId, routing.engine).catch(() => false)
             ? stored.sessionId
             : null;
@@ -504,8 +662,9 @@ export function createDingtalkBotBridge(deps: {
                 accountId: sender.accountId,
                 role: sender.role,
                 routing,
-                title: (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? '群聊'}` : '钉钉单聊').slice(0, 80),
+                title: ((personal ? '个人机器人 · ' : '') + (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? '群聊'}` : '钉钉单聊')).slice(0, 80),
                 botContext: { mode: inbound.isGroup ? 'group' : 'dm', conversationId: inbound.conversationId },
+                ...(speaker ? { sharedGroup: true as const } : {}),
             });
             sessionId = created.sessionId;
         }
@@ -520,7 +679,8 @@ export function createDingtalkBotBridge(deps: {
             robotCode: inbound.robotCode ?? runtime.credentials?.appKey ?? '',
             cardTemplateId: runtime.botCardTemplateId,
             cardContentKey: runtime.botCardContentKey,
-            suffix: `[在 Yulor 中查看](${origin}/session/${sessionId})`,
+            // The shared group session belongs to the host account: speakers get no link into it.
+            ...(speaker ? {} : { suffix: `[在 Yulor 中查看](${origin}/session/${sessionId})` }),
         });
 
         const texts: string[] = [];
@@ -589,11 +749,21 @@ export function createDingtalkBotBridge(deps: {
         let replyOpen = false;
         try {
             reader = await deps.backend.openSessionReader(sender.accountId, sessionId);
+            // Usage reported from here on belongs to the speaker, not to the host account.
+            if (speaker) {
+                setActiveBotTurnAttribution(sessionId, {
+                    speakerAccountId: speaker.accountId,
+                    speakerStaffId: speaker.staffId,
+                    speakerName: speaker.name,
+                    department: speaker.department,
+                });
+            }
             // Governance runs inside: a refused message is never stored, and no card is opened for it.
             const posted = await deps.backend.postUserMessage({
                 accountId: sender.accountId,
                 sessionId,
-                record: buildBotUserRecord({ isGroup: inbound.isGroup, text, routing, localKey: randomUUID() }),
+                record: buildBotUserRecord({ isGroup: inbound.isGroup, text, routing, localKey: randomUUID(), ...(speaker ? { speakerName: speaker.name } : {}) }),
+                ...(speaker ? { strictReview: { text, engine: routing.engine } } : {}),
             });
             replyOpen = true;
             await reply.start('正在思考…');
@@ -618,6 +788,7 @@ export function createDingtalkBotBridge(deps: {
             aborts.delete(abort);
             unsubscribe();
             reader?.close();
+            if (speaker) markBotTurnAttributionEnded(sessionId);
         }
     }
 
@@ -632,7 +803,7 @@ export function createDingtalkBotBridge(deps: {
     }
 
     async function handleCommand(inbound: BotInbound, sender: BotSender, command: string): Promise<void> {
-        const key = inbound.isGroup ? groupSessionKey(inbound.conversationId, sender.accountId) : dmSessionKey(sender.accountId);
+        const key = sessionKeyOf(inbound, sender.accountId);
         if (command === '/help') {
             await say(inbound, helpText(inbound.isGroup));
         } else if (command === '/new') {
@@ -646,24 +817,186 @@ export function createDingtalkBotBridge(deps: {
         }
     }
 
+    /**
+     * Company robot, allowlisted group: any current employee of the organisation may speak, bound to
+     * a Yulor account or not, and without the company robot permission (that one gates single chat).
+     * A bound account must be enabled and not offboarded; everyone is checked against the live directory.
+     */
+    async function authenticateGroupSpeaker(inbound: BotInbound, corpId: string): Promise<BotGroupSpeaker | null> {
+        const staffId = inbound.senderStaffId;
+        const sender = await deps.backend.findSender(corpId, staffId);
+        if (sender) {
+            if (!sender.enabled || sender.offboardedAt) {
+                await notice(inbound, `unavailable:${sender.accountId}`, '你的 Yulor 账号当前不可用，请联系管理员。', BOT_GROUP_REJECTION_COOLDOWN_MS);
+                return null;
+            }
+            // Admins are never tied to the membership check; pending members are, like everyone else.
+            if (sender.role !== 'admin' && (!sender.lastCheckedAt || now() - sender.lastCheckedAt.getTime() > BOT_MEMBER_RECHECK_MS)) {
+                const live = await deps.backend.memberStatus(staffId, sender.unionId).catch((): MemberLookup => ({ kind: 'unknown' }));
+                if (live.kind === 'gone') {
+                    await deps.backend.suspendForOffboarding(sender.accountId).catch(() => {});
+                    await notice(inbound, `not-employee:${staffId}`, BOT_GROUP_NOT_EMPLOYEE_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
+                    return null;
+                }
+                if (live.kind !== 'active') {
+                    await notice(inbound, `unverified:${sender.accountId}`, BOT_GROUP_UNVERIFIED_TEXT);
+                    return null;
+                }
+                await deps.backend.touchChecked(sender.accountId, new Date(now())).catch(() => {});
+            }
+            const department = deps.backend.resolveDepartment
+                ? await deps.backend.resolveDepartment(sender.accountId).catch(() => null)
+                : null;
+            return { accountId: sender.accountId, staffId, name: inbound.senderNick, department };
+        }
+
+        const cacheKey = `${corpId}:${staffId}`;
+        const cached = employees.get(cacheKey);
+        if (cached && now() - cached.at < BOT_EMPLOYEE_CACHE_TTL_MS) {
+            return { accountId: null, staffId, name: inbound.senderNick ?? cached.name, department: cached.department };
+        }
+        employees.delete(cacheKey);
+        // Without a directory answer nobody is let in: unknown is never treated as employed.
+        const live: BotEmployeeLookup = deps.backend.lookupEmployee
+            ? await deps.backend.lookupEmployee(staffId).catch((): BotEmployeeLookup => ({ kind: 'unknown' }))
+            : { kind: 'unknown' };
+        if (live.kind === 'gone') {
+            await notice(inbound, `not-employee:${staffId}`, BOT_GROUP_NOT_EMPLOYEE_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
+            return null;
+        }
+        if (live.kind !== 'active') {
+            await notice(inbound, `unverified-staff:${staffId}`, BOT_GROUP_UNVERIFIED_TEXT);
+            return null;
+        }
+        employees.set(cacheKey, { at: now(), name: live.name, department: live.department });
+        while (employees.size > BOT_EMPLOYEE_CACHE_MAX) {
+            const oldest = employees.keys().next().value;
+            if (oldest === undefined) break;
+            employees.delete(oldest);
+        }
+        return { accountId: null, staffId, name: inbound.senderNick ?? live.name, department: live.department };
+    }
+
+    /** Company robot in an allowlisted group: one shared session, one turn at a time. */
+    async function handleUnifiedGroupMessage(inbound: BotInbound, runtime: DingtalkRuntime, corpId: string): Promise<void> {
+        const speaker = await authenticateGroupSpeaker(inbound, corpId);
+        if (!speaker) return;
+        const who = `staff:${speaker.staffId}`;
+        const groupId = inbound.conversationId;
+
+        if (inbound.unsupported || !inbound.text) {
+            await notice(inbound, `unsupported:${who}`, inbound.unsupported ? '目前只支持文字消息。' : '没有收到文字内容，请直接发送你的问题。');
+            return;
+        }
+        if (inbound.text.length > BOT_MAX_INBOUND_CHARS) {
+            await notice(inbound, `too-long:${who}`, '这条消息太长了，请精简后再发，或到 Yulor 网页端继续。');
+            return;
+        }
+        const command = inbound.text.toLowerCase();
+        if (command === '/help' || command === '/new') {
+            if (!once(`command:${who}`, 1_000)) return;
+            if (command === '/help') {
+                await say(inbound, helpText(true));
+            } else if (activeGroups.has(groupId)) {
+                await say(inbound, BOT_GROUP_BUSY_TEXT);
+            } else {
+                sessions.delete(unifiedGroupSessionKey(groupId));
+                await say(inbound, '已开启新的会话上下文，下一条消息将从头开始。');
+            }
+            return;
+        }
+
+        // One turn per group, a cooldown per speaker, the group window and the global cap: checked and
+        // taken together, synchronously, so two messages arriving at once can never both pass.
+        if (activeGroups.has(groupId)) {
+            await notice(inbound, `group-busy:${groupId}:${who}`, BOT_GROUP_BUSY_TEXT);
+            return;
+        }
+        const at = now();
+        const cooldownMs = runtime.botUserCooldownSec * 1_000;
+        const previous = lastTurnAt.get(who);
+        if (cooldownMs > 0 && previous !== undefined && at - previous < cooldownMs) {
+            await notice(inbound, `cooldown:${who}`, '发送得有点快，请稍等几秒再试。');
+            return;
+        }
+        const window = (groupWindows.get(groupId) ?? []).filter((stamp) => at - stamp < 60_000);
+        if (window.length >= runtime.botGroupRateLimitPerMin) {
+            groupWindows.set(groupId, window);
+            await notice(inbound, `group-rate:${groupId}`, '本群提问有点密集，请稍后再试。', 60_000);
+            return;
+        }
+        if (activeUsers.size + activeGroups.size >= runtime.botMaxConcurrent) {
+            await notice(inbound, `capacity:${who}`, '当前使用的人较多，请稍后再试。');
+            return;
+        }
+        activeGroups.add(groupId);
+        lastTurnAt.delete(who);
+        lastTurnAt.set(who, at);
+        trim(lastTurnAt);
+        window.push(at);
+        groupWindows.delete(groupId);
+        groupWindows.set(groupId, window);
+        trim(groupWindows);
+        try {
+            await runGroupTurn(inbound, speaker, runtime, inbound.text);
+        } catch (error) {
+            await say(inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');
+            if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
+        } finally {
+            activeGroups.delete(groupId);
+        }
+    }
+
     async function handleMessage(payload: Record<string, unknown>): Promise<void> {
         const runtime = deps.runtime();
         if (!runtime.botActive || !runtime.credentials) return;
         const inbound = parseBotInbound(payload);
         if (!inbound) return;
-        // Only our own organisation: both the sender and (when stated) the robot's tenant.
-        if (inbound.senderCorpId !== runtime.credentials.corpId) return;
-        if (typeof payload.chatbotCorpId === 'string' && payload.chatbotCorpId && payload.chatbotCorpId !== runtime.credentials.corpId) return;
+        // Only our own organisation: both the sender and (when stated) the robot's tenant. A personal
+        // robot without a configured organisation is bound by its owner's binding instead (below).
+        const corpId = runtime.credentials.corpId;
+        if (corpId || !personal) {
+            if (inbound.senderCorpId !== corpId) return;
+            if (typeof payload.chatbotCorpId === 'string' && payload.chatbotCorpId && payload.chatbotCorpId !== corpId) return;
+        }
 
         // Rule 2 comes before any account lookup: a group that is not allowlisted learns nothing.
         if (inbound.isGroup && !(runtime.botAllowGroup && runtime.botAllowedGroups.includes(inbound.conversationId))) {
             recordBlockedGroup(inbound);
-            await notice(inbound, `group-blocked:${inbound.conversationId}`, '这个群还没有开通 Yulor 机器人，请联系管理员在 Yulor 后台将本群加入白名单。', BOT_GROUP_REJECTION_COOLDOWN_MS);
+            await notice(
+                inbound,
+                `group-blocked:${inbound.conversationId}`,
+                personal ? BOT_PERSONAL_GROUP_BLOCKED_TEXT : '这个群还没有开通 Yulor 机器人，请联系管理员在 Yulor 后台将本群加入白名单。',
+                BOT_GROUP_REJECTION_COOLDOWN_MS,
+            );
             return;
         }
 
-        const sender = await authenticate(inbound, runtime.credentials.corpId);
+        // The company robot keeps one shared session per allowlisted group, open to every current employee.
+        if (!personal && inbound.isGroup) {
+            await handleUnifiedGroupMessage(inbound, runtime, corpId);
+            return;
+        }
+
+        const sender = personal
+            ? await authenticateOwner(inbound, personal.ownerAccountId, corpId)
+            : await authenticate(inbound, corpId);
         if (!sender) return;
+
+        // v2.10.50 robot permission, fail-closed for members and co-admins: without it nothing is
+        // created or dispatched, and the sender hears so at most once per cooldown.
+        const access = await deps.backend.resolveAccess(sender.accountId, sender.role);
+        const botAccess = access.policy.dingtalkBotAccess;
+        const permitted = sender.role === 'admin' || (personal ? botAccess?.personalBot === true : botAccess?.companyBot === true);
+        if (!permitted) {
+            await notice(
+                inbound,
+                `no-bot-access:${sender.accountId}`,
+                personal ? BOT_PERSONAL_ACCESS_DENIED_TEXT : BOT_COMPANY_ACCESS_DENIED_TEXT,
+                BOT_PERMISSION_NOTICE_COOLDOWN_MS,
+            );
+            return;
+        }
 
         if (inbound.unsupported || !inbound.text) {
             await notice(inbound, `unsupported:${sender.accountId}`, inbound.unsupported ? '目前只支持文字消息。' : '没有收到文字内容，请直接发送你的问题。');
@@ -681,13 +1014,15 @@ export function createDingtalkBotBridge(deps: {
 
         // Rule 3: one turn per user, cooldown, per-group window, global cap. Checked and taken together,
         // synchronously, so two messages arriving at once can never both pass.
-        if (activeUsers.has(sender.accountId)) {
-            await notice(inbound, `busy:${sender.accountId}`, '上一条消息还在处理中，请等它回复后再发。');
+        // A personal robot serves one person in several chats: there the turn slot is per chat.
+        const turnKey = personal ? `${inbound.isGroup ? 'group' : 'dm'}:${inbound.conversationId}` : sender.accountId;
+        if (activeUsers.has(turnKey)) {
+            await notice(inbound, `busy:${turnKey}`, '上一条消息还在处理中，请等它回复后再发。');
             return;
         }
         const at = now();
         const cooldownMs = runtime.botUserCooldownSec * 1_000;
-        const previous = lastTurnAt.get(sender.accountId);
+        const previous = lastTurnAt.get(turnKey);
         if (cooldownMs > 0 && previous !== undefined && at - previous < cooldownMs) {
             await notice(inbound, `cooldown:${sender.accountId}`, '发送得有点快，请稍等几秒再试。');
             return;
@@ -701,13 +1036,13 @@ export function createDingtalkBotBridge(deps: {
                 return;
             }
         }
-        if (activeUsers.size >= runtime.botMaxConcurrent) {
+        if (activeUsers.size + activeGroups.size >= runtime.botMaxConcurrent) {
             await notice(inbound, `capacity:${sender.accountId}`, '当前使用的人较多，请稍后再试。');
             return;
         }
-        activeUsers.add(sender.accountId);
-        lastTurnAt.delete(sender.accountId);
-        lastTurnAt.set(sender.accountId, at);
+        activeUsers.add(turnKey);
+        lastTurnAt.delete(turnKey);
+        lastTurnAt.set(turnKey, at);
         trim(lastTurnAt);
         if (window) {
             window.push(at);
@@ -716,13 +1051,13 @@ export function createDingtalkBotBridge(deps: {
             trim(groupWindows);
         }
         try {
-            await runTurn(inbound, sender, runtime, inbound.text);
+            await runTurn(inbound, sender, runtime, inbound.text, access);
         } catch (error) {
             // AccessError messages are written for end users; anything else stays internal.
             await say(inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');
             if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
         } finally {
-            activeUsers.delete(sender.accountId);
+            activeUsers.delete(turnKey);
         }
     }
 
@@ -748,7 +1083,7 @@ export function createDingtalkBotBridge(deps: {
             lastHeartbeatAt: iso(live.lastHeartbeatAt),
             lastMessageAt: iso(live.lastMessageAt),
             lastError: live.lastError,
-            activeTurns: activeUsers.size,
+            activeTurns: activeUsers.size + activeGroups.size,
             maxConcurrent: runtime.botMaxConcurrent,
             recentBlockedGroups,
         };
@@ -795,6 +1130,6 @@ export function createDingtalkBotBridge(deps: {
             stopStream();
             for (const abort of [...aborts]) abort();
         },
-        activeTurns: () => activeUsers.size,
+        activeTurns: () => activeUsers.size + activeGroups.size,
     };
 }

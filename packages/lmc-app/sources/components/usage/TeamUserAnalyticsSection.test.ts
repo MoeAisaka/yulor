@@ -53,6 +53,7 @@ vi.mock('@/sync/apiUsage', () => ({
 vi.mock('@/sync/adminSharingOverview', () => ({
     useAdminSharingOverview: () => mockOverview.current,
 }));
+vi.mock('@/components/lmc/Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/text', () => ({
     t: (key: string) => key,
     getCurrentLanguage: () => 'zh-Hans',
@@ -234,6 +235,69 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
         expect(texts).toContain('李四（bob）');
         expect(fetchTeamUsageBreakdownMock).not.toHaveBeenCalled();
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+    it('leads with departments when any account has one, switches depth and view, and exports the range on screen', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const dept = (top: string, leaf: string) => ({
+            primaryDeptId: leaf, topDeptId: top, topDeptName: `Top ${top}`, leafDeptId: leaf, leafDeptName: `Leaf ${leaf}`,
+            deptPath: `Top ${top} / Leaf ${leaf}`, ancestorIds: [leaf, top],
+        });
+        const totals = (totalTokens: number) => ({ input: totalTokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens, requests: 1, sessions: 1 });
+        const rows = [
+            makeUserRow({ accountId: 'd-1', username: 'alice', department: dept('10', '11'), totals: totals(300) }),
+            makeUserRow({ accountId: 'd-2', username: 'bob', department: dept('10', '12'), totals: totals(100) }),
+            makeUserRow({ accountId: 'd-3', username: 'carol', department: null, totals: totals(100) }),
+        ];
+        const downloads: string[] = [];
+        const blobs: string[] = [];
+        vi.stubGlobal('Blob', class { constructor(parts: string[]) { blobs.push(parts.join('')); } });
+        vi.stubGlobal('URL', { createObjectURL: () => 'blob:1', revokeObjectURL: () => undefined });
+        vi.stubGlobal('document', {
+            createElement: () => {
+                const link = { href: '', download: '', click: () => downloads.push(link.download), remove: () => undefined };
+                return link;
+            },
+            body: { appendChild: () => undefined },
+        });
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(TeamUserAnalyticsSection, {
+                range: { start: new Date(2026, 11, 1).getTime(), end: new Date(2026, 11, 18).getTime() } as any,
+                refreshTick: 1,
+                users: rows as any,
+            }));
+        });
+        const texts = () => tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+        const press = async (testID: string) => {
+            await act(async () => { tree.root.findByProps({ testID }).props.onPress(); });
+        };
+
+        // Top-level departments first, with the unassigned bucket last so the cards add up to the team.
+        expect(tree.root.findByProps({ testID: 'team-usage-view-department' }).props.accessibilityState).toEqual({ checked: true });
+        expect(tree.root.findByProps({ testID: 'team-usage-depth-top' }).props.accessibilityState).toEqual({ checked: true });
+        expect(tree.root.findAllByProps({ testID: 'team-department-card-10' }).length).toBeGreaterThan(0);
+        expect(tree.root.findAllByProps({ testID: 'team-department-card-__unassigned__' }).length).toBeGreaterThan(0);
+        expect(texts()).toEqual(expect.arrayContaining(['Top 10', 'orgAccess.department.unassigned', '80.0%', '20.0%']));
+        expect(texts()).not.toContain('alice');
+
+        await press('team-usage-depth-leaf');
+        expect(texts()).toEqual(expect.arrayContaining(['Top 10 / Leaf 11', 'Top 10 / Leaf 12', '60.0%']));
+
+        await press('team-usage-export-summary');
+        await press('team-usage-export-members');
+        expect(downloads).toEqual(['yulor-department-summary-20261201-20261217.csv', 'yulor-department-members-20261201-20261217.csv']);
+        expect(blobs).toHaveLength(2);
+        expect(blobs.every((content) => content.charCodeAt(0) === 0xFEFF)).toBe(true);
+        expect(blobs[0]).toContain('Top 10,,Top 10,2,2,400');
+        expect(blobs[1]).toContain('alice');
+
+        await press('team-usage-view-member');
+        expect(texts()).toEqual(expect.arrayContaining(['alice', 'bob', 'carol']));
+        expect(tree.root.findAllByProps({ testID: 'team-department-usage-view' })).toHaveLength(0);
+
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

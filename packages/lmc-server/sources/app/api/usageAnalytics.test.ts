@@ -16,10 +16,12 @@ const mocks = vi.hoisted(() => ({
     decryptResourceJson: vi.fn(),
     getAllExplicitRoles: vi.fn(),
     getMachineMode: vi.fn(),
+    resolveAccountDepartments: vi.fn(),
 }));
 vi.mock('@/storage/db', () => ({ db: mocks }));
 vi.mock('@/storage/inTx', () => ({ inTx: (fn: any) => fn(mocks) }));
 vi.mock('@/lmc/access/memberPolicies', () => ({ memberPolicyStore: { listAdminNotes: mocks.listAdminNotes } }));
+vi.mock('@/lmc/access/dingtalk/departments', () => ({ resolveAccountDepartments: mocks.resolveAccountDepartments }));
 vi.mock('@/lmc/hostPoolPeers', () => ({ loadFleetLiveConcurrency: mocks.loadFleetLiveConcurrency }));
 vi.mock('@/lmc/auth', () => ({ lmcAuth: { withResourceKey: mocks.withResourceKey } }));
 vi.mock('@/lmc/access/resourceCrypto', () => ({ decryptResourceJson: mocks.decryptResourceJson }));
@@ -37,7 +39,24 @@ import {
     recordSessionMemorySample,
     resetUserTelemetryForTests,
 } from '@/lmc/access/userTelemetry';
-import { mergeUsage, resetUsageAnalyticsCachesForTests, usageAnalyticsHandler, usageAnalyticsRoutes } from './usageAnalytics';
+import {
+    BOT_TURN_ATTRIBUTION_GRACE_MS,
+    clearBotTurnAttributionForTest,
+    getActiveBotTurnAttribution,
+    markBotTurnAttributionEnded,
+    setActiveBotTurnAttribution,
+} from '@/lmc/access/dingtalk/botTurnAttribution';
+import {
+    sanitizeUsageAttribution,
+    allocateShareTenths,
+    buildTeamDepartmentUsage,
+    mergeUsage,
+    resetUsageAnalyticsCachesForTests,
+    UNASSIGNED_DEPARTMENT_ID,
+    usageAnalyticsHandler,
+    usageAnalyticsRoutes,
+    type TeamUserUsageRow,
+} from './usageAnalytics';
 const record: UsageRecord = { key: 'u2:claude:one', sessionId: 's1', machineId: 'm1', engine: 'claude', model: 'claude', occurredAt: 1791158400000, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } };
 beforeEach(() => {
     vi.resetAllMocks();
@@ -48,6 +67,7 @@ beforeEach(() => {
     mocks.loadFleetLiveConcurrency.mockResolvedValue({ running: 0, activeSessions: 0 });
     mocks.getAllExplicitRoles.mockReturnValue({});
     mocks.getMachineMode.mockReturnValue('pinned');
+    mocks.resolveAccountDepartments.mockResolvedValue(new Map());
     mocks.withResourceKey.mockImplementation(async (_tx: any, _res: any, work: any) => work(new Uint8Array(32)));
     mocks.decryptResourceJson.mockImplementation((_key: any, raw: string) => JSON.parse(raw));
 });
@@ -115,13 +135,13 @@ describe('usage storage contract', () => {
 
         mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
         mocks.account.findMany.mockResolvedValueOnce([
-            { id: 'u-1', username: 'zhouzhenjie', role: 'member', enabled: true },
-            { id: 'u-2', username: 'disabled_user', role: 'member', enabled: false },
+            { id: 'u-1', username: 'alice', role: 'member', enabled: true },
+            { id: 'u-2', username: 'bob', role: 'member', enabled: false },
         ]);
         mocks.usageReport.findMany.mockResolvedValueOnce([]);
         mocks.fileAsset.findMany.mockResolvedValueOnce([]);
         mocks.session.groupBy.mockResolvedValueOnce([]);
-        mocks.listAdminNotes.mockReturnValueOnce({ 'u-1': '镇杰', 'u-2': '测试号' });
+        mocks.listAdminNotes.mockReturnValueOnce({ 'u-1': 'Alice', 'u-2': 'Test account' });
 
         const start = record.occurredAt;
         const end = start + 86400_000;
@@ -129,8 +149,8 @@ describe('usage storage contract', () => {
         expect(res.statusCode).toBe(200);
         const body = res.json();
         expect(body.users).toEqual([
-            expect.objectContaining({ accountId: 'u-1', username: 'zhouzhenjie', adminNote: '镇杰' }),
-            expect.objectContaining({ accountId: 'u-2', username: 'disabled_user', adminNote: '测试号', enabled: false }),
+            expect.objectContaining({ accountId: 'u-1', username: 'alice', adminNote: 'Alice' }),
+            expect.objectContaining({ accountId: 'u-2', username: 'bob', adminNote: 'Test account', enabled: false }),
         ]);
         await app.close();
     });
@@ -175,7 +195,7 @@ describe('usage storage contract', () => {
         mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
         mocks.account.findMany.mockResolvedValueOnce([
             { id: 'admin-1', username: 'AdminUser', role: 'admin', enabled: true },
-            { id: 'member-1', username: 'zhouzhenjie', role: 'member', enabled: true },
+            { id: 'member-1', username: 'alice', role: 'member', enabled: true },
             { id: 'member-2', username: 'yuqingzhi', role: 'member', enabled: true },
         ]);
         mocks.fileAsset.findMany.mockResolvedValueOnce([
@@ -640,5 +660,313 @@ describe('usage storage contract', () => {
         expect(dayRes.json().granularity).toBe('day');
         expect(dayRes.json().slotLabels).toHaveLength(33);
         await app.close();
+    });
+});
+
+describe('department usage accounting (v2.10.50)', () => {
+    const dept = (top: [string, string], leaf: [string, string] = top) => ({
+        primaryDeptId: leaf[0], topDeptId: top[0], topDeptName: top[1], leafDeptId: leaf[0], leafDeptName: leaf[1],
+        deptPath: top[0] === leaf[0] ? top[1] : `${top[1]} / ${leaf[1]}`, ancestorIds: top[0] === leaf[0] ? [top[0]] : [leaf[0], top[0]],
+    });
+    const ENG: [string, string] = ['100', 'Engineering'];
+    const user = (accountId: string, tokens: number, department: ReturnType<typeof dept> | null, over: { requests?: number; aiBytes?: number; engine?: string } = {}): TeamUserUsageRow => ({
+        accountId,
+        username: accountId,
+        department,
+        role: 'member',
+        enabled: true,
+        totals: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, requests: over.requests ?? (tokens > 0 ? 2 : 0), sessions: tokens > 0 ? 1 : 0 },
+        engines: tokens > 0 ? { [over.engine ?? 'claude']: { tokens, requests: over.requests ?? 2 } } : {},
+        models: tokens > 0 ? [{ model: 'model-a', engine: over.engine ?? 'claude', tokens, requests: over.requests ?? 2 }] : [],
+        hourlyActivity: [],
+        frequency: { requestsPerHour: 0, peakRequestsPerHour: 0, requestsLastHour: 0 },
+        memory: { activeSessions: 0, liveMemoryBytes: 0, peakMemoryBytes: 0 },
+        traffic: { effectiveAiBytes: over.aiBytes ?? tokens * 4 } as TeamUserUsageRow['traffic'],
+    });
+    const sumTotals = (rows: ReadonlyArray<{ totals: TeamUserUsageRow['totals'] }>) => rows.reduce((acc, row) => {
+        for (const key of Object.keys(acc) as Array<keyof TeamUserUsageRow['totals']>) acc[key] += row.totals[key];
+        return acc;
+    }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, requests: 0, sessions: 0 });
+    const tenths = (value: number) => Math.round(value * 10);
+
+    it('splits shares by largest remainder so the parts always add up exactly', () => {
+        expect(allocateShareTenths([1, 1, 1], 1000)).toEqual([334, 333, 333]);
+        expect(allocateShareTenths([1, 2, 3, 0], 1000).reduce((a, b) => a + b, 0)).toBe(1000);
+        expect(allocateShareTenths([0, 0], 1000)).toEqual([0, 0]);
+        expect(allocateShareTenths([5], 0)).toEqual([0]);
+        expect(allocateShareTenths([-3, 7], 1000)).toEqual([0, 1000]);
+        for (const weights of [[1, 1, 1, 1, 1, 1, 1], [9973, 13, 7, 3], [1, 999_999_999], [123, 456, 789, 1011, 1213]]) {
+            const parts = allocateShareTenths(weights, 1000);
+            expect(parts.reduce((a, b) => a + b, 0), String(weights)).toBe(1000);
+            expect(parts.every((part) => Number.isInteger(part) && part >= 0)).toBe(true);
+        }
+    });
+
+    it('rolls every account up into exactly one top-level and one leaf row, with an unassigned bucket', () => {
+        const users = [
+            user('eng-direct', 100, dept(ENG)),
+            user('platform-1', 200, dept(ENG, ['110', 'Platform']), { engine: 'codex' }),
+            user('platform-2', 33, dept(ENG, ['110', 'Platform'])),
+            user('runtime-idle', 0, dept(ENG, ['111', 'Runtime'])),
+            user('design-1', 333, dept(['200', 'Design'])),
+            user('nobody-1', 334, null),
+            user('nobody-idle', 0, null),
+        ];
+        const rows = buildTeamDepartmentUsage(users);
+        // Assigned departments by usage, the unassigned bucket always last.
+        expect(rows.map((row) => [row.deptId, row.name, row.isUnassigned ?? false])).toEqual([
+            ['100', 'Engineering', false], ['200', 'Design', false], [UNASSIGNED_DEPARTMENT_ID, '未分配部门', true],
+        ]);
+        const [eng, design, unassigned] = rows;
+        expect(eng).toMatchObject({ memberCount: 4, activeMemberCount: 3, aiTrafficBytes: 333 * 4, accountIds: ['eng-direct', 'platform-1', 'platform-2', 'runtime-idle'] });
+        expect(eng.totals).toMatchObject({ totalTokens: 333, requests: 6, sessions: 3 });
+        expect(eng.engines).toEqual({ claude: { tokens: 133, requests: 4 }, codex: { tokens: 200, requests: 2 } });
+        expect(eng.models).toEqual([{ model: 'model-a', engine: 'codex', tokens: 200, requests: 2 }, { model: 'model-a', engine: 'claude', tokens: 133, requests: 4 }]);
+        expect(eng.subDepartments.map((sub) => [sub.deptId, sub.name, sub.deptPath, sub.memberCount, sub.activeMemberCount, sub.totals.totalTokens, sub.accountIds])).toEqual([
+            ['110', 'Platform', 'Engineering / Platform', 2, 2, 233, ['platform-1', 'platform-2']],
+            // Members sitting directly in the top-level department get a sub-row of their own.
+            ['100', 'Engineering', 'Engineering', 1, 1, 100, ['eng-direct']],
+            ['111', 'Runtime', 'Engineering / Runtime', 1, 0, 0, ['runtime-idle']],
+        ]);
+        expect(design).toMatchObject({ memberCount: 1, activeMemberCount: 1 });
+        expect(unassigned).toMatchObject({ memberCount: 2, activeMemberCount: 1, subDepartments: [], accountIds: ['nobody-1', 'nobody-idle'] });
+
+        // Zero double counting: department totals, members and traffic add up to the team's.
+        expect(sumTotals(rows)).toEqual(sumTotals(users));
+        expect(rows.reduce((acc, row) => acc + row.memberCount, 0)).toBe(users.length);
+        expect(rows.flatMap((row) => row.accountIds).sort()).toEqual(users.map((u) => u.accountId).sort());
+        expect(rows.reduce((acc, row) => acc + row.aiTrafficBytes, 0)).toBe(users.reduce((acc, u) => acc + u.traffic.effectiveAiBytes, 0));
+        for (const row of rows.filter((r) => !r.isUnassigned)) {
+            expect(sumTotals(row.subDepartments), row.name).toEqual(row.totals);
+            expect(row.subDepartments.flatMap((sub) => sub.accountIds).sort(), row.name).toEqual([...row.accountIds].sort());
+        }
+        // Shares: exactly 100.0 across departments (333 / 333 / 334 tokens), each with one decimal,
+        // and each department's sub-rows add up to that department's share.
+        expect(rows.map((row) => row.sharePct)).toEqual([33.3, 33.3, 33.4]);
+        expect(rows.reduce((acc, row) => acc + tenths(row.sharePct), 0)).toBe(1000);
+        expect(eng.subDepartments.reduce((acc, sub) => acc + tenths(sub.sharePct), 0)).toBe(tenths(eng.sharePct));
+        expect(design.subDepartments.map((sub) => sub.sharePct)).toEqual([33.3]);
+    });
+
+    it('keeps shares at exactly 100.0 for awkward splits and at zero for an idle team', () => {
+        for (const weights of [[1, 1, 1], [7, 11, 13, 17, 19, 23], [1, 2, 3, 4, 5, 6, 7, 8, 9]]) {
+            const users = weights.map((tokens, index) => user(`u-${index}`, tokens, index === 0 ? null : dept([`${100 + index}`, `Dept ${index}`])));
+            const rows = buildTeamDepartmentUsage(users);
+            expect(rows.reduce((acc, row) => acc + tenths(row.sharePct), 0), String(weights)).toBe(1000);
+            expect(rows.every((row) => tenths(row.sharePct) / 10 === row.sharePct && row.sharePct >= 0 && row.sharePct <= 100)).toBe(true);
+        }
+        const idle = buildTeamDepartmentUsage([user('a', 0, dept(ENG)), user('b', 0, null)]);
+        expect(idle.map((row) => [row.deptId, row.sharePct, row.activeMemberCount])).toEqual([['100', 0, 0], [UNASSIGNED_DEPARTMENT_ID, 0, 0]]);
+        expect(buildTeamDepartmentUsage([])).toEqual([]);
+    });
+
+    it('uses the untruncated per-account model usage when it is given', () => {
+        const users = [user('a', 100, dept(ENG)), user('b', 50, dept(ENG))];
+        const full = new Map([
+            ['a', [{ model: 'big', engine: 'claude', tokens: 90, requests: 1 }, { model: 'small', engine: 'claude', tokens: 10, requests: 1 }]],
+            ['b', [{ model: 'small', engine: 'claude', tokens: 50, requests: 2 }]],
+        ]);
+        expect(buildTeamDepartmentUsage(users, full)[0].models).toEqual([
+            { model: 'big', engine: 'claude', tokens: 90, requests: 1 },
+            { model: 'small', engine: 'claude', tokens: 60, requests: 3 },
+        ]);
+    });
+
+    it('returns each member\'s department and the rollup from the team breakdown route', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'admin-1'; });
+        usageAnalyticsRoutes(app as any);
+        const start = record.occurredAt - 3600_000;
+        const end = start + 86400_000;
+        const report = (id: string, accountId: string, input: number) => ({
+            id, accountId, sessionId: `s-${accountId}`, createdAt: new Date(record.occurredAt),
+            data: { detail: { ...record, key: id, tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 } } },
+        });
+        const prime = () => {
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.account.findMany.mockResolvedValueOnce([
+                { id: 'u-eng', username: 'eng_user', role: 'member', enabled: true },
+                { id: 'u-design', username: 'design_user', role: 'member', enabled: true },
+                { id: 'u-none', username: 'unbound_user', role: 'member', enabled: true },
+            ]);
+            mocks.usageReport.findMany.mockResolvedValueOnce([report('r1', 'u-eng', 600), report('r2', 'u-design', 300), report('r3', 'u-none', 100)]);
+            mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+            mocks.session.groupBy.mockResolvedValueOnce([]);
+            mocks.listAdminNotes.mockReturnValueOnce({});
+        };
+        prime();
+        mocks.resolveAccountDepartments.mockResolvedValueOnce(new Map<string, TeamUserUsageRow['department']>([
+            ['u-eng', dept(ENG, ['110', 'Platform'])],
+            ['u-design', { ...dept(['200', 'Design']), overridden: true }],
+            ['u-none', null],
+        ]));
+        const res = await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(mocks.resolveAccountDepartments).toHaveBeenCalledWith(['u-eng', 'u-design', 'u-none']);
+        expect(body.users.map((u: any) => [u.accountId, u.department?.deptPath ?? null, u.department?.overridden ?? false])).toEqual([
+            ['u-eng', 'Engineering / Platform', false], ['u-design', 'Design', true], ['u-none', null, false],
+        ]);
+        expect(body.departments.map((d: any) => [d.deptId, d.name, d.totals.totalTokens, d.sharePct, d.accountIds])).toEqual([
+            ['100', 'Engineering', 600, 60, ['u-eng']],
+            ['200', 'Design', 300, 30, ['u-design']],
+            [UNASSIGNED_DEPARTMENT_ID, '未分配部门', 100, 10, ['u-none']],
+        ]);
+        expect(body.departments[0].subDepartments).toEqual([expect.objectContaining({ deptId: '110', name: 'Platform', deptPath: 'Engineering / Platform', sharePct: 60, accountIds: ['u-eng'] })]);
+        expect(body.departments.reduce((acc: number, d: any) => acc + d.totals.totalTokens, 0)).toBe(body.users.reduce((acc: number, u: any) => acc + u.totals.totalTokens, 0));
+
+        // The organisation structure being unreadable never breaks usage: everyone is unassigned.
+        prime();
+        mocks.resolveAccountDepartments.mockRejectedValueOnce(new Error('database unavailable'));
+        const degraded = (await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } })).json();
+        expect(degraded.users.every((u: any) => u.department === null)).toBe(true);
+        expect(degraded.departments.map((d: any) => [d.deptId, d.memberCount, d.sharePct])).toEqual([[UNASSIGNED_DEPARTMENT_ID, 3, 100]]);
+        await app.close();
+    });
+});
+
+describe('per-speaker attribution of shared robot sessions (v2.10.50)', () => {
+    const ENG_PLATFORM = { primaryDeptId: '110', topDeptId: '100', topDeptName: 'Engineering', leafDeptId: '110', leafDeptName: 'Platform', deptPath: 'Engineering / Platform', ancestorIds: ['110', '100'] };
+    const DESIGN = { primaryDeptId: '200', topDeptId: '200', topDeptName: 'Design', leafDeptId: '200', leafDeptName: 'Design', deptPath: 'Design', ancestorIds: ['200'] };
+    const tenths = (value: number) => Math.round(value * 10);
+    beforeEach(() => clearBotTurnAttributionForTest());
+
+    it('tracks the running turn, keeps it for the 30 s grace period and is superseded by the next turn', () => {
+        const t0 = 1_000_000;
+        expect(getActiveBotTurnAttribution('s1', t0)).toBeNull();
+        setActiveBotTurnAttribution('s1', { speakerAccountId: 'u-1', speakerStaffId: 'staff-1', speakerName: 'Alice', department: ENG_PLATFORM });
+        expect(getActiveBotTurnAttribution('s1', t0 + 10 * 60_000)?.speakerAccountId).toBe('u-1'); // a long turn stays attributed
+        expect(getActiveBotTurnAttribution('other', t0)).toBeNull();
+        markBotTurnAttributionEnded('s1', t0);
+        markBotTurnAttributionEnded('s1', t0 + 20_000); // ending twice never extends the window
+        expect(getActiveBotTurnAttribution('s1', t0 + BOT_TURN_ATTRIBUTION_GRACE_MS)?.speakerStaffId).toBe('staff-1');
+        // The next speaker takes over at once, even inside the previous turn's grace period.
+        setActiveBotTurnAttribution('s1', { speakerAccountId: null, speakerStaffId: 'staff-2', speakerName: null, department: null });
+        expect(getActiveBotTurnAttribution('s1', t0 + 1_000)).toEqual({ speakerAccountId: null, speakerStaffId: 'staff-2', speakerName: null, department: null });
+        markBotTurnAttributionEnded('s1', t0 + 2_000);
+        expect(getActiveBotTurnAttribution('s1', t0 + 2_000 + BOT_TURN_ATTRIBUTION_GRACE_MS + 1)).toBeNull();
+        expect(getActiveBotTurnAttribution('s1', t0)).toBeNull(); // gone for good once expired
+    });
+
+    it('accepts only well-formed attributions', () => {
+        expect(sanitizeUsageAttribution(null)).toBeNull();
+        expect(sanitizeUsageAttribution({ speakerAccountId: 'u-1' })).toBeNull(); // no speaker
+        expect(sanitizeUsageAttribution({ speakerStaffId: 'staff-1', speakerAccountId: null, speakerName: null, department: null })).toEqual({ speakerStaffId: 'staff-1', department: null });
+        expect(sanitizeUsageAttribution({ speakerStaffId: 'staff-1', speakerAccountId: '../x', speakerName: 'a\nb', department: { topDeptId: '100' }, extra: 1 })).toEqual({ speakerStaffId: 'staff-1', department: null });
+        expect(sanitizeUsageAttribution({ speakerStaffId: 'staff-1', speakerAccountId: 'u-1', speakerName: 'Alice', department: { ...ENG_PLATFORM, ancestorIds: ['110', 5, '100'], junk: true } }))
+            .toEqual({ speakerAccountId: 'u-1', speakerStaffId: 'staff-1', speakerName: 'Alice', department: ENG_PLATFORM });
+    });
+
+    it('stores the speaker of the running turn on usage-report-v2, and nothing outside a turn', async () => {
+        let handler: any;
+        const reply = vi.fn();
+        usageAnalyticsHandler('host-admin', { connectionType: 'session-scoped', sessionId: 's1', socket: { on: (_: string, fn: any) => { handler = fn; } } } as any);
+        const send = async (key: string, output: number, previous: unknown = null) => {
+            mocks.usageReport.findUnique.mockResolvedValueOnce(previous);
+            await handler({ ...record, key, tokens: { ...record.tokens, output } }, reply);
+            expect(reply).toHaveBeenLastCalledWith({ success: true });
+        };
+        // No turn running: an ordinary report.
+        await send('u2:claude:plain', 20);
+        expect('attribution' in mocks.usageReport.create.mock.calls[0][0].data.data).toBe(false);
+
+        // A bound speaker's turn.
+        setActiveBotTurnAttribution('s1', { speakerAccountId: 'u-eng', speakerStaffId: 'staff-1', speakerName: 'Alice', department: ENG_PLATFORM });
+        await send('u2:claude:bound', 20);
+        expect(mocks.usageReport.create.mock.calls[1][0].data).toMatchObject({ accountId: 'host-admin', sessionId: 's1' });
+        expect(mocks.usageReport.create.mock.calls[1][0].data.data.attribution).toEqual({ speakerAccountId: 'u-eng', speakerStaffId: 'staff-1', speakerName: 'Alice', department: ENG_PLATFORM });
+
+        // An unbound employee's turn: no account id at all; a packet right after the turn still counts.
+        setActiveBotTurnAttribution('s1', { speakerAccountId: null, speakerStaffId: 'staff-guest', speakerName: 'Bob', department: DESIGN });
+        markBotTurnAttributionEnded('s1');
+        await send('u2:claude:guest', 20);
+        const guest = mocks.usageReport.create.mock.calls[2][0].data.data;
+        expect(guest.attribution).toEqual({ speakerStaffId: 'staff-guest', speakerName: 'Bob', department: DESIGN });
+        // A later fragment of that same report keeps its first speaker, even though someone else is speaking now.
+        setActiveBotTurnAttribution('s1', { speakerAccountId: 'u-other', speakerStaffId: 'staff-3', speakerName: null, department: null });
+        await send('u2:claude:guest', 90, { id: 'row-guest', data: guest });
+        expect(mocks.usageReport.update.mock.calls[0][0].data.data.attribution).toEqual({ speakerStaffId: 'staff-guest', speakerName: 'Bob', department: DESIGN });
+        // Another session is never affected.
+        expect(getActiveBotTurnAttribution('s2')).toBeNull();
+    });
+
+    it('charges group usage to the speaker or the speaker\'s department, never to the hosting admin', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'host-admin'; });
+        usageAnalyticsRoutes(app as any);
+        const start = record.occurredAt - 3600_000;
+        const end = start + 86400_000;
+        const report = (id: string, input: number, attribution?: unknown) => ({
+            id, accountId: 'host-admin', sessionId: 's-group', createdAt: new Date(record.occurredAt),
+            data: { detail: { ...record, key: id, sessionId: 's-group', tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 } }, ...(attribution ? { attribution } : {}) },
+        });
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'host-admin', username: 'root_admin', role: 'admin', enabled: true },
+            { id: 'u-eng', username: 'alice', role: 'member', enabled: true },
+            { id: 'u-idle', username: 'bob', role: 'member', enabled: true },
+        ]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            report('own', 100), // the admin's own work
+            report('bound', 400, { speakerAccountId: 'u-eng', speakerStaffId: 'staff-1', speakerName: 'Alice', department: ENG_PLATFORM }),
+            report('guest-design', 300, { speakerStaffId: 'staff-guest', speakerName: 'Carol', department: DESIGN }),
+            report('guest-eng', 150, { speakerStaffId: 'staff-guest-2', department: ENG_PLATFORM }),
+            report('guest-nodept', 30, { speakerStaffId: 'staff-guest-3', department: null }),
+            report('former', 20, { speakerAccountId: 'u-deleted', speakerStaffId: 'staff-4', department: DESIGN }), // account no longer in the team
+        ]);
+        mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+        mocks.session.groupBy.mockResolvedValueOnce([]);
+        mocks.listAdminNotes.mockReturnValueOnce({});
+        mocks.resolveAccountDepartments.mockResolvedValueOnce(new Map<string, TeamUserUsageRow['department']>([
+            ['host-admin', null], ['u-eng', ENG_PLATFORM], ['u-idle', DESIGN],
+        ]));
+        const body = (await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } })).json();
+        const users = Object.fromEntries(body.users.map((u: any) => [u.accountId, u]));
+        // The host keeps only its own 100 tokens; the bound speaker gets theirs, with engines, models and hours.
+        expect(users['host-admin'].totals).toMatchObject({ totalTokens: 100, requests: 1 });
+        expect(users['u-eng'].totals).toMatchObject({ totalTokens: 400, requests: 1, sessions: 1 });
+        expect(users['u-eng'].engines).toEqual({ claude: { tokens: 400, requests: 1 } });
+        expect(users['u-eng'].models).toEqual([{ model: 'claude', engine: 'claude', tokens: 400, requests: 1 }]);
+        expect(users['u-eng'].hourlyActivity.reduce((acc: number, h: any) => acc + h.tokens, 0)).toBe(400);
+        expect(users['u-eng'].traffic.estimatedAiBytes).toBeGreaterThan(0);
+        expect(users['u-idle'].totals.totalTokens).toBe(0);
+        expect(body.users.reduce((acc: number, u: any) => acc + u.totals.totalTokens, 0)).toBe(500);
+
+        const depts = Object.fromEntries(body.departments.map((d: any) => [d.deptId, d]));
+        // Engineering: the bound speaker (400) + an unbound colleague of the same department (150).
+        expect(depts['100']).toMatchObject({ memberCount: 1, activeMemberCount: 1, accountIds: ['u-eng'], guestTotals: expect.objectContaining({ totalTokens: 150, requests: 1 }) });
+        expect(depts['100'].totals).toMatchObject({ totalTokens: 550, requests: 2 });
+        expect(depts['100'].subDepartments).toEqual([expect.objectContaining({ deptId: '110', deptPath: 'Engineering / Platform', memberCount: 1, accountIds: ['u-eng'], totals: expect.objectContaining({ totalTokens: 550 }) })]);
+        // Design: only guests (300 unbound + 20 from an account that left the team); its one member used nothing.
+        expect(depts['200']).toMatchObject({ memberCount: 1, activeMemberCount: 0, accountIds: ['u-idle'], guestTotals: expect.objectContaining({ totalTokens: 320, requests: 2 }) });
+        expect(depts['200'].totals.totalTokens).toBe(320);
+        expect(depts['200'].engines).toEqual({ claude: { tokens: 320, requests: 2 } });
+        expect(depts['200'].aiTrafficBytes).toBeGreaterThan(0);
+        // Unassigned: the department-less admin's own 100 + a guest without a department (30).
+        expect(depts[UNASSIGNED_DEPARTMENT_ID]).toMatchObject({ isUnassigned: true, accountIds: ['host-admin'], guestTotals: expect.objectContaining({ totalTokens: 30 }) });
+        expect(depts[UNASSIGNED_DEPARTMENT_ID].totals.totalTokens).toBe(130);
+
+        // Every token of every report is in exactly one department, and the shares add up to exactly 100.0.
+        expect(body.departments.reduce((acc: number, d: any) => acc + d.totals.totalTokens, 0)).toBe(1000);
+        expect(body.departments.map((d: any) => [d.deptId, d.sharePct])).toEqual([['100', 55], ['200', 32], [UNASSIGNED_DEPARTMENT_ID, 13]]);
+        expect(body.departments.reduce((acc: number, d: any) => acc + tenths(d.sharePct), 0)).toBe(1000);
+        for (const d of body.departments.filter((row: any) => !row.isUnassigned)) {
+            expect(d.subDepartments.reduce((acc: number, sub: any) => acc + tenths(sub.sharePct), 0)).toBe(tenths(d.sharePct));
+            expect(d.subDepartments.reduce((acc: number, sub: any) => acc + sub.totals.totalTokens, 0)).toBe(d.totals.totalTokens);
+        }
+        await app.close();
+    });
+
+    it('rolls guests into departments that have no member at all, keeping 100.0', () => {
+        const rows = buildTeamDepartmentUsage([], undefined, [
+            { department: DESIGN, totals: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, requests: 1, sessions: 1 }, engines: { agy: { tokens: 1, requests: 1 } }, models: [{ model: 'm', engine: 'agy', tokens: 1, requests: 1 }], aiTrafficBytes: 4 },
+            { department: ENG_PLATFORM, totals: { input: 2, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 2, requests: 1, sessions: 1 }, engines: { agy: { tokens: 2, requests: 1 } }, models: [], aiTrafficBytes: 8 },
+            { department: null, totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, requests: 0, sessions: 0 }, engines: {}, models: [], aiTrafficBytes: 0 },
+        ]);
+        expect(rows.map((row) => [row.deptId, row.memberCount, row.totals.totalTokens, row.sharePct, row.guestTotals?.totalTokens])).toEqual([
+            ['100', 0, 2, 66.7, 2], ['200', 0, 1, 33.3, 1], [UNASSIGNED_DEPARTMENT_ID, 0, 0, 0, 0],
+        ]);
+        expect(rows[0].subDepartments).toEqual([expect.objectContaining({ deptId: '110', memberCount: 0, accountIds: [], sharePct: 66.7 })]);
+        expect(rows.reduce((acc, row) => acc + tenths(row.sharePct), 0)).toBe(1000);
     });
 });

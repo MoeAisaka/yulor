@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
     buildApprovalClusterPolicy,
+    clusterAccessPayload,
     normalizeClusterAccess,
+    normalizeClusterPoolOverride,
+    setClusterAccessPool,
     sameClusterAccess,
     setClusterAccessEnabled,
     toggleClusterAccessEngine,
@@ -24,6 +27,30 @@ describe('member cluster access', () => {
         expect(toggleClusterAccessEngine(one, 'claude')).toBe(one);
         expect(toggleClusterAccessEngine(one, 'codex').engines).toEqual(['claude', 'codex']);
         expect(setClusterAccessEnabled(one, false)).toEqual(off);
+    });
+
+    it('carries an explicit pool override and inherits by department without one', () => {
+        const one = { enabled: true, engines: ['claude' as const] };
+        expect(normalizeClusterAccess(one)).not.toHaveProperty('poolId');
+        expect(normalizeClusterAccess({ ...one, poolId: null })).not.toHaveProperty('poolId');
+        expect(normalizeClusterAccess({ ...one, poolId: 'Not Valid' })).not.toHaveProperty('poolId');
+        expect(normalizeClusterAccess({ enabled: false, engines: [], poolId: 'design' })).toEqual(off);
+        expect(normalizeClusterPoolOverride('design_1')).toBe('design_1');
+        expect(normalizeClusterPoolOverride('')).toBeNull();
+
+        const pinned = setClusterAccessPool(one, 'design');
+        expect(pinned).toEqual({ enabled: true, engines: ['claude'], poolId: 'design' });
+        expect(toggleClusterAccessEngine(pinned, 'codex')).toEqual({ enabled: true, engines: ['claude', 'codex'], poolId: 'design' });
+        expect(setClusterAccessEnabled(pinned, true).poolId).toBe('design');
+        expect(setClusterAccessPool(pinned, null)).toEqual(one);
+        expect(setClusterAccessPool(off, 'design')).toBe(off);
+        expect(sameClusterAccess(pinned, one)).toBe(false);
+        expect(sameClusterAccess(pinned, { ...one, poolId: 'design' })).toBe(true);
+
+        // Clearing a stored override is sent as an explicit null; otherwise the field is left out.
+        expect(clusterAccessPayload(one, pinned)).toEqual({ enabled: true, engines: ['claude'], poolId: null });
+        expect(clusterAccessPayload(one, one)).not.toHaveProperty('poolId');
+        expect(clusterAccessPayload(pinned, one)).toEqual(pinned);
     });
 
     it('compares regardless of engine order', () => {

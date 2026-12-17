@@ -45,7 +45,11 @@ import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
-import { onShutdown } from '@/utils/shutdown';
+import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
+import { listKnownDepartments, prismaDepartmentStore, syncMemberDepartment } from './access/dingtalk/departments';
+import { createPersonalBotManager, installPersonalBotManager, personalBotStore, uninstallPersonalBotManager } from './access/dingtalk/personalBots';
+import { resolveDingtalkBotAccess } from './access/memberPolicies';
+import type { AccountRole } from './access/policy';
 import { createOidcClient, type OidcClient, type FetchLike as OidcFetchLike } from './access/oidc/client';
 import { oidcConfigView, resolveOidcRuntime, updateOidcConfig, type OidcCredentials } from './access/oidc/config';
 import { prismaOidcRepo } from './access/oidc/repo';
@@ -663,35 +667,93 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
         return dingtalkClient.client;
     };
+    let stopPersonalBot = (_accountId: string) => {};
+    const onAccountSuspended = (accountId: string) => {
+        authRevocations.emit('user', accountId);
+        stopPersonalBot(accountId);
+    };
     const dingtalk = createDingtalkService({
         repo: prismaDingtalkRepo,
         runtime: resolveDingtalkRuntime,
         clientFor: dingtalkClientFor,
         origin,
-        onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
+        onSuspended: onAccountSuspended,
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
         onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
+        syncDepartment: (input) => syncMemberDepartment({ ...input, store: prismaDepartmentStore() }),
+        botAccess: (accountId: string, role: AccountRole) => resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)),
         log: (message: string) => console.log(message),
     });
     // DingTalk robot (Stream Mode): off unless sign-in is active and an admin switches the robot on.
+    const dingtalkBotBackend = createDingtalkBotBackend({
+        client: () => {
+            const credentials = resolveDingtalkRuntime().credentials;
+            return credentials ? dingtalkClientFor(credentials) : null;
+        },
+        corpId: () => resolveDingtalkRuntime().credentials?.corpId ?? null,
+        onSuspended: onAccountSuspended,
+    });
     const dingtalkBot = createDingtalkBotBridge({
         runtime: resolveDingtalkRuntime,
-        backend: createDingtalkBotBackend({
-            client: () => {
-                const credentials = resolveDingtalkRuntime().credentials;
-                return credentials ? dingtalkClientFor(credentials) : null;
-            },
-            onSuspended: (accountId: string) => authRevocations.emit('user', accountId),
-        }),
+        backend: dingtalkBotBackend,
         fetch: fetch as unknown as FetchLike,
         origin,
         log: (message: string) => console.log(message),
     });
+    // Personal independent robots (v2.10.50): one per permitted member, on that member's own app credentials.
+    const personalBotAccess = async (accountId: string) => {
+        const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true, enabled: true } });
+        if (!account) return null;
+        const role = account.role as AccountRole;
+        return {
+            role,
+            enabled: account.enabled,
+            approvalPending: role !== 'admin' && memberPolicyStore.isApprovalPending(accountId),
+            personalBot: resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)).personalBot,
+        };
+    };
+    const personalBotClients = new Map<string, { key: string; client: DingtalkClient }>();
+    const personalBots = createPersonalBotManager({
+        backend: dingtalkBotBackend,
+        isPermitted: async (accountId: string) => {
+            const access = await personalBotAccess(accountId);
+            return Boolean(access?.enabled && !access.approvalPending && access.personalBot);
+        },
+        // One cached client per app key, so each personal app token is fetched once per validity period.
+        appTokenFor: (credentials) => {
+            const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}`);
+            let entry = personalBotClients.get(credentials.appKey);
+            if (entry?.key !== key) {
+                entry = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
+                if (personalBotClients.size >= 500) personalBotClients.clear();
+                personalBotClients.set(credentials.appKey, entry);
+            }
+            return entry.client.getAppToken();
+        },
+        fetch: fetch as unknown as FetchLike,
+        origin,
+        log: (message: string) => console.log(message),
+    });
+    installPersonalBotManager(personalBots);
+    stopPersonalBot = (accountId: string) => personalBots.stopAccount(accountId);
     registerDingtalkRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         service: dingtalk,
         bot: dingtalkBot,
+        personalBots: {
+            access: personalBotAccess,
+            view: (accountId: string) => personalBots.view(accountId),
+            update: (accountId, patch, actorId) => personalBotStore.update(accountId, patch, actorId),
+            reconcile: (accountId: string) => personalBots.reconcileAccount(accountId),
+            status: (accountId: string) => personalBots.status(accountId),
+            reconnect: (accountId: string) => personalBots.reconnect(accountId),
+        },
+        listDepartments: () => listKnownDepartments(),
+        accountRole: async (accountId: string) => {
+            const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true, enabled: true } });
+            return account?.enabled ? account.role as AccountRole : null;
+        },
         multiAccountEnabled,
         config: { view: dingtalkConfigView, update: updateDingtalkConfig },
         audit: async (entry) => {
@@ -703,6 +765,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     dingtalkBot.reconcile();
     onShutdown('lmc-dingtalk-bot', async () => dingtalkBot.stop());
     app.addHook('onClose', async () => dingtalkBot.stop());
+    // Enabled personal robots start with the server and stop before it goes down.
+    if (multiAccountEnabled()) void personalBots.startAll().catch(() => console.log('DingTalk personal robots failed to start'));
+    onBeforeShutdown('lmc-dingtalk-personal-bots', async () => personalBots.stopAll());
+    app.addHook('onClose', async () => { personalBots.stopAll(); uninstallPersonalBotManager(personalBots); });
     // Generic OIDC / OAuth2 SSO: off unless enabled via admin UI or LMC_OIDC_ENABLED=true.
     let oidcClientCache: { key: string; client: OidcClient } | null = null;
     const oidc = createOidcService({

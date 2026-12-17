@@ -22,6 +22,25 @@ export type MemberModelPolicy = {
 export type MemberClusterAccess = {
     enabled: boolean;
     engines: PolicyEngine[];
+    /** Explicit compute-pool override; null or omitted inherits the pool bound to the member's department. */
+    poolId?: string | null;
+};
+/** Which DingTalk robots a member may use; both default to off for non-administrators. */
+export type MemberDingtalkBotAccess = {
+    companyBot: boolean;
+    personalBot: boolean;
+};
+/** A member's effective DingTalk department, synced or set by an administrator. */
+export type AccountDepartmentInfo = {
+    primaryDeptId: string;
+    topDeptId: string;
+    topDeptName: string;
+    leafDeptId: string;
+    leafDeptName: string;
+    deptPath: string;
+    /** Leaf to top, without the organization root. */
+    ancestorIds: string[];
+    overridden?: boolean;
 };
 export type EffectiveMemberPolicy = {
     promptReviewLevel: PromptReviewLevel;
@@ -35,6 +54,9 @@ export type EffectiveMemberPolicy = {
         workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
     };
     clusterAccess?: MemberClusterAccess;
+    /** Older servers omit it; treat a missing value as both robots off. */
+    dingtalkBotAccess?: MemberDingtalkBotAccess;
+    departmentOverrideId?: string | null;
     updatedAt: number | null;
     updatedBy: string | null;
 };
@@ -42,6 +64,7 @@ export type MemberGovernancePolicyPatch = {
     promptReviewLevel?: PromptReviewLevel;
     modelPolicy?: MemberModelPolicy;
     clusterAccess?: MemberClusterAccess;
+    dingtalkBotAccess?: Partial<MemberDingtalkBotAccess>;
 };
 export type AccountRole = 'admin' | 'co_admin' | 'member';
 export type MachineRevocationDrainSummary = {
@@ -82,6 +105,10 @@ export type LmcAccount = {
     approvalRequestedAt?: number | null;
     /** Display name from the identity provider (SSO sign-in); `null` / absent for password accounts. */
     displayName?: string | null;
+    /** Effective DingTalk department; null when unassigned, absent on older servers. */
+    department?: AccountDepartmentInfo | null;
+    /** Compute pool the member's cluster sessions resolve to. */
+    effectiveClusterPoolId?: string;
 };
 export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; oidcLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
@@ -212,6 +239,15 @@ export const putMemberPolicy = async (accountId: string, patch: MemberGovernance
     const result = await accountRequest<MemberPolicyResponse>(
         '/v1/lmc/accounts/' + encodeURIComponent(accountId) + '/policy',
         { method: 'PUT', signal: AbortSignal.timeout(30_000), body: JSON.stringify(patch) },
+    );
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+/** Admin only: sets (or, with null, clears) a manual department for one member. */
+export const putMemberDepartment = async (accountId: string, deptId: string | null) => {
+    const result = await accountRequest<{ department: AccountDepartmentInfo | null }>(
+        '/v1/lmc/access/members/' + encodeURIComponent(accountId) + '/department',
+        { method: 'PUT', body: JSON.stringify({ deptId }) },
     );
     void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
     return result;

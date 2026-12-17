@@ -41,11 +41,14 @@ import {
 } from '@/sync/apiTrafficEgress';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllMachines, useSetting } from '@/sync/storage';
-import { updateClusterMachineTags, updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
+import { updateClusterMachinePool, updateClusterMachineTags, updateMachineClusterMode, type MachineClusterMode } from '@/sync/apiCluster';
 import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
 import { ClusterMachineTagsRow } from '@/components/lmc/cluster/ClusterMachineTagsRow';
+import { ClusterMachinePoolRow } from '@/components/lmc/cluster/ClusterMachinePoolRow';
+import { ClusterPoolsCard, MemberClusterPoolCard } from '@/components/lmc/cluster/ClusterPoolsCard';
+import { DEFAULT_CLUSTER_POOL_ID, type ClusterPoolView } from '@/utils/lmc/clusterPools';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { presentClusterNodeEgress, type ClusterNodeEgressView } from '@/utils/lmc/clusterOverview';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
@@ -119,7 +122,11 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     } = useTrafficEgresses(canManageDevices);
 
     // Co-administrators cannot manage devices here but may read cluster health.
-    const clusterOverview = useClusterOverview(canManageDevices || currentAccount.isCoAdmin, 20_000);
+    // Members with cluster access read it once, for the pool their sessions are scheduled in.
+    const canReadClusterHealth = canManageDevices || currentAccount.isCoAdmin;
+    const memberHasCluster = !canReadClusterHealth && currentAccount.effectivePolicy?.clusterAccess?.enabled === true;
+    const clusterOverview = useClusterOverview(canReadClusterHealth || memberHasCluster, canReadClusterHealth ? 20_000 : undefined);
+    const [savingPoolId, setSavingPoolId] = React.useState<string | null>(null);
     const [modeOverrides, setModeOverrides] = React.useState<Record<string, MachineClusterMode>>({});
     const [savingModeId, setSavingModeId] = React.useState<string | null>(null);
     const [savingTagsId, setSavingTagsId] = React.useState<string | null>(null);
@@ -170,6 +177,19 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
             setSavingTagsId((cur) => (cur === machineId ? null : cur));
         }
     }, [refreshClusterOverview, zh]);
+
+    /** Moves one host into a pool; the selector re-reads the refreshed overview, so a failure changes nothing. */
+    const handleClusterPoolChange = React.useCallback(async (machineId: string, poolId: string) => {
+        setSavingPoolId(machineId);
+        try {
+            await updateClusterMachinePool(machineId, poolId);
+            await refreshClusterOverview();
+        } catch (err) {
+            Modal.alert(t('common.error'), err instanceof Error ? err.message : t('orgAccess.pools.saveFailed'));
+        } finally {
+            setSavingPoolId((cur) => (cur === machineId ? null : cur));
+        }
+    }, [refreshClusterOverview]);
 
     const boundCountByEgressId = React.useMemo(() => {
         const counts: Record<string, number> = {};
@@ -283,9 +303,21 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         />
     );
 
+    const clusterPools = clusterOverview.view?.pools ?? [];
+    const poolsCard = (
+        <ClusterPoolsCard
+            pools={clusterPools}
+            nodes={clusterOverview.view?.nodes ?? []}
+            canEdit={currentAccount.isAdmin}
+            onChanged={refreshClusterOverview}
+        />
+    );
+
     return (
         <View>
             {!canManageDevices && currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
+            {!canManageDevices && currentAccount.isCoAdmin && poolsCard}
+            {memberHasCluster && <MemberClusterPoolCard pool={clusterOverview.view?.memberPool ?? null} />}
 
             {canManageDevices && (
                 <>
@@ -357,6 +389,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                     </SettingsCard>
 
                     {machines.length > 0 && clusterCard}
+                    {machines.length > 0 && poolsCard}
 
                     {machines.length === 0 ? (
                         <ItemGroup title={t('lmc.devices.section')}>
@@ -394,6 +427,10 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                                         clusterTags={clusterNode?.tags ?? []}
                                         savingClusterTags={savingTagsId === machine.id}
                                         onChangeClusterTags={canManageDevices ? (tags) => handleClusterTagsChange(machine.id, tags) : undefined}
+                                        clusterPools={clusterPools}
+                                        clusterPoolId={clusterNode?.poolId ?? DEFAULT_CLUSTER_POOL_ID}
+                                        savingClusterPool={savingPoolId === machine.id}
+                                        onChangeClusterPool={canManageDevices ? (poolId) => void handleClusterPoolChange(machine.id, poolId) : undefined}
                                         egresses={trafficEgresses}
                                         egressBinding={binding}
                                         boundEgress={boundEgress}
@@ -820,6 +857,10 @@ function DeviceCard({
     clusterTags,
     savingClusterTags,
     onChangeClusterTags,
+    clusterPools,
+    clusterPoolId,
+    savingClusterPool,
+    onChangeClusterPool,
     egresses,
     egressBinding,
     boundEgress,
@@ -845,6 +886,12 @@ function DeviceCard({
     savingClusterTags: boolean;
     /** Only passed for administrators who may manage devices. */
     onChangeClusterTags?: (tags: string[]) => Promise<boolean>;
+    /** Empty on servers without compute pools. */
+    clusterPools: readonly ClusterPoolView[];
+    clusterPoolId: string;
+    savingClusterPool: boolean;
+    /** Only passed for administrators who may manage devices. */
+    onChangeClusterPool?: (poolId: string) => void;
     egresses: TrafficEgressProfile[];
     egressBinding: MachineTrafficEgressBinding | null;
     boundEgress: TrafficEgressProfile | null;
@@ -1074,6 +1121,16 @@ function DeviceCard({
                             saving={savingClusterTags}
                             zh={zh}
                             onChange={onChangeClusterTags}
+                        />
+                    )}
+
+                    {clusterMode === 'cluster' && onChangeClusterPool && clusterPools.length > 0 && (
+                        <ClusterMachinePoolRow
+                            machineId={machine.id}
+                            poolId={clusterPoolId}
+                            pools={clusterPools}
+                            saving={savingClusterPool}
+                            onChange={onChangeClusterPool}
                         />
                     )}
 

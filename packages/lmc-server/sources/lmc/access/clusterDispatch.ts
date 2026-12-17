@@ -5,6 +5,7 @@ import { clusterStore } from './clusterStore';
 import { clusterBreakers, selectClusterHost, type ClusterEngine } from './clusterScheduler';
 import { readVaultMeta } from './clusterSessionSync';
 import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
+import { resolveAccountClusterPoolId } from './clusterPools';
 import { createAndDispatchSharedWorkerRun, type SharedRunBotContext } from './deviceRuns';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 
@@ -57,6 +58,11 @@ export async function createClusterRun(input: {
     sessionRole: PolicySessionRole;
     request: ClusterRunRequest;
     botContext?: SharedRunBotContext;
+    /**
+     * Server-internal only (never taken from a request): schedule inside this pool instead of the
+     * actor's own. The chat robot uses it for shared group sessions; null means every pool.
+     */
+    poolId?: string | null;
 }): Promise<ClusterRunResult> {
     const { actor, sessionRole, request: body } = input;
     const allowed = await resolveClusterAllowedEngines(actor.userId);
@@ -100,7 +106,9 @@ export async function createClusterRun(input: {
         };
     }
 
-    const nodes = (await loadClusterNodes()).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
+    // v2.10.50: members are scheduled strictly inside their own compute pool; admins across all pools.
+    const poolId = input.poolId !== undefined ? input.poolId : await resolveAccountClusterPoolId(actor.userId, actor.role);
+    const nodes = (await loadClusterNodes({ poolId })).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
     const candidates = await buildClusterCandidates(nodes, body.engine, actor.userId);
     const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
     const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));

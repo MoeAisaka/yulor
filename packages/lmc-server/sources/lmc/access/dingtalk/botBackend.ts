@@ -5,7 +5,13 @@ import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { buildNewMessageUpdate, eventRouter } from '@/app/events/eventRouter';
 import { lmcAuth } from '../../auth';
 import { createClusterRun } from '../clusterDispatch';
-import { resolveClusterAllowedEngines } from '../clusterRuntime';
+import { loadClusterNodes, resolveClusterAllowedEngines } from '../clusterRuntime';
+import { DEFAULT_CLUSTER_POOL_ID } from '../clusterStore';
+import { evaluatePromptGuardrails } from '../promptGuardrails';
+import { SHARED_MACHINE_ENGINES } from '../policy';
+import { prismaDepartmentStore, resolveAccountDepartment, resolveDepartmentFromDeptIds } from './departments';
+import { isMachineInAccountPool, resolveAccountClusterPoolId } from '../clusterPools';
+import { clusterStore } from '../clusterStore';
 import { authorizeDeviceRun } from '../deviceRuns';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
@@ -22,9 +28,33 @@ import { prismaDingtalkRepo } from './repo';
  * compute cluster through the shared dispatch helper, and messages through the same governance,
  * storage and event path a message typed in the web app takes.
  */
+/**
+ * The account that hosts every unified group session: the first enabled admin, by creation time
+ * then id, so the choice is stable across restarts. Null when no admin is enabled.
+ */
+export async function resolveGroupBotHostAccount(): Promise<string | null> {
+    const host = await db.account.findFirst({
+        where: { role: 'admin', enabled: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+    });
+    return host?.id ?? null;
+}
+
+/**
+ * Nodes a shared group session may run on: the `default` pool, or every cluster node when that
+ * pool is empty, so a company-wide group is never tied to one department's private pool.
+ */
+async function loadGroupSessionNodes() {
+    const shared = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+    return shared.length > 0 ? { poolId: DEFAULT_CLUSTER_POOL_ID as string | null, nodes: shared } : { poolId: null, nodes: await loadClusterNodes() };
+}
+
 export function createDingtalkBotBackend(deps: {
     /** The cached DingTalk client for the current credentials, or null while none are configured. */
     client: () => DingtalkClient | null;
+    /** Organisation of the company robot, for storing departments seen in group chats. */
+    corpId?: () => string | null;
     onSuspended?: (accountId: string) => void;
 }): DingtalkBotBackend {
     const requireSession = async (accountId: string, sessionId: string) => {
@@ -53,6 +83,46 @@ export function createDingtalkBotBackend(deps: {
                 lastCheckedAt: row.lastCheckedAt,
             };
         },
+        async resolveGroupHost() {
+            const accountId = await resolveGroupBotHostAccount();
+            if (!accountId) return null;
+            const { nodes } = await loadGroupSessionNodes();
+            const online = nodes.filter((node) => node.active);
+            return {
+                accountId,
+                availableEngines: SHARED_MACHINE_ENGINES.filter((engine) => online.some((node) => node.cliAvailability[engine] === true)) as DingtalkBotEngine[],
+            };
+        },
+        async lookupEmployee(staffId) {
+            const client = deps.client();
+            if (!client) return { kind: 'unknown' };
+            const live = await client.memberStatus(staffId);
+            if (live.kind !== 'active') return live.kind === 'gone' ? { kind: 'gone' } : { kind: 'unknown' };
+            const corpId = deps.corpId?.() ?? null;
+            const department = corpId
+                ? await resolveDepartmentFromDeptIds({ client, corpId, deptIds: live.deptIds, store: prismaDepartmentStore() }).catch(() => null)
+                : null;
+            return { kind: 'active', name: live.name ?? null, department };
+        },
+        resolveDepartment: (accountId) => resolveAccountDepartment(accountId),
+        async findOwner(accountId) {
+            const row = await db.lmcDingtalkBinding.findUnique({
+                where: { accountId },
+                include: { account: { select: { id: true, role: true, enabled: true } } },
+            });
+            if (!row) return null;
+            return {
+                accountId: row.accountId,
+                role: row.account.role as AccountRole,
+                enabled: row.account.enabled,
+                approvalPending: memberPolicyStore.isApprovalPending(row.accountId),
+                unionId: row.unionId,
+                offboardedAt: row.offboardedAt,
+                lastCheckedAt: row.lastCheckedAt,
+                corpId: row.corpId,
+                userId: row.userId,
+            };
+        },
         async memberStatus(userId, unionId) {
             const client = deps.client();
             return client ? client.memberStatus(userId, unionId) : { kind: 'unknown' };
@@ -71,9 +141,14 @@ export function createDingtalkBotBackend(deps: {
         async isSessionUsable(accountId, sessionId, engine) {
             const [session, run] = await Promise.all([
                 db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, dataEncryptionKey: true } }),
-                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } }),
+                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true, machineId: true } }),
             ]);
-            return Boolean(session?.active && session.dataEncryptionKey && run && run.accountId === accountId && run.engine === engine);
+            if (!(session?.active && session.dataEncryptionKey && run && run.accountId === accountId && run.engine === engine)) return false;
+            // v2.10.50: a chat left on a machine outside the member's compute pool starts afresh inside it.
+            if (clusterStore.getMachineMode(run.machineId) !== 'cluster' || !clusterStore.hasCustomPools()) return true;
+            const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
+            if (!account) return false;
+            return isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolId(accountId, account.role));
         },
         async createSession(input) {
             const result = await createClusterRun({
@@ -88,10 +163,18 @@ export function createDingtalkBotBackend(deps: {
                     ...(input.routing.fastMode ? { fastMode: true } : {}),
                 },
                 botContext: input.botContext,
+                // Only a shared group session leaves the actor's own pool, and only for the shared one.
+                ...(input.sharedGroup && input.botContext.mode === 'group' ? { poolId: (await loadGroupSessionNodes()).poolId } : {}),
             });
             return { sessionId: result.sessionId };
         },
         async postUserMessage(input) {
+            // A shared group session runs on an admin account, whose own prompt review is off: what a
+            // group member typed is reviewed at the strict member level before anything else happens.
+            if (input.strictReview) {
+                const decision = evaluatePromptGuardrails({ text: input.strictReview.text, level: 'strict', engine: input.strictReview.engine, actorRole: 'member' });
+                if (decision.blocked) throw new AccessError(403, 'prompt_blocked', decision.message ?? '这条消息未通过内容安全检查，请调整后重试。');
+            }
             const session = await requireSession(input.accountId, input.sessionId);
             // Same gate a web message passes: the member must still be allowed on that machine and engine.
             await accessTransaction((tx) => authorizeDeviceRun(tx, input.sessionId));

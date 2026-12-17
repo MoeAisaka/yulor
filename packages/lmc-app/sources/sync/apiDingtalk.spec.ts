@@ -4,7 +4,23 @@ vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'http://127.0.0.1:41
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
 vi.mock('./sync', () => ({ sync: { getCredentials: () => ({ token: 't'.repeat(43), secret: 's' }) } }));
 
-import { consumeDingtalkResult, dingtalkBotReconnect, dingtalkBotStatus, dingtalkMessage, startDingtalkLogin } from './apiDingtalk';
+import {
+    adminPersonalBotGet,
+    adminPersonalBotGroupsPut,
+    adminPersonalBotReconnect,
+    consumeDingtalkResult,
+    dingtalkBotReconnect,
+    dingtalkBotStatus,
+    dingtalkDepartments,
+    dingtalkMessage,
+    personalBotConfigGet,
+    personalBotConfigPut,
+    personalBotReconnect,
+    personalBotStatus,
+    sanitizePersonalBotSelfPatch,
+    startDingtalkLogin,
+} from './apiDingtalk';
+import { putMemberDepartment } from './apiAccounts';
 import { lmcLogin, lmcSetupStatus } from '@/auth/lmcAuth';
 
 function fakeWindow(href: string) {
@@ -58,6 +74,55 @@ describe('DingTalk client helpers', () => {
 
         vi.stubGlobal('fetch', async () => new Response('{"code":"bot_not_enabled"}', { status: 409 }));
         await expect(dingtalkBotReconnect()).rejects.toMatchObject({ message: dingtalkMessage('bot_not_enabled'), code: 'bot_not_enabled', status: 409 });
+    });
+
+    it('uses the personal robot, admin whitelist, department and member-department contract paths', async () => {
+        const calls: Array<[string, string, unknown]> = [];
+        vi.stubGlobal('fetch', async (url: string, init: { method?: string; body?: string }) => {
+            calls.push([init.method ?? 'GET', url.replace('http://127.0.0.1:4193', ''), init.body ? JSON.parse(init.body) : undefined]);
+            return new Response('{}', { status: 200 });
+        });
+        await personalBotConfigGet();
+        await personalBotConfigPut({ enabled: true, appKey: 'k', appSecret: 's' });
+        await personalBotStatus();
+        await personalBotReconnect();
+        await adminPersonalBotGet('acc/1');
+        await adminPersonalBotGroupsPut('acc/1', { allowGroup: true, allowedGroupIds: ['cidAAAA1111=='] });
+        await adminPersonalBotGroupsPut('acc1', { allowGroup: false });
+        await adminPersonalBotReconnect('acc1');
+        await dingtalkDepartments();
+        await putMemberDepartment('acc/1', '42');
+        await putMemberDepartment('acc1', null);
+        expect(calls).toEqual([
+            ['GET', '/v1/lmc/dingtalk/personal-bot/config', undefined],
+            ['PUT', '/v1/lmc/dingtalk/personal-bot/config', { enabled: true, appKey: 'k', appSecret: 's' }],
+            ['GET', '/v1/lmc/dingtalk/personal-bot/status', undefined],
+            ['POST', '/v1/lmc/dingtalk/personal-bot/reconnect', undefined],
+            ['GET', '/v1/lmc/dingtalk/personal-bots/acc%2F1', undefined],
+            ['PUT', '/v1/lmc/dingtalk/personal-bots/acc%2F1/groups', { allowGroup: true, allowedGroupIds: ['cidAAAA1111=='] }],
+            ['PUT', '/v1/lmc/dingtalk/personal-bots/acc1/groups', { allowGroup: false }],
+            ['POST', '/v1/lmc/dingtalk/personal-bots/acc1/reconnect', undefined],
+            ['GET', '/v1/lmc/dingtalk/departments', undefined],
+            ['PUT', '/v1/lmc/access/members/acc%2F1/department', { deptId: '42' }],
+            ['PUT', '/v1/lmc/access/members/acc1/department', { deptId: null }],
+        ]);
+    });
+
+    it('never sends admin-managed group access from the member self-service route', async () => {
+        const sneaky = { enabled: true, defaultModel: null, allowGroup: true, allowedGroupIds: ['cidAAAA1111=='], accountId: 'other', extra: 1, corpId: undefined };
+        expect(sanitizePersonalBotSelfPatch(sneaky)).toEqual({ enabled: true, defaultModel: null });
+        const bodies: unknown[] = [];
+        vi.stubGlobal('fetch', async (_url: string, init: { body?: string }) => {
+            bodies.push(init.body ? JSON.parse(init.body) : undefined);
+            return new Response('{}', { status: 200 });
+        });
+        await personalBotConfigPut(sneaky as never);
+        expect(bodies).toEqual([{ enabled: true, defaultModel: null }]);
+
+        vi.stubGlobal('fetch', async () => new Response('{"code":"personal_bot_not_allowed"}', { status: 403 }));
+        await expect(personalBotConfigGet()).rejects.toMatchObject({ code: 'personal_bot_not_allowed', status: 403, message: dingtalkMessage('personal_bot_not_allowed') });
+        expect(dingtalkMessage('personal_bot_not_allowed')).not.toBe(dingtalkMessage(null));
+        expect(dingtalkMessage('admin_required')).not.toBe(dingtalkMessage(null));
     });
 
     it('sends the current page as returnPath and leaves for the authorize URL', async () => {

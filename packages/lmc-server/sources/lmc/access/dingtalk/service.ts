@@ -1,9 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AccessError, type AccountRole } from '../policy';
-import { buildAuthorizeUrl, type DingtalkClient, type DingtalkCredentials, type DingtalkUserIdentity } from './client';
+import { buildAuthorizeUrl, createDepartmentSyncCache, type DepartmentSyncCache, type DingtalkClient, type DingtalkCredentials, type DingtalkUserIdentity } from './client';
 import type { DingtalkRuntime } from './config';
 
 export const STATE_TTL_MS = 10 * 60_000;
+export const DEPARTMENT_SYNC_BUDGET_MS = 10_000;
 export const CALLBACK_PATH = '/v1/lmc/dingtalk/callback';
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const AUTH_CODE_RE = /^[\x21-\x7e]{1,512}$/;
@@ -135,6 +136,19 @@ export function createDingtalkService(deps: {
     isApprovalPending?: (accountId: string) => boolean;
     /** Best-effort admin notification after a pending account was created. */
     onPendingProvisioned?: (accountId: string) => void;
+    /**
+     * Stores a member's department path (departments.ts in production). Always best effort: a
+     * failure or an ambiguous DingTalk answer never fails a sign-in, a bind or a sync run.
+     */
+    syncDepartment?: (input: {
+        client: DingtalkClient;
+        corpId: string;
+        accountId: string;
+        deptIds: readonly string[] | undefined;
+        cache?: DepartmentSyncCache;
+    }) => Promise<unknown>;
+    /** Robot permissions shown to the member (memberPolicyStore in production); absent ⇒ admins only. */
+    botAccess?: (accountId: string, role: AccountRole) => { companyBot: boolean; personalBot: boolean };
     log?: (message: string) => void;
 }) {
     const now = deps.now ?? Date.now;
@@ -142,6 +156,50 @@ export function createDingtalkService(deps: {
     let syncRunning = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     let timerMinutes = 0;
+    const departmentSyncs = new Set<Promise<void>>();
+
+    /** Never throws and never waits longer than `DEPARTMENT_SYNC_BUDGET_MS`. */
+    async function syncDepartmentSafely(
+        client: DingtalkClient,
+        corpId: string,
+        accountId: string,
+        deptIds: readonly string[] | undefined,
+        cache?: DepartmentSyncCache,
+    ): Promise<void> {
+        if (!deps.syncDepartment || !deptIds || deptIds.length === 0) return;
+        let budget: ReturnType<typeof setTimeout> | null = null;
+        try {
+            await Promise.race([
+                deps.syncDepartment({ client, corpId, accountId, deptIds, ...(cache ? { cache } : {}) }),
+                new Promise<void>((resolve) => {
+                    budget = setTimeout(resolve, DEPARTMENT_SYNC_BUDGET_MS);
+                    budget.unref?.();
+                }),
+            ]);
+        } catch {
+            log('DingTalk department sync failed');
+        } finally {
+            if (budget) clearTimeout(budget);
+        }
+    }
+
+    /** Sign-in path: runs in the background so the redirect never waits for the directory. */
+    function syncDepartmentInBackground(client: DingtalkClient, corpId: string, accountId: string, deptIds?: readonly string[]): void {
+        if (!deps.syncDepartment) return;
+        const run = (async () => {
+            let ids = deptIds;
+            if (!ids) {
+                // Admins skip the membership check at sign-in, so their departments are read here.
+                const binding = await deps.repo.findBindingByAccount(accountId).catch(() => null);
+                if (!binding) return;
+                const status = await client.memberStatus(binding.userId, binding.unionId).catch(() => null);
+                ids = status?.kind === 'active' ? status.deptIds : undefined;
+            }
+            await syncDepartmentSafely(client, corpId, accountId, ids);
+        })().catch(() => {});
+        departmentSyncs.add(run);
+        void run.finally(() => departmentSyncs.delete(run));
+    }
 
     function requireActive(): { runtime: DingtalkRuntime; credentials: DingtalkCredentials; client: DingtalkClient } {
         const runtime = deps.runtime();
@@ -227,6 +285,7 @@ export function createDingtalkService(deps: {
         });
         if (created.kind === 'identity_taken') return null;
         if (created.kind !== 'created') return fail('status_unknown');
+        syncDepartmentInBackground(client, credentials.corpId, created.accountId, status.deptIds ?? []);
         await deps.repo.audit({ actorId: 'system', targetId: created.accountId, action: 'dingtalk.provision.pending', after: { userId: lookup.userId, username: created.username } });
         try {
             deps.onPendingProvisioned?.(created.accountId);
@@ -285,6 +344,9 @@ export function createDingtalkService(deps: {
                 }
                 if (status.kind !== 'active') return fail('status_unknown', returnPath);
                 await deps.repo.touchChecked([account.id], new Date(now()));
+                syncDepartmentInBackground(client, credentials.corpId, account.id, status.deptIds ?? []);
+            } else {
+                syncDepartmentInBackground(client, credentials.corpId, account.id);
             }
             const token = await deps.repo.issueWebLogin(account.id);
             await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.login' });
@@ -312,6 +374,7 @@ export function createDingtalkService(deps: {
         });
         if (created === 'account_taken') return fail('already_bound', returnPath);
         if (created === 'identity_taken') return fail('identity_taken', returnPath);
+        await syncDepartmentSafely(client, credentials.corpId, account.id, status.deptIds);
         await deps.repo.audit({ actorId: account.id, targetId: account.id, action: 'dingtalk.bind.self', after: { userId: lookup.userId } });
         return { kind: 'bound', returnPath };
     }
@@ -328,6 +391,8 @@ export function createDingtalkService(deps: {
             allowPasswordLogin: runtime.allowPasswordLogin,
             passwordLoginBlocked: binding !== null && !runtime.allowPasswordLogin && !isAdmin,
             canSelfUnbind: binding !== null && (runtime.allowPasswordLogin || isAdmin),
+            // Fail-closed without a lookup: only admins hold robot permissions by default.
+            botAccess: deps.botAccess?.(account.id, account.role) ?? { companyBot: isAdmin, personalBot: isAdmin },
         };
     }
 
@@ -371,6 +436,7 @@ export function createDingtalkService(deps: {
         const created = await deps.repo.createBinding({ accountId, corpId: credentials.corpId, unionId: status.unionId, userId, boundById: actorId });
         if (created === 'account_taken') throw new AccessError(409, 'already_bound', '该账号已绑定钉钉');
         if (created === 'identity_taken') throw new AccessError(409, 'identity_taken', '该钉钉身份已绑定其他账号');
+        await syncDepartmentSafely(client, credentials.corpId, accountId, status.deptIds);
         await deps.repo.audit({ actorId, targetId: accountId, action: 'dingtalk.bind.admin', after: { userId } });
         return { accountId, bound: true };
     }
@@ -399,16 +465,27 @@ export function createDingtalkService(deps: {
         try {
             const client = deps.clientFor(runtime.credentials);
             const corpId = runtime.credentials.corpId;
-            const candidates = (await deps.repo.listBindings())
-                .filter((row) => row.account.enabled && row.account.role !== 'admin' && row.corpId === corpId);
+            const bindings = (await deps.repo.listBindings()).filter((row) => row.account.enabled && row.corpId === corpId);
+            const candidates = bindings.filter((row) => row.account.role !== 'admin');
             const activeIds: string[] = [];
             const goneIds: string[] = [];
             let unknown = 0;
+            // One cache for the whole run: colleagues share departments, so each is asked for once.
+            const departmentCache = deps.syncDepartment ? createDepartmentSyncCache() : undefined;
             for (const row of candidates) {
                 const status = await client.memberStatus(row.userId, row.unionId);
-                if (status.kind === 'active') activeIds.push(row.accountId);
-                else if (status.kind === 'gone') goneIds.push(row.accountId);
+                if (status.kind === 'active') {
+                    activeIds.push(row.accountId);
+                    await syncDepartmentSafely(client, corpId, row.accountId, status.deptIds, departmentCache);
+                } else if (status.kind === 'gone') goneIds.push(row.accountId);
                 else unknown += 1;
+            }
+            if (deps.syncDepartment) {
+                // Admins are never part of the membership check; their department is read for accounting only.
+                for (const row of bindings.filter((item) => item.account.role === 'admin')) {
+                    const status = await client.memberStatus(row.userId, row.unionId).catch(() => null);
+                    if (status?.kind === 'active') await syncDepartmentSafely(client, corpId, row.accountId, status.deptIds, departmentCache);
+                }
             }
             if (activeIds.length) await deps.repo.touchChecked(activeIds, new Date(now()));
             const report = { checked: candidates.length, active: activeIds.length, gone: goneIds.length, unknown, suspended: 0, aborted: false };
@@ -475,6 +552,10 @@ export function createDingtalkService(deps: {
         reconcileScheduler,
         stopScheduler,
         schedulerMinutes: () => timerMinutes,
+        /** Resolves once every background department sync started so far has finished (tests, shutdown). */
+        async whenDepartmentSyncIdle(): Promise<void> {
+            while (departmentSyncs.size > 0) await Promise.all([...departmentSyncs]);
+        },
     };
 }
 

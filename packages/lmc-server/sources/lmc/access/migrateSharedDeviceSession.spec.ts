@@ -230,10 +230,10 @@ vi.mock('@/app/api/quotaHistory', () => ({
     getCachedTeamQuotaByMachine: () => new Map(),
 }));
 
-import { loadLiveDeviceRunCounts, PENDING_RUN_GRACE_MS } from './clusterRuntime';
+import { loadClusterNodes, loadLiveDeviceRunCounts, PENDING_RUN_GRACE_MS } from './clusterRuntime';
 import { clusterStore } from './clusterStore';
 import { memberPolicyStore } from './memberPolicies';
-import { drainClusterUnhealthyEgressSessions, migrateSharedDeviceSession } from './sessionDrain';
+import { drainClusterUnhealthyEgressSessions, migrateSharedDeviceSession, selectAuthorizedDrainTargets } from './sessionDrain';
 import {
     clearSessionTelemetrySample,
     getSessionThinkingDurationMs,
@@ -591,5 +591,135 @@ describe('migrateSharedDeviceSession', () => {
         })).rejects.toMatchObject({ status: 409, code: 'session_busy' });
         expect(dispatch).not.toHaveBeenCalled();
         expect(mocks.runs.get('sess-1')?.machineId).toBe('host-a');
+    });
+});
+
+describe('department-isolated compute pools: node loading, drain targets and migration (v2.10.50)', () => {
+    /** host-a: default pool (the session starts here); host-eng-1/2: Engineering pool; host-design: Design pool. */
+    function seedPools() {
+        const now = Date.now();
+        for (const id of ['host-a', 'host-eng-1', 'host-eng-2', 'host-design']) {
+            seedMachine(id, { active: true, egressStatus: 'ok', now });
+            clusterStore.setMachineMode(id, 'cluster', 'admin-1');
+        }
+        clusterStore.createPool({ id: 'eng', name: 'Engineering' }, 'admin-1');
+        clusterStore.createPool({ id: 'design', name: 'Design' }, 'admin-1');
+        clusterStore.setMachinePool('host-eng-1', 'eng', 'admin-1');
+        clusterStore.setMachinePool('host-eng-2', 'eng', 'admin-1');
+        clusterStore.setMachinePool('host-design', 'design', 'admin-1');
+        mocks.sessions.set('sess-1', {
+            id: 'sess-1', accountId: 'member-1', active: false, seq: 2,
+            metadata: JSON.stringify({ host: 'host-a', machineId: 'host-a', sharedDevice: true, clusterManaged: true }),
+            dataEncryptionKey: KEY,
+        });
+        mocks.runs.set('sess-1', {
+            sessionId: 'sess-1', accountId: 'member-1', machineId: 'host-a', hostOwnerId: 'admin-1', engine: 'agy',
+            requestId: 'req-1', launchId: 'launch-1', policyVersion: 1, state: 'inactive', updatedAt: new Date(now - 5_000),
+        });
+    }
+    const usePool = (poolId: string | null) =>
+        memberPolicyStore.set('member-1', { clusterAccess: { enabled: true, engines: ['agy', 'claude', 'codex'], poolId } }, 'admin-1');
+
+    it('loadClusterNodes keeps only the machines of the asked pool', async () => {
+        seedPools();
+        const ids = async (opts?: { poolId?: string | null }) => (await loadClusterNodes(opts)).map((n) => n.machineId);
+        expect(await ids()).toEqual(['host-a', 'host-design', 'host-eng-1', 'host-eng-2']);
+        expect(await ids({ poolId: null })).toEqual(['host-a', 'host-design', 'host-eng-1', 'host-eng-2']);
+        expect(await ids({ poolId: 'eng' })).toEqual(['host-eng-1', 'host-eng-2']);
+        expect(await ids({ poolId: 'design' })).toEqual(['host-design']);
+        expect(await ids({ poolId: 'default' })).toEqual(['host-a']);
+        expect(await ids({ poolId: 'missing' })).toEqual([]);
+        expect((await loadClusterNodes()).map((n) => n.clusterPoolId)).toEqual(['default', 'design', 'eng', 'eng']);
+        // A machine that leaves cluster mode leaves every pool view; deleting a pool returns its machines to default.
+        clusterStore.setMachineMode('host-eng-2', 'pinned', 'admin-1');
+        expect(await ids({ poolId: 'eng' })).toEqual(['host-eng-1']);
+        clusterStore.deletePool('design', 'admin-1');
+        expect(await ids({ poolId: 'default' })).toEqual(['host-a', 'host-design']);
+    });
+
+    it('offers a member only drain targets inside their own pool, and an admin every pool', async () => {
+        seedPools();
+        const targets = async (accountId: string, excluded: string[] = []) =>
+            (await selectAuthorizedDrainTargets({ accountId, engine: 'agy', excludedMachineIds: excluded, allowOfflineFallback: false }))
+                .filter((t) => t.clusterManaged).map((t) => t.machineId).sort();
+        usePool('eng');
+        expect(await targets('member-1')).toEqual(['host-eng-1', 'host-eng-2']);
+        expect(await targets('member-1', ['host-eng-1'])).toEqual(['host-eng-2']);
+        usePool('design');
+        expect(await targets('member-1')).toEqual(['host-design']);
+        expect(await targets('member-1', ['host-design'])).toEqual([]); // never falls back to another pool
+        usePool(null);
+        expect(await targets('member-1')).toEqual(['host-a']);
+        expect(await targets('admin-1')).toEqual(['host-a', 'host-design', 'host-eng-1', 'host-eng-2']);
+    });
+
+    it('moves an idle session left outside the member\'s pool into that pool on auto-migration', async () => {
+        seedPools();
+        usePool('eng');
+        // The gate (mocked here) already refuses every machine outside the pool, the source included.
+        mocks.allowedMachines.add('member-1:host-eng-1:agy');
+        mocks.allowedMachines.add('member-1:host-eng-2:agy');
+        const dispatch = vi.fn(async () => {});
+        const res = await migrateSharedDeviceSession({ actorId: 'member-1', actorRole: 'member', sessionId: 'sess-1', dispatch });
+        expect(['host-eng-1', 'host-eng-2']).toContain(res.machineId);
+        expect(res.previousMachineId).toBe('host-a');
+        expect(mocks.runs.get('sess-1')?.machineId).toBe(res.machineId);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses auto-migration when the member\'s pool has no other node, whatever other pools offer', async () => {
+        seedPools();
+        usePool('design');
+        mocks.runs.get('sess-1')!.machineId = 'host-design';
+        const dispatch = vi.fn(async () => {});
+        await expect(migrateSharedDeviceSession({ actorId: 'member-1', actorRole: 'member', sessionId: 'sess-1', dispatch }))
+            .rejects.toMatchObject({ status: 409, code: 'no_migration_target' });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(mocks.runs.get('sess-1')?.machineId).toBe('host-design');
+    });
+
+    it('drains an egress-dead node only onto peers of the same pool, and strands nothing across pools', async () => {
+        seedPools();
+        usePool('eng');
+        const now = Date.now();
+        seedMachine('host-eng-1', { active: true, egressStatus: 'unreachable', now });
+        mocks.sessions.get('sess-1')!.active = true;
+        Object.assign(mocks.runs.get('sess-1')!, { machineId: 'host-eng-1', state: 'active' });
+        for (const id of ['host-a', 'host-design', 'host-eng-2']) mocks.allowedMachines.add(`member-1:${id}:agy`);
+        const drain = () => drainClusterUnhealthyEgressSessions({ machineId: 'host-eng-1', engine: 'agy', reason: 'egress_unreachable', unhealthyDurationMs: 120_000 });
+
+        // The only same-pool peer is unhealthy too: healthy nodes of other pools are not an option.
+        seedMachine('host-eng-2', { active: true, egressStatus: 'unreachable', now });
+        expect(await drain()).toMatchObject({ drained: 0, skippedNoHealthyPeer: 1, targetMachineIds: [] });
+        expect(mocks.runs.get('sess-1')?.machineId).toBe('host-eng-1');
+
+        seedMachine('host-eng-2', { active: true, egressStatus: 'ok', now });
+        expect(await drain()).toMatchObject({ drained: 1, targetMachineIds: ['host-eng-2'] });
+        expect(mocks.runs.get('sess-1')?.machineId).toBe('host-eng-2');
+    });
+
+    it('rejects a manual switch to a node outside the owner\'s pool with 403 cluster_pool_forbidden', async () => {
+        seedPools();
+        usePool('eng');
+        mocks.allowedMachines.add('member-1:host-eng-1:agy');
+        const dispatch = vi.fn(async () => {});
+        for (const targetMachineId of ['host-design', 'host-a']) {
+            mocks.runs.get('sess-1')!.machineId = 'host-eng-2';
+            await expect(migrateSharedDeviceSession({ actorId: 'member-1', actorRole: 'member', sessionId: 'sess-1', targetMachineId, dispatch }))
+                .rejects.toMatchObject({ status: 403, code: 'cluster_pool_forbidden' });
+            // An admin moving the member's session is bound by the member's pool as well.
+            await expect(migrateSharedDeviceSession({ actorId: 'admin-1', actorRole: 'admin', sessionId: 'sess-1', targetMachineId, dispatch }))
+                .rejects.toMatchObject({ status: 403, code: 'cluster_pool_forbidden' });
+        }
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(mocks.runs.get('sess-1')?.machineId).toBe('host-eng-2');
+        expect(mocks.audits).toHaveLength(0);
+
+        // Inside the pool the same request goes through; a non-cluster machine keeps the generic answer.
+        const ok = await migrateSharedDeviceSession({ actorId: 'member-1', actorRole: 'member', sessionId: 'sess-1', targetMachineId: 'host-eng-1', dispatch });
+        expect(ok).toMatchObject({ machineId: 'host-eng-1', previousMachineId: 'host-eng-2', reason: 'manual' });
+        seedMachine('host-pinned', { active: true });
+        await expect(migrateSharedDeviceSession({ actorId: 'member-1', actorRole: 'member', sessionId: 'sess-1', targetMachineId: 'host-pinned', dispatch }))
+            .rejects.toMatchObject({ status: 403, code: 'device_forbidden' });
     });
 });

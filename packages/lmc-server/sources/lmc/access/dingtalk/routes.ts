@@ -3,6 +3,16 @@ import { z } from 'zod';
 import { AccessError } from '../policy';
 import { DingtalkConfigError, DingtalkConfigPatchSchema, type DingtalkConfigPatch, type DingtalkConfigView } from './config';
 import { CALLBACK_PATH, type CallbackResult, type DingtalkService } from './service';
+import type { AccountRole } from '../policy';
+import type { AccountDepartmentInfo, DepartmentListEntry } from './departments';
+import {
+    PERSONAL_BOT_ADMIN_ONLY_FIELDS,
+    PersonalBotConfigError,
+    PersonalBotConfigPatchSchema,
+    PersonalBotGroupsPatchSchema,
+    type PersonalBotConfigPatch,
+    type PersonalDingtalkBotView,
+} from './personalBots';
 
 export const NONCE_COOKIE = 'lmc_dingtalk_nonce';
 
@@ -51,7 +61,26 @@ type Deps = {
     sessionCookie: (token: string) => string;
     /** Absent when this process does not host the robot: status then reports `stopped`. */
     bot?: DingtalkBotControl;
+    /** Live role of an enabled account (null otherwise); used where co-admins are let in too. */
+    accountRole?: (accountId: string) => Promise<AccountRole | null>;
+    /** Personal independent robots (v2.10.50). Absent: those routes answer 404. */
+    personalBots?: PersonalBotRouteDeps;
+    /** Departments this server has seen, for the admin pickers. Absent: an empty list. */
+    listDepartments?: () => Promise<DepartmentListEntry[]>;
 };
+
+/** What the personal robot routes need; production wiring lives in lmc/routes.ts. */
+export type PersonalBotRouteDeps = {
+    /** Live role, state and robot permission of an account, or null when it does not exist. */
+    access: (accountId: string) => Promise<{ role: AccountRole; enabled: boolean; approvalPending: boolean; personalBot: boolean } | null>;
+    view: (accountId: string) => Promise<PersonalDingtalkBotView>;
+    update: (accountId: string, patch: PersonalBotConfigPatch, actorId: string) => { changes: Record<string, unknown> };
+    reconcile: (accountId: string) => Promise<void>;
+    status: (accountId: string) => Promise<DingtalkBotStatus>;
+    /** False when the robot is not running. */
+    reconnect: (accountId: string) => Promise<boolean>;
+};
+export type { AccountDepartmentInfo };
 
 const accountParams = z.object({ accountId: z.string().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/) }).strict();
 const startBody = z.object({ returnPath: z.string().max(512).optional() }).strict();
@@ -197,6 +226,105 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             await deps.bot.reconnect();
             await deps.audit({ actorId: userId, targetId: 'dingtalk', action: 'dingtalk.bot.reconnect' });
             return { status: deps.bot.status() };
+        });
+
+        // ---- Personal independent robots (v2.10.50; need multi-account, not the company sign-in) ----
+        const requirePersonalBots = (): PersonalBotRouteDeps => {
+            requireMultiAccount();
+            if (!deps.personalBots) throw new AccessError(404, 'not_enabled', '个人钉钉机器人尚未启用');
+            return deps.personalBots;
+        };
+        /** The caller, when an admin or a member holding the personal robot permission; 403 otherwise. */
+        const personalBotOwner = async (req: FastifyRequest) => {
+            const personalBots = requirePersonalBots();
+            const { userId } = await webUser(req);
+            const access = await personalBots.access(userId);
+            if (!access?.enabled) throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+            const isAdmin = access.role === 'admin';
+            if (!isAdmin && (access.approvalPending || !access.personalBot)) {
+                throw new AccessError(403, 'personal_bot_not_allowed', '当前账号尚未开通个人钉钉机器人权限，请联系管理员开启');
+            }
+            return { personalBots, userId, isAdmin };
+        };
+        const applyPersonalBotPatch = (personalBots: PersonalBotRouteDeps, accountId: string, patch: PersonalBotConfigPatch, actorId: string) => {
+            try {
+                return personalBots.update(accountId, patch, actorId);
+            } catch (error) {
+                if (error instanceof PersonalBotConfigError) throw new AccessError(400, error.code, '开启前需要填写完整的 Client ID 与 App Secret');
+                throw error;
+            }
+        };
+        scope.get('/v1/lmc/dingtalk/personal-bot/config', async (req) => {
+            const { personalBots, userId } = await personalBotOwner(req);
+            return { config: await personalBots.view(userId) };
+        });
+        scope.put('/v1/lmc/dingtalk/personal-bot/config', { bodyLimit: 16384 }, async (req) => {
+            const { personalBots, userId, isAdmin } = await personalBotOwner(req);
+            // Group reach is the administrator's decision: a member may not even name these fields.
+            const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
+            if (!isAdmin && PERSONAL_BOT_ADMIN_ONLY_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(body, field))) {
+                throw new AccessError(403, 'admin_required', '群聊开关与群白名单仅管理员可设置');
+            }
+            const patch = parse(PersonalBotConfigPatchSchema, req.body);
+            const result = applyPersonalBotPatch(personalBots, userId, patch, userId);
+            if (Object.keys(result.changes).length) {
+                await deps.audit({ actorId: userId, targetId: userId, action: 'dingtalk.personal_bot.config.update', after: result.changes });
+            }
+            await personalBots.reconcile(userId);
+            return { config: await personalBots.view(userId) };
+        });
+        scope.get('/v1/lmc/dingtalk/personal-bot/status', async (req) => {
+            const { personalBots, userId } = await personalBotOwner(req);
+            return { status: await personalBots.status(userId) };
+        });
+        scope.post('/v1/lmc/dingtalk/personal-bot/reconnect', { bodyLimit: 1024 }, async (req) => {
+            const { personalBots, userId } = await personalBotOwner(req);
+            if (!(await personalBots.view(userId)).active) throw new AccessError(409, 'bot_not_enabled', '个人钉钉机器人尚未启用');
+            if (!allow('personal-bot-reconnect:' + userId, 20)) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            if (!(await personalBots.reconnect(userId))) throw new AccessError(409, 'bot_not_enabled', '个人钉钉机器人尚未启用');
+            await deps.audit({ actorId: userId, targetId: userId, action: 'dingtalk.personal_bot.reconnect' });
+            return { status: await personalBots.status(userId) };
+        });
+
+        // Admin management of any member's personal robot.
+        const personalBotAdmin = async (req: FastifyRequest) => {
+            const personalBots = requirePersonalBots();
+            const { userId } = await webUser(req);
+            await deps.service.assertAdmin(userId);
+            const { accountId } = parse(accountParams, req.params);
+            if (!(await personalBots.access(accountId))) throw new AccessError(404, 'not_found', '账号不存在');
+            return { personalBots, userId, accountId };
+        };
+        scope.get('/v1/lmc/dingtalk/personal-bots/:accountId', async (req) => {
+            const { personalBots, accountId } = await personalBotAdmin(req);
+            return { config: await personalBots.view(accountId), status: await personalBots.status(accountId) };
+        });
+        scope.put('/v1/lmc/dingtalk/personal-bots/:accountId/groups', { bodyLimit: 16384 }, async (req) => {
+            const { personalBots, userId, accountId } = await personalBotAdmin(req);
+            const patch = parse(PersonalBotGroupsPatchSchema, req.body);
+            const result = applyPersonalBotPatch(personalBots, accountId, patch, userId);
+            if (Object.keys(result.changes).length) {
+                await deps.audit({ actorId: userId, targetId: accountId, action: 'dingtalk.personal_bot.groups.update', after: result.changes });
+            }
+            await personalBots.reconcile(accountId);
+            return { config: await personalBots.view(accountId) };
+        });
+        scope.post('/v1/lmc/dingtalk/personal-bots/:accountId/reconnect', { bodyLimit: 1024 }, async (req) => {
+            const { personalBots, userId, accountId } = await personalBotAdmin(req);
+            if (!(await personalBots.view(accountId)).active) throw new AccessError(409, 'bot_not_enabled', '个人钉钉机器人尚未启用');
+            if (!allow('personal-bot-reconnect:' + userId, 20)) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            if (!(await personalBots.reconnect(accountId))) throw new AccessError(409, 'bot_not_enabled', '个人钉钉机器人尚未启用');
+            await deps.audit({ actorId: userId, targetId: accountId, action: 'dingtalk.personal_bot.reconnect' });
+            return { status: await personalBots.status(accountId) };
+        });
+
+        // ---- Organisation structure (admin and co-admin; reachable while sign-in is off) ----
+        scope.get('/v1/lmc/dingtalk/departments', async (req) => {
+            requireMultiAccount();
+            const { userId } = await webUser(req);
+            const role = await deps.accountRole?.(userId);
+            if (role !== 'admin' && role !== 'co_admin') throw new AccessError(403, 'admin_required', '需要管理员或协管员权限');
+            return { departments: deps.listDepartments ? await deps.listDepartments() : [] };
         });
 
         // ---- Sign-in ----

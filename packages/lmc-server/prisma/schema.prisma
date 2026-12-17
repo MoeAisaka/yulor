@@ -678,8 +678,31 @@ model LmcDingtalkBinding {
   createdAt     DateTime  @default(now())
   lastCheckedAt DateTime?
   offboardedAt  DateTime?
+  // Organisation structure synced from DingTalk (all nullable: filled on sign-in, bind and membership sync).
+  deptIds         Json?
+  primaryDeptId   String?   @db.VarChar(64)
+  topDeptId       String?   @db.VarChar(64)
+  topDeptName     String?   @db.VarChar(128)
+  leafDeptId      String?   @db.VarChar(64)
+  leafDeptName    String?   @db.VarChar(128)
+  deptPath        String?   @db.VarChar(512)
+  // string[] ordered leaf -> top, without the organisation root "1".
+  deptAncestorIds Json?
+  deptSyncedAt    DateTime?
 
   @@unique([corpId, userId])
+}
+
+// DingTalk departments seen while syncing members (names and parent links only).
+model LmcDingtalkDepartment {
+  corpId    String   @db.VarChar(64)
+  deptId    String   @db.VarChar(64)
+  name      String   @db.VarChar(128)
+  parentId  String?  @db.VarChar(64)
+  updatedAt DateTime @updatedAt
+
+  @@id([corpId, deptId])
+  @@index([corpId, parentId])
 }
 
 // One-time OAuth state, bound to the starting browser by a nonce cookie.

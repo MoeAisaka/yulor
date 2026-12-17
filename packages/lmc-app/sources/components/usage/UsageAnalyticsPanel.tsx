@@ -128,6 +128,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
                 range={teamRange}
                 refreshTick={data.updatedAt ?? 0}
                 users={teamBreakdown.users}
+                departments={teamBreakdown.departments}
                 loading={teamBreakdown.loading}
                 refreshing={teamBreakdown.refreshing}
                 error={teamBreakdown.error}

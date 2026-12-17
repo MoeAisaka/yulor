@@ -13,6 +13,8 @@ import {
     recordAccountAiTraffic,
 } from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
+import { resolveAccountDepartments, type AccountDepartmentInfo } from '@/lmc/access/dingtalk/departments';
+import { getActiveBotTurnAttribution } from '@/lmc/access/dingtalk/botTurnAttribution';
 import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
 import { lmcAuth } from '@/lmc/auth';
 import { decryptResourceJson } from '@/lmc/access/resourceCrypto';
@@ -29,6 +31,41 @@ export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageR
         cacheRead: Math.max(previous.tokens.cacheRead, incoming.tokens.cacheRead),
         cacheWrite: Math.max(previous.tokens.cacheWrite, incoming.tokens.cacheWrite),
     } };
+}
+
+export type UsageAttribution = NonNullable<PrismaJson.UsageReportData['attribution']>;
+
+const attributionText = (value: unknown, max: number): string | null =>
+    typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
+
+/**
+ * Bounded, validated copy of a speaker attribution, from the live tracker or from stored JSON.
+ * Null for anything that does not name a speaker; a malformed department reads as "no department".
+ */
+export function sanitizeUsageAttribution(raw: unknown): UsageAttribution | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const input = raw as Record<string, unknown>;
+    const speakerStaffId = attributionText(input.speakerStaffId, 128);
+    if (!speakerStaffId) return null;
+    const speakerAccountId = typeof input.speakerAccountId === 'string' && /^[A-Za-z0-9_-]{1,191}$/.test(input.speakerAccountId) ? input.speakerAccountId : null;
+    const speakerName = attributionText(input.speakerName, 64);
+    let department: UsageAttribution['department'] = null;
+    const dept = input.department && typeof input.department === 'object' && !Array.isArray(input.department) ? input.department as Record<string, unknown> : null;
+    if (dept) {
+        const primaryDeptId = attributionText(dept.primaryDeptId, 64);
+        const topDeptId = attributionText(dept.topDeptId, 64);
+        const leafDeptId = attributionText(dept.leafDeptId, 64);
+        const topDeptName = attributionText(dept.topDeptName, 128);
+        const leafDeptName = attributionText(dept.leafDeptName, 128);
+        const deptPath = attributionText(dept.deptPath, 512);
+        if (primaryDeptId && topDeptId && leafDeptId && topDeptName && leafDeptName && deptPath) {
+            const ancestorIds = Array.isArray(dept.ancestorIds)
+                ? dept.ancestorIds.filter((id): id is string => attributionText(id, 64) !== null).slice(0, 32)
+                : [];
+            department = { primaryDeptId, topDeptId, topDeptName, leafDeptId, leafDeptName, deptPath, ancestorIds, ...(dept.overridden === true ? { overridden: true } : {}) };
+        }
+    }
+    return { ...(speakerAccountId ? { speakerAccountId } : {}), speakerStaffId, ...(speakerName ? { speakerName } : {}), department };
 }
 
 export function usageAnalyticsHandler(userId: string, connection: ClientConnection) {
@@ -70,9 +107,14 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
                 const previous = await tx.usageReport.findUnique({ where: { accountId_sessionId_key: identity } });
                 const detail = previous?.data.detail ? mergeUsage(previous.data.detail, incoming) : incoming;
                 if (previous?.data.detail && JSON.stringify(previous.data.detail) === JSON.stringify(detail)) return;
+                // Shared robot session: this usage belongs to whoever is speaking in the current turn (or the
+                // one that just ended), not to the hosting account. A report keeps the speaker it first got.
+                const attribution = sanitizeUsageAttribution(previous?.data.attribution)
+                    ?? sanitizeUsageAttribution(getActiveBotTurnAttribution(incoming.sessionId));
                 const data: PrismaJson.UsageReportData = { detail, tokens: { total: usageTotal(detail.tokens),
                     input: detail.tokens.input, output: detail.tokens.output,
-                    cache_read: detail.tokens.cacheRead, cache_creation: detail.tokens.cacheWrite }, cost: { total: 0 } };
+                    cache_read: detail.tokens.cacheRead, cache_creation: detail.tokens.cacheWrite }, cost: { total: 0 },
+                    ...(attribution ? { attribution } : {}) };
                 if (previous) await tx.usageReport.update({ where: { id: previous.id }, data: { data } });
                 else await tx.usageReport.create({ data: { ...identity, data, createdAt: new Date(detail.occurredAt) } });
             });
@@ -87,6 +129,8 @@ export interface TeamUserUsageRow {
     adminNote?: string;
     displayName?: string;
     dingtalkBound?: boolean;
+    /** Effective DingTalk department (admin override first, then the synced one); null when unassigned. */
+    department?: AccountDepartmentInfo | null;
     role: string;
     enabled: boolean;
     totals: {
@@ -136,6 +180,245 @@ export interface TeamUserUsageRow {
         txBytes: number;
         totalBytes: number;
     };
+}
+
+export const UNASSIGNED_DEPARTMENT_ID = '__unassigned__';
+export const UNASSIGNED_DEPARTMENT_NAME = '未分配部门';
+
+export interface TeamDepartmentUsageRow {
+    /** '__unassigned__' for unbound/no-dept accounts */
+    deptId: string;
+    /** topDeptName or '未分配部门' */
+    name: string;
+    isUnassigned?: boolean;
+    memberCount: number;
+    activeMemberCount: number;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+    models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
+    aiTrafficBytes: number;
+    /** 0..100, 1 decimal place */
+    sharePct: number;
+    subDepartments: Array<{
+        deptId: string;
+        name: string;
+        deptPath: string;
+        memberCount: number;
+        activeMemberCount: number;
+        totals: TeamUserUsageRow['totals'];
+        aiTrafficBytes: number;
+        sharePct: number;
+        accountIds: string[];
+    }>;
+    accountIds: string[];
+    /**
+     * Part of `totals` that came from group-chat speakers without a team account (already included
+     * in `totals`, in no member row). Absent when there is none.
+     */
+    guestTotals?: TeamUserUsageRow['totals'];
+}
+
+/** Usage of unified group turns whose speaker has no team account, already grouped by department. */
+export interface TeamGuestUsage {
+    department: UsageAttribution['department'];
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+    models: ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>;
+    aiTrafficBytes: number;
+}
+
+const emptyUsageTotals = (): TeamUserUsageRow['totals'] => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, requests: 0, sessions: 0 });
+
+function addUsageTotals(into: TeamUserUsageRow['totals'], from: TeamUserUsageRow['totals']): void {
+    into.input += from.input;
+    into.output += from.output;
+    into.cacheRead += from.cacheRead;
+    into.cacheWrite += from.cacheWrite;
+    into.totalTokens += from.totalTokens;
+    into.requests += from.requests;
+    into.sessions += from.sessions;
+}
+
+/**
+ * Splits `totalTenths` tenths of a percent across `weights` by largest remainder, so the parts
+ * always add up to exactly `totalTenths` (no drift from rounding each share on its own).
+ */
+export function allocateShareTenths(weights: readonly number[], totalTenths: number): number[] {
+    const sum = weights.reduce((acc, w) => acc + (w > 0 ? w : 0), 0);
+    if (sum <= 0 || totalTenths <= 0) return weights.map(() => 0);
+    const exact = weights.map((w) => ((w > 0 ? w : 0) / sum) * totalTenths);
+    const floors = exact.map((value) => Math.floor(value));
+    let remaining = totalTenths - floors.reduce((acc, value) => acc + value, 0);
+    const order = exact
+        .map((value, index) => ({ index, fraction: value - floors[index] }))
+        .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+    for (const item of order) {
+        if (remaining <= 0) break;
+        floors[item.index] += 1;
+        remaining -= 1;
+    }
+    return floors;
+}
+
+/**
+ * Rolls team usage up by top-level DingTalk department, with one sub-row per leaf department.
+ *
+ * Every account lands in exactly one top-level row and exactly one of its sub-rows (accounts
+ * without a department go to the `__unassigned__` row), so nothing is counted twice and the
+ * department totals add up to the team totals. `sharePct` is each row's part of the team's
+ * tokens; the top-level shares add up to exactly 100.0 whenever the team used any tokens, and
+ * the sub-row shares add up to their department's share.
+ */
+export function buildTeamDepartmentUsage(
+    users: readonly TeamUserUsageRow[],
+    /** Untruncated per-account model usage; `user.models` (top 12) is used when absent. */
+    fullModelsByAccount?: ReadonlyMap<string, ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>>,
+    /** Usage of group speakers who have no team account: counted in their department, in no member row. */
+    guests: readonly TeamGuestUsage[] = [],
+): TeamDepartmentUsageRow[] {
+    type Sub = TeamDepartmentUsageRow['subDepartments'][number];
+    type Bucket = Omit<TeamDepartmentUsageRow, 'models' | 'sharePct' | 'subDepartments'> & {
+        modelMap: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
+        subs: Map<string, Sub>;
+    };
+    const buckets = new Map<string, Bucket>();
+    for (const user of users) {
+        const department = user.department ?? null;
+        const deptId = department ? department.topDeptId : UNASSIGNED_DEPARTMENT_ID;
+        let bucket = buckets.get(deptId);
+        if (!bucket) {
+            bucket = {
+                deptId,
+                name: department ? department.topDeptName : UNASSIGNED_DEPARTMENT_NAME,
+                ...(department ? {} : { isUnassigned: true }),
+                memberCount: 0,
+                activeMemberCount: 0,
+                totals: emptyUsageTotals(),
+                engines: {},
+                aiTrafficBytes: 0,
+                accountIds: [],
+                modelMap: new Map(),
+                subs: new Map(),
+            };
+            buckets.set(deptId, bucket);
+        }
+        const isActive = user.totals.requests > 0 || user.totals.totalTokens > 0;
+        const aiBytes = user.traffic.effectiveAiBytes;
+        bucket.memberCount += 1;
+        if (isActive) bucket.activeMemberCount += 1;
+        addUsageTotals(bucket.totals, user.totals);
+        bucket.aiTrafficBytes += aiBytes;
+        bucket.accountIds.push(user.accountId);
+        for (const [engine, value] of Object.entries(user.engines)) {
+            const entry = bucket.engines[engine] ?? (bucket.engines[engine] = { tokens: 0, requests: 0 });
+            entry.tokens += value.tokens;
+            entry.requests += value.requests;
+        }
+        for (const model of fullModelsByAccount?.get(user.accountId) ?? user.models) {
+            const key = `${model.engine}:${model.model}`;
+            const entry = bucket.modelMap.get(key) ?? { model: model.model, engine: model.engine, tokens: 0, requests: 0 };
+            entry.tokens += model.tokens;
+            entry.requests += model.requests;
+            bucket.modelMap.set(key, entry);
+        }
+        if (department) {
+            let sub = bucket.subs.get(department.leafDeptId);
+            if (!sub) {
+                sub = {
+                    deptId: department.leafDeptId,
+                    name: department.leafDeptName,
+                    deptPath: department.deptPath,
+                    memberCount: 0,
+                    activeMemberCount: 0,
+                    totals: emptyUsageTotals(),
+                    aiTrafficBytes: 0,
+                    sharePct: 0,
+                    accountIds: [],
+                };
+                bucket.subs.set(department.leafDeptId, sub);
+            }
+            sub.memberCount += 1;
+            if (isActive) sub.activeMemberCount += 1;
+            addUsageTotals(sub.totals, user.totals);
+            sub.aiTrafficBytes += aiBytes;
+            sub.accountIds.push(user.accountId);
+        }
+    }
+
+    for (const guest of guests) {
+        const department = guest.department;
+        const deptId = department ? department.topDeptId : UNASSIGNED_DEPARTMENT_ID;
+        let bucket = buckets.get(deptId);
+        if (!bucket) {
+            bucket = {
+                deptId,
+                name: department ? department.topDeptName : UNASSIGNED_DEPARTMENT_NAME,
+                ...(department ? {} : { isUnassigned: true }),
+                memberCount: 0,
+                activeMemberCount: 0,
+                totals: emptyUsageTotals(),
+                engines: {},
+                aiTrafficBytes: 0,
+                accountIds: [],
+                modelMap: new Map(),
+                subs: new Map(),
+            };
+            buckets.set(deptId, bucket);
+        }
+        addUsageTotals(bucket.totals, guest.totals);
+        bucket.aiTrafficBytes += guest.aiTrafficBytes;
+        bucket.guestTotals = bucket.guestTotals ?? emptyUsageTotals();
+        addUsageTotals(bucket.guestTotals, guest.totals);
+        for (const [engine, value] of Object.entries(guest.engines)) {
+            const entry = bucket.engines[engine] ?? (bucket.engines[engine] = { tokens: 0, requests: 0 });
+            entry.tokens += value.tokens;
+            entry.requests += value.requests;
+        }
+        for (const model of guest.models) {
+            const key = `${model.engine}:${model.model}`;
+            const entry = bucket.modelMap.get(key) ?? { model: model.model, engine: model.engine, tokens: 0, requests: 0 };
+            entry.tokens += model.tokens;
+            entry.requests += model.requests;
+            bucket.modelMap.set(key, entry);
+        }
+        if (department) {
+            let sub = bucket.subs.get(department.leafDeptId);
+            if (!sub) {
+                sub = {
+                    deptId: department.leafDeptId,
+                    name: department.leafDeptName,
+                    deptPath: department.deptPath,
+                    memberCount: 0,
+                    activeMemberCount: 0,
+                    totals: emptyUsageTotals(),
+                    aiTrafficBytes: 0,
+                    sharePct: 0,
+                    accountIds: [],
+                };
+                bucket.subs.set(department.leafDeptId, sub);
+            }
+            addUsageTotals(sub.totals, guest.totals);
+            sub.aiTrafficBytes += guest.aiTrafficBytes;
+        }
+    }
+
+    const ordered = [...buckets.values()].sort((a, b) =>
+        Number(Boolean(a.isUnassigned)) - Number(Boolean(b.isUnassigned))
+        || b.totals.totalTokens - a.totals.totalTokens
+        || b.totals.requests - a.totals.requests
+        || a.name.localeCompare(b.name));
+    const topTenths = allocateShareTenths(ordered.map((bucket) => bucket.totals.totalTokens), 1000);
+    return ordered.map((bucket, index) => {
+        const { modelMap, subs, ...row } = bucket;
+        const subRows = [...subs.values()].sort((a, b) => b.totals.totalTokens - a.totals.totalTokens || a.deptPath.localeCompare(b.deptPath));
+        const subTenths = allocateShareTenths(subRows.map((sub) => sub.totals.totalTokens), topTenths[index]);
+        return {
+            ...row,
+            models: [...modelMap.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 12),
+            sharePct: topTenths[index] / 10,
+            subDepartments: subRows.map((sub, subIndex) => ({ ...sub, sharePct: subTenths[subIndex] / 10 })),
+        };
+    });
 }
 
 const TEAM_USAGE_PAGE_SIZE = 5000;
@@ -641,6 +924,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
         for (const acc of accounts) {
             byAccount.set(acc.id, makeEmpty());
         }
+        const teamAccountIds = new Set(accounts.map((acc) => acc.id));
+        /** Usage of group speakers without a team account, by department (top + leaf). */
+        const guestByDepartment = new Map<string, { department: UsageAttribution['department']; st: AccState }>();
 
         while (totalReportsScanned < TEAM_USAGE_MAX_ROWS) {
             const remaining = TEAM_USAGE_MAX_ROWS - totalReportsScanned;
@@ -677,10 +963,28 @@ export function usageAnalyticsRoutes(app: Fastify) {
             for (const row of page) {
                 const rec = fastReadUsageRecord((row.data as any)?.detail);
                 if (!rec) continue;
-                let st = byAccount.get(row.accountId);
-                if (!st) {
-                    st = makeEmpty();
-                    byAccount.set(row.accountId, st);
+                // Usage of a shared robot session goes to its speaker, never to the hosting account:
+                // to the speaker's own row when they have a team account, else straight to their department.
+                const attribution = sanitizeUsageAttribution((row.data as any)?.attribution);
+                const speakerAccountId = attribution?.speakerAccountId && teamAccountIds.has(attribution.speakerAccountId)
+                    ? attribution.speakerAccountId
+                    : null;
+                let st: AccState | undefined;
+                if (attribution && !speakerAccountId) {
+                    const guestKey = attribution.department ? `${attribution.department.topDeptId}\u0000${attribution.department.leafDeptId}` : UNASSIGNED_DEPARTMENT_ID;
+                    let guest = guestByDepartment.get(guestKey);
+                    if (!guest) {
+                        guest = { department: attribution.department, st: makeEmpty() };
+                        guestByDepartment.set(guestKey, guest);
+                    }
+                    st = guest.st;
+                } else {
+                    const targetAccountId = speakerAccountId ?? row.accountId;
+                    st = byAccount.get(targetAccountId);
+                    if (!st) {
+                        st = makeEmpty();
+                        byAccount.set(targetAccountId, st);
+                    }
                 }
                 const tot = usageTotal(rec.tokens);
                 st.input += rec.tokens.input;
@@ -735,6 +1039,10 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const now = Date.now();
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
+        // Department accounting is additive: when the organisation structure cannot be read, usage still
+        // loads and every account simply falls into the unassigned bucket.
+        const departmentsByAccount = await resolveAccountDepartments(accounts.map((acc) => acc.id))
+            .catch(() => new Map<string, AccountDepartmentInfo | null>());
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
@@ -772,6 +1080,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 ...(adminNote ? { adminNote } : {}),
                 ...(displayName ? { displayName } : {}),
                 ...(dingtalkBound ? { dingtalkBound: true } : {}),
+                department: departmentsByAccount.get(acc.id) ?? null,
                 role: acc.role,
                 enabled: acc.enabled,
                 totals: {
@@ -821,7 +1130,16 @@ export function usageAnalyticsRoutes(app: Fastify) {
         });
 
         users.sort((a, b) => (b.totals.totalTokens - a.totals.totalTokens) || (b.totals.requests - a.totals.requests));
-        return { users, range: { start, end }, generatedAt: now, truncated };
+        const fullModelsByAccount = new Map(accounts.map((acc) => [acc.id, Array.from(byAccount.get(acc.id)?.models.values() ?? [])]));
+        const guests: TeamGuestUsage[] = Array.from(guestByDepartment.values()).map(({ department, st }) => ({
+            department,
+            totals: { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, totalTokens: st.totalTokens, requests: st.requests, sessions: st.sessionIds.size },
+            engines: st.engines,
+            models: Array.from(st.models.values()),
+            aiTrafficBytes: Array.from(st.estAiByHour.values()).reduce((acc, est) => acc + est.up + est.down, 0),
+        }));
+        const departments = buildTeamDepartmentUsage(users, fullModelsByAccount, guests);
+        return { users, departments, range: { start, end }, generatedAt: now, truncated };
     });
 
     // Fast overview snapshot: live running concurrency, active/total sessions, and measured AI traffic in [start, end).

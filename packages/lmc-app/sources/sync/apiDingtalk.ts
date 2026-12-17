@@ -1,6 +1,7 @@
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
 import { t } from '@/text';
+import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
 /**
  * DingTalk sign-in API. Every call here exists only while an admin has the
@@ -15,6 +16,8 @@ export type DingtalkMe = {
     allowPasswordLogin: boolean;
     passwordLoginBlocked: boolean;
     canSelfUnbind: boolean;
+    /** Which robots this account may use. Servers without the permission gate omit it. */
+    botAccess?: { companyBot: boolean; personalBot: boolean };
 };
 
 export type DingtalkBotEngine = 'agy' | 'claude' | 'codex';
@@ -92,6 +95,56 @@ export type DingtalkBotStatus = {
     recentBlockedGroups: DingtalkBlockedGroupEntry[];
 };
 
+/** A member's own robot. The secret is write-only; the group fields are set by administrators only. */
+export type PersonalDingtalkBotView = {
+    accountId: string;
+    enabled: boolean;
+    active: boolean;
+    appKey: string | null;
+    corpId: string | null;
+    appSecret: { configured: boolean; updatedAt: number | null };
+    cardTemplateId: string | null;
+    cardContentKey: string;
+    defaultEngine: DingtalkBotEngine | null;
+    defaultModel: string | null;
+    defaultEffort: DingtalkBotEffort | null;
+    maxConcurrent: number;
+    sessionTtlHours: number;
+    allowGroup: boolean;
+    allowedGroupIds: string[];
+    updatedAt: number | null;
+};
+
+/** What a member may change on their own robot. Group access is deliberately absent. */
+export type PersonalDingtalkBotPatch = {
+    enabled?: boolean;
+    appKey?: string | null;
+    appSecret?: string;
+    corpId?: string | null;
+    cardTemplateId?: string | null;
+    cardContentKey?: string;
+    defaultEngine?: DingtalkBotEngine | null;
+    defaultModel?: string | null;
+    defaultEffort?: DingtalkBotEffort | null;
+    maxConcurrent?: number;
+    sessionTtlHours?: number;
+};
+
+export type PersonalDingtalkBotGroupsPatch = {
+    allowGroup?: boolean;
+    allowedGroupIds?: string[];
+};
+
+export type DingtalkDepartmentRow = {
+    deptId: string;
+    name: string;
+    parentId: string | null;
+    path: string;
+    topDeptId: string;
+    topDeptName: string;
+    memberCount: number;
+};
+
 export type DingtalkBindingRow = {
     accountId: string;
     userId: string;
@@ -126,6 +179,8 @@ export function dingtalkMessage(code: string | null | undefined): string {
         case 'unbind_requires_admin': return t('dingtalk.error.unbind_requires_admin');
         case 'bot_not_enabled': return t('dingtalk.error.bot_not_enabled');
         case 'not_offboarded': return t('dingtalk.error.not_offboarded');
+        case 'personal_bot_not_allowed': return t('orgAccess.personalBot.notAllowed');
+        case 'admin_required': return translateLmcServerMessage(null, 'admin_required') || t('dingtalk.error.generic');
         case 'password_login_disabled': return t('dingtalk.login.passwordLoginDisabled');
         default: break;
     }
@@ -185,6 +240,56 @@ export const dingtalkConfigPut = (patch: DingtalkConfigPatch) =>
 export const dingtalkBotStatus = () => dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/bot/status');
 export const dingtalkBotReconnect = () =>
     dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/bot/reconnect', { method: 'POST' });
+
+const PERSONAL_BOT_SELF_FIELDS = [
+    'enabled', 'appKey', 'appSecret', 'corpId', 'cardTemplateId', 'cardContentKey',
+    'defaultEngine', 'defaultModel', 'defaultEffort', 'maxConcurrent', 'sessionTtlHours',
+] as const satisfies ReadonlyArray<keyof PersonalDingtalkBotPatch>;
+
+/**
+ * Keeps only the fields a member owns. Group access (`allowGroup`, `allowedGroupIds`)
+ * belongs to administrators, so it never leaves this client on the self-service route
+ * whatever object a caller hands in.
+ */
+export function sanitizePersonalBotSelfPatch(patch: Record<string, unknown>): PersonalDingtalkBotPatch {
+    const out: Record<string, unknown> = {};
+    for (const field of PERSONAL_BOT_SELF_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(patch, field) && patch[field] !== undefined) out[field] = patch[field];
+    }
+    return out as PersonalDingtalkBotPatch;
+}
+
+export const personalBotConfigGet = () =>
+    dingtalkRequest<{ config: PersonalDingtalkBotView }>('/v1/lmc/dingtalk/personal-bot/config');
+export const personalBotConfigPut = (patch: PersonalDingtalkBotPatch) =>
+    dingtalkRequest<{ config: PersonalDingtalkBotView }>('/v1/lmc/dingtalk/personal-bot/config', {
+        method: 'PUT',
+        body: JSON.stringify(sanitizePersonalBotSelfPatch(patch)),
+    });
+export const personalBotStatus = () =>
+    dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/personal-bot/status');
+export const personalBotReconnect = () =>
+    dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/personal-bot/reconnect', { method: 'POST' });
+
+const personalBotAdminPath = (accountId: string) => `/v1/lmc/dingtalk/personal-bots/${encodeURIComponent(accountId)}`;
+/** Admin only: one member's robot with its live connection state. */
+export const adminPersonalBotGet = (accountId: string) =>
+    dingtalkRequest<{ config: PersonalDingtalkBotView; status: DingtalkBotStatus }>(personalBotAdminPath(accountId));
+/** Admin only: which groups one member's robot may answer in. */
+export const adminPersonalBotGroupsPut = (accountId: string, patch: PersonalDingtalkBotGroupsPatch) =>
+    dingtalkRequest<{ config: PersonalDingtalkBotView }>(`${personalBotAdminPath(accountId)}/groups`, {
+        method: 'PUT',
+        body: JSON.stringify({
+            ...(patch.allowGroup !== undefined ? { allowGroup: patch.allowGroup } : {}),
+            ...(patch.allowedGroupIds !== undefined ? { allowedGroupIds: patch.allowedGroupIds } : {}),
+        }),
+    });
+export const adminPersonalBotReconnect = (accountId: string) =>
+    dingtalkRequest<{ status: DingtalkBotStatus }>(`${personalBotAdminPath(accountId)}/reconnect`, { method: 'POST' });
+
+/** Admin and co-admin: the synced organization tree, flattened. */
+export const dingtalkDepartments = () =>
+    dingtalkRequest<{ departments: DingtalkDepartmentRow[] }>('/v1/lmc/dingtalk/departments');
 
 export const dingtalkBindings = () => dingtalkRequest<{ bindings: DingtalkBindingRow[] }>('/v1/lmc/dingtalk/bindings');
 export const dingtalkAdminBind = (accountId: string, userId: string) =>

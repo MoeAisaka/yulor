@@ -6,15 +6,20 @@ import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import type { MemberClusterAccess } from '@/sync/apiAccounts';
-import { getCurrentLanguage } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import {
     CLUSTER_ACCESS_ENGINES,
     setClusterAccessEnabled,
+    setClusterAccessPool,
     toggleClusterAccessEngine,
 } from '@/utils/lmc/clusterAccess';
+import { clusterPoolLabel, resolveClusterPoolLabel, type ClusterPoolView } from '@/utils/lmc/clusterPools';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
-import { useSettingsTokens } from '../settings/settingsPrimitives';
+import { SettingsSegmentedControl, useSettingsTokens } from '../settings/settingsPrimitives';
+
+/** Segment value for "no override": the pool follows the member's department. */
+const INHERIT_POOL = '__inherit__';
 
 /** Cluster pool access for one member (or the onboarding preset), above the per-device grants. */
 export function ClusterAccessSection({
@@ -22,11 +27,17 @@ export function ClusterAccessSection({
     onChange,
     disabled = false,
     testIDPrefix,
+    pools,
+    resolvedPoolId,
 }: {
     value: MemberClusterAccess;
     onChange: (next: MemberClusterAccess) => void;
     disabled?: boolean;
     testIDPrefix: string;
+    /** Pass the pool list to offer a member-level pool override; omit where it does not apply (presets, older servers). */
+    pools?: readonly ClusterPoolView[];
+    /** Pool the member resolves to right now, shown while the choice is "inherit". */
+    resolvedPoolId?: string | null;
 }) {
     const tokens = useSettingsTokens();
     const { theme } = tokens;
@@ -102,6 +113,32 @@ export function ClusterAccessSection({
                             </Pressable>
                         );
                     })}
+                </View>
+            )}
+            {value.enabled && pools && pools.length > 0 && (
+                <View testID={`${testIDPrefix}-pool`} style={{ gap: 6, paddingTop: 2 }}>
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {t('orgAccess.poolOverride.label')}
+                    </Text>
+                    <SettingsSegmentedControl<string>
+                        testIDPrefix={`${testIDPrefix}-pool`}
+                        size="sm"
+                        scrollable
+                        value={value.poolId ?? INHERIT_POOL}
+                        disabled={disabled}
+                        onChange={(next) => onChange(setClusterAccessPool(value, next === INHERIT_POOL ? null : next))}
+                        options={[
+                            { value: INHERIT_POOL, label: t('orgAccess.poolOverride.inherit') },
+                            ...pools.map((pool) => ({ value: pool.id, label: clusterPoolLabel(pool, t('orgAccess.pools.defaultPool')) })),
+                            // A stored override whose pool was deleted stays visible until it is changed.
+                            ...(value.poolId && !pools.some((pool) => pool.id === value.poolId) ? [{ value: value.poolId, label: value.poolId }] : []),
+                        ]}
+                    />
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                        {!value.poolId && resolvedPoolId
+                            ? `${t('orgAccess.poolOverride.resolved', { name: resolveClusterPoolLabel(pools, resolvedPoolId, t('orgAccess.pools.defaultPool')) })} · ${t('orgAccess.poolOverride.hint')}`
+                            : t('orgAccess.poolOverride.hint')}
+                    </Text>
                 </View>
             )}
         </View>

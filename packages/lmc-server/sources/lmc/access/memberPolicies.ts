@@ -71,20 +71,59 @@ export const MemberModelPolicySchema = z
  * Dynamic compute-cluster access (v2.9.0). Fail-closed: omitted means disabled.
  * When enabled, the member may run on every admin-owned `cluster` machine for the listed engines.
  */
+/** Compute-pool id (same rule as `CLUSTER_POOL_ID_RE` in clusterStore.ts; kept here to avoid an import cycle). */
+export const MEMBER_CLUSTER_POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+/** DingTalk department id as stored on bindings and department rows. */
+export const MEMBER_DEPARTMENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 export const MemberClusterAccessSchema = z
     .object({
         enabled: z.boolean(),
         engines: z.array(z.enum(POLICY_ENGINES)).max(3),
+        /**
+         * Member-level compute-pool override (v2.10.50). `null` / omitted = inherit the pool bound to the
+         * member's DingTalk department (or `default`).
+         */
+        poolId: z.string().regex(MEMBER_CLUSTER_POOL_ID_RE).nullable().optional(),
     })
     .strict();
 export type MemberClusterAccess = z.infer<typeof MemberClusterAccessSchema>;
 
 export const DISABLED_CLUSTER_ACCESS: Readonly<MemberClusterAccess> = Object.freeze({ enabled: false, engines: [] });
 
+/**
+ * The pool override survives while cluster access is switched off, so re-enabling access never
+ * silently moves a member back to the department pool.
+ */
 export function normalizeClusterAccess(raw?: MemberClusterAccess | null): MemberClusterAccess {
-    if (!raw || raw.enabled !== true) return { enabled: false, engines: [] };
+    const poolId = typeof raw?.poolId === 'string' && MEMBER_CLUSTER_POOL_ID_RE.test(raw.poolId) ? raw.poolId : null;
+    const pool = poolId ? { poolId } : {};
+    if (!raw || raw.enabled !== true) return { enabled: false, engines: [], ...pool };
     const engines = POLICY_ENGINES.filter((eng) => Array.isArray(raw.engines) && raw.engines.includes(eng));
-    return { enabled: true, engines };
+    return { enabled: true, engines, ...pool };
+}
+
+/**
+ * DingTalk robot permissions (v2.10.50). Fail-closed: omitted means not allowed for members and
+ * co-admins; admins are always allowed, whatever is stored.
+ */
+export const MemberDingtalkBotAccessSchema = z
+    .object({
+        /** Whether the member is allowed to converse with the company shared DingTalk bot. Default false for non-admins. */
+        companyBot: z.boolean().optional(),
+        /** Whether the member is allowed to configure & run a personal independent DingTalk bot. Default false for non-admins. */
+        personalBot: z.boolean().optional(),
+    })
+    .strict();
+export type MemberDingtalkBotAccess = z.infer<typeof MemberDingtalkBotAccessSchema>;
+export interface EffectiveDingtalkBotAccess {
+    companyBot: boolean;
+    personalBot: boolean;
+}
+
+export function resolveDingtalkBotAccess(role: AccountRole, raw?: MemberDingtalkBotAccess | null): EffectiveDingtalkBotAccess {
+    if (role === 'admin') return { companyBot: true, personalBot: true };
+    return { companyBot: raw?.companyBot === true, personalBot: raw?.personalBot === true };
 }
 
 export const MemberGovernancePolicySchema = z
@@ -92,6 +131,9 @@ export const MemberGovernancePolicySchema = z
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
+        dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        /** Admin-set department that replaces the one synced from DingTalk (usage accounting and pool routing). */
+        departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         adminNote: z.string().max(64).optional(),
         /**
          * Immutable original username pinned on first rename so host workspaces,
@@ -131,6 +173,8 @@ export const MemberGovernancePolicyPatchSchema = z
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
+        dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
     })
     .strict();
 
@@ -149,6 +193,8 @@ export interface EffectiveMemberPolicy {
         workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
     };
     clusterAccess: MemberClusterAccess;
+    dingtalkBotAccess: EffectiveDingtalkBotAccess;
+    departmentOverrideId: string | null;
     updatedAt: number | null;
     updatedBy: string | null;
 }
@@ -354,9 +400,15 @@ export function resolveEffectiveMemberPolicy(
             workerOnlyModels: normalizedModel.workerOnlyModels ?? {},
         },
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
+        dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
+        departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
         updatedAt: record?.updatedAt ?? null,
         updatedBy: record?.updatedBy ?? null,
     };
+}
+
+function normalizeDepartmentOverrideId(raw: unknown): string | null {
+    return typeof raw === 'string' && MEMBER_DEPARTMENT_ID_RE.test(raw) ? raw : null;
 }
 
 export function hasEngineSpecificModelRestrictions(policy: EffectiveMemberPolicy): boolean {
@@ -714,11 +766,57 @@ export const memberPolicyStore = {
             ...(parsed.promptReviewLevel !== undefined ? { promptReviewLevel: parsed.promptReviewLevel } : {}),
             ...(parsed.modelPolicy !== undefined ? { modelPolicy: normalizeModelPolicy(parsed.modelPolicy) } : {}),
             ...(parsed.clusterAccess !== undefined ? { clusterAccess: normalizeClusterAccess(parsed.clusterAccess) } : {}),
+            // Merged field by field: a patch that only names one robot never resets the other.
+            ...(parsed.dingtalkBotAccess !== undefined
+                ? { dingtalkBotAccess: { ...(prev.dingtalkBotAccess ?? {}), ...parsed.dingtalkBotAccess } }
+                : {}),
             updatedAt: Date.now(),
             updatedBy: actorId,
         };
+        if (parsed.departmentOverrideId !== undefined) {
+            if (parsed.departmentOverrideId === null) delete next.departmentOverrideId;
+            else next.departmentOverrideId = parsed.departmentOverrideId;
+        }
         state.accounts[accountId] = next;
         writeState(state);
         return next;
+    },
+    /** Normalised cluster access, including the member-level pool override (null = inherit). */
+    getClusterAccess(accountId: string): MemberClusterAccess {
+        if (!SAFE_ID.test(accountId)) return { enabled: false, engines: [] };
+        return normalizeClusterAccess(readState().accounts[accountId]?.clusterAccess);
+    },
+    getDepartmentOverrideId(accountId: string): string | null {
+        if (!SAFE_ID.test(accountId)) return null;
+        return normalizeDepartmentOverrideId(readState().accounts[accountId]?.departmentOverrideId);
+    },
+    listDepartmentOverrideIds(accountIds?: readonly string[]): Record<string, string> {
+        const state = readState();
+        const out: Record<string, string> = {};
+        for (const id of accountIds ?? Object.keys(state.accounts)) {
+            const value = normalizeDepartmentOverrideId(state.accounts[id]?.departmentOverrideId);
+            if (value) out[id] = value;
+        }
+        return out;
+    },
+    setDepartmentOverrideId(accountId: string, deptId: string | null, actorId: string): string | null {
+        if (!SAFE_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
+        if (deptId !== null && !MEMBER_DEPARTMENT_ID_RE.test(deptId)) throw new AccessError(400, 'invalid_department', '部门 ID 无效');
+        const state = readStateForMutation();
+        const next: MemberGovernancePolicy = {
+            ...(state.accounts[accountId] ?? {}),
+            updatedAt: Date.now(),
+            updatedBy: SAFE_ID.test(actorId) ? actorId : 'system',
+        };
+        if (deptId === null) delete next.departmentOverrideId;
+        else next.departmentOverrideId = deptId;
+        state.accounts[accountId] = next;
+        writeState(state);
+        return deptId;
+    },
+    /** Raw stored robot permissions; use `resolveDingtalkBotAccess(role, ...)` for the effective answer. */
+    getDingtalkBotAccess(accountId: string): MemberDingtalkBotAccess | null {
+        if (!SAFE_ID.test(accountId)) return null;
+        return readState().accounts[accountId]?.dingtalkBotAccess ?? null;
     },
 };

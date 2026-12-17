@@ -29,9 +29,62 @@ export type DingtalkCredentials = { appKey: string; appSecret: string; corpId: s
 
 export type DingtalkUserIdentity = { unionId: string; corpId: string | null; nick?: string | null };
 export type MemberLookup =
-    | { kind: 'active'; userId: string; unionId: string | null; name?: string | null }
+    | { kind: 'active'; userId: string; unionId: string | null; name?: string | null; deptIds?: string[] }
     | { kind: 'gone' }
     | { kind: 'unknown' };
+/** Department answers are tri-state too: `unknown` never changes anything that is already stored. */
+export type DepartmentLookup =
+    | { kind: 'found'; deptId: string; name: string; parentId: string | null }
+    | { kind: 'not_found' }
+    | { kind: 'unknown' };
+export type DepartmentParentsLookup =
+    | { kind: 'found'; parentIds: string[] }
+    | { kind: 'not_found' }
+    | { kind: 'unknown' };
+/** errcode documented for "部门不存在". */
+export const DINGTALK_ERRCODE_DEPT_NOT_FOUND = 60003;
+export const DINGTALK_ROOT_DEPT_ID = '1';
+export const DINGTALK_DEPT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const DEPT_NAME_MAX = 128;
+const MAX_DEPT_IDS = 64;
+
+/** DingTalk department ids arrive as numbers; they are kept as strings everywhere on our side. */
+export function normalizeDingtalkDeptId(value: unknown): string | null {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+    if (typeof value === 'string' && DINGTALK_DEPT_ID_RE.test(value)) return value;
+    return null;
+}
+
+export function normalizeDingtalkDeptIdList(value: unknown): string[] | null {
+    if (!Array.isArray(value)) return null;
+    const out: string[] = [];
+    for (const item of value) {
+        const id = normalizeDingtalkDeptId(item);
+        if (id && !out.includes(id)) out.push(id);
+        if (out.length >= MAX_DEPT_IDS) break;
+    }
+    return out;
+}
+
+/** Bounded department name: same cleaning as display names, at most 128 characters. */
+export function sanitizeDingtalkDeptName(value: unknown): string | null {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 1024) return null;
+    const cleaned = value
+        .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) return null;
+    const chars = Array.from(cleaned);
+    return chars.length > DEPT_NAME_MAX ? chars.slice(0, DEPT_NAME_MAX).join('').trim() : cleaned;
+}
+
+/** One cache per sync run: every department and parent list is asked for at most once. */
+export type DepartmentSyncCache = {
+    departments: Map<string, Promise<DepartmentLookup>>;
+    parents: Map<string, Promise<DepartmentParentsLookup>>;
+};
+export const createDepartmentSyncCache = (): DepartmentSyncCache => ({ departments: new Map(), parents: new Map() });
+
 export type UnionLookup =
     | { kind: 'found'; userId: string }
     | { kind: 'not_found' }
@@ -99,6 +152,8 @@ export function createDingtalkClient(options: {
                 headers: { Accept: 'application/json', ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
                 ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
                 signal: AbortSignal.timeout(timeoutMs),
+                // DingTalk never redirects API calls: following one could carry the token elsewhere.
+                redirect: 'error',
             });
         } catch (error) {
             const name = (error as { name?: string } | null)?.name;
@@ -137,7 +192,7 @@ export function createDingtalkClient(options: {
     }
 
     /** Old-style oapi endpoints answer HTTP 200 with errcode; anything else is ambiguous. */
-    async function oapi(path: string, payload: Record<string, string>): Promise<{ errcode: number | null; result: Record<string, unknown> | null } | null> {
+    async function oapi(path: string, payload: Record<string, string | number>): Promise<{ errcode: number | null; result: Record<string, unknown> | null } | null> {
         let token: string;
         try {
             token = await getAppToken();
@@ -160,6 +215,9 @@ export function createDingtalkClient(options: {
             : null;
         return { errcode, result };
     }
+
+    /** DingTalk documents `dept_id` as a number; ids that are not numeric are passed through as they are. */
+    const deptWireId = (deptId: string): string | number => (/^[1-9]\d{0,15}$/.test(deptId) ? Number(deptId) : deptId);
 
     return {
         /** Cached enterprise internal app token (server-side callers only; never log or return it to clients). */
@@ -208,7 +266,30 @@ export function createDingtalkClient(options: {
             const unionId = isNonEmptyString(res.result.unionid, 128) ? res.result.unionid : null;
             if (expectedUnionId !== undefined && unionId !== expectedUnionId) return { kind: 'unknown' };
             const name = sanitizeDingtalkDisplayName(res.result.name);
-            return { kind: 'active', userId, unionId, ...(name ? { name } : {}) };
+            const deptIds = normalizeDingtalkDeptIdList(res.result.dept_id_list);
+            return { kind: 'active', userId, unionId, ...(name ? { name } : {}), ...(deptIds ? { deptIds } : {}) };
+        },
+        /** POST /topapi/v2/department/get. */
+        async getDepartment(deptId: string): Promise<DepartmentLookup> {
+            if (!DINGTALK_DEPT_ID_RE.test(deptId)) return { kind: 'unknown' };
+            const res = await oapi('/topapi/v2/department/get', { dept_id: deptWireId(deptId), language: 'zh_CN' });
+            if (!res) return { kind: 'unknown' };
+            if (res.errcode === DINGTALK_ERRCODE_DEPT_NOT_FOUND) return { kind: 'not_found' };
+            if (res.errcode !== 0 || !res.result) return { kind: 'unknown' };
+            if (normalizeDingtalkDeptId(res.result.dept_id) !== deptId) return { kind: 'unknown' };
+            const name = sanitizeDingtalkDeptName(res.result.name);
+            if (!name) return { kind: 'unknown' };
+            return { kind: 'found', deptId, name, parentId: normalizeDingtalkDeptId(res.result.parent_id) };
+        },
+        /** POST /topapi/v2/department/listparentbydept: the department itself and every parent up to the root. */
+        async listParentDepartments(deptId: string): Promise<DepartmentParentsLookup> {
+            if (!DINGTALK_DEPT_ID_RE.test(deptId)) return { kind: 'unknown' };
+            const res = await oapi('/topapi/v2/department/listparentbydept', { dept_id: deptWireId(deptId) });
+            if (!res) return { kind: 'unknown' };
+            if (res.errcode === DINGTALK_ERRCODE_DEPT_NOT_FOUND) return { kind: 'not_found' };
+            if (res.errcode !== 0 || !res.result) return { kind: 'unknown' };
+            const parentIds = normalizeDingtalkDeptIdList(res.result.parent_id_list);
+            return parentIds ? { kind: 'found', parentIds } : { kind: 'unknown' };
         },
     };
 }

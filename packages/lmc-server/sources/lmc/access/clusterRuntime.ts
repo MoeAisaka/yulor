@@ -13,6 +13,7 @@ import { accessTransaction } from './transaction';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore } from './clusterStore';
+import { clusterPoolForbidden, isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
 import { marketplaceStore } from '../marketplace/store';
 import {
     clusterBreakers,
@@ -172,6 +173,8 @@ export interface ClusterNode {
     egress?: ClusterNodeEgress;
     activeRuns: number;
     tags?: string[];
+    /** Compute pool the machine belongs to; absent reads as `default`. */
+    clusterPoolId?: string;
 }
 
 function rec(value: unknown): Record<string, unknown> | null {
@@ -422,9 +425,16 @@ export function parseClusterEgress(opts: {
     };
 }
 
-/** Loads every `cluster`-mode machine owned by an enabled admin, with decrypted live state. */
-export async function loadClusterNodes(): Promise<ClusterNode[]> {
-    const ids = clusterStore.listClusterMachineIds();
+/**
+ * Loads every `cluster`-mode machine owned by an enabled admin, with decrypted live state.
+ * A non-null `poolId` keeps only the machines of that compute pool (what a member may see and
+ * run on); `null` / omitted loads every pool (admins and system-wide monitors).
+ */
+export async function loadClusterNodes(opts: { poolId?: string | null } = {}): Promise<ClusterNode[]> {
+    const poolIds = clusterStore.listMachinePoolIds();
+    const ids = typeof opts.poolId === 'string'
+        ? clusterStore.listClusterMachineIds().filter((id) => poolIds[id] === opts.poolId)
+        : clusterStore.listClusterMachineIds();
     if (ids.length === 0) return [];
     const machines = await db.machine.findMany({ where: { id: { in: ids }, dataEncryptionKey: { not: null } } });
     const owners = await db.account.findMany({
@@ -533,6 +543,7 @@ export async function loadClusterNodes(): Promise<ClusterNode[]> {
             egress: parsedEgress,
             activeRuns,
             tags: clusterStore.getMachineTags(machine.id),
+            clusterPoolId: poolIds[machine.id] ?? clusterStore.getMachinePoolId(machine.id),
         });
     }
     // Backfill per-host activeSessions from center DB runs for legacy agents that do not publish clusterPools.
@@ -713,7 +724,12 @@ export async function rebalanceClusterRun(input: {
 
     const runAccount = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
     const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member');
-    const nodes = await loadClusterNodes();
+    // The session owner's pool bounds every target, whoever asked for the move.
+    const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, runAccount?.role ?? 'member');
+    if (input.targetMachineId && !isMachineInAccountPool(input.targetMachineId, ownerPoolId)) {
+        throw clusterPoolForbidden();
+    }
+    const nodes = await loadClusterNodes({ poolId: ownerPoolId });
     const candidates = await buildClusterCandidates(nodes, engine, run.accountId);
     const settings = clusterStore.getSettings();
     const breakers = clusterBreakers.activeKeys();
@@ -740,6 +756,8 @@ export async function rebalanceClusterRun(input: {
         ranked = [input.targetMachineId];
         reason = 'manual';
     } else {
+        // A session left on a machine outside its owner's pool is not among `candidates`, so the decision
+        // below already reads it as unhealthy and moves it into the pool whenever a pool node can take it.
         const decision = shouldRebalanceClusterSession({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
         if (!decision.rebalance || !decision.target) {
             if (input.force) {

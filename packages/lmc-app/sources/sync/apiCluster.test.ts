@@ -7,8 +7,13 @@ vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: () => null }));
 
 import {
+    createClusterPool,
     createClusterSession,
+    deleteClusterPool,
     fetchClusterOverview,
+    fetchClusterPools,
+    updateClusterMachinePool,
+    updateClusterPool,
     rebalanceClusterSession,
     resetClusterBreakers,
     updateClusterMachineTags,
@@ -70,6 +75,36 @@ describe('cluster API client', () => {
             ['PUT', '/v1/lmc/cluster/machines/m%2F1/tags', { tags: ['gpu'] }],
             ['PUT', '/v1/lmc/cluster/machines/m1/tags', { tags: [] }],
             ['POST', '/v1/lmc/cluster/runs', { requestId: 'r', engine: 'codex', requiredTags: ['intranet-db'], preferredTags: ['gpu'] }],
+        ]);
+    });
+
+    it('manages compute pools and host pool assignment on the contract paths', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+        vi.stubGlobal('fetch', fetchMock);
+
+        await fetchClusterPools();
+        await createClusterPool({ name: 'Design' });
+        await createClusterPool({ id: 'eng', name: 'Engineering', departmentIds: ['30'] });
+        await updateClusterPool('design/1', { name: 'Design 2' });
+        await updateClusterPool('design', { departmentIds: ['20', '21'] });
+        await deleteClusterPool('design');
+        await updateClusterMachinePool('m/1', 'design');
+        await updateClusterMachinePool('m1', 'default');
+
+        const calls = fetchMock.mock.calls.map(([url, init]) => [
+            init.method ?? 'GET',
+            String(url).replace('https://yulor.example.com', ''),
+            init.body ? JSON.parse(init.body) : undefined,
+        ]);
+        expect(calls).toEqual([
+            ['GET', '/v1/lmc/cluster/pools', undefined],
+            ['POST', '/v1/lmc/cluster/pools', { name: 'Design' }],
+            ['POST', '/v1/lmc/cluster/pools', { id: 'eng', name: 'Engineering', departmentIds: ['30'] }],
+            ['PUT', '/v1/lmc/cluster/pools/design%2F1', { name: 'Design 2' }],
+            ['PUT', '/v1/lmc/cluster/pools/design', { departmentIds: ['20', '21'] }],
+            ['DELETE', '/v1/lmc/cluster/pools/design', undefined],
+            ['PUT', '/v1/lmc/cluster/machines/m%2F1/pool', { poolId: 'design' }],
+            ['PUT', '/v1/lmc/cluster/machines/m1/pool', { poolId: 'default' }],
         ]);
     });
 

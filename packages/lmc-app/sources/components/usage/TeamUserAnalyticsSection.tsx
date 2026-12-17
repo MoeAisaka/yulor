@@ -9,7 +9,20 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import type { UsageQueryScope } from '@/sync/useUsageAnalytics';
-import type { TeamUserUsageRow } from '@/sync/apiUsage';
+import type { TeamDepartmentUsageRow, TeamUserUsageRow } from '@/sync/apiUsage';
+import { uiSegmented, uiSegmentedColors } from '@/components/ui/tokens';
+import {
+    buildDepartmentCards,
+    buildDepartmentMemberCsv,
+    buildDepartmentSummaryCsv,
+    departmentCsvFilename,
+    downloadCsv,
+    hasDepartmentData,
+    resolveDepartmentRows,
+    type DepartmentCsvLabels,
+    type DepartmentUsageDepth,
+} from '@/utils/lmc/departmentUsage';
+import { TeamDepartmentUsageView } from './TeamDepartmentUsageView';
 import { useTeamBreakdown } from './useTeamBreakdown';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
@@ -107,12 +120,95 @@ function formatTeamTrafficSummary(traffic: TeamUserUsageRow['traffic'], zh: bool
     };
 }
 
+export type TeamUsageView = 'department' | 'member';
+
+/** Column headings of both CSV exports, in the reader's language. */
+export function departmentCsvLabels(): DepartmentCsvLabels {
+    return {
+        topDepartment: t('orgAccess.usage.csvTopDepartment'),
+        subDepartment: t('orgAccess.usage.csvSubDepartment'),
+        path: t('orgAccess.usage.csvPath'),
+        members: t('orgAccess.usage.members'),
+        activeMembers: t('orgAccess.usage.csvActiveMembers'),
+        totalTokens: t('orgAccess.usage.csvTotalTokens'),
+        input: t('orgAccess.usage.input'),
+        output: t('orgAccess.usage.output'),
+        cacheRead: t('orgAccess.usage.cacheRead'),
+        cacheWrite: t('orgAccess.usage.cacheWrite'),
+        requests: t('orgAccess.usage.csvRequests'),
+        sessions: t('orgAccess.usage.sessions'),
+        aiTrafficBytes: t('orgAccess.usage.csvAiTrafficBytes'),
+        sharePct: t('orgAccess.usage.csvSharePct'),
+        member: t('orgAccess.usage.csvMember'),
+        username: t('orgAccess.usage.csvUsername'),
+        role: t('orgAccess.usage.csvRole'),
+        status: t('orgAccess.usage.csvStatus'),
+        enabled: t('orgAccess.usage.csvEnabled'),
+        disabled: t('orgAccess.usage.csvDisabled'),
+        engines: t('orgAccess.usage.csvEngines'),
+        total: t('orgAccess.usage.csvTotal'),
+    };
+}
+
+/** Content-width segmented switch in the dashboard's own colours; every label stays whole. */
+function UsageSegmented<T extends string>({ value, options, onChange, testIDPrefix }: {
+    value: T;
+    options: ReadonlyArray<{ value: T; label: string }>;
+    onChange: (next: T) => void;
+    testIDPrefix: string;
+}) {
+    const { theme } = useUnistyles();
+    const palette = uiSegmentedColors(theme);
+    return (
+        <View
+            accessibilityRole="radiogroup"
+            style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: uiSegmented.gap,
+                padding: uiSegmented.trackPadding,
+                borderRadius: uiSegmented.trackRadius,
+                backgroundColor: palette.track,
+                maxWidth: '100%',
+            }}
+        >
+            {options.map((option) => {
+                const active = option.value === value;
+                return (
+                    <Pressable
+                        key={option.value}
+                        testID={`${testIDPrefix}-${option.value}`}
+                        accessibilityRole="radio"
+                        accessibilityLabel={option.label}
+                        accessibilityState={{ checked: active }}
+                        hitSlop={6}
+                        onPress={() => { if (!active) onChange(option.value); }}
+                        style={{
+                            minHeight: uiSegmented.thumbHeight,
+                            justifyContent: 'center',
+                            paddingHorizontal: 11,
+                            borderRadius: uiSegmented.thumbRadius,
+                            backgroundColor: active ? palette.thumb : 'transparent',
+                        }}
+                    >
+                        <Text style={{ ...uiSegmented.textSm, fontWeight: active ? '600' : '400', color: active ? theme.colors.text : theme.colors.textSecondary }}>
+                            {option.label}
+                        </Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+}
+
 export function TeamUserAnalyticsSection({
     range,
     refreshTick,
     viewScope,
     onSwitchToTeamOverview,
     users: controlledUsers,
+    departments: controlledDepartments,
     loading: controlledLoading,
     refreshing: controlledRefreshing,
     error: controlledError,
@@ -126,6 +222,8 @@ export function TeamUserAnalyticsSection({
      * section fetches by itself, so standalone callers keep working.
      */
     users?: TeamUserUsageRow[] | null;
+    /** The server's department rollup for `users`; omitted or null derives it from the member rows. */
+    departments?: TeamDepartmentUsageRow[] | null;
     loading?: boolean;
     refreshing?: boolean;
     error?: string;
@@ -141,7 +239,18 @@ export function TeamUserAnalyticsSection({
     const loading = controlled ? Boolean(controlledLoading) : internal.loading;
     const refreshing = controlled ? Boolean(controlledRefreshing) : internal.refreshing;
     const error = controlled ? (controlledError ?? '') : internal.error;
+    const serverDepartments = controlled ? (controlledDepartments ?? null) : internal.departments;
     const [expandedAccountId, setExpandedAccountId] = React.useState<string | null>(null);
+    // Null until the reader picks one: departments lead whenever there is department data.
+    const [pickedView, setPickedView] = React.useState<TeamUsageView | null>(null);
+    const [depth, setDepth] = React.useState<DepartmentUsageDepth>('top');
+    const departmentsAvailable = React.useMemo(() => hasDepartmentData(users, serverDepartments), [users, serverDepartments]);
+    const view: TeamUsageView = pickedView ?? (departmentsAvailable ? 'department' : 'member');
+    const departmentRows = React.useMemo(
+        () => resolveDepartmentRows(users, serverDepartments, t('orgAccess.department.unassigned')),
+        [users, serverDepartments],
+    );
+    const departmentCards = React.useMemo(() => buildDepartmentCards(departmentRows, users, depth), [departmentRows, users, depth]);
     React.useEffect(() => {
         setExpandedAccountId((prev) => (prev && users.some((u) => u.accountId === prev) ? prev : null));
     }, [users]);
@@ -197,6 +306,26 @@ export function TeamUserAnalyticsSection({
     }
 
     const maxTeamTokens = Math.max(1, ...users.map((u) => u.totals.totalTokens));
+    const memberName = (user: TeamUserUsageRow) =>
+        (sharingOverview.loaded ? sharingOverview.memberNameById[user.accountId] : undefined)
+        || formatMemberUsernameWithNote(user.username, user.adminNote || user.displayName);
+    const roleLabel = (role: TeamUserUsageRow['role']) =>
+        role === 'admin' ? t('lmc.sharing.roleAdmin') : role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : t('lmc.sharing.roleMember');
+    /** Both files cover exactly the range on screen and the rows on screen. */
+    const exportCsv = (kind: 'summary' | 'members') => {
+        const labels = departmentCsvLabels();
+        const content = kind === 'summary'
+            ? buildDepartmentSummaryCsv(departmentRows, labels)
+            : buildDepartmentMemberCsv(departmentRows, users, labels, {
+                unassignedName: t('orgAccess.department.unassigned'),
+                displayName: memberName,
+                roleLabel,
+            });
+        const saved = downloadCsv(departmentCsvFilename(kind, range), content);
+        void import('@/components/lmc/Toast')
+            .then((m) => m.showToast(saved ? t('orgAccess.usage.exported') : t('orgAccess.usage.exportUnavailable'), saved ? 'info' : 'error'))
+            .catch(() => {});
+    };
 
     return (
         <View style={{ gap: 10 }} testID="team-user-analytics-section" accessibilityState={{ busy: refreshing }}>
@@ -249,7 +378,78 @@ export function TeamUserAnalyticsSection({
                     <MetricInline label={zh ? 'AI 流量' : 'AI Traffic'} value={formatBytes(teamSummary.totalAiTrafficBytes)} />
                 </View>
             </View>
-            {users.map((user) => {
+            {/* View switch, department depth and the two exports of the range on screen */}
+            <View
+                testID="team-usage-view-toolbar"
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+            >
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <UsageSegmented<TeamUsageView>
+                        testIDPrefix="team-usage-view"
+                        value={view}
+                        onChange={setPickedView}
+                        options={[
+                            { value: 'department', label: t('orgAccess.usage.viewByDepartment') },
+                            { value: 'member', label: t('orgAccess.usage.viewByMember') },
+                        ]}
+                    />
+                    {view === 'department' && (
+                        <UsageSegmented<DepartmentUsageDepth>
+                            testIDPrefix="team-usage-depth"
+                            value={depth}
+                            onChange={setDepth}
+                            options={[
+                                { value: 'top', label: t('orgAccess.usage.depthTop') },
+                                { value: 'leaf', label: t('orgAccess.usage.depthLeaf') },
+                            ]}
+                        />
+                    )}
+                    {view === 'department' && (
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {t('orgAccess.usage.deptCount', { count: departmentCards.length })}
+                        </Text>
+                    )}
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    {([
+                        ['summary', t('orgAccess.usage.exportSummary')],
+                        ['members', t('orgAccess.usage.exportMembers')],
+                    ] as const).map(([kind, label]) => (
+                        <Pressable
+                            key={kind}
+                            testID={`team-usage-export-${kind}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={label}
+                            hitSlop={6}
+                            onPress={() => exportCsv(kind)}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                minHeight: 28,
+                                paddingHorizontal: 10,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                backgroundColor: theme.colors.surface,
+                                opacity: pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <Ionicons name="download-outline" size={13} color={theme.colors.textSecondary} />
+                            <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>{label}</Text>
+                        </Pressable>
+                    ))}
+                </View>
+            </View>
+            {view === 'department' && (
+                <TeamDepartmentUsageView
+                    cards={departmentCards}
+                    users={users}
+                    teamTokens={teamSummary.totalTokens}
+                    memberName={memberName}
+                />
+            )}
+            {view === 'member' && users.map((user) => {
                 const expanded = expandedAccountId === user.accountId;
                 const engineEntries = Object.entries(user.engines).sort((a, b) => b[1].tokens - a[1].tokens);
                 const maxHourReq = Math.max(1, ...user.hourlyActivity.map((h) => h.requests));

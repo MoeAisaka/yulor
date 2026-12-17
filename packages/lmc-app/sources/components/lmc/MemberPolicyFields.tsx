@@ -11,8 +11,9 @@ import type {
     PolicyEngine,
     PromptReviewLevel,
     MemberClusterAccess,
+    MemberDingtalkBotAccess,
 } from '@/sync/apiAccounts';
-import { normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
+import { clusterAccessPayload, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
 import type { Machine } from '@/sync/storageTypes';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { collectCatalogModelsForEngine, type CatalogModelPolicyOption } from '@/utils/lmc/memberModelPolicy';
@@ -153,6 +154,10 @@ export function buildMemberGovernancePolicyPatch(input: {
     workerOnlyModelsByEngine?: Partial<Record<PolicyEngine, readonly string[]>>;
     /** Omit to leave the stored cluster access untouched. */
     clusterAccess?: MemberClusterAccess;
+    /** The stored cluster access, so a cleared pool override is sent as an explicit null. */
+    previousClusterAccess?: MemberClusterAccess | null;
+    /** Omit to leave the stored DingTalk robot permissions untouched. */
+    dingtalkBotAccess?: MemberDingtalkBotAccess;
 }): MemberGovernancePolicyPatch {
     const workerOnlyEnginesPayload = normalizeWorkerOnlyEngines(input.workerOnlyEngines);
     const workerOnlyModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
@@ -193,7 +198,10 @@ export function buildMemberGovernancePolicyPatch(input: {
             ...(workerOnlyEnginesPayload.length > 0 ? { workerOnlyEngines: workerOnlyEnginesPayload } : {}),
             ...(Object.keys(workerOnlyModelsPayload).length > 0 ? { workerOnlyModels: workerOnlyModelsPayload } : {}),
         },
-        ...(input.clusterAccess ? { clusterAccess: normalizeClusterAccess(input.clusterAccess) } : {}),
+        ...(input.clusterAccess ? { clusterAccess: clusterAccessPayload(input.clusterAccess, input.previousClusterAccess) } : {}),
+        ...(input.dingtalkBotAccess
+            ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot === true, personalBot: input.dingtalkBotAccess.personalBot === true } }
+            : {}),
     };
 }
 
