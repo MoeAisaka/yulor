@@ -270,11 +270,16 @@ describe('AccountMenu and Settings consolidation', () => {
             // The lane stays open and is taken out of the left padding, so a quota
             // card that starts to overflow moves nothing sideways while keeping
             // symmetrical 12px desktop / 14px mobile breathing room on both edges.
+            // Vertical padding lives on the outer card so the scrollbar track stops
+            // cleanly aligned with the rounded corners on both iOS and desktop.
+            const desktopCard = tree.root.findByProps({ testID: 'account-menu-card' });
+            const desktopCardStyle = Object.assign({}, ...desktopCard.props.style.filter(Boolean));
+            expect(desktopCardStyle.paddingTop).toBe(12);
+            expect(desktopCardStyle.paddingBottom).toBe(12);
             expect(flatScrollStyle.scrollbarGutter).toBe('stable');
             expect(flatContentStyle.paddingLeft).toBe('max(0px, calc(10px - var(--lmc-scrollbar-lane, 0px)))');
             expect(flatContentStyle.paddingRight).toBe(10);
-            expect(flatContentStyle.paddingTop).toBe(12);
-            expect(flatContentStyle.paddingBottom).toBe(10);
+            expect(flatContentStyle.paddingVertical).toBe(0);
             const row = tree.root.findAllByType('Pressable').find((b: any) =>
                 b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
             );
@@ -390,18 +395,20 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenuLayer));
         });
         const card = tree.root.findByProps({ testID: 'account-menu-card' });
+        const phoneCardStyle = Object.assign({}, ...card.props.style.filter(Boolean));
         expect(card.props.dataSet).toMatchObject({
             yulorPopover: 'true',
             dir: 'up',
             origin: 'bottom-center',
             flush: 'true',
         });
+        expect(phoneCardStyle.paddingTop).toBe(16);
+        expect(phoneCardStyle.paddingBottom).toBe(16);
         const phoneScroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
         const phoneContentStyle = Object.assign({}, ...phoneScroll.props.contentContainerStyle.filter(Boolean));
         expect(phoneContentStyle.paddingLeft).toBe('max(0px, calc(12px - var(--lmc-scrollbar-lane, 0px)))');
         expect(phoneContentStyle.paddingRight).toBe(12);
-        expect(phoneContentStyle.paddingTop).toBe(14);
-        expect(phoneContentStyle.paddingBottom).toBe(12);
+        expect(phoneContentStyle.paddingVertical).toBe(0);
 
         // Phone drawer with quota cards snaps cleanly to panelTop so the drawer brand row is never half-sliced.
         mockCurrentAccount.current = { accountId: 'admin-1', username: 'admin', role: 'admin', showQuota: true, isAdmin: true };

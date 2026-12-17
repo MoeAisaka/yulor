@@ -58,12 +58,12 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     manageChipText: { color: theme.colors.text, fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     emptyHidden: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)', backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#F8F8F8' },
     restoreBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-    card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', paddingHorizontal: 12, paddingVertical: 10 },
+    card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', paddingHorizontal: 10, paddingVertical: 10 },
     // Every engine's card has the same anatomy: one header line, an optional
     // line of secondary tags, then its meters.
-    header: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 20 },
-    headerMain: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 },
-    headerSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 'auto', flexShrink: 0 },
+    header: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 20 },
+    headerMain: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 },
+    headerSide: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 'auto', flexShrink: 0 },
     meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 },
     // Multi-column cards all carry this strip, so their meters start on one line.
     metaStrip: { minHeight: 20, flexWrap: 'nowrap', overflow: 'hidden' },
@@ -77,7 +77,7 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     filterTrack: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, padding: 3, borderRadius: 16, backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.04)' },
     filterChip: { borderColor: 'transparent', backgroundColor: 'transparent' },
     groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
-    summary: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    summary: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
     summaryFigure: { fontSize: 11, lineHeight: 16, ...Typography.default('semiBold') },
     plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, ...Typography.default() },
