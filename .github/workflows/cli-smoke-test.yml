@@ -56,11 +56,16 @@ jobs:
         pnpm --filter link-my-cli --fail-if-no-match typecheck
         pnpm --filter link-my-cli --fail-if-no-match build
 
+    - name: Install Pillow for media repair decoder tests
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends python3-pil
+
     - name: Run link-my-cli unit tests
       run: |
         TMP_LMC_HOME="$(mktemp -d)"
         trap 'rm -rf "$TMP_LMC_HOME"' EXIT
-        LMC_HOME_DIR="$TMP_LMC_HOME" pnpm --filter link-my-cli --fail-if-no-match exec vitest run --project unit
+        LMC_HOME_DIR="$TMP_LMC_HOME" pnpm --filter link-my-cli --fail-if-no-match exec vitest run --project unit --maxWorkers=2
 
     - name: Build and test lmc-agent
       run: pnpm --filter lmc-agent --fail-if-no-match test

@@ -41,8 +41,16 @@ async function invoke(hook: HookCommand, payload: object) {
 }
 
 describe('native terminal hooks', () => {
-    beforeEach(() => { fixture.args = []; fixture.env = {}; fixture.failSpawn = false; fixture.failAddon = false; fixture.exit = undefined; });
-    afterEach(async () => { if (fixture.exit) { await fixture.exit({ exitCode: 0 }); fixture.exit = undefined; } });
+    const originalPlatform = process.platform;
+    const setPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value, configurable: true });
+    beforeEach(() => {
+        setPlatform('darwin');
+        fixture.args = []; fixture.env = {}; fixture.failSpawn = false; fixture.failAddon = false; fixture.exit = undefined;
+    });
+    afterEach(async () => {
+        if (fixture.exit) { await fixture.exit({ exitCode: 0 }); fixture.exit = undefined; }
+        setPlatform(originalPlatform);
+    });
 
     it('uses executable arguments and round-trips native hooks without a shell', async () => {
         const onHook = vi.fn(async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } }));
@@ -81,6 +89,9 @@ describe('native terminal hooks', () => {
         const settingsPath = fixture.args[fixture.args.indexOf('--settings') + 1];
         await expect(access(dirname(settingsPath))).rejects.toThrow();
         fixture.failAddon = true;
+        expect(nativeTransportAvailable()).toBe(false);
+        fixture.failAddon = false;
+        setPlatform('linux');
         expect(nativeTransportAvailable()).toBe(false);
     });
 

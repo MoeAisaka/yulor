@@ -500,11 +500,16 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.desktopAvailable).toBe(true);
+        expect((health.data?.policy as any)?.allowDesktop).toBe(true);
+        expect((health.data?.policy as any)?.allowClipboard).toBe(true);
+        expect((health.data?.policy as any)?.allowBrowser).toBe(true);
         const caps = Array.isArray(health.data?.capabilities) ? (health.data?.capabilities as string[]) : [];
-        expect(caps).toContain('desktop_screenshot');
         expect(caps).toContain('clipboard_read');
         expect(caps).toContain('browser_tabs');
+        if (process.platform === 'darwin' || process.platform === 'win32') {
+            expect(health.data?.desktopAvailable).toBe(true);
+            expect(caps).toContain('desktop_screenshot');
+        }
     }, 15_000);
 
     it('generates syntactically safe Windows install/uninstall PowerShell scripts using Chr(34) VBS quoting and stale PID cleanup', () => {
@@ -891,14 +896,16 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(health.ok).toBe(true);
         expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
-        const actions = (health.data?.desktopActions ?? []) as string[];
-        for (const required of [
-            'click', 'double_click', 'triple_click', 'right_click', 'middle_click',
-            'move', 'hover', 'mouse_down', 'mouse_up', 'drag', 'scroll',
-            'type', 'key', 'hotkey', 'key_down', 'key_up',
-            'focus_window', 'window_manage', 'cursor_pos', 'wait', 'sequence',
-        ]) {
-            expect(actions).toContain(required);
+        if (process.platform === 'darwin' || process.platform === 'win32') {
+            const actions = (health.data?.desktopActions ?? []) as string[];
+            for (const required of [
+                'click', 'double_click', 'triple_click', 'right_click', 'middle_click',
+                'move', 'hover', 'mouse_down', 'mouse_up', 'drag', 'scroll',
+                'type', 'key', 'hotkey', 'key_down', 'key_up',
+                'focus_window', 'window_manage', 'cursor_pos', 'wait', 'sequence',
+            ]) {
+                expect(actions).toContain(required);
+            }
         }
 
         // 2. Non-destructive live desktop RPCs (windows list + cursor_pos + wait + sequence)
