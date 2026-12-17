@@ -22,6 +22,7 @@ import {
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { configuration } from '@/configuration';
 import { projectPath } from '@/projectPath';
@@ -602,6 +603,8 @@ export interface PrepareCodexSharedAccountHomeOptions {
     hostCodexHomeDir?: string;
     userRoot?: string;
     spaceId?: string;
+    /** Optional shared company knowledge Space this session may read but never write. */
+    sharedReadOnlySpaceId?: string;
     memoryEnabled?: boolean;
     lanDevices?: SharedLanDeviceEntry[];
     sshConfigPath?: string;
@@ -696,6 +699,7 @@ export function prepareCodexSharedAccountHome(
     syncSharedUserRulesFiles({
         userRoot: opts.userRoot ?? profileRoot,
         spaceId: opts.spaceId,
+        sharedReadOnlySpaceId: opts.sharedReadOnlySpaceId,
         memoryEnabled: opts.memoryEnabled,
         devices: opts.lanDevices,
         sshConfigPath: opts.sshConfigPath,
@@ -1512,6 +1516,8 @@ export interface PrepareAgySharedAccountIsolationOptions {
     userSshDir?: string;
     /** Optional dedicated Nowledge Mem Space ID for rules rendering. */
     spaceId?: string;
+    /** Optional shared company knowledge Space this session may read but never write. */
+    sharedReadOnlySpaceId?: string;
     /** Optional configured personal LAN devices for rules rendering. */
     lanDevices?: SharedLanDeviceEntry[];
     /** Optional path to the user's isolated SSH config file. */
@@ -1534,6 +1540,11 @@ export interface AgySharedAccountIsolation {
     env: Record<string, string>;
     syncWorkspaceMcpConfig: () => void;
     syncMarketplaceRules: (bundle: MarketplaceRuntimeBundle | null | undefined) => void;
+    /**
+     * Whether the profile's MCP config still holds the entry this session wrote under `name`. Sessions
+     * of one account share the file, so another session may have pointed the name at its own proxy.
+     */
+    isManagedMcpServerCurrent: (name: string) => boolean;
     updateManagedMcpServers: (servers: Record<string, Record<string, unknown>> | undefined, opts?: { preserveOnEmpty?: boolean }) => void;
     applyRecoveredMarketplaceBundle: (
         bundle: MarketplaceRuntimeBundle,
@@ -1675,10 +1686,13 @@ export function prepareAgySharedAccountIsolation(
     }
     const rulesTargetPath = join(geminiDir, 'AGENTS.md');
     const syncRulesForBundle = (bundle: MarketplaceRuntimeBundle | null | undefined) => {
-        const agyMemoryEnabled = !(bundle && !bundle.builtinRequiredMcps.includes('nowledge-mem'));
+        const agyMemoryEnabled = !(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+        const groupMemoryOffered = bundle?.groupSafeOnly === true
+            && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId;
         syncSharedUserRulesFiles({
             userRoot: opts.userRoot ?? profileRoot,
             spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
+            sharedReadOnlySpaceId: agyMemoryEnabled || groupMemoryOffered ? opts.sharedReadOnlySpaceId : undefined,
             memoryEnabled: agyMemoryEnabled,
             devices: opts.lanDevices,
             sshConfigPath: opts.sshConfigPath,
@@ -1831,6 +1845,8 @@ export function prepareAgySharedAccountIsolation(
         env,
         syncWorkspaceMcpConfig,
         syncMarketplaceRules: syncRulesForBundle,
+        isManagedMcpServerCurrent: (name) => Object.hasOwn(managedAgyServers, name)
+            && isDeepStrictEqual(readMcpJsonServers(mcpConfigPath)[name], managedAgyServers[name]),
         updateManagedMcpServers,
         applyRecoveredMarketplaceBundle,
         cleanupLinksForTesting: () => {

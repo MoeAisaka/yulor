@@ -104,12 +104,16 @@ export function normalizeClusterAccess(raw?: MemberClusterAccess | null): Member
 }
 
 /**
- * DingTalk robot permissions (v2.10.50). Fail-closed: omitted means not allowed for members and
- * co-admins; admins are always allowed, whatever is stored.
+ * DingTalk robot permissions (v2.10.50; company robot on by default since v2.10.52).
+ *   - `companyBot`: on for every member and co-admin unless an admin stored an explicit `false`,
+ *     so members with nothing stored and newly approved members can use the shared company robot.
+ *   - `personalBot`: fail-closed, only an explicit `true` set by an admin grants it.
+ * Admins are always allowed both, whatever is stored. Which groups a robot answers in is a separate,
+ * admin-only allowlist; neither permission lets a member add a group.
  */
 export const MemberDingtalkBotAccessSchema = z
     .object({
-        /** Whether the member is allowed to converse with the company shared DingTalk bot. Default false for non-admins. */
+        /** Whether the member is allowed to converse with the company shared DingTalk bot. Default true; an explicit `false` revokes it. */
         companyBot: z.boolean().optional(),
         /** Whether the member is allowed to configure & run a personal independent DingTalk bot. Default false for non-admins. */
         personalBot: z.boolean().optional(),
@@ -123,7 +127,7 @@ export interface EffectiveDingtalkBotAccess {
 
 export function resolveDingtalkBotAccess(role: AccountRole, raw?: MemberDingtalkBotAccess | null): EffectiveDingtalkBotAccess {
     if (role === 'admin') return { companyBot: true, personalBot: true };
-    return { companyBot: raw?.companyBot === true, personalBot: raw?.personalBot === true };
+    return { companyBot: raw?.companyBot !== false, personalBot: raw?.personalBot === true };
 }
 
 export const MemberGovernancePolicySchema = z

@@ -446,6 +446,10 @@ function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
 
 /** The one built-in MCP a group-chat robot session keeps: the platform's own tools. */
 const GROUP_SAFE_BUILTIN_MCP = 'lmc';
+/** Built-in memory item, and the one shared read-only space a group-safe session may query.
+ *  Never use bare `'all'` — Nowledge Mem reserves `space_id=all` as a cross-space wildcard. */
+const MEMORY_BUILTIN_ITEM_ID = 'nowledge-mem';
+const GROUP_SAFE_SHARED_MEMORY_SPACE = 'shared-all';
 
 interface UnifiedCatalogEntry {
     id: string;
@@ -2750,6 +2754,8 @@ export const marketplaceStore = {
      * the only built-in MCP is the platform one, the only other MCPs are team-published ones the
      * member has not attached secrets or overrides to, personal items, the member's secret vault,
      * managed SSH hosts and AI personalisation are left out, and team policy alone decides what is on.
+     * The one memory source it may name is the shared read-only company space, as
+     * `groupSafeSharedMemorySpace`, and only while an admin has not disabled the built-in memory item.
      */
     resolveRuntimeBundle(
         accountId: string,
@@ -2987,6 +2993,13 @@ export const marketplaceStore = {
             builtinRequiredMcps.length = 0;
             builtinRequiredMcps.push(GROUP_SAFE_BUILTIN_MCP);
         }
+        // Admin policy alone decides whether a group session may read the shared company knowledge
+        // space: the member's own memory switch, spaces and overrides play no part. `entries` already
+        // leaves out anything an admin disabled.
+        const groupSafeSharedMemorySpace = groupSafeOnly
+            && entries.some((entry) => entry.id === MEMORY_BUILTIN_ITEM_ID && entry.scope === 'builtin' && entry.policy !== 'disabled')
+            ? GROUP_SAFE_SHARED_MEMORY_SPACE
+            : undefined;
 
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
@@ -2996,6 +3009,9 @@ export const marketplaceStore = {
         const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
         const mcpFingerprintInput = {
             builtinRequiredMcps: sortedBuiltins,
+            // Only on a group-safe bundle, so every other bundle keeps the revision it had; a change of
+            // the memory policy moves the group revision and the runner remounts.
+            ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
                 serverName: s.serverName,
@@ -3052,6 +3068,7 @@ export const marketplaceStore = {
             ...(groupSafeOnly ? {} : { aiPersonalization: normalizedAi }),
             // Tells the runner this is the group-safe bundle, so it applies its own group limits too.
             ...(groupSafeOnly ? { groupSafeOnly: true as const } : {}),
+            ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,

@@ -97,6 +97,57 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true })).toEqual(before);
     });
 
+    it('names the shared read-only memory space on the group-safe bundle only, while admin policy allows memory', () => {
+        const safe = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(safe.groupSafeSharedMemorySpace).toBe('shared-all');
+        expect(JSON.parse(JSON.stringify(safe)).groupSafeSharedMemorySpace).toBe('shared-all');
+        // Older runners read `builtinRequiredMcps` alone: it still names the platform MCP and nothing else.
+        expect(safe.builtinRequiredMcps).toEqual(['lmc']);
+        for (const ordinary of [
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member'),
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, {}),
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: false }),
+            marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin'),
+        ]) {
+            expect('groupSafeSharedMemorySpace' in ordinary).toBe(false);
+        }
+
+        // The member's own memory switch plays no part: admin policy alone decides.
+        marketplaceStore.updateSubscription('acct_member', 'member', 'nowledge-mem', { enabled: false });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).not.toContain('nowledge-mem');
+        const memberOff = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(memberOff.groupSafeSharedMemorySpace).toBe('shared-all');
+        expect(memberOff.mcpRevision).toBe(safe.mcpRevision);
+
+        // Every policy but `disabled` keeps it.
+        for (const policy of ['optional', 'required', 'default_on'] as const) {
+            marketplaceStore.setAdminItemPolicy('nowledge-mem', policy);
+            const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+            expect(bundle.groupSafeSharedMemorySpace, policy).toBe('shared-all');
+            expect(bundle.mcpRevision, policy).toBe(safe.mcpRevision);
+        }
+    });
+
+    it('drops the shared memory space, and moves the group revision, once an admin disables memory', () => {
+        const ordinaryBefore = marketplaceStore.getRevisions('acct_admin', 'admin');
+        const before = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'disabled');
+        const disabled = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect('groupSafeSharedMemorySpace' in disabled).toBe(false);
+        expect(disabled.groupSafeOnly).toBe(true);
+        expect(disabled.builtinRequiredMcps).toEqual(['lmc']);
+        expect(disabled.mcpRevision).not.toBe(before.mcpRevision);
+        expect(marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true }).mcpRevision).toBe(disabled.mcpRevision);
+        expect('groupSafeSharedMemorySpace' in marketplaceStore.resolveRuntimeBundle('acct_member', 'member')).toBe(false);
+
+        // Back on: the space and the earlier revision return.
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'default_on');
+        const restored = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
+        expect(restored.groupSafeSharedMemorySpace).toBe('shared-all');
+        expect(restored.mcpRevision).toBe(before.mcpRevision);
+        expect(marketplaceStore.getRevisions('acct_admin', 'admin').mcpRevision).toBe(ordinaryBefore.mcpRevision);
+    });
+
     it('keeps only the platform MCP and team MCPs without member data, and drops everything personal', () => {
         const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
         expect(bundle.builtinRequiredMcps).toEqual(['lmc']);
@@ -151,10 +202,12 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(grouped.mcpServers.map((server: { serverName: string }) => server.serverName)).toEqual(['team-wiki']);
         expect(grouped.managedSshHosts).toEqual([]);
         expect(grouped.aiPersonalization).toBeUndefined();
+        expect(grouped.groupSafeSharedMemorySpace).toBe('shared-all');
 
         for (const token of ['dm-session-token', 'plain-session-token', 'device-token']) {
             const full = await get('/v1/lmc/marketplace/runtime', token);
             expect(full.builtinRequiredMcps, token).toContain('nowledge-mem');
+            expect('groupSafeSharedMemorySpace' in full, token).toBe(false);
             expect(full.mcpServers.map((server: { serverName: string }) => server.serverName), token).toContain('my-private-mcp');
             expect(full.aiPersonalization?.nickname, token).toBe('Ally');
         }

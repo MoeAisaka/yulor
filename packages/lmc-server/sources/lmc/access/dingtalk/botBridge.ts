@@ -81,7 +81,11 @@ export const BOT_DM_EFFORTS = ['low', 'medium', 'high'] as const;
 export const BOT_CONTINUATION_NUDGE = '[Yulor 系统续办提示]\n上一轮的工具调用已经结束，但没有输出任何文字结论。请不要重复已完成的操作，直接基于已有结果用中文给出完整的最终回复：结论、关键结果，以及产出文件的下载链接（如有）。';
 export const BOT_CONTINUATION_NUDGE_DISPLAY = '（系统自动追问：请给出最终结论）';
 export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没有生成文字结论；系统已自动追问一次，仍未收到回复。请回复「继续」重试，或稍后到 Yulor 网页端查看完整过程。）';
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置，仅基于本条提问与公司公共只读能力作答。' + BOT_COMPLETION_GUARD + '\n---\n';
+/**
+ * Group framing. Everything personal stays off limits; the one memory source a group turn may read
+ * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
+ */
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -1262,8 +1266,9 @@ export function createDingtalkBotBridge(deps: {
             : await authenticate(inbound, corpId);
         if (!sender) return;
 
-        // v2.10.50 robot permission, fail-closed for members and co-admins: without it nothing is
-        // created or dispatched, and the sender hears so at most once per cooldown.
+        // Robot permission, read from the effective member policy: the company robot is on unless an
+        // admin revoked it, a personal robot needs an explicit grant. Without it nothing is created
+        // or dispatched, and the sender hears so at most once per cooldown.
         const access = await deps.backend.resolveAccess(sender.accountId, sender.role);
         const botAccess = access.policy.dingtalkBotAccess;
         const permitted = sender.role === 'admin' || (personal ? botAccess?.personalBot === true : botAccess?.companyBot === true);

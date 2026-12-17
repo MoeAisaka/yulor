@@ -1078,6 +1078,23 @@ describe('group-safe MCP auto-allow', () => {
             .toEqual({ mcpServers: ['team-data-query'], directSqlServers: [] });
     });
 
+    it('offers read-only company memory only for a group bundle that names it and a mounted route', () => {
+        const mounted = { serverNames: ['nowledge-mem'], groupSafeReadOnlyNmemMounted: true };
+        const named = { ...bundle(true, server('nowledge-mem')), groupSafeSharedMemorySpace: 'shared-all' };
+        // The server itself stays off the general list: approval is per tool.
+        expect(resolveGroupSafeMcpAccess(named, mounted)).toEqual({ mcpServers: [], directSqlServers: [], groupSafeReadOnlyNmem: true });
+        for (const [refused, route] of [
+            [named, { serverNames: ['nowledge-mem'] }],
+            [named, { ...mounted, groupSafeReadOnlyNmemMounted: false }],
+            [bundle(true), mounted],
+            [{ ...named, groupSafeOnly: undefined }, mounted],
+            [{ ...named, groupSafeOnly: 'true' as unknown as boolean }, mounted],
+            [null, mounted],
+        ] as const) {
+            expect(resolveGroupSafeMcpAccess(refused, route).groupSafeReadOnlyNmem).toBeUndefined();
+        }
+    });
+
     it('approves the shared SQL tools only while every registered database is attested', () => {
         const registered = { serverNames: [], directSqlServerNames: ['orders-ro', 'users-ro'] };
         expect(resolveGroupSafeMcpAccess(bundle(true, server('orders-ro', 'sql'), server('users-ro', 'sql')), registered).directSqlServers)

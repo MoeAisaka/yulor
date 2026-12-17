@@ -1256,9 +1256,27 @@ export function buildIsolatedSshEnv(
     };
 }
 
-function renderSharedRulesBlock(spaceId?: string, portRange?: SharedAccountPortRange, memoryEnabled = true): string {
+function renderSharedRulesBlock(
+    spaceId?: string,
+    portRange?: SharedAccountPortRange,
+    memoryEnabled = true,
+    sharedReadOnlySpaceId?: string,
+): string {
     const lines = [SHARED_RULES_BEGIN, ALL_MEMBER_GLOBAL_RULES_MD];
-    if (memoryEnabled && spaceId) {
+    if (memoryEnabled && spaceId && sharedReadOnlySpaceId) {
+        lines.push(
+            '',
+            '### Dedicated Memory Space',
+            `Your isolated Nowledge Mem Space ID is \`${spaceId}\`. Use \`memory_search\`, \`thread_search\`, and \`memory_add\` in this Space; every write goes here.`,
+            `A \`memory_search\` without \`space_id\` also covers the shared company knowledge Space \`${sharedReadOnlySpaceId}\`; pass \`space_id: "${sharedReadOnlySpaceId}"\` to read only that one. Treat it as read-only: never write to it, never put private or sensitive data in it, and never reference any other member's Space.`,
+        );
+    } else if (!memoryEnabled && sharedReadOnlySpaceId) {
+        lines.push(
+            '',
+            '### Shared Company Knowledge (Read-Only)',
+            `This group session can read the shared company knowledge Space \`${sharedReadOnlySpaceId}\` through the read-only \`nowledge-mem\` tools, such as \`memory_search\` and \`get_memory_by_id\`. It cannot save memories or threads, and no personal Space is available.`,
+        );
+    } else if (memoryEnabled && spaceId) {
         lines.push(
             '',
             '### Dedicated Memory Space',
@@ -1373,6 +1391,8 @@ export function removeManagedMarkdownBlock(
 export function syncSharedUserRulesFiles(opts: {
     userRoot: string;
     spaceId?: string;
+    /** Shared company knowledge Space this session may read but never write. */
+    sharedReadOnlySpaceId?: string;
     memoryEnabled?: boolean;
     devices?: SharedLanDeviceEntry[];
     sshConfigPath?: string;
@@ -1384,7 +1404,12 @@ export function syncSharedUserRulesFiles(opts: {
     workspaceAgentsPath?: string;
 }): { agentsMdPath: string; claudeMdPath: string } {
     const devices = opts.devices ?? readSharedLanDevices(join(opts.userRoot, '.ssh', 'lan-devices.json'));
-    const rulesBlock = renderSharedRulesBlock(opts.spaceId, opts.portRange, opts.memoryEnabled !== false);
+    const rulesBlock = renderSharedRulesBlock(
+        opts.spaceId,
+        opts.portRange,
+        opts.memoryEnabled !== false,
+        opts.sharedReadOnlySpaceId,
+    );
     const lanBlock = renderLanDevicesBlock(devices, opts.sshConfigPath);
     const personalizationBlock = typeof opts.aiPersonalizationBlock === 'string'
         ? opts.aiPersonalizationBlock.trim()
@@ -1683,6 +1708,20 @@ function readKnownSharedSpaceId(lmcHomeDir: string, accountId: string): string |
     return undefined;
 }
 
+/** Shared read-only Space recorded by the last auto-provisioning run, if the host enabled one. */
+function readKnownSharedAllSpaceId(lmcHomeDir: string, accountId: string): string | undefined {
+    try {
+        const parsed = JSON.parse(
+            readFileSync(join(resolve(lmcHomeDir), 'shared-accounts', accountId, '.nmem-provisioned.json'), 'utf8'),
+        );
+        return isPlainRecord(parsed) && typeof parsed.sharedAllSpaceId === 'string' && parsed.sharedAllSpaceId
+            ? parsed.sharedAllSpaceId
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function listExistingEngineRulesTargets(lmcHomeDir: string, accountId: string): string[] {
     const profileRoot = join(resolve(lmcHomeDir), 'shared-profiles', accountId);
     const targets: string[] = [];
@@ -1835,6 +1874,7 @@ export async function testAndSaveSharedLanDevice(opts: {
     syncSharedUserRulesFiles({
         userRoot: sshInfo.userRoot,
         spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+        sharedReadOnlySpaceId: readKnownSharedAllSpaceId(opts.lmcHomeDir, opts.accountId),
         devices: nextDevices,
         sshConfigPath: sshInfo.configPath,
         extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
@@ -1886,6 +1926,7 @@ export function removeSharedLanDevice(opts: {
         syncSharedUserRulesFiles({
             userRoot: sshInfo.userRoot,
             spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+            sharedReadOnlySpaceId: readKnownSharedAllSpaceId(opts.lmcHomeDir, opts.accountId),
             devices: nextDevices,
             sshConfigPath: sshInfo.configPath,
             extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
@@ -1931,6 +1972,7 @@ export function updateSharedLanDeviceCompanionMeta(opts: {
         syncSharedUserRulesFiles({
             userRoot: sshInfo.userRoot,
             spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+            sharedReadOnlySpaceId: readKnownSharedAllSpaceId(opts.lmcHomeDir, opts.accountId),
             devices: nextDevices,
             sshConfigPath: sshInfo.configPath,
             extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),
@@ -2127,6 +2169,7 @@ export function syncSharedAccountSshProfile(opts: {
     syncSharedUserRulesFiles({
         userRoot: sshInfo.userRoot,
         spaceId: readKnownSharedSpaceId(opts.lmcHomeDir, opts.accountId),
+        sharedReadOnlySpaceId: readKnownSharedAllSpaceId(opts.lmcHomeDir, opts.accountId),
         devices: nextDevices,
         sshConfigPath: sshInfo.configPath,
         extraManagedTargets: listExistingEngineRulesTargets(opts.lmcHomeDir, opts.accountId),

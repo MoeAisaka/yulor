@@ -574,10 +574,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const groupSafeAccess = (bundle: typeof marketplaceBundle) => resolveGroupSafeMcpAccess(bundle, {
     serverNames: sharedPolicyRuntime ? Object.keys(sharedPolicyRuntime.mcpServers) : ownerMountedMcpServers,
     directSqlServerNames: ownerDirectSqlServers.map((server) => server.serverName),
+    groupSafeReadOnlyNmemMounted: sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true,
   });
   const refreshGroupSafeAccess = (bundle: typeof marketplaceBundle) => {
     const access = groupSafeAccess(bundle);
-    backend.setGroupSafeMcpServers(access.mcpServers, access.directSqlServers);
+    backend.setGroupSafeMcpServers(access.mcpServers, access.directSqlServers, access.groupSafeReadOnlyNmem);
   };
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
   let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
@@ -604,6 +605,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         userRoot: sharedPolicyRuntime?.userRoot,
         userSshDir: sharedPolicyRuntime?.userSshDir,
         spaceId: sharedPolicyRuntime?.spaceId,
+        sharedReadOnlySpaceId: sharedPolicyRuntime?.sharedReadOnlySpaceId,
         lanDevices: sharedPolicyRuntime?.lanDevices,
         sshConfigPath: sharedPolicyRuntime?.userSshConfigPath,
         portRange: sharedPolicyRuntime?.portRange,
@@ -701,6 +703,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     agyHomeDir: agyIsolation?.agyCliHomeDir,
     groupSafeMcpServers: initialGroupSafeAccess.mcpServers,
     groupSafeDirectSqlServers: initialGroupSafeAccess.directSqlServers,
+    groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem,
+    // A private chat of the same account shares this profile; its memory route must never be approved here.
+    confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
     log,
   });
 

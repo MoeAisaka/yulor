@@ -59,7 +59,7 @@ let fileCounter = 0;
 beforeAll(() => { dataDir = mkdtempSync(join(tmpdir(), 'lmc-dingtalk-bot-spec-')); });
 afterAll(() => { rmSync(dataDir, { recursive: true, force: true }); });
 
-// Members hold the company robot permission unless a test takes it away (v2.10.50 gate, fail-closed by default).
+// Members hold the company robot permission unless a test takes it away with an explicit `false`.
 const policyOf = (stored: Partial<MemberGovernancePolicy> | null = null): EffectiveMemberPolicy =>
     resolveEffectiveMemberPolicy('acct-any', 'member', { dingtalkBotAccess: { companyBot: true }, ...(stored ?? {}) } as MemberGovernancePolicy);
 
@@ -453,6 +453,12 @@ describe('rule 4: source framing and model routing', () => {
         expect(BOT_COMPLETION_GUARD).toBe('若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。');
         expect(grouped.content.text.startsWith('[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：')).toBe(true);
         expect(grouped.content.text).toContain('严禁读取或提及任何个人私有记忆、本机文件或敏感配置');
+        // The one memory source a group turn may read is the shared read-only company space.
+        expect(BOT_GROUP_PREFIX).toContain('nowledge-mem');
+        expect(BOT_GROUP_PREFIX).toContain('公司共享的只读知识空间（shared-all）');
+        expect(BOT_GROUP_PREFIX).toContain('不得查询或引用任何个人空间');
+        expect(BOT_GROUP_PREFIX).toContain('不得新增或改动任何记忆');
+        expect(BOT_DM_PREFIX).not.toContain('只读知识空间');
         expect(typeof direct.localKey).toBe('string');
     });
 
@@ -782,7 +788,8 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
     const DESIGN: AccountDepartmentInfo = { primaryDeptId: '200', topDeptId: '200', topDeptName: 'Design', leafDeptId: '200', leafDeptName: 'Design', deptPath: 'Design', ancestorIds: ['200'] };
     const allowlisted = { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001', 'cidGROUP0002'], botUserCooldownSec: 0 };
     // The fail-closed default: no company robot permission at all.
-    const noBotAccess = resolveEffectiveMemberPolicy('acct-any', 'member', null);
+    // The company robot is on by default: only an admin's explicit `false` takes it away.
+    const noBotAccess = resolveEffectiveMemberPolicy('acct-any', 'member', { dingtalkBotAccess: { companyBot: false } });
     const from = (staffId: string, nick: string, text: string, over: Record<string, unknown> = {}) => group(text, { senderStaffId: staffId, senderNick: nick, ...over });
 
     it('shares one admin-hosted session between a bound member and an unbound employee, and attributes each turn to its speaker', async () => {
@@ -831,7 +838,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         expect(w.posted.at(-1)!.strictReview).toBeUndefined();
     });
 
-    it('lets a bound member without the company robot permission use an allowlisted group, yet refuses the same member in single chat', async () => {
+    it('lets a bound member whose company robot permission was revoked use an allowlisted group, yet refuses the same member in single chat', async () => {
         const w = world({ runtime: allowlisted, policy: noBotAccess });
         w.member('staff001');
         await w.turn(group('群里可以问'));

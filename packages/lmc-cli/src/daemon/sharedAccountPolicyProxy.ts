@@ -51,6 +51,18 @@ import {
     touchIsolatedBrowser,
 } from './sharedBrowserManager';
 import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
+import {
+    combineNmemReplies,
+    createNmemToolsListSseFilter,
+    filterNmemToolsListJson,
+    guardNmemMemberRequest,
+    guardNmemReadOnlyRequest,
+    isEventStream,
+    parseMcpReply,
+    type NmemFirewallVerdict,
+    type NmemMemberSpaces,
+    type NmemSharedLookup,
+} from './nmemReadOnlyFirewall';
 import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 
 export {
@@ -61,10 +73,16 @@ export {
     type SharedAccountWorkspacePaths,
 };
 
+const DEFAULT_SPACE_ID_TEMPLATE = 'member-{accountSlug}';
 const SAFE_SPACE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
 const SAFE_THREAD_ID = /^[a-zA-Z0-9._:@-]{1,191}$/;
 const SAFE_PLUGIN_NAME = /^[a-zA-Z0-9._-]{1,128}$/;
 const MAX_CAPTURE_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_READ_ONLY_MCP_BODY_BYTES = 1024 * 1024;
+const MAX_MEMBER_MCP_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_BUFFERED_MCP_REPLY_BYTES = 8 * 1024 * 1024;
+/** How long a member's own search result may wait for the one from the shared Space. */
+const SHARED_LOOKUP_GRACE_MS = 4_000;
 const DEFAULT_INHERITED_AUTH_HEADERS = ['Authorization', 'X-NMEM-API-Key'];
 
 const ALWAYS_STRIPPED_MCP_HEADERS = new Set([
@@ -86,6 +104,8 @@ const ALWAYS_STRIPPED_MCP_HEADERS = new Set([
     'x-nmem-space-protocol',
     'x-nmem-host-agent-id',
 ]);
+
+const NMEM_IDENTITY_HEADERS = new Set(['x-nmem-space-id', 'x-nmem-agent-id', 'x-nmem-host-agent-id']);
 
 const FORWARDED_MCP_REQUEST_HEADERS = new Set([
     'accept',
@@ -170,6 +190,13 @@ export interface SharedAccountNmemAutoProvisionConfig {
     spaceIdTemplate?: string;
     /** Template for dedicated Agent Profile ID (default: `{spaceId}-helper`). */
     agentIdTemplate?: string;
+    /**
+     * Opt-in shared company knowledge Space (e.g. `shared-all`). Member sessions may then also read it, and a
+     * group-chat session may read it when the center names the same Space. Every Space stays `strict`
+     * upstream; this host's proxy does the sharing. Never `default`, never bare `all` (reserved as a
+     * cross-space wildcard by Nowledge Mem), and never a member Space.
+     */
+    sharedAllSpaceId?: string;
     /** Enable Antigravity scoped conversation capture proxy (default: true). */
     agyCaptureEnabled?: boolean;
     /** Optional host capture plugin directory override. */
@@ -240,6 +267,10 @@ export interface SharedAccountPolicyRuntime {
     userSshConfigPath?: string;
     /** Resolved dedicated Nowledge Mem Space ID (when active). */
     spaceId?: string;
+    /** Shared company knowledge Space this session may read but never write (when active). */
+    sharedReadOnlySpaceId?: string;
+    /** True only when the read-only `nowledge-mem` route of a group-chat session is mounted. */
+    groupSafeReadOnlyNmemMounted: boolean;
     /** Configured personal LAN devices for this account. */
     lanDevices?: SharedLanDeviceEntry[];
     /** Dedicated non-overlapping dev-server port range assigned to this account. */
@@ -452,6 +483,24 @@ export function resolveSharedAccountOverrideForSession(
     }
 }
 
+/**
+ * Accepts a shared Space ID only when it cannot be somebody's personal Space or a reserved wildcard:
+ * not `default`, not bare `all` (Nowledge Mem treats `space_id=all` as a built-in cross-space wildcard
+ * on REST and non-exact MCP routes), and not an ID the member template could produce. Anything else
+ * counts as unset, which keeps strict isolation.
+ */
+function parseSharedAllSpaceId(raw: unknown, spaceIdTemplate: string): string | undefined {
+    const spaceId = typeof raw === 'string' ? raw.trim() : '';
+    if (!SAFE_SPACE_ID.test(spaceId)) return undefined;
+    const lower = spaceId.toLowerCase();
+    const memberPrefixes = ['member-', spaceIdTemplate.split('{')[0].toLowerCase()].filter(Boolean);
+    if (lower === 'default' || lower === 'all' || memberPrefixes.some((prefix) => lower.startsWith(prefix))) {
+        logger.debug('[sharedAccountPolicyProxy] Ignoring sharedAllSpaceId: it names a reserved or personal memory Space');
+        return undefined;
+    }
+    return spaceId;
+}
+
 function parsePolicyEnv(raw: unknown): Record<string, string> | undefined {
     if (!isPlainRecord(raw)) return undefined;
     const env: Record<string, string> = {};
@@ -618,6 +667,8 @@ export function loadSharedAccountDefaultPolicy(lmcHomeDir?: string): SharedAccou
             if (typeof cfg.agentIdTemplate === 'string' && cfg.agentIdTemplate.trim().length > 0) {
                 auto.agentIdTemplate = cfg.agentIdTemplate.trim();
             }
+            const sharedAllSpaceId = parseSharedAllSpaceId(cfg.sharedAllSpaceId, auto.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE);
+            if (sharedAllSpaceId) auto.sharedAllSpaceId = sharedAllSpaceId;
             if (typeof cfg.agyCaptureEnabled === 'boolean') auto.agyCaptureEnabled = cfg.agyCaptureEnabled;
             if (typeof cfg.agyCapturePluginDir === 'string' && cfg.agyCapturePluginDir.trim().length > 0) {
                 auto.agyCapturePluginDir = cfg.agyCapturePluginDir.trim();
@@ -727,9 +778,10 @@ function directJsonRequest(
     });
 }
 
-const autoProvisionedCache = new Set<string>();
+/** Last configuration this process provisioned, per upstream and account. */
+const autoProvisionedCache = new Map<string, string>();
 
-function starterSharedWorkspaceAgentsMd(spaceId: string): string {
+function starterSharedWorkspaceAgentsMd(spaceId: string, sharedAllSpaceId?: string): string {
     return [
         '# Workspace Memory & Session Guidelines',
         '',
@@ -737,9 +789,98 @@ function starterSharedWorkspaceAgentsMd(spaceId: string): string {
         '',
         '- Use `memory_search` and `thread_search` when recalling prior notes, preferences, or earlier conversations.',
         '- Use `memory_add` to save concise, verified outcomes, preferences, or reusable decisions.',
-        '- Keep all context strictly scoped to this account and workspace.',
+        ...(sharedAllSpaceId
+            ? [
+                `- You may also read the shared company knowledge Space (\`${sharedAllSpaceId}\`). It is read-only: searches include it automatically, save everything to \`${spaceId}\`, and never write private or sensitive data to \`${sharedAllSpaceId}\`.`,
+                '- Never reference or blend context from any other member\'s Space.',
+            ]
+            : ['- Keep all context strictly scoped to this account and workspace.']),
         '',
     ].join('\n');
+}
+
+interface MemberSpaceGuidance {
+    spaceInstructions: string;
+    profileInstructions: string;
+    ruleBody: string;
+}
+
+function renderMemberSpaceGuidance(spaceId: string, sharedAllSpaceId?: string): MemberSpaceGuidance {
+    if (!sharedAllSpaceId) {
+        return {
+            spaceInstructions: `Operate strictly within Space ${spaceId}. Never reference or blend context from any other account or space.`,
+            profileInstructions: `Operate strictly within Space ${spaceId}. Never reference or assume context from other accounts or spaces.`,
+            ruleBody: `Operate strictly inside Space "${spaceId}". Do not reference, query, or blend context from any other account or space.`,
+        };
+    }
+    const shared = `Operate in personal Space "${spaceId}", with read-only access to the shared company Space "${sharedAllSpaceId}". `
+        + `Save every memory and thread to "${spaceId}". Never reference or blend context from any other member's Space, `
+        + `and never write private or sensitive data to "${sharedAllSpaceId}".`;
+    return { spaceInstructions: shared, profileInstructions: shared, ruleBody: shared };
+}
+
+function isSuccessStatus(status: number): boolean {
+    return status >= 200 && status < 300;
+}
+
+/** Creates the shared company Space, or closes it again if it was made to search other Spaces. */
+async function ensureSharedAllSpace(
+    baseUrl: URL,
+    apiKey: string | null,
+    spaces: unknown[],
+    sharedAllSpaceId: string,
+): Promise<void> {
+    const found = spaces.find(
+        (item): item is Record<string, unknown> => isPlainRecord(item) && (item.id === sharedAllSpaceId || item.key === sharedAllSpaceId),
+    );
+    if (!found) {
+        const created = await directJsonRequest(baseUrl, 'POST', '/spaces', apiKey, {
+            id: sharedAllSpaceId,
+            name: sharedAllSpaceId,
+            defaultRetrievalMode: 'strict',
+            sharedSpaceIds: [],
+            description: 'Shared company knowledge that every member can read',
+            instructions: `Space ${sharedAllSpaceId} holds company-wide knowledge every member can read. Never store private, personal, or sensitive data here.`,
+        });
+        if (created.status !== 409 && !isSuccessStatus(created.status)) {
+            throw new Error(`POST /spaces (${sharedAllSpaceId}) failed (HTTP ${created.status})`);
+        }
+        return;
+    }
+    const mode = found.defaultRetrievalMode ?? found.default_retrieval_mode;
+    const linked = found.sharedSpaceIds ?? found.shared_space_ids ?? [];
+    if (mode === 'strict' && Array.isArray(linked) && linked.length === 0) return;
+    const tightened = await directJsonRequest(
+        baseUrl,
+        'PATCH',
+        `/spaces/${encodeURIComponent(sharedAllSpaceId)}`,
+        apiKey,
+        { defaultRetrievalMode: 'strict', sharedSpaceIds: [] },
+    );
+    if (!isSuccessStatus(tightened.status)) {
+        throw new Error(`PATCH /spaces/${sharedAllSpaceId} failed (HTTP ${tightened.status})`);
+    }
+}
+
+/**
+ * Updates guidance text left from the other sharing mode. It is advice, not the boundary, so a failure
+ * here never blocks the session; text an administrator rewrote is left alone by the callers.
+ */
+async function refreshGuidanceText(
+    baseUrl: URL,
+    apiKey: string | null,
+    method: 'PATCH' | 'PUT',
+    path: string,
+    body: Record<string, unknown>,
+): Promise<void> {
+    try {
+        const updated = await directJsonRequest(baseUrl, method, path, apiKey, body);
+        if (!isSuccessStatus(updated.status)) {
+            logger.debug(`[sharedAccountPolicyProxy] ${method} ${path} failed (HTTP ${updated.status}); keeping the previous guidance text`);
+        }
+    } catch (error) {
+        logger.debug(`[sharedAccountPolicyProxy] ${method} ${path} failed; keeping the previous guidance text:`, error);
+    }
 }
 
 async function resolveAutoProvisionedPolicyEntry(
@@ -765,7 +906,7 @@ async function resolveAutoProvisionedPolicyEntry(
 
     const accountSlug = deriveSharedAccountSlug(safeAccountId, opts.accountUsername);
     const spaceId = renderSafeAutoId(
-        auto.spaceIdTemplate ?? 'member-{accountSlug}',
+        auto.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE,
         { accountSlug, accountId: safeAccountId },
         'spaceId',
     );
@@ -778,31 +919,50 @@ async function resolveAutoProvisionedPolicyEntry(
     const inheritFrom = auto.inheritHostHeadersFrom ?? 'nowledge-mem';
     const apiKey = readHostNmemApiKey(inheritFrom, hostHomeDir, codexHomeDir);
 
-    const cacheKey = `${auto.apiUrl}::${safeAccountId}::${spaceId}::${agentId}`;
+    const sharedAllSpaceId = auto.sharedAllSpaceId;
+    if (sharedAllSpaceId && sharedAllSpaceId.toLowerCase() === spaceId.toLowerCase()) {
+        throw new Error(`Invalid auto-provisioned spaceId: ${JSON.stringify(spaceId)} is the shared company Space`);
+    }
+    const guidance = renderMemberSpaceGuidance(spaceId, sharedAllSpaceId);
+
+    // Text this function wrote for the other sharing mode. Anything else was edited by an administrator.
+    const knownSharedSpaceIds = new Set<string | undefined>([undefined, sharedAllSpaceId]);
+    const isOutdatedGuidance = (current: unknown, field: keyof MemberSpaceGuidance): boolean =>
+        typeof current === 'string'
+        && current !== guidance[field]
+        && [...knownSharedSpaceIds].some((id) => renderMemberSpaceGuidance(spaceId, id)[field] === current);
+
+    const cacheKey = `${auto.apiUrl}::${safeAccountId}`;
+    const provisionFingerprint = JSON.stringify([spaceId, agentId, sharedAllSpaceId ?? null]);
     const markerPath = join(lmcHomeDir, 'shared-accounts', safeAccountId, '.nmem-provisioned.json');
-    let alreadyProvisioned = autoProvisionedCache.has(cacheKey);
+    let alreadyProvisioned = autoProvisionedCache.get(cacheKey) === provisionFingerprint;
     if (!alreadyProvisioned && existsSync(markerPath)) {
         const marker = readJsonRecord(markerPath);
+        if (typeof marker?.sharedAllSpaceId === 'string') knownSharedSpaceIds.add(marker.sharedAllSpaceId);
         if (
             marker &&
             marker.apiUrl === auto.apiUrl &&
             marker.spaceId === spaceId &&
-            marker.agentId === agentId
+            marker.agentId === agentId &&
+            // A change here, in either direction, reconciles the Space before the session starts.
+            marker.sharedAllSpaceId === sharedAllSpaceId
         ) {
             alreadyProvisioned = true;
-            autoProvisionedCache.add(cacheKey);
+            autoProvisionedCache.set(cacheKey, provisionFingerprint);
         }
     }
 
     if (!alreadyProvisioned) {
         try {
-            // 1. Ensure Space exists with strict isolation (`shared_space_ids: []`).
+            // 1. Ensure Space exists with strict isolation (`shared_space_ids: []`). The shared Space is
+            //    never linked here: exact Space routing does not support linked Spaces.
             const spacesRes = await directJsonRequest(baseUrl, 'GET', '/spaces', apiKey);
             if (spacesRes.status < 200 || spacesRes.status >= 300) {
                 throw new Error(`GET /spaces failed (HTTP ${spacesRes.status})`);
             }
             const spacesBody = isPlainRecord(spacesRes.body) ? spacesRes.body : {};
             const spaces = Array.isArray(spacesBody.spaces) ? spacesBody.spaces : [];
+            if (sharedAllSpaceId) await ensureSharedAllSpace(baseUrl, apiKey, spaces, sharedAllSpaceId);
             const foundSpace = spaces.find(
                 (item) => isPlainRecord(item) && (item.id === spaceId || item.key === spaceId),
             ) as Record<string, unknown> | undefined;
@@ -813,7 +973,7 @@ async function resolveAutoProvisionedPolicyEntry(
                     defaultRetrievalMode: 'strict',
                     sharedSpaceIds: [],
                     description: `Strict isolated memory space for ${displayName}`,
-                    instructions: `Operate strictly within Space ${spaceId}. Never reference or blend context from any other account or space.`,
+                    instructions: guidance.spaceInstructions,
                 });
                 if (createSpace.status !== 409 && (createSpace.status < 200 || createSpace.status >= 300)) {
                     throw new Error(`POST /spaces failed (HTTP ${createSpace.status})`);
@@ -832,6 +992,11 @@ async function resolveAutoProvisionedPolicyEntry(
                     if (tighten.status < 200 || tighten.status >= 300) {
                         throw new Error(`PATCH /spaces/${spaceId} failed (HTTP ${tighten.status})`);
                     }
+                }
+                if (isOutdatedGuidance(foundSpace.instructions, 'spaceInstructions')) {
+                    await refreshGuidanceText(baseUrl, apiKey, 'PATCH', `/spaces/${encodeURIComponent(spaceId)}`, {
+                        instructions: guidance.spaceInstructions,
+                    });
                 }
             }
 
@@ -853,7 +1018,7 @@ async function resolveAutoProvisionedPolicyEntry(
                                 : [])
                     : [];
             const foundProfile = existingProfiles.find(
-                (a) => isPlainRecord(a) && (a.id === agentId || a.agent_id === agentId || a.agentId === agentId),
+                (a): a is Record<string, unknown> => isPlainRecord(a) && (a.id === agentId || a.agent_id === agentId || a.agentId === agentId),
             );
             if (!foundProfile) {
                 const createProfile = await directJsonRequest(baseUrl, 'POST', '/settings/agent-profiles', apiKey, {
@@ -862,11 +1027,15 @@ async function resolveAutoProvisionedPolicyEntry(
                     role: 'member-assistant',
                     defaultSpaceId: spaceId,
                     description: `Dedicated assistant scoped strictly to Space ${spaceId}.`,
-                    instructions: `Operate strictly within Space ${spaceId}. Never reference or assume context from other accounts or spaces.`,
+                    instructions: guidance.profileInstructions,
                 });
                 if (createProfile.status !== 409 && (createProfile.status < 200 || createProfile.status >= 300)) {
                     throw new Error(`POST /settings/agent-profiles failed (HTTP ${createProfile.status})`);
                 }
+            } else if (isOutdatedGuidance(foundProfile.instructions, 'profileInstructions')) {
+                await refreshGuidanceText(baseUrl, apiKey, 'PATCH', `/settings/agent-profiles/${encodeURIComponent(agentId)}`, {
+                    instructions: guidance.profileInstructions,
+                });
             }
 
             // 3. Ensure active space-scoped boundary Guidance Rule exists.
@@ -880,26 +1049,35 @@ async function resolveAutoProvisionedPolicyEntry(
                         : isPlainRecord(rulesBody) && Array.isArray(rulesBody.rules)
                             ? rulesBody.rules
                             : [];
-                    const foundRule = existingRules.find((r) => isPlainRecord(r) && r.id === ruleId);
+                    const foundRule = existingRules.find(
+                        (r): r is Record<string, unknown> => isPlainRecord(r) && r.id === ruleId,
+                    );
+                    const boundaryRule = {
+                        id: ruleId,
+                        scope: 'space',
+                        spaceId,
+                        priority: 95,
+                        status: 'active',
+                        title: `Strict Space Boundary (${spaceId})`,
+                        body: guidance.ruleBody,
+                    };
                     if (!foundRule) {
                         const createRule = await directJsonRequest(
                             baseUrl,
                             'POST',
                             '/settings/rules',
                             apiKey,
-                            {
-                                id: ruleId,
-                                scope: 'space',
-                                spaceId,
-                                priority: 95,
-                                status: 'active',
-                                title: `Strict Space Boundary (${spaceId})`,
-                                body: `Operate strictly inside Space "${spaceId}". Do not reference, query, or blend context from any other account or space.`,
-                            },
+                            boundaryRule,
                         );
                         if (createRule.status !== 409 && (createRule.status < 200 || createRule.status >= 300)) {
                             throw new Error(`POST /settings/rules (${ruleId}) failed (HTTP ${createRule.status})`);
                         }
+                    } else if (isOutdatedGuidance(foundRule.body, 'ruleBody')) {
+                        await refreshGuidanceText(baseUrl, apiKey, 'PUT', `/settings/rules/${encodeURIComponent(ruleId)}`, {
+                            ...boundaryRule,
+                            status: foundRule.status ?? boundaryRule.status,
+                            priority: foundRule.priority ?? boundaryRule.priority,
+                        });
                     }
                 }
             }
@@ -908,7 +1086,13 @@ async function resolveAutoProvisionedPolicyEntry(
             mkdirSync(dirname(markerPath), { recursive: true, mode: 0o700 });
             writeFileSync(
                 markerPath,
-                JSON.stringify({ apiUrl: auto.apiUrl, spaceId, agentId, provisionedAt: new Date().toISOString() }, null, 2) + '\n',
+                JSON.stringify({
+                    apiUrl: auto.apiUrl,
+                    spaceId,
+                    agentId,
+                    ...(sharedAllSpaceId ? { sharedAllSpaceId } : {}),
+                    provisionedAt: new Date().toISOString(),
+                }, null, 2) + '\n',
                 { mode: 0o600 },
             );
             try {
@@ -916,7 +1100,7 @@ async function resolveAutoProvisionedPolicyEntry(
             } catch {
                 // Ignore on platforms without POSIX chmod.
             }
-            autoProvisionedCache.add(cacheKey);
+            autoProvisionedCache.set(cacheKey, provisionFingerprint);
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
             throw new Error(`无法自动初始化独立记忆空间（${spaceId}）：${detail}；已阻止启动以防越权回落默认空间`);
@@ -931,7 +1115,7 @@ async function resolveAutoProvisionedPolicyEntry(
             if (!existsSync(agentsMdPath)) {
                 try {
                     mkdirSync(wsDir, { recursive: true, mode: 0o700 });
-                    writeFileSync(agentsMdPath, starterSharedWorkspaceAgentsMd(spaceId), { mode: 0o600 });
+                    writeFileSync(agentsMdPath, starterSharedWorkspaceAgentsMd(spaceId, sharedAllSpaceId), { mode: 0o600 });
                 } catch (error) {
                     logger.debug('[sharedAccountPolicyProxy] Failed to seed workspace AGENTS.md:', error);
                 }
@@ -989,6 +1173,10 @@ interface ResolvedUpstreamMcpTarget {
     url: URL;
     lockedHeaders: Record<string, string>;
     strippedHeaderNames: Set<string>;
+    /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
+    readOnlyNmemSpace?: string;
+    /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
+    memberNmemSpaces?: NmemMemberSpaces;
 }
 
 interface ResolvedCaptureTarget {
@@ -1038,18 +1226,135 @@ function findInvalidHttpHeaderName(headers: Record<string, string>): string | nu
     return null;
 }
 
+/** Relays a `tools/list` response with every tool outside the read-only allowlist removed. */
+function relayReadOnlyToolsList(upstreamRes: IncomingMessage, res: ServerResponse, responseHeaders: Record<string, string | string[]>): void {
+    const status = upstreamRes.statusCode ?? 502;
+    const fail = (error: unknown): void => {
+        logger.debug('[sharedAccountPolicyProxy] Refusing to relay an unreadable tools/list response:', error);
+        upstreamRes.destroy();
+        sendJson(res, 502, { error: 'invalid_upstream_tools_list' });
+        if (!res.writableEnded) res.end();
+    };
+
+    if (isEventStream(upstreamRes.headers['content-type'])) {
+        const filter = createNmemToolsListSseFilter();
+        res.writeHead(status, responseHeaders);
+        upstreamRes.on('data', (chunk: Buffer) => {
+            try {
+                const out = filter.write(chunk);
+                if (out) res.write(out);
+            } catch (error) {
+                fail(error);
+            }
+        });
+        upstreamRes.on('end', () => {
+            try {
+                const tail = filter.end();
+                if (!res.writableEnded) res.end(tail);
+            } catch (error) {
+                fail(error);
+            }
+        });
+        upstreamRes.on('error', fail);
+        return;
+    }
+
+    void readBodyLimited(upstreamRes, MAX_BUFFERED_MCP_REPLY_BYTES).then((raw) => {
+        const filtered = filterNmemToolsListJson(raw.toString('utf8'));
+        if (filtered !== null) {
+            res.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
+            res.end(filtered);
+        } else if (status >= 400) {
+            // Keep the status (a lost MCP session is a 404 the client must see), drop the unreadable body.
+            sendJson(res, status, { error: 'upstream_mcp_error' });
+        } else {
+            fail('body is not JSON');
+        }
+    }).catch(fail);
+}
+
+interface CheckedNmemRequest {
+    body: Buffer;
+    spaceId: string;
+    filterToolsList: boolean;
+    sharedLookup?: NmemSharedLookup;
+}
+
+/** Applies the Space firewall of a Nowledge Mem route, then forwards the rebuilt request. */
+async function proxyGuardedNmemRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: ResolvedUpstreamMcpTarget,
+    engine: SharedAccountEngine,
+    route: { spaceId: string; maxBodyBytes: number; allowServerPush: boolean; guard: (rawBody: Buffer) => NmemFirewallVerdict },
+): Promise<void> {
+    const method = (req.method ?? 'POST').toUpperCase();
+    if (method === 'DELETE' || (method === 'GET' && route.allowServerPush)) {
+        // Ends or listens to the client's own MCP session; carries no message, so any body is discarded.
+        req.resume();
+        forwardMcpRequest(req, res, target, engine, { body: Buffer.alloc(0), spaceId: route.spaceId, filterToolsList: false });
+        return;
+    }
+    if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' });
+        return;
+    }
+    let rawBody: Buffer;
+    try {
+        rawBody = await readBodyLimited(req, route.maxBodyBytes);
+    } catch (error) {
+        const tooLarge = (error as { statusCode?: number } | null)?.statusCode === 413;
+        sendJson(res, tooLarge ? 413 : 400, { error: 'invalid_mcp_payload' });
+        return;
+    }
+    const verdict = route.guard(rawBody);
+    if (!verdict.ok) {
+        sendJson(res, verdict.status, verdict.payload);
+    } else if (verdict.sharedLookup) {
+        await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookup);
+    } else {
+        forwardMcpRequest(req, res, target, engine, verdict);
+    }
+}
+
 function proxyMcpRequest(
     req: IncomingMessage,
     res: ServerResponse,
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
 ): void {
-    const method = (req.method ?? 'POST').toUpperCase();
-    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
-        sendJson(res, 405, { error: 'method_not_allowed' });
+    const { readOnlyNmemSpace, memberNmemSpaces } = target;
+    const route = readOnlyNmemSpace !== undefined
+        ? {
+            spaceId: readOnlyNmemSpace,
+            maxBodyBytes: MAX_READ_ONLY_MCP_BODY_BYTES,
+            allowServerPush: false,
+            guard: (rawBody: Buffer) => guardNmemReadOnlyRequest(rawBody, readOnlyNmemSpace),
+        }
+        : memberNmemSpaces
+            ? {
+                spaceId: memberNmemSpaces.memberSpaceId,
+                maxBodyBytes: MAX_MEMBER_MCP_BODY_BYTES,
+                allowServerPush: true,
+                guard: (rawBody: Buffer) => guardNmemMemberRequest(rawBody, memberNmemSpaces),
+            }
+            : null;
+    if (!route) {
+        forwardMcpRequest(req, res, target, engine);
         return;
     }
+    void proxyGuardedNmemRequest(req, res, target, engine, route).catch((error) => {
+        logger.debug('[sharedAccountPolicyProxy] Memory route failure:', error);
+        sendJson(res, 500, { error: 'proxy_internal_error' });
+    });
+}
 
+function buildUpstreamMcpHeaders(
+    req: IncomingMessage,
+    target: ResolvedUpstreamMcpTarget,
+    engine: SharedAccountEngine,
+    checked?: Pick<CheckedNmemRequest, 'body' | 'spaceId'>,
+): Record<string, string> {
     const upstreamHeaders: Record<string, string> = {};
     for (const [rawKey, rawValue] of Object.entries(req.headers)) {
         const lower = rawKey.toLowerCase();
@@ -1069,7 +1374,142 @@ function proxyMcpRequest(
     if (!hasAppHeader) {
         upstreamHeaders.APP = defaultAppNameForEngine(engine);
     }
+    if (checked) {
+        // The member's agent profile belongs to the member Space only. On the shared Space no identity
+        // reaches upstream, whatever host headers were inherited. Without exact routing upstream would
+        // still resolve memory IDs and paths from other Spaces.
+        const keepsAgent = checked.spaceId === target.memberNmemSpaces?.memberSpaceId;
+        for (const name of Object.keys(upstreamHeaders)) {
+            const lower = name.toLowerCase();
+            const replaced = lower === 'x-nmem-space-id' || lower === 'x-nmem-space-protocol';
+            if (replaced || (NMEM_IDENTITY_HEADERS.has(lower) && !keepsAgent)) delete upstreamHeaders[name];
+        }
+        upstreamHeaders['X-Nmem-Space-Id'] = checked.spaceId;
+        upstreamHeaders['x-nmem-space-protocol'] = 'exact-v1';
+        if (checked.body.length > 0) {
+            upstreamHeaders['content-type'] = 'application/json';
+            upstreamHeaders['content-length'] = String(checked.body.length);
+        }
+    }
+    return upstreamHeaders;
+}
 
+function upstreamMcpRequestOptions(target: ResolvedUpstreamMcpTarget, method: string, headers: Record<string, string>): https.RequestOptions {
+    return {
+        protocol: target.url.protocol,
+        hostname: target.url.hostname,
+        port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
+        path: `${target.url.pathname}${target.url.search}`,
+        method,
+        headers,
+        // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
+        agent: false,
+    };
+}
+
+function pickMcpResponseHeaders(upstreamRes: IncomingMessage): Record<string, string | string[]> {
+    const responseHeaders: Record<string, string | string[]> = {};
+    for (const headerName of ['content-type', 'mcp-session-id', 'cache-control', 'x-accel-buffering']) {
+        const val = upstreamRes.headers[headerName];
+        if (val !== undefined) responseHeaders[headerName] = val;
+    }
+    return responseHeaders;
+}
+
+interface BufferedMcpReply {
+    status: number;
+    headers: Record<string, string | string[]>;
+    contentType?: string;
+    body: Buffer;
+}
+
+async function fetchMcpReply(
+    target: ResolvedUpstreamMcpTarget,
+    headers: Record<string, string>,
+    body: Buffer,
+    signal: AbortSignal,
+): Promise<BufferedMcpReply> {
+    const invalidHeaderName = findInvalidHttpHeaderName(headers);
+    if (invalidHeaderName) throw new Error(`Invalid upstream HTTP header: ${invalidHeaderName}`);
+    const transport = target.url.protocol === 'https:' ? https : http;
+    const upstreamRes = await new Promise<IncomingMessage>((resolveReply, rejectReply) => {
+        const upstreamReq = transport.request({ ...upstreamMcpRequestOptions(target, 'POST', headers), signal }, resolveReply);
+        upstreamReq.on('error', rejectReply);
+        upstreamReq.end(body);
+    });
+    return {
+        status: upstreamRes.statusCode ?? 502,
+        headers: pickMcpResponseHeaders(upstreamRes),
+        contentType: upstreamRes.headers['content-type'],
+        body: await readBodyLimited(upstreamRes, MAX_BUFFERED_MCP_REPLY_BYTES),
+    };
+}
+
+/**
+ * Runs a member's lookup on their own Space and on the shared one in parallel and answers with both.
+ * The member's own reply decides the outcome: a slow, failed or empty shared lookup leaves it as it is.
+ */
+async function relayCombinedNmemLookup(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: ResolvedUpstreamMcpTarget,
+    engine: SharedAccountEngine,
+    own: CheckedNmemRequest,
+    lookup: NmemSharedLookup,
+): Promise<void> {
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    const sharedReply = fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, lookup), lookup.body, abort.signal)
+        .then((reply) => (reply.status === 200 ? parseMcpReply(reply.contentType, reply.body) : null))
+        .catch((error: unknown) => {
+            logger.debug('[sharedAccountPolicyProxy] Shared memory lookup failed; using personal results only:', error);
+            return null;
+        });
+
+    let ownReply: BufferedMcpReply;
+    try {
+        ownReply = await fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, own), own.body, abort.signal);
+    } catch (error) {
+        logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
+        sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
+        abort.abort();
+        return;
+    }
+
+    const ownMessage = ownReply.status === 200 ? parseMcpReply(ownReply.contentType, ownReply.body) : null;
+    let combined: Record<string, unknown> | null = null;
+    if (ownMessage) {
+        let graceTimer: NodeJS.Timeout | undefined;
+        const gaveUp = new Promise<null>((resolveWait) => {
+            graceTimer = setTimeout(() => resolveWait(null), SHARED_LOOKUP_GRACE_MS);
+        });
+        combined = combineNmemReplies(ownMessage, await Promise.race([sharedReply, gaveUp]), lookup, own.spaceId);
+        clearTimeout(graceTimer);
+    }
+    if (!res.destroyed) {
+        const message = combined ? JSON.stringify(combined) : null;
+        res.writeHead(ownReply.status, ownReply.headers);
+        res.end(message === null
+            ? ownReply.body
+            : isEventStream(ownReply.contentType) ? `event: message\ndata: ${message}\n\n` : message);
+    }
+    abort.abort();
+}
+
+function forwardMcpRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    target: ResolvedUpstreamMcpTarget,
+    engine: SharedAccountEngine,
+    checked?: CheckedNmemRequest,
+): void {
+    const method = (req.method ?? 'POST').toUpperCase();
+    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
+        sendJson(res, 405, { error: 'method_not_allowed' });
+        return;
+    }
+
+    const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
     const invalidHeaderName = findInvalidHttpHeaderName(upstreamHeaders);
     if (invalidHeaderName) {
         logger.debug(`[sharedAccountPolicyProxy] Refusing upstream MCP request with invalid HTTP header: ${invalidHeaderName}`);
@@ -1084,21 +1524,12 @@ function proxyMcpRequest(
     let upstreamReq: http.ClientRequest;
     try {
         upstreamReq = transport.request(
-            {
-                protocol: target.url.protocol,
-                hostname: target.url.hostname,
-                port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
-                path: `${target.url.pathname}${target.url.search}`,
-                method,
-                headers: upstreamHeaders,
-                // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
-                agent: false,
-            },
+            upstreamMcpRequestOptions(target, method, upstreamHeaders),
             (upstreamRes) => {
-                const responseHeaders: Record<string, string | string[]> = {};
-                for (const headerName of ['content-type', 'mcp-session-id', 'cache-control', 'x-accel-buffering']) {
-                    const val = upstreamRes.headers[headerName];
-                    if (val !== undefined) responseHeaders[headerName] = val;
+                const responseHeaders = pickMcpResponseHeaders(upstreamRes);
+                if (checked?.filterToolsList) {
+                    relayReadOnlyToolsList(upstreamRes, res, responseHeaders);
+                    return;
                 }
                 res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
                 upstreamRes.pipe(res);
@@ -1124,7 +1555,11 @@ function proxyMcpRequest(
         }
     });
 
-    req.pipe(upstreamReq);
+    if (checked) {
+        upstreamReq.end(checked.body);
+    } else {
+        req.pipe(upstreamReq);
+    }
 }
 
 function decodeThreadSegment(rawSegment: string): string | null {
@@ -1305,11 +1740,20 @@ export async function startSharedAccountPolicyRuntime(
         expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
     );
 
-    const nmemDisabledByMarketplace = Boolean(
-        opts.marketplaceBundle
-        && !opts.marketplaceBundle.builtinRequiredMcps.includes('nowledge-mem'),
-    );
+    // A group-chat session never gets personal memory or conversation capture, whatever the bundle lists.
+    const groupSafeOnly = opts.marketplaceBundle?.groupSafeOnly === true;
+    const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
+        Boolean(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+    const nmemDisabledByMarketplace = isPersonalMemoryOff(opts.marketplaceBundle);
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
+    const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
+    // Double lock: the center's bundle and this host's policy must name exactly the same shared Space.
+    const groupSharedSpaceId = groupSafeOnly
+        && nmemAutoProvision?.sharedAllSpaceId !== undefined
+        && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId
+        ? nmemAutoProvision.sharedAllSpaceId
+        : undefined;
+    let memberSharedSpaceId: string | undefined;
     let policy = loadSharedAccountPolicy(safeAccountId, lmcHomeDir);
     if (!policy) {
         if (defaultPolicy) {
@@ -1327,9 +1771,11 @@ export async function startSharedAccountPolicyRuntime(
                     hostHomeDir,
                     codexHomeDir,
                 );
+                memberSharedSpaceId = nmemAutoProvision?.sharedAllSpaceId;
             }
         }
     }
+    const sharedReadOnlySpaceId = groupSharedSpaceId ?? memberSharedSpaceId;
 
     // Baseline fail-closed guard so non-owner sessions cannot read host ~/.config/nowledge-mem via CLI.
     const env: Record<string, string> = {
@@ -1443,6 +1889,7 @@ export async function startSharedAccountPolicyRuntime(
             syncSharedUserRulesFiles({
                 userRoot: wsPaths.userRoot,
                 spaceId: resolvedSpaceId,
+                sharedReadOnlySpaceId,
                 memoryEnabled: !nmemDisabledByMarketplace,
                 devices: lanDevices,
                 sshConfigPath: userSshConfigPath,
@@ -1468,6 +1915,7 @@ export async function startSharedAccountPolicyRuntime(
                 hostCodexHomeDir: codexHomeDir,
                 userRoot: wsPaths.userRoot,
                 spaceId: resolvedSpaceId,
+                sharedReadOnlySpaceId,
                 memoryEnabled: !nmemDisabledByMarketplace,
                 lanDevices,
                 sshConfigPath: userSshConfigPath,
@@ -1521,6 +1969,7 @@ export async function startSharedAccountPolicyRuntime(
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,
                     spaceId: resolvedSpaceId,
+                    sharedReadOnlySpaceId,
                     memoryEnabled: !nmemDisabledByMarketplace,
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
@@ -1558,13 +2007,17 @@ export async function startSharedAccountPolicyRuntime(
         }
         syncMarketplaceRules = (nextBundle) => {
             try {
-                const nextMemoryEnabled = !(nextBundle && !nextBundle.builtinRequiredMcps.includes('nowledge-mem'));
+                const nextMemoryEnabled = !isPersonalMemoryOff(nextBundle);
+                const groupMemoryOffered = groupSharedSpaceId !== undefined
+                    && nextBundle?.groupSafeOnly === true
+                    && nextBundle.groupSafeSharedMemorySpace === groupSharedSpaceId;
                 const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
                     (p): p is string => Boolean(p),
                 );
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,
                     spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
+                    sharedReadOnlySpaceId: nextMemoryEnabled || groupMemoryOffered ? sharedReadOnlySpaceId : undefined,
                     memoryEnabled: nextMemoryEnabled,
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
@@ -1670,56 +2123,86 @@ export async function startSharedAccountPolicyRuntime(
     }
 
     const upstreamMcpTargets = new Map<string, ResolvedUpstreamMcpTarget>();
-    if (policy?.mcpServers) {
-        for (const [serverName, serverPolicy] of Object.entries(policy.mcpServers)) {
-            if (nmemDisabledByMarketplace && serverName === 'nowledge-mem') continue;
-            const parsedUrl = parseHttpUrl(serverPolicy.url);
-            if (!parsedUrl) continue;
-
-            const lockedHeaders: Record<string, string> = {};
-            if (serverPolicy.inheritHostHeadersFrom) {
-                const hostHeaders = readHostMcpHeaders(serverPolicy.inheritHostHeadersFrom, hostHomeDir, codexHomeDir);
-                const allowedLower = new Set(
-                    (serverPolicy.inheritHeaderNames ?? DEFAULT_INHERITED_AUTH_HEADERS).map((h) => h.toLowerCase()),
-                );
-                for (const [hk, hv] of Object.entries(hostHeaders)) {
-                    if (allowedLower.has(hk.toLowerCase())) {
-                        lockedHeaders[hk] = hv;
-                    }
-                }
-            }
-            if (serverPolicy.headers) {
-                // Policy headers overwrite any inherited header case-insensitively.
-                for (const [pk, pv] of Object.entries(serverPolicy.headers)) {
-                    for (const existingKey of Object.keys(lockedHeaders)) {
-                        if (existingKey.toLowerCase() === pk.toLowerCase()) {
-                            delete lockedHeaders[existingKey];
-                        }
-                    }
-                    lockedHeaders[pk] = pv;
-                }
-            }
-
-            const strippedHeaderNames = new Set(ALWAYS_STRIPPED_MCP_HEADERS);
-            for (const key of Object.keys(lockedHeaders)) {
-                strippedHeaderNames.add(key.toLowerCase());
-            }
-            for (const extra of serverPolicy.stripRequestHeaders ?? []) {
-                strippedHeaderNames.add(extra.toLowerCase());
-            }
-
-            const invalidPolicyHeader = findInvalidHttpHeaderName(lockedHeaders);
-            if (invalidPolicyHeader) {
-                logger.debug(`[sharedAccountPolicyProxy] Skipping policy MCP ${serverName} due to invalid HTTP header: ${invalidPolicyHeader}`);
-                continue;
-            }
-            upstreamMcpTargets.set(serverName, {
-                url: parsedUrl,
-                lockedHeaders,
-                strippedHeaderNames,
-            });
-        }
+    const policyMcpServers = Object.entries(policy?.mcpServers ?? {})
+        .filter(([serverName]) => !(nmemDisabledByMarketplace && serverName === 'nowledge-mem'));
+    if (groupSharedSpaceId !== undefined && nmemAutoProvision) {
+        policyMcpServers.push(['nowledge-mem', {
+            url: nmemAutoProvision.mcpUrl ?? `${nmemAutoProvision.apiUrl}/mcp`,
+            inheritHostHeadersFrom: nmemAutoProvision.inheritHostHeadersFrom ?? 'nowledge-mem',
+            ...(nmemAutoProvision.inheritHeaderNames ? { inheritHeaderNames: nmemAutoProvision.inheritHeaderNames } : {}),
+            headers: {
+                'X-Nmem-Space-Id': groupSharedSpaceId,
+                'x-nmem-space-protocol': 'exact-v1',
+                'X-Nmem-Tool-Set': 'external-agent',
+                'X-Nowledge-Tool-Schema-Profile': 'slim',
+            },
+        }]);
     }
+    for (const [serverName, serverPolicy] of policyMcpServers) {
+        const parsedUrl = parseHttpUrl(serverPolicy.url);
+        if (!parsedUrl) continue;
+
+        const lockedHeaders: Record<string, string> = {};
+        if (serverPolicy.inheritHostHeadersFrom) {
+            const hostHeaders = readHostMcpHeaders(serverPolicy.inheritHostHeadersFrom, hostHomeDir, codexHomeDir);
+            const allowedLower = new Set(
+                (serverPolicy.inheritHeaderNames ?? DEFAULT_INHERITED_AUTH_HEADERS).map((h) => h.toLowerCase()),
+            );
+            for (const [hk, hv] of Object.entries(hostHeaders)) {
+                if (allowedLower.has(hk.toLowerCase())) {
+                    lockedHeaders[hk] = hv;
+                }
+            }
+        }
+        if (serverPolicy.headers) {
+            // Policy headers overwrite any inherited header case-insensitively.
+            for (const [pk, pv] of Object.entries(serverPolicy.headers)) {
+                for (const existingKey of Object.keys(lockedHeaders)) {
+                    if (existingKey.toLowerCase() === pk.toLowerCase()) {
+                        delete lockedHeaders[existingKey];
+                    }
+                }
+                lockedHeaders[pk] = pv;
+            }
+        }
+
+        const strippedHeaderNames = new Set(ALWAYS_STRIPPED_MCP_HEADERS);
+        for (const key of Object.keys(lockedHeaders)) {
+            strippedHeaderNames.add(key.toLowerCase());
+        }
+        for (const extra of serverPolicy.stripRequestHeaders ?? []) {
+            strippedHeaderNames.add(extra.toLowerCase());
+        }
+
+        const invalidPolicyHeader = findInvalidHttpHeaderName(lockedHeaders);
+        if (invalidPolicyHeader) {
+            logger.debug(`[sharedAccountPolicyProxy] Skipping policy MCP ${serverName} due to invalid HTTP header: ${invalidPolicyHeader}`);
+            continue;
+        }
+        // Every route to Nowledge Mem gets a Space firewall, under whatever name the host mounted it.
+        const policySpaceId = Object.entries(serverPolicy.headers ?? {})
+            .find(([name]) => name.toLowerCase() === 'x-nmem-space-id')?.[1].trim();
+        const isNmemRoute = serverName === 'nowledge-mem' || policySpaceId !== undefined;
+        // In a group session `nowledge-mem` can only be the entry added above.
+        const readOnlyNmemSpace = serverName === 'nowledge-mem' ? groupSharedSpaceId : undefined;
+        const memberSpaceId = policySpaceId || rawSpaceId;
+        if (isNmemRoute && readOnlyNmemSpace === undefined && (groupSafeOnly || !memberSpaceId || !SAFE_SPACE_ID.test(memberSpaceId))) {
+            // Without a Space of its own the route would fall back to the host owner's default Space.
+            logger.debug(`[sharedAccountPolicyProxy] Skipping memory MCP ${serverName}: no member Space is configured for it`);
+            continue;
+        }
+        upstreamMcpTargets.set(serverName, {
+            url: parsedUrl,
+            lockedHeaders,
+            strippedHeaderNames,
+            ...(readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
+            ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
+                ? { memberNmemSpaces: { memberSpaceId, ...(memberSharedSpaceId ? { sharedAllSpaceId: memberSharedSpaceId } : {}) } }
+                : {}),
+        });
+    }
+
+    const groupSafeReadOnlyNmemMounted = upstreamMcpTargets.get('nowledge-mem')?.readOnlyNmemSpace !== undefined;
 
     const directSqlHandlers = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>();
     // Inject Marketplace MCP servers for this shared account:
@@ -1816,6 +2299,8 @@ export async function startSharedAccountPolicyRuntime(
             userSshDir,
             userSshConfigPath,
             spaceId: resolvedSpaceId,
+            sharedReadOnlySpaceId,
+            groupSafeReadOnlyNmemMounted,
             lanDevices,
             portRange,
             syncMarketplaceRules,
@@ -2223,6 +2708,8 @@ export async function startSharedAccountPolicyRuntime(
         userSshDir,
         userSshConfigPath,
         spaceId: resolvedSpaceId,
+        sharedReadOnlySpaceId,
+        groupSafeReadOnlyNmemMounted,
         lanDevices,
         portRange,
         syncMarketplaceRules,

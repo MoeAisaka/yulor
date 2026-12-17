@@ -18,6 +18,7 @@ import {
     startSharedAccountPolicyRuntime,
     type SharedAccountPolicyRuntime,
 } from './sharedAccountPolicyProxy';
+import { GROUP_SAFE_NMEM_READONLY_TOOLS, type MarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 
 interface RecordedRequest {
     method: string;
@@ -1096,5 +1097,646 @@ describe('sharedAccountPolicyProxy', () => {
             lmcHomeDir: lmcHome,
             hostHomeDir: hostHome,
         })).rejects.toThrow();
+    });
+
+    interface FakeNmemReplies {
+        toolsList: 'json' | 'sse' | 'garbage' | 'lost-session';
+        /** Answers `tools/call`; without it the call is echoed back. */
+        toolCall?: (call: { name: string; space: string; message: any }, res: ServerResponse) => void;
+    }
+
+    /** In-memory Nowledge Mem: provisioning REST routes plus an MCP endpoint answering JSON or SSE. */
+    async function startFakeNmem(): Promise<{
+        url: string;
+        requests: RecordedRequest[];
+        spaces: Array<Record<string, unknown>>;
+        profiles: Array<Record<string, unknown>>;
+        rules: Array<Record<string, unknown>>;
+        replies: FakeNmemReplies;
+        writes: () => string[];
+        mcpCalls: () => Array<{ headers: http.IncomingHttpHeaders; message: any }>;
+    }> {
+        const spaces: Array<Record<string, unknown>> = [];
+        const profiles: Array<Record<string, unknown>> = [];
+        const rules: Array<Record<string, unknown>> = [];
+        const replies: FakeNmemReplies = { toolsList: 'json' };
+        const collections: Record<string, { key: string; rows: Array<Record<string, unknown>> }> = {
+            '/spaces': { key: 'spaces', rows: spaces },
+            '/settings/agent-profiles': { key: 'agentProfiles', rows: profiles },
+            '/settings/rules': { key: 'rules', rows: rules },
+        };
+        const tools = [...GROUP_SAFE_NMEM_READONLY_TOOLS, 'memory_add', 'sync_thread', 'thread_search', 'mem_fs']
+            .map((name) => ({ name, description: `${name} 说明`, inputSchema: { type: 'object' } }));
+        const upstream = await startMockUpstreamServer((req, body, res) => {
+            const path = (req.url ?? '/').split('?')[0];
+            const json = (status: number, payload: unknown): void => {
+                res.writeHead(status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(payload));
+            };
+            if (path === '/mcp') {
+                const message = body ? JSON.parse(body) : {};
+                if (message.method === 'tools/call' && replies.toolCall) {
+                    replies.toolCall({ name: message.params.name, space: message.params.arguments.space_id, message }, res);
+                } else if (message.method !== 'tools/list') {
+                    json(200, { jsonrpc: '2.0', id: message.id ?? null, result: { echoed: message.params ?? null } });
+                } else if (replies.toolsList === 'json') {
+                    json(200, { jsonrpc: '2.0', id: message.id, result: { tools, nextCursor: 'c2' } });
+                } else if (replies.toolsList === 'garbage') {
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.end('memory_add sync_thread');
+                } else if (replies.toolsList === 'lost-session') {
+                    res.writeHead(404, { 'Content-Type': 'text/plain' });
+                    res.end('memory_add: session not found');
+                } else {
+                    // Same framing as the real server: a priming event, CRLF line ends, then the message.
+                    const payload = JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools } });
+                    const frame = Buffer.from(`data: \r\nid: 0\r\nretry: 3000\r\n\r\nevent: message\r\ndata: ${payload}\r\n\r\ndata: memory_add not json\r\n\r\n`);
+                    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'mcp-session-id': 'sess-1' });
+                    // Split inside a multi-byte character and inside an event.
+                    const cut = frame.indexOf(Buffer.from('说')) + 1;
+                    res.write(frame.subarray(0, cut));
+                    setTimeout(() => res.end(frame.subarray(cut)), 20);
+                }
+                return;
+            }
+            const collection = Object.keys(collections).find((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+            if (!collection) return json(404, {});
+            const { key, rows } = collections[collection];
+            if (req.method === 'GET') return json(200, { [key]: rows });
+            if (req.method === 'POST') {
+                rows.push(JSON.parse(body));
+                return json(201, {});
+            }
+            const row = rows.find((item) => item.id === decodeURIComponent(path.slice(collection.length + 1)));
+            if (!row) return json(404, {});
+            Object.assign(row, JSON.parse(body));
+            return json(200, row);
+        });
+        servers.push(upstream.close);
+        return {
+            url: upstream.url,
+            requests: upstream.requests,
+            spaces,
+            profiles,
+            rules,
+            replies,
+            writes: () => upstream.requests
+                .filter((item) => item.method !== 'GET' && item.url !== '/mcp')
+                .map((item) => `${item.method} ${item.url}`),
+            mcpCalls: () => upstream.requests
+                .filter((item) => item.url === '/mcp')
+                .map((item) => ({ headers: item.headers, message: item.body ? JSON.parse(item.body) : null })),
+        };
+    }
+
+    function prepareNmemHost(apiUrl: string): {
+        lmcHome: string;
+        hostHome: string;
+        pluginDir: string;
+        writePolicy: (auto: Record<string, unknown>, accounts?: Record<string, unknown>) => void;
+    } {
+        const root = makeTempDir('lmc-shared-all-');
+        const hostHome = join(root, 'host-home');
+        const lmcHome = join(root, 'lmc-home');
+        const pluginDir = join(hostHome, '.gemini', 'config', 'plugins', 'nowledge-mem-capture');
+        mkdirSync(pluginDir, { recursive: true });
+        mkdirSync(lmcHome, { recursive: true });
+        writeFileSync(join(hostHome, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+            mcpServers: {
+                'nowledge-mem': {
+                    url: `${apiUrl}/mcp`,
+                    headers: { Authorization: 'Bearer HOST_KEY', 'X-Nmem-Agent-Id': 'host-owner', 'X-Nmem-Space-Id': 'default' },
+                },
+            },
+        }));
+        return {
+            lmcHome,
+            hostHome,
+            pluginDir,
+            writePolicy: (auto, accounts = {}) => writeFileSync(join(lmcHome, 'shared-account-policies.json'), JSON.stringify({
+                schemaVersion: 2,
+                accounts,
+                defaultPolicy: { nmemAutoProvision: { enabled: true, apiUrl, ...auto } },
+            })),
+        };
+    }
+
+    const bundleOf = (extra: Partial<MarketplaceRuntimeBundle>): MarketplaceRuntimeBundle => ({
+        revision: 1,
+        accountId: 'acct_group',
+        builtinRequiredMcps: ['lmc'],
+        mcpServers: [],
+        skills: [],
+        workflows: [],
+        managedEnv: {},
+        summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+        ...extra,
+    });
+    const groupBundle = (space?: string): MarketplaceRuntimeBundle =>
+        bundleOf({ groupSafeOnly: true, ...(space !== undefined ? { groupSafeSharedMemorySpace: space } : {}) });
+
+    it('creates the shared Space only while the host opts in, and keeps every Space strict throughout', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        const workspaceDir = join(lmcHome, 'shared-workspaces', 'acct_bob');
+        const start = async (): Promise<SharedAccountPolicyRuntime> => {
+            const runtime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_bob', accountUsername: 'bob', workspaceDir, engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+            });
+            runtimes.push(runtime);
+            return runtime;
+        };
+        const member = () => nmem.spaces.find((space) => space.id === 'member-bob');
+
+        // Unset: strict, and the shared Space is never created or mentioned.
+        writePolicy({});
+        const strict = await start();
+        expect(nmem.spaces.map((space) => space.id)).toEqual(['member-bob']);
+        expect(member()).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        expect(strict.sharedReadOnlySpaceId).toBeUndefined();
+        const strictRule = nmem.rules[0].body;
+
+        // Opt in: an already provisioned member is reconciled although the marker file exists.
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+        const shared = await start();
+        expect(nmem.spaces.find((space) => space.id === 'shared-all')).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        expect(member()).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        for (const text of [nmem.rules[0].body, nmem.profiles[0].instructions, member()?.instructions]) {
+            expect(text).toContain('read-only access to the shared company Space "shared-all"');
+            expect(text).toContain('never write private or sensitive data to "shared-all"');
+        }
+        expect(shared).toMatchObject({ spaceId: 'member-bob', sharedReadOnlySpaceId: 'shared-all', groupSafeReadOnlyNmemMounted: false });
+        const userRules = readFileSync(join(shared.userRoot!, 'AGENTS.md'), 'utf8');
+        expect(userRules).toContain('shared company knowledge Space `shared-all`');
+        // The member's own route stays pinned to the member Space, and capture keeps writing there.
+        const mcp = shared.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'X-Nmem-Space-Id': 'shared-all' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+        expect(nmem.mcpCalls().at(-1)?.headers['x-nmem-space-id']).toBe('member-bob');
+        expect(shared.env.NMEM_SPACE).toBe('member-bob');
+
+        // A link to any other Space, or a widened shared Space, is repaired on the next provisioning.
+        member()!.sharedSpaceIds = ['shared-all', 'member-alice'];
+        Object.assign(nmem.spaces.find((space) => space.id === 'shared-all')!, { defaultRetrievalMode: 'shared', sharedSpaceIds: ['member-alice'] });
+        rmSync(join(lmcHome, 'shared-accounts', 'acct_bob', '.nmem-provisioned.json'));
+        writePolicy({});
+        await start();
+        expect(member()).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+        await start();
+        expect(member()).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        expect(nmem.spaces.find((space) => space.id === 'shared-all')).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+
+        // Unchanged configuration: no further writes.
+        const writes = nmem.writes().length;
+        await start();
+        expect(nmem.writes()).toHaveLength(writes);
+
+        // Opt out again: the link is removed and the strict wording returns; a hand-edited rule survives.
+        writePolicy({});
+        await start();
+        expect(member()).toMatchObject({ defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        expect(nmem.rules[0].body).toBe(strictRule);
+        nmem.rules[0].body = 'Written by an administrator';
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+        await start();
+        expect(nmem.rules[0].body).toBe('Written by an administrator');
+    });
+
+    it('creates both Spaces strict for a new member, with a starter AGENTS.md that names the shared Space', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+        const workspaceDir = join(makeTempDir('lmc-shared-all-ws-'), 'project');
+        runtimes.push(await startSharedAccountPolicyRuntime({
+            accountId: 'acct_new', accountUsername: 'newbie', workspaceDir, engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+        }));
+        expect(nmem.writes()).toEqual(['POST /spaces', 'POST /spaces', 'POST /settings/agent-profiles', 'POST /settings/rules']);
+        expect(nmem.spaces.map(({ id, defaultRetrievalMode, sharedSpaceIds }) => ({ id, defaultRetrievalMode, sharedSpaceIds }))).toEqual([
+            { id: 'shared-all', defaultRetrievalMode: 'strict', sharedSpaceIds: [] },
+            { id: 'member-newbie', defaultRetrievalMode: 'strict', sharedSpaceIds: [] },
+        ]);
+        const agentsMd = readFileSync(join(workspaceDir, 'AGENTS.md'), 'utf8');
+        expect(agentsMd).toContain('never write private or sensitive data to `shared-all`');
+        expect(agentsMd).toContain('any other member\'s Space');
+    });
+
+    it.each(['default', 'Default', 'all', 'ALL', 'All', 'member-alice', 'Member-Alice', 'team-bob', 'a b', '../shared-all', '', 7, ['shared-all']])(
+        'treats sharedAllSpaceId %j as unset',
+        (sharedAllSpaceId) => {
+            const { lmcHome, writePolicy } = prepareNmemHost('http://127.0.0.1:9');
+            writePolicy({ sharedAllSpaceId, spaceIdTemplate: 'team-{accountSlug}' });
+            expect(loadSharedAccountDefaultPolicy(lmcHome)?.nmemAutoProvision).not.toHaveProperty('sharedAllSpaceId');
+        },
+    );
+
+    it('refuses to start when the member Space would be the shared Space itself', async () => {
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost('http://127.0.0.1:9');
+        writePolicy({ sharedAllSpaceId: 'shared-all', spaceIdTemplate: '{accountSlug}' });
+        await expect(startSharedAccountPolicyRuntime({
+            accountId: 'acct_shared', accountUsername: 'Shared-All', engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+        })).rejects.toThrow(/shared company Space/);
+    });
+
+    async function openMemberMemory(auto: Record<string, unknown> = { sharedAllSpaceId: 'shared-all' }) {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy(auto);
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_bob', accountUsername: 'bob', engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+        });
+        runtimes.push(runtime);
+        const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        const send = async (message: unknown, method = 'POST') => {
+            const before = nmem.mcpCalls().length;
+            const response = await fetch(mcp.url, {
+                method,
+                headers: { ...mcp.headers, 'Content-Type': 'application/json', 'mcp-session-id': 'sess-1', 'X-Nmem-Space-Id': 'default' },
+                ...(method === 'GET' ? {} : { body: JSON.stringify(message) }),
+            });
+            const text = await response.text();
+            return { status: response.status, type: response.headers.get('content-type') ?? '', text, upstream: nmem.mcpCalls().slice(before) };
+        };
+        const call = (name: string, args?: unknown) => send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } });
+        return { nmem, runtime, send, call };
+    }
+
+    const toolReply = (id: unknown, body: unknown) =>
+        JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } });
+    const readBody = (text: string): any => JSON.parse(JSON.parse(text).result.content[0].text);
+
+    it.each([
+        ['with a shared Space', { sharedAllSpaceId: 'shared-all' }],
+        ['without one', {}],
+    ])('confines a member session to its own Space, %s', async (_label, auto) => {
+        const hasShared = 'sharedAllSpaceId' in auto;
+        const { nmem, send, call } = await openMemberMemory(auto);
+        const writeTools = ['memory_add', 'memory_update', 'memory_evolves_revise', 'artifact_add', 'artifact_update', 'sync_thread', 'thread_search', 'thread_fetch_messages', 'mem_fs', 'some_future_tool'];
+
+        // Any other Space is refused for every tool, and so is a write to the shared one.
+        for (const space_id of ['default', 'all', 'ALL', 'family', 'member-alice', 'Member-Bob', 'member-bob ', 'SHARED-ALL', 7, ['member-bob'], { id: 'shared-all' }, false, ...(hasShared ? [] : ['shared-all'])]) {
+            for (const name of [...GROUP_SAFE_NMEM_READONLY_TOOLS, ...writeTools]) {
+                const { status, text, upstream } = await call(name, { space_id });
+                expect({ status, body: JSON.parse(text) }, `${name} ${JSON.stringify(space_id)}`).toMatchObject({ status: 200, body: { id: 5, error: { code: -32602 } } });
+                expect(upstream).toEqual([]);
+            }
+        }
+        for (const name of writeTools) {
+            const refused = await call(name, { space_id: 'shared-all', content: 'x' });
+            expect(JSON.parse(refused.text), name).toMatchObject({ error: { code: -32602 } });
+            expect(refused.upstream, name).toEqual([]);
+        }
+
+        // Own Space, named or omitted: pinned in header and arguments, with other selectors removed.
+        for (const name of [...writeTools, 'artifact_read', 'check_claims']) {
+            for (const space_id of ['member-bob', undefined, null, '']) {
+                const { upstream } = await call(name, {
+                    content: 'x', space_id, space: 'shared-all', space_ids: ['default'], spaceIds: ['default'], all_spaces: true, allSpaces: true, agent_id: 'host-owner', agentId: 'host-owner',
+                });
+                expect(upstream, name).toHaveLength(1);
+                expect(upstream[0].message.params, name).toEqual({ name, arguments: { content: 'x', space_id: 'member-bob' } });
+                expect(upstream[0].headers).toMatchObject({ 'x-nmem-space-id': 'member-bob', 'x-nmem-agent-id': 'member-bob-helper', 'x-nmem-space-protocol': 'exact-v1' });
+            }
+        }
+
+        // Batches and ID-addressed resources cannot carry a call around the check.
+        const write = { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'memory_add', arguments: { space_id: 'default' } } };
+        expect(await send([write])).toMatchObject({ status: 403, upstream: [] });
+        expect(await send({ jsonrpc: '2.0', id: 8, method: 'resources/read', params: { uri: 'nowledgemem://memory/x' } })).toMatchObject({ upstream: [] });
+        for (const method of ['initialize', 'ping', 'tools/list', 'prompts/list', 'resources/list']) {
+            expect((await send({ jsonrpc: '2.0', id: 1, method })).upstream, method).toHaveLength(1);
+        }
+        // The member keeps the full tool list, and the server-push stream of the own session.
+        expect((await send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).text).toContain('memory_add');
+        expect((await send(undefined, 'GET')).upstream).toMatchObject([{ headers: { 'x-nmem-space-id': 'member-bob' } }]);
+        expect(nmem.spaces.every((space) => space.defaultRetrievalMode === 'strict' && (space.sharedSpaceIds as unknown[]).length === 0)).toBe(true);
+    });
+
+    it('lets a member read the shared Space by name, without carrying the member identity along', async () => {
+        const { call } = await openMemberMemory();
+        for (const name of GROUP_SAFE_NMEM_READONLY_TOOLS) {
+            const { upstream } = await call(name, { query: 'x', space_id: 'shared-all' });
+            expect(upstream, name).toHaveLength(1);
+            expect(upstream[0].message.params, name).toEqual({ name, arguments: { query: 'x', space_id: 'shared-all' } });
+            expect(upstream[0].headers).toMatchObject({ 'x-nmem-space-id': 'shared-all', 'x-nmem-space-protocol': 'exact-v1' });
+            expect(upstream[0].headers).not.toHaveProperty('x-nmem-agent-id');
+        }
+    });
+
+    it.each(['json', 'sse'] as const)('merges shared hits into a memory_search without space_id (%s)', async (format) => {
+        const { nmem, call } = await openMemberMemory();
+        const hits: Record<string, unknown[]> = {
+            'member-bob': [{ memory_id: 'm1', title: '个人', relevance_score: 0.9 }, { memory_id: 'dup', relevance_score: 0.5 }, { memory_id: 'm2', relevance_score: 0.2 }],
+            'shared-all': [{ memory_id: 'a1', title: '公司', relevance_score: 0.95, space_id: 'shared-all' }, { memory_id: 'dup', relevance_score: 0.5 }, { memory_id: 'a2', relevance_score: 0.4 }],
+        };
+        nmem.replies.toolCall = ({ space, message }, res) => {
+            const reply = toolReply(message.id, {
+                results: hits[space], total: hits[space].length, query: 'x', retrieval_space_ids: [space], _nmem_has_more: false,
+                ...(space === 'member-bob' ? { search_guidance: { suggestion: 'No matching Memory' } } : {}),
+            });
+            res.writeHead(200, { 'Content-Type': format === 'json' ? 'application/json' : 'text/event-stream', 'mcp-session-id': 'sess-1' });
+            res.end(format === 'json' ? reply : `data: \r\nid: 0\r\n\r\nevent: message\r\ndata: ${reply}\r\n\r\n`);
+        };
+        const search = async (args: Record<string, unknown>) => {
+            const { text, type, upstream } = await call('memory_search', args);
+            const message = format === 'json' ? text : text.split('\n').find((line) => line.startsWith('data: {'))!.slice(6);
+            expect(type).toContain(format === 'json' ? 'application/json' : 'text/event-stream');
+            expect(JSON.parse(message).id).toBe(5);
+            return { body: readBody(message), upstream };
+        };
+
+        const { body, upstream } = await search({ query: 'x', all_spaces: true });
+        expect(body.results.map((hit: any) => [hit.memory_id, hit.space_id])).toEqual([
+            ['a1', 'shared-all'], ['m1', 'member-bob'], ['dup', 'member-bob'], ['a2', 'shared-all'], ['m2', 'member-bob'],
+        ]);
+        expect(body).toMatchObject({ total: 5, query: 'x', retrieval_space_ids: ['member-bob', 'shared-all'], _nmem_has_more: false });
+        expect(body).not.toHaveProperty('search_guidance');
+        // Two pinned requests in one MCP session, with different ids.
+        expect(upstream.map((item) => [item.headers['x-nmem-space-id'], item.message.params.arguments, item.headers['mcp-session-id'], item.headers['x-nmem-space-protocol']])
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+            ['member-bob', { query: 'x', space_id: 'member-bob' }, 'sess-1', 'exact-v1'],
+            ['shared-all', { query: 'x', space_id: 'shared-all' }, 'sess-1', 'exact-v1'],
+        ]);
+        expect(new Set(upstream.map((item) => item.message.id)).size).toBe(2);
+
+        const limited = (await search({ query: 'x', limit: 2 })).body;
+        expect(limited.results.map((hit: any) => hit.memory_id)).toEqual(['a1', 'm1']);
+        expect(limited).toMatchObject({ total: 2, _nmem_has_more: true });
+
+        // Real top hits tie at 0.99: neither Space may crowd out the other.
+        hits['member-bob'] = ['m1', 'm2', 'm3'].map((memory_id) => ({ memory_id, relevance_score: 0.99 }));
+        hits['shared-all'] = ['a1', 'a2', 'a3'].map((memory_id) => ({ memory_id, relevance_score: 0.99 }));
+        expect((await search({ query: 'x', limit: 3 })).body.results.map((hit: any) => hit.memory_id)).toEqual(['m1', 'a1', 'm2']);
+
+        // Naming a Space searches only that one.
+        for (const space_id of ['member-bob', 'shared-all']) {
+            const named = await search({ query: 'x', space_id });
+            expect(named.upstream).toHaveLength(1);
+            expect(named.body.retrieval_space_ids).toEqual([space_id]);
+        }
+    });
+
+    it('keeps personal hits untouched when the shared lookup fails, and the personal error when that one fails', async () => {
+        const { nmem, call } = await openMemberMemory();
+        const own = { results: [{ memory_id: 'm1', relevance_score: 0.9 }], total: 1, search_guidance: { suggestion: 'keep' } };
+        const failures: Record<string, (res: ServerResponse, id: unknown) => void> = {
+            'HTTP 500': (res) => { res.writeHead(500); res.end('boom'); },
+            'JSON-RPC error': (res, id) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown space: shared-all' } })); },
+            'tool error': (res, id) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ results: [{ memory_id: 'x' }] }) }] } })); },
+            'not JSON': (res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('<html>'); },
+            'dropped connection': (res) => { res.destroy(); },
+            'no hits': (res, id) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(toolReply(id, { results: [] })); },
+            'no answer at all': () => {},
+        };
+        let current = '';
+        nmem.replies.toolCall = ({ space, message }, res) => {
+            if (space === 'shared-all') return failures[current](res, message.id);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(toolReply(message.id, own));
+        };
+        for (current of Object.keys(failures)) {
+            const { status, text } = await call('memory_search', { query: 'x' });
+            expect(status, current).toBe(200);
+            expect(readBody(text), current).toEqual(own);
+        }
+
+        nmem.replies.toolCall = ({ space, message }, res) => {
+            res.writeHead(space === 'shared-all' ? 200 : 404, { 'Content-Type': 'application/json' });
+            res.end(space === 'shared-all' ? toolReply(message.id, { results: [{ memory_id: 'a1' }] }) : '{"error":"session lost"}');
+        };
+        expect(await call('memory_search', { query: 'x' })).toMatchObject({ status: 404, text: '{"error":"session lost"}' });
+    }, 15_000);
+
+    it('opens a shared hit in full by its id alone, and prefers the member\'s own memory', async () => {
+        const { nmem, call } = await openMemberMemory();
+        const stored: Record<string, Record<string, string>> = { 'member-bob': { m1: 'mine', both: 'mine' }, 'shared-all': { a1: 'company', both: 'company' } };
+        nmem.replies.toolCall = ({ space, message }, res) => {
+            const id = message.params.arguments.memory_id;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(toolReply(message.id, stored[space][id] ? { id, content: stored[space][id] } : { error: 'Memory not found in selected Space' }));
+        };
+        const open = async (memory_id: string) => readBody((await call('get_memory_by_id', { memory_id })).text);
+        expect(await open('m1')).toEqual({ id: 'm1', content: 'mine' });
+        expect(await open('both')).toEqual({ id: 'both', content: 'mine' });
+        expect(await open('a1')).toEqual({ space_id: 'shared-all', id: 'a1', content: 'company' });
+        expect(await open('missing')).toEqual({ error: 'Memory not found in selected Space' });
+    });
+
+    it('guards memory routes from an explicit account policy, and mounts none without a Space', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        const url = `${nmem.url}/mcp`;
+        writePolicy({ sharedAllSpaceId: 'shared-all' }, {
+            acct_explicit: {
+                // No `exact-v1` here: upstream would otherwise resolve memory IDs from any Space.
+                mcpServers: { 'nowledge-mem': { url, headers: { 'X-Nmem-Space-Id': 'family' } }, 'team-notes': { url, headers: { 'x-nmem-space-id': 'family' } }, plain: { url } },
+            },
+            acct_no_space: { mcpServers: { 'nowledge-mem': { url } } },
+        });
+        const open = async (accountId: string, marketplaceBundle?: MarketplaceRuntimeBundle) => {
+            const runtime = await startSharedAccountPolicyRuntime({ accountId, engine: 'agy', marketplaceBundle, lmcHomeDir: lmcHome, hostHomeDir: hostHome });
+            runtimes.push(runtime);
+            return runtime.mcpServers as Record<string, { url: string; headers: Record<string, string> }>;
+        };
+        const servers = await open('acct_explicit');
+        const call = async (name: string, args: Record<string, unknown>) => (await fetch(servers[name].url, {
+            method: 'POST', headers: servers[name].headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: args } }),
+        })).json() as Promise<any>;
+        for (const name of ['nowledge-mem', 'team-notes']) {
+            // The shared Space belongs to auto-provisioned members only.
+            for (const space_id of ['default', 'shared-all']) expect((await call(name, { space_id })).error.code).toBe(-32602);
+            expect((await call(name, {})).result.echoed.arguments).toEqual({ space_id: 'family' });
+            expect(nmem.mcpCalls().at(-1)?.headers).toMatchObject({ 'x-nmem-space-id': 'family', 'x-nmem-space-protocol': 'exact-v1' });
+        }
+        expect((await call('plain', { space_id: 'x' })).result.echoed.arguments).toEqual({ space_id: 'x' });
+        expect(await open('acct_no_space')).not.toHaveProperty('nowledge-mem');
+        // A group session keeps none of these personal routes, whatever their name.
+        expect(Object.keys(await open('acct_explicit', groupBundle()))).toEqual(['plain']);
+    });
+
+    it('gives a group session read-only shared memory: no capture, no writes, no other Space', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, pluginDir, writePolicy } = prepareNmemHost(nmem.url);
+        // An explicit account policy with a personal Space and capture must not survive into a group session.
+        writePolicy({ sharedAllSpaceId: 'shared-all', inheritHeaderNames: ['Authorization', 'X-Nmem-Agent-Id', 'X-Nmem-Space-Id'] }, {
+            acct_group: {
+                env: { NMEM_SPACE: 'member-host' },
+                mcpServers: { 'nowledge-mem': { url: `${nmem.url}/mcp`, headers: { 'X-Nmem-Space-Id': 'member-host' } } },
+                agyCapture: { enabled: true, apiUrl: nmem.url, spaceId: 'member-host', pluginDir },
+            },
+        });
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_group',
+            marketplaceBundle: { ...groupBundle('shared-all'), builtinRequiredMcps: ['lmc', 'nowledge-mem'] },
+            workspaceDir: join(lmcHome, 'ws'),
+            engine: 'agy',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        runtimes.push(runtime);
+        expect(runtime).toMatchObject({ groupSafeReadOnlyNmemMounted: true, sharedReadOnlySpaceId: 'shared-all', agyPluginLinks: [] });
+        expect(runtime.spaceId).toBeUndefined();
+        expect(runtime.env.NMEM_SPACE).toBeUndefined();
+        expect(runtime.env.NMEM_API_URL).toBe(`${runtime.proxyBaseUrl}/denied`);
+        expect(nmem.writes()).toEqual([]);
+        const rules = readFileSync(join(runtime.userRoot!, 'AGENTS.md'), 'utf8');
+        expect(rules).toContain('### Shared Company Knowledge (Read-Only)');
+        expect(rules).not.toContain('member-host');
+
+        const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        const send = async (message: unknown, init: RequestInit = {}) => {
+            const before = nmem.mcpCalls().length;
+            const response = await fetch(mcp.url, {
+                method: 'POST',
+                headers: {
+                    ...mcp.headers,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                    'X-Nmem-Space-Id': 'default',
+                    'X-Nmem-Agent-Id': 'host-owner',
+                    'X-Nmem-Host-Agent-Id': 'host-owner',
+                },
+                body: typeof message === 'string' ? message : JSON.stringify(message),
+                ...init,
+            });
+            const text = await response.text();
+            return { status: response.status, text, upstream: nmem.mcpCalls().slice(before) };
+        };
+        const call = (name: unknown, args?: unknown) =>
+            send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } });
+
+        // Every read tool passes, pinned to the shared Space whatever selector the caller adds.
+        for (const name of GROUP_SAFE_NMEM_READONLY_TOOLS) {
+            const { status, upstream } = await call(name, {
+                query: 'x', limit: 3, space_id: 'default', space: 'default', space_ids: ['default'], spaceIds: ['default'],
+                spaceId: 'default', Space_Id: 'default', all_spaces: true, allSpaces: true, agent_id: 'host-owner', host_agent_id: 'host-owner',
+            });
+            expect(status, name).toBe(200);
+            expect(upstream[0].message.params, name).toEqual({ name, arguments: { query: 'x', limit: 3, space_id: 'shared-all' } });
+            expect(upstream[0].headers).toMatchObject({ 'x-nmem-space-id': 'shared-all', 'x-nmem-space-protocol': 'exact-v1', authorization: 'Bearer HOST_KEY' });
+            expect(upstream[0].headers).not.toHaveProperty('x-nmem-agent-id');
+            expect(upstream[0].headers).not.toHaveProperty('x-nmem-host-agent-id');
+        }
+        for (const args of [undefined, null, 'x', ['default']]) {
+            expect((await call('memory_search', args)).upstream[0].message.params.arguments).toEqual({ space_id: 'shared-all' });
+        }
+
+        // Write, thread, file and unknown tools never reach upstream.
+        for (const name of [
+            'memory_add', 'memory_update', 'memory_evolves_revise', 'artifact_add', 'artifact_update', 'sync_thread', 'thread_search',
+            'thread_fetch_messages', 'mem_fs', 'trigger_memory_catchup', 'list_timeline_reviews', 'resolve_timeline_review',
+            'report_skill_outcome', 'visibility_reason', 'Memory_Search', ' memory_search', '', null, ['memory_search'], undefined,
+        ]) {
+            const { text, upstream } = await call(name, { space_id: 'shared-all' });
+            expect(JSON.parse(text), String(name)).toMatchObject({ jsonrpc: '2.0', id: 5, error: { code: -32602 } });
+            expect(upstream, String(name)).toEqual([]);
+        }
+
+        // Only the five methods the session needs, one request at a time.
+        for (const method of ['resources/read', 'resources/list', 'prompts/get', 'completion/complete', 'logging/setLevel', 'tools/Call', 'constructor']) {
+            const { text, upstream } = await send({ jsonrpc: '2.0', id: 6, method, params: {} });
+            expect(JSON.parse(text), method).toMatchObject({ id: 6, error: { code: -32601 } });
+            expect(upstream, method).toEqual([]);
+        }
+        const allowed = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'memory_search', arguments: {} } };
+        const write = { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'memory_add', arguments: {} } };
+        for (const message of [[allowed, write], [allowed], { ...allowed, id: undefined }, { ...allowed, jsonrpc: '1.0' }, 'not json', '', { jsonrpc: '2.0', method: 'notifications/cancelled' }, { jsonrpc: '2.0', id: 1, result: {} }]) {
+            const { status, upstream } = await send(message);
+            expect(status, JSON.stringify(message)).toBe(403);
+            expect(upstream, JSON.stringify(message)).toEqual([]);
+        }
+        // A duplicate key is resolved once, here: upstream never sees the ambiguous text.
+        const duplicate = await send('{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"memory_add","name":"memory_search","arguments":{"space_id":"shared-all","space_id":"default"}}}');
+        expect(duplicate.upstream[0].message.params).toEqual({ name: 'memory_search', arguments: { space_id: 'shared-all' } });
+
+        // Handshake passes; the server-push stream is closed; ending the session still works.
+        for (const message of [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'ping' }]) {
+            expect((await send(message)).upstream.map((item) => item.message)).toEqual([message]);
+        }
+        expect((await send(undefined, { method: 'GET', body: undefined })).status).toBe(405);
+        const ended = await send(undefined, { method: 'DELETE', body: JSON.stringify(write) });
+        expect(ended.upstream).toMatchObject([{ message: null, headers: { 'x-nmem-space-id': 'shared-all' } }]);
+        expect((await send('x'.repeat(1024 * 1024 + 1))).status).toBe(413);
+        expect((await fetch(mcp.url, { method: 'POST', body: JSON.stringify(allowed) })).status).toBe(401);
+
+        // tools/list shows the read tools only, in both response formats, and never relays what it cannot read.
+        const readTools = [...GROUP_SAFE_NMEM_READONLY_TOOLS];
+        const list = () => send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+        const asJson = JSON.parse((await list()).text);
+        expect(asJson.result.tools.map((tool: { name: string }) => tool.name)).toEqual(readTools);
+        expect(asJson).toMatchObject({ id: 3, result: { nextCursor: 'c2' } });
+        nmem.replies.toolsList = 'sse';
+        const sse = (await list()).text;
+        const events = sse.split('\n\n').filter(Boolean);
+        expect(events).toHaveLength(2);
+        expect(events[0]).toContain('retry: 3000');
+        const listed = JSON.parse(events[1].split('\n').find((line) => line.startsWith('data:'))!.slice(5));
+        expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toEqual(readTools);
+        expect(listed.result.tools[0].description).toBe('memory_search 说明');
+        expect(sse).not.toContain('memory_add');
+        nmem.replies.toolsList = 'garbage';
+        expect(await list()).toMatchObject({ status: 502, text: expect.not.stringContaining('memory_add') });
+        nmem.replies.toolsList = 'lost-session';
+        expect(await list()).toMatchObject({ status: 404, text: expect.not.stringContaining('memory_add') });
+        expect(nmem.writes()).toEqual([]);
+    });
+
+    it.each([
+        ['the center names no Space', { sharedAllSpaceId: 'shared-all' }, groupBundle()],
+        ['the host does not opt in', {}, groupBundle('shared-all')],
+        ['the two names differ', { sharedAllSpaceId: 'shared-all' }, groupBundle('company')],
+        ['only the case differs', { sharedAllSpaceId: 'shared-all' }, groupBundle('Shared-All')],
+        ['both name the default Space', { sharedAllSpaceId: 'default' }, groupBundle('default')],
+        ['both name the reserved wildcard all Space', { sharedAllSpaceId: 'all' }, groupBundle('all')],
+        ['both name a member Space', { sharedAllSpaceId: 'member-host' }, groupBundle('member-host')],
+        ['provisioning is switched off', { sharedAllSpaceId: 'shared-all', enabled: false }, groupBundle('shared-all')],
+        ['the bundle is not a group bundle', { sharedAllSpaceId: 'shared-all' }, bundleOf({ groupSafeSharedMemorySpace: 'shared-all' })],
+        ['groupSafeOnly is not exactly true', { sharedAllSpaceId: 'shared-all' }, { ...groupBundle('shared-all'), groupSafeOnly: 'true' as unknown as boolean }],
+    ])('mounts no group memory when %s', async (_label, auto, marketplaceBundle) => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy(auto);
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_group', accountUsername: 'host', marketplaceBundle, workspaceDir: join(lmcHome, 'ws'), engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+        });
+        runtimes.push(runtime);
+        expect(runtime.groupSafeReadOnlyNmemMounted).toBe(false);
+        expect(runtime.mcpServers).not.toHaveProperty('nowledge-mem');
+        expect(runtime.sharedReadOnlySpaceId).toBeUndefined();
+        expect(runtime.agyPluginLinks).toEqual([]);
+        expect(nmem.requests).toEqual([]);
+        expect(readFileSync(join(runtime.userRoot!, 'AGENTS.md'), 'utf8')).toContain('### Personal Memory (Disabled)');
+    });
+
+    it('detects when another session of the account took over the shared Antigravity memory route', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+        const open = async (marketplaceBundle: MarketplaceRuntimeBundle | null) => {
+            const workspaceDir = join(lmcHome, 'ws');
+            const runtime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_group', accountUsername: 'host', marketplaceBundle, workspaceDir, engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+            });
+            runtimes.push(runtime);
+            const isolation = prepareAgySharedAccountIsolation({
+                accountId: 'acct_group', workspaceDir, lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+                managedMcpServers: runtime.mcpServers, managedEnv: runtime.env, userRoot: runtime.userRoot,
+                sharedReadOnlySpaceId: runtime.sharedReadOnlySpaceId, marketplaceBundle,
+            });
+            linkCleanups.push(() => isolation.cleanupLinksForTesting?.());
+            return isolation;
+        };
+        const group = await open(groupBundle('shared-all'));
+        expect(group.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
+        expect(group.isManagedMcpServerCurrent('lmc')).toBe(false);
+        const engineRules = join(group.profileHomeDir, '.gemini', 'AGENTS.md');
+        expect(readFileSync(engineRules, 'utf8')).toContain('### Shared Company Knowledge (Read-Only)');
+        group.syncMarketplaceRules(groupBundle());
+        expect(readFileSync(engineRules, 'utf8')).toContain('### Personal Memory (Disabled)');
+
+        // The member's private chat starts on the same profile and writes its own, writable route.
+        await open(null);
+        expect(group.isManagedMcpServerCurrent('nowledge-mem')).toBe(false);
+        group.syncWorkspaceMcpConfig();
+        expect(group.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
     });
 });

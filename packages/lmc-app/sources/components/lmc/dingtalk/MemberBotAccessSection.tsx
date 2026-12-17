@@ -8,9 +8,12 @@ import type { MemberDingtalkBotAccess } from '@/sync/apiAccounts';
 import { t } from '@/text';
 import { useSettingsTokens } from '../settings/settingsPrimitives';
 
-/** Fail-closed: anything but an explicit `true` is off, exactly as the server reads it. */
+/**
+ * Exactly as the server reads it: the company robot is on unless an explicit `false` is stored, so
+ * existing and newly approved members show as enabled; a personal robot needs an explicit `true`.
+ */
 export function normalizeBotAccess(raw: Partial<MemberDingtalkBotAccess> | null | undefined): MemberDingtalkBotAccess {
-    return { companyBot: raw?.companyBot === true, personalBot: raw?.personalBot === true };
+    return { companyBot: raw?.companyBot !== false, personalBot: raw?.personalBot === true };
 }
 
 export function sameBotAccess(

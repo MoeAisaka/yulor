@@ -5103,6 +5103,68 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.dispose();
   });
 
+  it('approves read-only company memory only while its route is this session\'s own, and never a write', async () => {
+    const memory = (ToolName: string) => ({
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'nowledge-mem', ToolName, Arguments: { query: 'x' } },
+    });
+    const requests = [memory('memory_search'), memory('memory_add'), memory('sync_thread')];
+    let outcomes: string[] = [];
+    let promptId: unknown = null;
+    let routeIsOurs = true;
+    const ask = (self: any, index: number) => self.send({
+      jsonrpc: '2.0',
+      id: `perm-${index}`,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'acp-group',
+        toolCall: { toolCallId: `tc-${index}`, ...requests[index] },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    });
+    const spawnFn = (() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-group') });
+        } else if (msg.method === 'session/prompt') {
+          promptId = msg.id;
+          ask(self, 0);
+        } else if (typeof msg.id === 'string' && msg.id.startsWith('perm-')) {
+          outcomes.push(msg.result?.outcome?.optionId);
+          if (outcomes.length < requests.length) ask(self, outcomes.length);
+          else self.send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
+        }
+      }) as any) as unknown as SpawnFn;
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      groupSafeReadOnlyNmem: true,
+      confirmReadOnlyNmemRoute: () => routeIsOurs,
+      spawnFn,
+    });
+    const turn = async () => {
+      outcomes = [];
+      await backend.sendPrompt('/work', 'query');
+      return outcomes;
+    };
+    await backend.startSession();
+    expect(await turn()).toEqual(['allow', 'deny', 'deny']);
+    routeIsOurs = false;
+    expect(await turn()).toEqual(['deny', 'deny', 'deny']);
+    routeIsOurs = true;
+    backend.setGroupSafeMcpServers(['team-data-query']);
+    expect(await turn()).toEqual(['deny', 'deny', 'deny']);
+    backend.setGroupSafeMcpServers([], [], true);
+    expect(await turn()).toEqual(['allow', 'deny', 'deny']);
+    await backend.dispose();
+  });
+
   it('hibernates an idle warm ACP process while preserving conversationId and seamlessly resumes on next prompt', async () => {
     let spawnCount = 0;
     const methodsPerSpawn: string[][] = [];

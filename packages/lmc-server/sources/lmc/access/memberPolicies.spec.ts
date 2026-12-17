@@ -8,6 +8,7 @@ import {
     hasModelPolicyRestrictions,
     isStoredSessionWorker,
     memberPolicyStore,
+    resolveDingtalkBotAccess,
     resolveEffectiveMemberPolicy,
 } from './memberPolicies';
 
@@ -432,5 +433,33 @@ describe('memberPolicies', () => {
             modelMode: 'claude-fable-5-2',
             sessionRole: 'interactive',
         })).not.toThrow();
+    });
+
+    it('turns the company DingTalk robot on by default and keeps the personal robot behind an admin grant', () => {
+        // Existing members with nothing stored, and members whose record never mentions robots.
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+        expect(resolveEffectiveMemberPolicy('acct_co', 'co_admin').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+        memberPolicyStore.set('acct_member', { promptReviewLevel: 'none' }, 'acct_admin');
+        expect(memberPolicyStore.getDingtalkBotAccess('acct_member')).toBeNull();
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+
+        // A personal grant does not need the company robot spelled out.
+        memberPolicyStore.set('acct_member', { dingtalkBotAccess: { personalBot: true } }, 'acct_admin');
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: true });
+
+        // An explicit `false` revokes it and survives later patches that do not mention it.
+        memberPolicyStore.set('acct_member', { dingtalkBotAccess: { companyBot: false } }, 'acct_admin');
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: false, personalBot: true });
+        memberPolicyStore.set('acct_member', { dingtalkBotAccess: { personalBot: false } }, 'acct_admin');
+        memberPolicyStore.set('acct_member', { promptReviewLevel: 'strict' }, 'acct_admin');
+        expect(memberPolicyStore.getDingtalkBotAccess('acct_member')).toEqual({ companyBot: false, personalBot: false });
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: false, personalBot: false });
+        memberPolicyStore.set('acct_member', { dingtalkBotAccess: { companyBot: true } }, 'acct_admin');
+        expect(resolveEffectiveMemberPolicy('acct_member', 'member').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+
+        // Admins hold both, whatever is stored.
+        memberPolicyStore.set('acct_admin', { dingtalkBotAccess: { companyBot: false, personalBot: false } }, 'acct_admin');
+        expect(resolveEffectiveMemberPolicy('acct_admin', 'admin').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: true });
+        expect(resolveDingtalkBotAccess('admin', null)).toEqual({ companyBot: true, personalBot: true });
     });
 });

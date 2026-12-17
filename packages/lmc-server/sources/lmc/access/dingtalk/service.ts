@@ -391,8 +391,9 @@ export function createDingtalkService(deps: {
             allowPasswordLogin: runtime.allowPasswordLogin,
             passwordLoginBlocked: binding !== null && !runtime.allowPasswordLogin && !isAdmin,
             canSelfUnbind: binding !== null && (runtime.allowPasswordLogin || isAdmin),
-            // Fail-closed without a lookup: only admins hold robot permissions by default.
-            botAccess: deps.botAccess?.(account.id, account.role) ?? { companyBot: isAdmin, personalBot: isAdmin },
+            // Without a lookup the defaults apply: the company robot is on for everyone, a personal
+            // robot only for admins (see `resolveDingtalkBotAccess`).
+            botAccess: deps.botAccess?.(account.id, account.role) ?? { companyBot: true, personalBot: isAdmin },
         };
     }
 

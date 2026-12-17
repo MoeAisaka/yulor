@@ -126,7 +126,8 @@ describe('member list: department and effective compute pool', () => {
         expect(rows.coadmin.effectiveClusterPoolId).toBe('default');
         expect(rows.admin.department).toMatchObject({ topDeptName: 'Design' });
         expect('effectiveClusterPoolId' in rows.admin).toBe(false);
-        expect(rows.member.effectivePolicy.dingtalkBotAccess).toEqual({ companyBot: false, personalBot: false });
+        // Nothing stored: the company robot is on, a personal robot still needs a grant.
+        expect(rows.member.effectivePolicy.dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
         expect(rows.admin.effectivePolicy.dingtalkBotAccess).toEqual({ companyBot: true, personalBot: true });
     });
 

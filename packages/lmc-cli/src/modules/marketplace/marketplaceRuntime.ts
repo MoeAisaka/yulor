@@ -142,6 +142,20 @@ const GROUP_SAFE_EXCLUDED_MCP_SERVERS = new Set([
 ]);
 
 /**
+ * The only Nowledge Mem tools a group-chat session may use, and only on the shared company Space.
+ * Enforced twice: by the host proxy on every request, and by the Antigravity permission check.
+ */
+export const GROUP_SAFE_NMEM_READONLY_TOOLS: ReadonlySet<string> = new Set([
+    'memory_search',
+    'get_memory_by_id',
+    'read_context_bundle',
+    'check_claims',
+    'find_skills',
+    'artifact_search',
+    'artifact_read',
+]);
+
+/**
  * Names of the team MCP servers a group-chat session may call without an approval prompt.
  * Nobody can answer a prompt in a group chat, so the center attests (`groupSafeOnly`) that the bundle
  * holds team-published servers only. Any other bundle yields an empty list.
@@ -166,16 +180,26 @@ export function extractGroupSafeAutoAllowMcpServers(
  *
  * `directSqlServers` covers the built-in read-only SQL tools, which an owner session serves from the
  * `lmc` server. They share one default database, so they are approved all together or not at all.
+ *
+ * `groupSafeReadOnlyNmem` is the separate, per-tool approval for shared company memory. It needs the
+ * host proxy to have mounted the read-only route and the bundle to still offer it.
  */
 export function resolveGroupSafeMcpAccess(
-    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers'> | null | undefined,
-    mounted: { serverNames: Iterable<string>; directSqlServerNames?: Iterable<string> },
-): { mcpServers: string[]; directSqlServers: string[] } {
+    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers' | 'groupSafeSharedMemorySpace'> | null | undefined,
+    mounted: {
+        serverNames: Iterable<string>;
+        directSqlServerNames?: Iterable<string>;
+        groupSafeReadOnlyNmemMounted?: boolean;
+    },
+): { mcpServers: string[]; directSqlServers: string[]; groupSafeReadOnlyNmem?: true } {
     const attested = new Set(extractGroupSafeAutoAllowMcpServers(bundle));
     const registeredSql = [...(mounted.directSqlServerNames ?? [])];
     return {
         mcpServers: [...new Set(mounted.serverNames)].filter((name) => attested.has(name)),
         directSqlServers: registeredSql.every((name) => attested.has(name)) ? registeredSql : [],
+        ...(bundle?.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace && mounted.groupSafeReadOnlyNmemMounted === true
+            ? { groupSafeReadOnlyNmem: true as const }
+            : {}),
     };
 }
 
@@ -290,6 +314,11 @@ export interface MarketplaceRuntimeBundle {
     accountId: string;
     /** Set by the center for a session that answers in a company group chat: team-published items only. */
     groupSafeOnly?: boolean;
+    /**
+     * Shared company memory Space the center lets a group-chat session read. It takes effect only when
+     * the host policy names exactly the same Space (`nmemAutoProvision.sharedAllSpaceId`).
+     */
+    groupSafeSharedMemorySpace?: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
     failedPreflightMcpIds?: string[];
@@ -453,12 +482,16 @@ export function renderAiPersonalizationPromptBlock(
  * proactively offer to enable/configure relevant capabilities on the user's behalf.
  */
 export function renderMarketplaceCatalogPromptBlock(
-    bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'> & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps'>> | null | undefined,
+    bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'>
+        & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps' | 'groupSafeOnly' | 'groupSafeSharedMemorySpace'>> | null | undefined,
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = bundle?.catalogDigest;
     if (!Array.isArray(digest) || digest.length === 0) return '';
-    const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps) || bundle.builtinRequiredMcps.includes('nowledge-mem');
+    // A group session with shared company memory is told about it in the managed rules block instead.
+    const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
+        || bundle.builtinRequiredMcps.includes('nowledge-mem')
+        || Boolean(bundle.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace);
 
     const enabledItems = digest.filter((item) => item.enabled);
     const availableItems = digest.filter((item) => !item.enabled);
@@ -571,7 +604,7 @@ export function renderMarketplaceSessionPromptBlocks(
 
 export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     MarketplaceRuntimeBundle,
-    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization'
+    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace'
 >> | null | undefined;
 
 /**
@@ -620,7 +653,13 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
         return '';
     }
     return createHash('sha256')
-        .update(JSON.stringify({ digest, builtins, contexts, ai }))
+        .update(JSON.stringify({
+            digest,
+            builtins,
+            contexts,
+            ai,
+            ...(bundle.groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace: bundle.groupSafeSharedMemorySpace } : {}),
+        }))
         .digest('hex');
 }
 

@@ -200,7 +200,9 @@ export function buildMemberGovernancePolicyPatch(input: {
         },
         ...(input.clusterAccess ? { clusterAccess: clusterAccessPayload(input.clusterAccess, input.previousClusterAccess) } : {}),
         ...(input.dingtalkBotAccess
-            ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot === true, personalBot: input.dingtalkBotAccess.personalBot === true } }
+            // The company robot is on by default: both values go out explicitly, so switching it off is
+            // stored as a real `false` instead of falling back to the default.
+            ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot !== false, personalBot: input.dingtalkBotAccess.personalBot === true } }
             : {}),
     };
 }

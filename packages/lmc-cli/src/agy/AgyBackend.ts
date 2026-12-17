@@ -157,6 +157,10 @@ export interface AgyBackendOptions {
   groupSafeMcpServers?: Iterable<string>;
   /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools. */
   groupSafeDirectSqlServers?: Iterable<string>;
+  /** Approve the read-only `nowledge-mem` tools on the shared company Space (group-chat sessions only). */
+  groupSafeReadOnlyNmem?: boolean;
+  /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
+  confirmReadOnlyNmemRoute?: () => boolean;
 }
 
 /**
@@ -346,6 +350,8 @@ export class AgyBackend implements AgentBackend {
             captureBinaryFingerprint: opts.captureBinaryFingerprint,
             groupSafeMcpServers: opts.groupSafeMcpServers,
             groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,
+            groupSafeReadOnlyNmem: opts.groupSafeReadOnlyNmem,
+            confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
           })
         : null;
   }
@@ -356,8 +362,12 @@ export class AgyBackend implements AgentBackend {
   }
 
   /** Replace the attested MCP allowlist. Only the ACP transport asks for permission. */
-  setGroupSafeMcpServers(servers: Iterable<string>, directSqlServers: Iterable<string> = []): void {
-    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers);
+  setGroupSafeMcpServers(
+    servers: Iterable<string>,
+    directSqlServers: Iterable<string> = [],
+    readOnlyNmem = false,
+  ): void {
+    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem);
   }
 
   /** Update the model applied to subsequent turns. */

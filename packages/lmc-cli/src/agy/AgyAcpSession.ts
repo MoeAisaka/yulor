@@ -40,6 +40,7 @@ import {
   readAgyConversationStateSnapshot,
   type AgyConversationStateSnapshot,
 } from './contextUsage';
+import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
 import { SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
 import packageJson from '../../package.json';
 import {
@@ -472,6 +473,10 @@ export interface AgyAcpSessionOptions {
   groupSafeMcpServers?: Iterable<string>;
   /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools of `lmc`. */
   groupSafeDirectSqlServers?: Iterable<string>;
+  /** Approve the read-only `nowledge-mem` tools; set only when the host proxy mounted that route. */
+  groupSafeReadOnlyNmem?: boolean;
+  /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
+  confirmReadOnlyNmemRoute?: () => boolean;
 }
 
 export interface CloseProcessOptions {
@@ -799,14 +804,16 @@ function parseMcpToolCall(
  * Approves a tool call on one of the team MCP servers the center attested for a group-chat session.
  * Everything else is refused here: shell, file tools, unlisted servers and malformed requests.
  * The built-in read-only SQL tools are the only ones approved on `lmc` by this rule, and only for
- * the databases in `directSqlServers`.
+ * the databases in `directSqlServers`. `nowledge-mem` is never approved as a whole server: with
+ * `readOnlyNmem` its read-only tools pass, and every write, thread or file tool is still refused.
  */
 export function isGroupSafeMcpPermissionRequest(
   params: Record<string, any>,
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
+  readOnlyNmem = false,
 ): boolean {
-  if (allowedServers.size === 0 && directSqlServers.size === 0) return false;
+  if (allowedServers.size === 0 && directSqlServers.size === 0 && !readOnlyNmem) return false;
   const call = parseMcpToolCall(asPlainObject(params.toolCall));
   if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
   if (call.server === 'lmc') {
@@ -815,6 +822,7 @@ export function isGroupSafeMcpPermissionRequest(
       && SQL_READONLY_TOOLS.has(call.tool)
       && (database === undefined || (typeof database === 'string' && directSqlServers.has(database.trim())));
   }
+  if (call.server === 'nowledge-mem') return readOnlyNmem && GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool);
   return allowedServers.has(call.server);
 }
 
@@ -913,6 +921,8 @@ export class AgyAcpSession {
   private currentPermissionMode: PermissionMode = 'default';
   private groupSafeMcpServers: ReadonlySet<string> = new Set();
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
+  private groupSafeReadOnlyNmem = false;
+  private readonly confirmReadOnlyNmemRoute?: () => boolean;
   private pendingTurnCancel = false;
   private activeTurn: ActiveTurnState | null = null;
   private lastSettledAttemptTurn: ActiveTurnState | null = null;
@@ -968,7 +978,8 @@ export class AgyAcpSession {
     this.closeSigtermMs = opts.closeSigtermMs ?? DEFAULT_CLOSE_SIGTERM_MS;
     this.closeSigkillMs = opts.closeSigkillMs ?? DEFAULT_CLOSE_SIGKILL_MS;
     this.captureBinaryFingerprintFn = opts.captureBinaryFingerprint ?? captureAgyBinaryFingerprint;
-    this.setGroupSafeMcpServers(opts.groupSafeMcpServers ?? [], opts.groupSafeDirectSqlServers);
+    this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
+    this.setGroupSafeMcpServers(opts.groupSafeMcpServers ?? [], opts.groupSafeDirectSqlServers, opts.groupSafeReadOnlyNmem);
     const initialConvId = this.getConversationId();
     if (initialConvId) {
       this.getOrCreateLedger(initialConvId);
@@ -976,9 +987,14 @@ export class AgyAcpSession {
   }
 
   /** Replaces the attested allowlist; applies from the next permission request on. */
-  setGroupSafeMcpServers(servers: Iterable<string>, directSqlServers: Iterable<string> = []): void {
+  setGroupSafeMcpServers(
+    servers: Iterable<string>,
+    directSqlServers: Iterable<string> = [],
+    readOnlyNmem = false,
+  ): void {
     this.groupSafeMcpServers = new Set(servers);
     this.groupSafeDirectSqlServers = new Set(directSqlServers);
+    this.groupSafeReadOnlyNmem = readOnlyNmem === true;
   }
 
   get isAlive(): boolean {
@@ -2763,7 +2779,12 @@ export class AgyAcpSession {
         isSkipPermissionsMode(this.currentPermissionMode) ||
         this.currentPermissionMode === 'safe-yolo' ||
         isSafeReadonlyLmcPermissionRequest(params) ||
-        isGroupSafeMcpPermissionRequest(params, this.groupSafeMcpServers, this.groupSafeDirectSqlServers);
+        isGroupSafeMcpPermissionRequest(
+          params,
+          this.groupSafeMcpServers,
+          this.groupSafeDirectSqlServers,
+          this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+        );
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
       this.noteAutoReviewReason(

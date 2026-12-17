@@ -168,7 +168,8 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
         accountId: 'acct-owner', role: opts.role ?? 'member', enabled: true, approvalPending: false, unionId: 'union-owner',
         offboardedAt: null, lastCheckedAt: new Date(clock - 60_000), corpId: CORP, userId: 'staff-owner',
     };
-    const state = { owner: owner as BotOwner | null, access: { companyBot: false, personalBot: false }, accessLookups: 0 };
+    // Starts from an explicit admin revocation, so each test states the permission it relies on.
+    const state = { owner: owner as BotOwner | null, access: { companyBot: false, personalBot: false } as { companyBot?: boolean; personalBot?: boolean }, accessLookups: 0 };
     const created: Array<Parameters<DingtalkBotBackend['createSession']>[0]> = [];
     const posted: Array<Parameters<DingtalkBotBackend['postUserMessage']>[0]> = [];
     const observers = new Map<string, Set<(event: SessionObserverEvent) => void>>();
@@ -216,7 +217,18 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
 }
 
 describe('company shared robot: dingtalkBotAccess.companyBot gate', () => {
-    it('refuses a member without the permission: one notice per five minutes, no session, no message', async () => {
+    it('serves members and co-admins by default: nothing stored about the company robot means allowed', async () => {
+        for (const role of ['member', 'co_admin'] as const) {
+            const w = bridgeWorld({ role });
+            delete w.state.access.companyBot;
+            await w.bridge.handleMessage(message());
+            expect(w.created, role).toHaveLength(1);
+            expect(w.posted, role).toHaveLength(1);
+            expect(w.notices, role).not.toContain(BOT_COMPANY_ACCESS_DENIED_TEXT);
+        }
+    });
+
+    it('refuses a member an admin revoked: one notice per five minutes, no session, no message', async () => {
         const w = bridgeWorld();
         await w.bridge.handleMessage(message());
         await w.bridge.handleMessage(message({ text: { content: 'again' } }));

@@ -169,15 +169,22 @@ describe('compute pool store', () => {
 });
 
 describe('member governance policy: robot access, pool and department overrides', () => {
-    it('is fail-closed for members and co-admins and always open for admins', () => {
-        expect(resolveEffectiveMemberPolicy('alice', 'member').dingtalkBotAccess).toEqual({ companyBot: false, personalBot: false });
-        expect(resolveEffectiveMemberPolicy('coadmin', 'co_admin').dingtalkBotAccess).toEqual({ companyBot: false, personalBot: false });
+    it('opens the company robot to members and co-admins by default, keeps the personal one fail-closed, and is always open for admins', () => {
+        expect(resolveEffectiveMemberPolicy('alice', 'member').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+        expect(resolveEffectiveMemberPolicy('coadmin', 'co_admin').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
         expect(resolveEffectiveMemberPolicy('admin', 'admin').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: true });
         // Whatever is stored for an admin, the answer stays true.
         expect(resolveDingtalkBotAccess('admin', { companyBot: false, personalBot: false })).toEqual({ companyBot: true, personalBot: true });
         expect(resolveDingtalkBotAccess('co_admin', { companyBot: true })).toEqual({ companyBot: true, personalBot: false });
-        // Only a literal `true` grants.
-        expect(resolveDingtalkBotAccess('member', { companyBot: 'yes' as unknown as boolean })).toEqual({ companyBot: false, personalBot: false });
+        // Nothing stored, or a record that never mentions the company robot, leaves it on.
+        for (const raw of [undefined, null, {}, { personalBot: true }, { personalBot: false }]) {
+            expect(resolveDingtalkBotAccess('member', raw).companyBot).toBe(true);
+            expect(resolveDingtalkBotAccess('co_admin', raw).companyBot).toBe(true);
+        }
+        // Only an explicit `false` revokes the company robot; only a literal `true` grants the personal one.
+        expect(resolveDingtalkBotAccess('member', { companyBot: false })).toEqual({ companyBot: false, personalBot: false });
+        expect(resolveDingtalkBotAccess('co_admin', { companyBot: false, personalBot: true })).toEqual({ companyBot: false, personalBot: true });
+        expect(resolveDingtalkBotAccess('member', { personalBot: 'yes' as unknown as boolean })).toEqual({ companyBot: true, personalBot: false });
     });
 
     it('merges robot permissions field by field and keeps unrelated policy untouched', () => {

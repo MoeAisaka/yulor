@@ -310,4 +310,78 @@ describe('MemberGovernanceEditor worker-only hydration and decoupled CLI toggle'
             vi.unstubAllGlobals();
         }
     });
+
+    it('shows the company DingTalk robot as on by default and saves an explicit false when it is switched off', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const policy = {
+            promptReviewLevel: 'strict',
+            modelPolicy: {
+                allowFastMode: true,
+                allowedEffortLevels: [],
+                allowedModels: { claude: [], codex: [], agy: [] },
+                modelEffortLevels: { claude: {}, codex: {}, agy: {} },
+                workerOnlyEngines: [],
+                workerOnlyModels: { claude: [], codex: [], agy: [] },
+            },
+            clusterAccess: { enabled: false, engines: [] },
+        };
+        const savedBodies: any[] = [];
+        const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname.replace(/^\/+/, '/');
+            const method = init?.method ?? 'GET';
+            // Neither the listing nor GET /policy mentions robots: an existing member nobody configured.
+            if (path === '/v1/lmc/accounts/u-member/policy' && method === 'GET') return { ok: true, json: async () => ({ policy }) };
+            if (path === '/v1/lmc/accounts/u-member/policy' && method === 'PUT') {
+                savedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+                return { ok: true, json: async () => ({ policy }) };
+            }
+            if (path === '/v1/lmc/accounts/u-member/machine-grants') return { ok: true, json: async () => ({ grants: [] }) };
+            throw new Error(`Unexpected request: ${method} ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(MemberGovernanceEditor, {
+                    member: { id: 'u-member', username: 'MemberC', role: 'member', enabled: true, accessVersion: 1 } as any,
+                    isSelf: false,
+                    machines: [],
+                    machineRoles: {},
+                    dingtalkEnabled: true,
+                    onSaved: vi.fn(),
+                }));
+            });
+            await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+            const toggle = (key: string) => tree.root.findByProps({ testID: `member-bot-access-u-member-${key}` });
+            const save = async () => {
+                const button = tree.root.findAll((n: any) => n.props.label === 'lmc.sharing.saveMemberPolicy' && typeof n.props.onPress === 'function')[0];
+                await act(async () => { button.props.onPress(); });
+                await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+            };
+            expect(toggle('companyBot').props.value).toBe(true);
+            expect(toggle('personalBot').props.value).toBe(false);
+
+            // Saving without touching the switches leaves the stored robot permissions alone.
+            await save();
+            expect(savedBodies).toHaveLength(1);
+            expect('dingtalkBotAccess' in savedBodies[0]).toBe(false);
+
+            // Switching the company robot off is sent as a real `false`, never as an omission.
+            await act(async () => { toggle('companyBot').props.onValueChange(false); });
+            expect(toggle('companyBot').props.value).toBe(false);
+            await save();
+            expect(savedBodies).toHaveLength(2);
+            expect(savedBodies[1].dingtalkBotAccess).toEqual({ companyBot: false, personalBot: false });
+
+            // And back on again.
+            await act(async () => { toggle('companyBot').props.onValueChange(true); });
+            await save();
+            expect(savedBodies[2].dingtalkBotAccess).toEqual({ companyBot: true, personalBot: false });
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
 import { isGroupSafeMcpPermissionRequest, isSafeReadonlyLmcPermissionRequest } from './AgyAcpSession';
 
 describe('isSafeReadonlyLmcPermissionRequest', () => {
@@ -151,9 +152,42 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         }
     });
 
+    it('approves nowledge-mem tool by tool, read-only, and only when the read-only route is mounted', () => {
+        const none = new Set<string>();
+        const askMemory = (tool: string, readOnlyNmem: boolean | undefined, servers = none) => [
+            { name: 'call_mcp_tool', rawInput: { ServerName: 'nowledge-mem', ToolName: tool, Arguments: { query: 'x' } } },
+            { name: `mcp__nowledge-mem__${tool}`, rawInput: { query: 'x' } },
+        ].map((toolCall) => isGroupSafeMcpPermissionRequest({ toolCall }, servers, none, readOnlyNmem));
+        for (const tool of GROUP_SAFE_NMEM_READONLY_TOOLS) {
+            expect(askMemory(tool, true), tool).toEqual([true, true]);
+            expect(askMemory(tool, false), tool).toEqual([false, false]);
+            expect(askMemory(tool, undefined), tool).toEqual([false, false]);
+            // Not even a server list that names it approves it.
+            expect(askMemory(tool, false, new Set(['nowledge-mem'])), tool).toEqual([false, false]);
+        }
+        for (const tool of [
+            'memory_add', 'memory_update', 'memory_evolves_revise', 'artifact_add', 'artifact_update', 'sync_thread', 'thread_search',
+            'thread_fetch_messages', 'mem_fs', 'trigger_memory_catchup', 'list_timeline_reviews', 'resolve_timeline_review', 'Memory_Search',
+        ]) {
+            expect(askMemory(tool, true, new Set(['nowledge-mem', 'team-data-query'])), tool).toEqual([false, false]);
+        }
+        // The flag opens nothing else.
+        for (const toolCall of [
+            { name: 'memory_search', rawInput: { query: 'x' } },
+            { name: 'run_command', rawInput: { CommandLine: 'nmem m add x' } },
+            { name: 'call_mcp_tool', rawInput: { ServerName: 'Nowledge-Mem', ToolName: 'memory_search' } },
+            { name: 'call_mcp_tool', rawInput: { ServerName: 'other', ToolName: 'memory_search' } },
+            { name: 'mcp__lmc__memory_search', rawInput: {} },
+        ]) {
+            expect(isGroupSafeMcpPermissionRequest({ toolCall }, none, none, true), toolCall.name).toBe(false);
+        }
+    });
+
     it('is wired into runAgy at startup and before anything else on a Marketplace update', () => {
         const src = readFileSync(new URL('./runAgy.ts', import.meta.url), 'utf8');
         expect(src).toContain('groupSafeMcpServers: initialGroupSafeAccess.mcpServers');
+        expect(src).toContain('groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem');
+        expect(src).toContain("confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true");
         expect(src).toMatch(/onUpdated: \(nextBundle\) => \{\s*(?:\/\/[^\n]*\s*)*refreshGroupSafeAccess\(nextBundle\);/);
     });
 });

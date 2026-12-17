@@ -612,6 +612,15 @@ export interface MarketplaceRuntimeBundle {
      * the runner applies its own group limits when it sees it. Absent on every other bundle.
      */
     groupSafeOnly?: true;
+    /**
+     * Server-attested, read-only shared memory space a group-safe session may query (`shared-all`:
+     * the company knowledge space, never a member's own and never bare `'all'` which Nowledge Mem
+     * reserves as a cross-space wildcard). Present only next to `groupSafeOnly`, and only
+     * while the built-in `nowledge-mem` item is not disabled by admin policy; absent on every other
+     * bundle. `builtinRequiredMcps` stays `['lmc']`, so runners that do not know this field mount
+     * nothing extra.
+     */
+    groupSafeSharedMemorySpace?: string;
     summary: {
         revision: number;
         mcpCount: number;
