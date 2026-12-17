@@ -14,6 +14,10 @@
  *   4. Source: every message carries where it came from, and the model is chosen inside the
  *      member's own interactive policy.
  *
+ * A single chat that is not in a session asks first: it lists the member's own recent sessions to
+ * continue, or the chat's own default landing session, and keeps the message that opened it until
+ * they answer. The landing session is created once and reused; only `/new` starts another.
+ *
  * Everything that touches the database, the cluster or DingTalk is injected (`DingtalkBotBackend`,
  * `fetch`, the stream factory), so the whole flow is tested offline.
  */
@@ -61,8 +65,18 @@ export const BOT_PERSONAL_NOT_OWNER_TEXT = '这是一位成员的个人专属机
 export const BOT_PERSONAL_GROUP_BLOCKED_TEXT = '这个群还没有开通这个个人机器人，请联系管理员在 Yulor 后台将本群加入该机器人的群白名单。';
 export const BOT_GROUP_MEDIA_TEXT = '群聊中暂不接收图片和文件，请在与机器人的单聊中发送。';
 export const BOT_DM_ONLY_COMMAND_TEXT = '这个命令只能在与机器人的单聊中使用。';
+const BOT_NO_ENGINE_TEXT = '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。';
+const BOT_SESSIONS_UNREADABLE_TEXT = '暂时无法读取会话列表，请稍后再试。';
+/** Models shown in one answer. */
+const BOT_MODEL_LIST_MAX = 20;
+const ENGINE_LABELS: Record<DingtalkBotEngine, string> = { agy: 'Antigravity', claude: 'Claude', codex: 'Codex' };
 /** What the agent is told when a single-chat message is attachments only. */
 export const BOT_MEDIA_ONLY_TEXT = '请查看我发送的附件。';
+/** Single chat: how long the session list waits for a number, and how many sessions it offers. */
+export const BOT_PICKER_WINDOW_MS = 2 * 60_000;
+export const BOT_PICKER_MAX = 8;
+/** A quoted message is context, not the question: anything longer is cut. */
+export const BOT_QUOTE_MAX_CHARS = 1_000;
 const NOTICE_INTERVAL_MS = 30_000;
 const CONVERSATION_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
 const MAX_TRACKED_KEYS = 5_000;
@@ -70,10 +84,11 @@ const MAX_TRACKED_KEYS = 5_000;
 /** Keeps a turn from ending on a transition sentence after tools ran. */
 export const BOT_COMPLETION_GUARD = '若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。';
 /** Per-turn framing. It tells the agent where this one message came from and how to answer there. */
-export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
-/** Single chat starts at this effort; a group session stays at `low`. */
-export const BOT_DM_DEFAULT_EFFORT = 'medium';
-export const BOT_DM_EFFORTS = ['low', 'medium', 'high'] as const;
+export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。用户可以单独发送 /sessions 切换会话、/model 切换模型、/effort 调整思考深度，需要时请这样告诉用户，不要自行更改。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
+/** Single chat and groups alike start here unless the admin configured another effort. */
+export const BOT_DEFAULT_EFFORT = 'medium';
+/** What a member may ask for with `/effort`, as far as their policy and the model allow. */
+export const BOT_DM_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 /**
  * Sent once, on the same session, when a turn ran tools and then ended without a word after the
  * last one. It asks for the answer only; it never starts new work.
@@ -93,7 +108,7 @@ export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> 
     claude: ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
     codex: ['gpt-6-luna'],
 };
-const EFFORT_FALLBACK = ['low', 'medium', 'high'] as const;
+const EFFORT_FALLBACK = ['medium', 'low', 'high'] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Inbound message
@@ -108,8 +123,10 @@ export type BotInbound = {
     conversationTitle: string | null;
     sessionWebhook: unknown;
     robotCode: string | null;
-    /** null: nothing readable (unsupported type or empty). */
+    /** null: nothing readable (unsupported type or empty). Starts with the quoted message, if there is one. */
     text: string | null;
+    /** What the sender typed, without the quote: commands, numbers and length are read from this. */
+    typed: string;
     unsupported: boolean;
     /** Pictures and files of the message. Only ever downloaded for single chat. */
     media: BotInboundMedia[];
@@ -119,32 +136,73 @@ export type BotInbound = {
 const asString = (value: unknown, max: number): string | null =>
     typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 
+const QUOTE_PLACEHOLDERS: Record<string, string> = { picture: '[图片]', image: '[图片]', file: '[文件]', audio: '[语音]', video: '[视频]' };
+
+/** Readable text of a quoted message. Its shape depends on what was quoted, so this reads the known fields a few levels deep. */
+function quotedText(value: unknown, depth = 0): string {
+    if (typeof value === 'string') return value;
+    if (!value || typeof value !== 'object' || depth > 3) return '';
+    if (Array.isArray(value)) return value.slice(0, 50).map((run) => quotedText(run, depth + 1)).join('');
+    const item = value as Record<string, unknown>;
+    for (const field of ['text', 'content', 'richText', 'summary', 'recognition', 'title', 'fileName'] as const) {
+        const text = quotedText(item[field], depth + 1);
+        if (text.trim()) return text;
+    }
+    const type = item.msgType ?? item.msgtype ?? item.type;
+    return (typeof type === 'string' && Object.hasOwn(QUOTE_PLACEHOLDERS, type) && QUOTE_PLACEHOLDERS[type]) || '';
+}
+
+/**
+ * The message this one replies to, as `[引用消息 · name]` and quoted lines, or an empty string.
+ * Every line is marked, so quoted text can never pass for the sender's own words or another tag.
+ */
+export function extractBotQuote(payload: Record<string, unknown>): string {
+    const object = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
+    const replied = [payload.repliedMsg, object(payload.text)?.repliedMsg, object(payload.content)?.repliedMsg].find((value) => value !== undefined && value !== null);
+    if (replied === undefined) return '';
+    const clean = quotedText(replied)
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, ' ')
+        .replace(/\n\s*\n+/g, '\n')
+        .trim();
+    if (!clean) return '';
+    const chars = Array.from(clean);
+    const body = chars.length > BOT_QUOTE_MAX_CHARS ? `${chars.slice(0, BOT_QUOTE_MAX_CHARS).join('').trimEnd()}…` : clean;
+    const nick = cleanTagName(object(replied)?.senderNick);
+    return `[引用消息${nick ? ` · ${nick}` : ''}]\n${body.split('\n').map((line) => `> ${line}`).join('\n')}`;
+}
+
 /**
  * Plain text of a robot message: `text.content`, the text runs of a rich-text message, or what
- * DingTalk recognised in a voice message. Pictures and files are read by `extractBotInboundMedia`.
+ * DingTalk recognised in a voice message. When it replies to another message, the quoted message
+ * comes first. Pictures and files are read by `extractBotInboundMedia`.
  */
 export function extractBotInboundText(payload: Record<string, unknown>): { text: string | null; unsupported: boolean } {
+    const { typed, unsupported } = readTypedText(payload);
+    const text = unsupported ? '' : [extractBotQuote(payload), typed].filter(Boolean).join('\n\n');
+    return { text: text || null, unsupported };
+}
+
+function readTypedText(payload: Record<string, unknown>): { typed: string; unsupported: boolean } {
     const msgtype = typeof payload.msgtype === 'string' ? payload.msgtype : '';
     if (msgtype === 'text') {
         const content = (payload.text as { content?: unknown } | null | undefined)?.content;
-        const text = typeof content === 'string' ? content.trim() : '';
-        return { text: text || null, unsupported: false };
+        return { typed: typeof content === 'string' ? content.trim() : '', unsupported: false };
     }
     if (msgtype === 'richText') {
         const runs = (payload.content as { richText?: unknown } | null | undefined)?.richText;
-        if (!Array.isArray(runs)) return { text: null, unsupported: false };
-        const text = runs
+        if (!Array.isArray(runs)) return { typed: '', unsupported: false };
+        const typed = runs
             .map((run) => (run && typeof run === 'object' && typeof (run as { text?: unknown }).text === 'string' ? (run as { text: string }).text : ''))
             .join('')
             .trim();
-        return { text: text || null, unsupported: false };
+        return { typed, unsupported: false };
     }
     if (msgtype === 'audio') {
         const recognition = (payload.content as { recognition?: unknown } | null | undefined)?.recognition;
-        const text = typeof recognition === 'string' ? recognition.trim() : '';
-        return { text: text || null, unsupported: false };
+        return { typed: typeof recognition === 'string' ? recognition.trim() : '', unsupported: false };
     }
-    return { text: null, unsupported: true };
+    return { typed: '', unsupported: true };
 }
 
 /** Structural validation only. Returns null for anything that cannot be a member's message. */
@@ -173,6 +231,7 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
         sessionWebhook: payload.sessionWebhook,
         robotCode: asString(payload.robotCode, 128),
         text,
+        typed: readTypedText(payload).typed,
         unsupported,
         media,
         mediaTruncated: truncated,
@@ -183,7 +242,17 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
 // Source framing and model routing
 // ---------------------------------------------------------------------------------------------
 
-export type BotRouting = { engine: DingtalkBotEngine; model: string | null; effort: string | null; fastMode: boolean };
+export type BotRouting = {
+    engine: DingtalkBotEngine;
+    model: string | null;
+    effort: string | null;
+    fastMode: boolean;
+    /**
+     * Return the session to its engine's own default. A runner keeps the last value a message gave it,
+     * so leaving the field out would not undo an earlier choice; an explicit null does.
+     */
+    clear?: { model?: true; effort?: true };
+};
 
 /**
  * Single chat runs unattended: nobody is at a screen to approve a tool call, so the member's own
@@ -197,6 +266,16 @@ export function botAutonomousPermissionMode(engine: DingtalkBotEngine): 'yolo' |
 export function botPermissionMode(isGroup: boolean, engine: DingtalkBotEngine): 'yolo' | 'bypassPermissions' | undefined {
     return isGroup ? undefined : botAutonomousPermissionMode(engine);
 }
+
+type BotRecordMeta = {
+    sentFrom: string;
+    displayText: string;
+    permissionMode?: 'yolo' | 'bypassPermissions';
+    /** Absent: the session keeps what it has. Null: back to the engine's default. */
+    model?: string | null;
+    effort?: string | null;
+    fastMode?: true;
+};
 
 /** The encrypted user record of one robot turn. `displayText` is exactly what the person typed. */
 export function buildBotUserRecord(input: {
@@ -213,30 +292,92 @@ export function buildBotUserRecord(input: {
     // A shared group session hears several people: every message says who is speaking.
     const speaker = input.isGroup ? botSpeakerTag(input.speakerName) : '';
     const permissionMode = botPermissionMode(input.isGroup, input.routing.engine);
+    const meta: BotRecordMeta = {
+        sentFrom: input.isGroup ? BOT_SENT_FROM_GROUP : BOT_SENT_FROM_DM,
+        displayText: input.displayText ?? speaker + input.text,
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(input.routing.model ? { model: input.routing.model } : input.routing.clear?.model ? { model: null } : {}),
+        ...(input.routing.effort ? { effort: input.routing.effort } : input.routing.clear?.effort ? { effort: null } : {}),
+        ...(input.routing.fastMode ? { fastMode: true } : {}),
+    };
     return {
         role: 'user' as const,
         localKey: input.localKey,
         content: { type: 'text' as const, text: (input.isGroup ? BOT_GROUP_PREFIX : BOT_DM_PREFIX) + speaker + input.text + (input.attachmentNote ? `\n\n${input.attachmentNote}` : '') },
-        meta: {
-            sentFrom: input.isGroup ? BOT_SENT_FROM_GROUP : BOT_SENT_FROM_DM,
-            displayText: input.displayText ?? speaker + input.text,
-            ...(permissionMode ? { permissionMode } : {}),
-            ...(input.routing.model ? { model: input.routing.model } : {}),
-            ...(input.routing.effort ? { effort: input.routing.effort } : {}),
-            ...(input.routing.fastMode ? { fastMode: true } : {}),
-        },
+        meta,
     };
 }
 
-/** `/sessions` and `/effort ...`: commands that exist in single chat only. */
+/** `/sessions`, `/switch`, `/use ...`, `/model ...` and `/effort ...`: commands that exist in single chat only. */
 export function isDmOnlyCommand(command: string): boolean {
-    return command === '/sessions' || command === '/effort' || /^\/effort\s/.test(command);
+    return command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use)(?:\s|$)/.test(command);
+}
+
+/** `0`-`8` when that is the whole message (full-width digits included), otherwise null. */
+export function parseBotPickerDigit(typed: string): number | null {
+    const text = typed.normalize('NFKC').trim();
+    return /^[0-8]$/.test(text) ? Number(text) : null;
+}
+
+export type BotSwitchIntent =
+    | { kind: 'model'; query: string | null; /** False: only a switch when the name turns out to be a model. */ explicit: boolean }
+    | { kind: 'effort'; effort: (typeof BOT_DM_EFFORTS)[number] };
+
+const EFFORT_WORDS: Record<string, (typeof BOT_DM_EFFORTS)[number]> = { 低: 'low', 中: 'medium', 高: 'high', 超高: 'xhigh', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' };
+
+/**
+ * A request to switch model or effort written in plain words. Only a message that is nothing else
+ * counts: one line, one known phrase, and a model name in Latin characters. Anything longer or
+ * looser is an ordinary prompt and goes to the agent.
+ */
+export function parseBotSwitchIntent(typed: string): BotSwitchIntent | null {
+    const text = typed.trim().replace(/[。.!！?？]+$/, '').trim();
+    if (text.length > 80 || /[\r\n]/.test(text)) return null;
+    if (/^(?:切换|查看|当前)模型$|^模型列表$/.test(text)) return { kind: 'model', query: null, explicit: true };
+    const effort = /^(?:切换|调整|设置)?思考(?:层级|深度|强度)(?:切换|调整|设置)?(?:为|到|成)\s*(超高|高|中|低|low|medium|high|xhigh)$/i.exec(text);
+    if (effort) return { kind: 'effort', effort: EFFORT_WORDS[effort[1].toLowerCase()] };
+    const name = '([A-Za-z0-9][A-Za-z0-9 ._:/-]{0,63})';
+    const explicit = new RegExp(`^(?:切换模型(?:为|到|成)|模型切换(?:为|到|成))\\s*${name}$`).exec(text);
+    if (explicit) return { kind: 'model', query: explicit[1].trim(), explicit: true };
+    const loose = new RegExp(`^切(?:换)?到\\s*${name}$`).exec(text);
+    return loose && /[A-Za-z]/.test(loose[1]) && loose[1].trim().length >= 3 ? { kind: 'model', query: loose[1].trim(), explicit: false } : null;
+}
+
+/** Lower case, with spaces and underscores read as the hyphens of a model id. */
+const modelNeedle = (value: string): string => value.trim().toLowerCase().replace(/[\s_]+/g, '-');
+
+/** The model a member means: an exact id or name first, otherwise every one that contains the words. */
+export function matchBotModels(models: readonly BotAllowedModel[], query: string): BotAllowedModel[] {
+    const needle = modelNeedle(query);
+    if (!needle) return [];
+    const exact = models.filter((model) => modelNeedle(model.id) === needle);
+    if (exact.length > 0) return exact.slice(0, 1);
+    const named = models.filter((model) => modelNeedle(model.name) === needle);
+    if (named.length === 1) return named;
+    return models.filter((model) => modelNeedle(model.id).includes(needle) || modelNeedle(model.name).includes(needle));
+}
+
+/** The engine a model name obviously belongs to, or null. */
+function modelFamilyEngine(query: string): DingtalkBotEngine | null {
+    const needle = modelNeedle(query);
+    if (/^(?:claude|opus|sonnet|haiku|fable)(?:[-.\d]|$)/.test(needle)) return 'claude';
+    if (/^gemini(?:[-.\d]|$)/.test(needle)) return 'agy';
+    return /^gpt(?:[-.\d]|$)/.test(needle) ? 'codex' : null;
+}
+
+/** A bare hello: nothing worth keeping until a session is chosen. */
+export function isBotGreeting(typed: string): boolean {
+    return /^(?:你好|您好|hi|hello|在吗|开始)[\s!！.。,，~～?？]*$/i.test(typed.trim());
 }
 
 /** `[群成员：name] ` with anything that could fake another tag or a new line removed; empty without a usable name. */
 export function botSpeakerTag(name: string | null | undefined): string {
-    const clean = (sanitizeDingtalkDisplayName(name) ?? '').replace(/[\[\]【】［］：:]/g, ' ').replace(/\s+/g, ' ').trim();
+    const clean = cleanTagName(name);
     return clean ? `[群成员：${clean}] ` : '';
+}
+
+function cleanTagName(name: unknown): string {
+    return (sanitizeDingtalkDisplayName(name) ?? '').replace(/[\[\]【】［］：:]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -254,7 +395,7 @@ export function selectGroupBotRouting(input: {
         .find((candidate) => input.availableEngines.includes(candidate));
     if (!engine) return null;
     const model = input.defaultModel && engine === input.defaultEngine ? input.defaultModel : (BOT_PREFERRED_MODELS[engine][0] ?? null);
-    const effort = (EFFORT_FALLBACK as readonly string[]).includes(input.defaultEffort ?? '') ? input.defaultEffort : 'low';
+    const effort = (EFFORT_FALLBACK as readonly string[]).includes(input.defaultEffort ?? '') ? input.defaultEffort : BOT_DEFAULT_EFFORT;
     return { engine, model, effort, fastMode: false };
 }
 
@@ -272,10 +413,10 @@ export function selectBotRouting(input: {
     defaultModel: string | null;
     defaultEffort: string | null;
     /**
-     * Single chat. It starts at `medium` (the admin's default counts only when it asks for more),
-     * and `effort` is what the member chose with `/effort`, tried first.
+     * Single chat: what the member chose with `/effort` and `/model`, tried first. A choice their
+     * policy does not allow (any more) is passed over like any other candidate.
      */
-    dm?: { effort?: string | null };
+    dm?: { effort?: string | null; model?: string | null };
 }): BotRouting | null {
     const mp = input.policy.modelPolicy;
     const isAdmin = input.role === 'admin';
@@ -287,15 +428,14 @@ export function selectBotRouting(input: {
             return false;
         }
     };
-    const base = input.dm
-        ? (input.defaultEffort === 'high' ? 'high' : BOT_DM_DEFAULT_EFFORT)
-        : (input.defaultEffort ?? 'low');
+    const base = input.defaultEffort ?? BOT_DEFAULT_EFFORT;
     const chosen = input.dm?.effort && (BOT_DM_EFFORTS as readonly string[]).includes(input.dm.effort) ? [input.dm.effort] : [];
     const efforts = Array.from(new Set<string | null>([...chosen, base, ...EFFORT_FALLBACK, null]));
     const engines = Array.from(new Set<DingtalkBotEngine>([...(input.defaultEngine ? [input.defaultEngine] : []), ...BOT_ENGINES]))
         .filter((engine) => input.allowedEngines.includes(engine) && (isAdmin || !mp.workerOnlyEngines.includes(engine)));
     for (const engine of engines) {
         const models = Array.from(new Set<string | null>([
+            ...(input.dm?.model ? [input.dm.model] : []),
             // The admin's fixed model belongs to the admin's default engine only.
             ...(input.defaultModel && input.defaultEngine !== null && engine === input.defaultEngine ? [input.defaultModel] : []),
             ...BOT_PREFERRED_MODELS[engine],
@@ -309,6 +449,44 @@ export function selectBotRouting(input: {
         }
     }
     return null;
+}
+
+/**
+ * Routing of a single chat attached to a session the member picked. The session keeps its engine.
+ * A model chosen with `/model` comes first, then the admin's fixed robot model when it belongs to
+ * that engine; both only as far as the member's policy allows. Otherwise nothing is sent and the
+ * session stays on its own model, effort and speed. `restore` takes back an earlier choice.
+ */
+export function selectAttachedBotRouting(input: Omit<Parameters<typeof selectBotRouting>[0], 'allowedEngines'> & Pick<BotSessionEntry, 'engine' | 'native' | 'restore'>): BotRouting {
+    const { engine, native, restore, ...rest } = input;
+    const permitted = (model: string | null, effort: string | null): boolean => {
+        try {
+            assertModelSelectionAllowed({ role: rest.role, policy: rest.policy, engine, modelMode: model, effortLevel: effort, fastMode: null, sessionRole: 'interactive' });
+            return true;
+        } catch {
+            return false;
+        }
+    };
+    const picked = rest.dm?.model && permitted(rest.dm.model, null) ? rest.dm.model : null;
+    if (!picked && rest.defaultModel && rest.defaultEngine === engine) {
+        const routed = selectBotRouting({ ...rest, allowedEngines: [engine] });
+        if (routed?.model === rest.defaultModel) return routed;
+    }
+    // The runner still holds an earlier choice, so one the policy has since withdrawn is undone as well.
+    const undoModel = restore?.model === true || Boolean(rest.dm?.model && !picked);
+    let model = picked ?? (undoModel && native?.model && permitted(native.model, null) ? native.model : null);
+    const { allowedModels, workerOnlyModels } = rest.policy.modelPolicy;
+    if (undoModel && !model && rest.role !== 'admin' && (allowedModels[engine]?.length || workerOnlyModels[engine]?.length)) {
+        // The engine's own default may be a model this member may not use: name one they may.
+        model = selectBotRouting({ ...rest, allowedEngines: [engine] })?.model ?? null;
+    }
+    const inForce = model ?? native?.model ?? null;
+    const wanted = rest.dm?.effort && (BOT_DM_EFFORTS as readonly string[]).includes(rest.dm.effort) ? rest.dm.effort : null;
+    const chosen = wanted && permitted(inForce, wanted) ? wanted : null;
+    const undoEffort = !chosen && (restore?.effort === true || wanted !== null);
+    const effort = chosen ?? (undoEffort && native?.effort && permitted(inForce, native.effort) ? native.effort : null);
+    const clear = { ...(undoModel && !model ? { model: true as const } : {}), ...(undoEffort && !effort ? { effort: true as const } : {}) };
+    return { engine, model, effort, fastMode: false, ...(Object.keys(clear).length > 0 ? { clear } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -392,7 +570,40 @@ export function extractAgentTurnProgress(decrypted: unknown): AgentTurnProgress 
 // Session memory (which Yulor session continues which chat)
 // ---------------------------------------------------------------------------------------------
 
-export type BotSessionEntry = { sessionId: string; engine: DingtalkBotEngine; updatedAt: number };
+export type BotSessionEntry = {
+    sessionId: string;
+    engine: DingtalkBotEngine;
+    updatedAt: number;
+    /** The member picked this session: it stays on its own engine whatever the robot's default is. */
+    attached?: true;
+    /** The chat's default landing session, also remembered on its own under `landingSessionKey`. */
+    landing?: true;
+    /** Chosen with `/model` for this session. */
+    model?: string;
+    /** Picked sessions: the model and effort the session had when it was picked. */
+    native?: { model: string | null; effort: string | null };
+    /** Picked sessions: a choice was taken back, and the next message has to undo it. */
+    restore?: { model?: true; effort?: true };
+};
+
+/** Where the default landing session of a single chat is kept, whatever session the chat is in. */
+export const landingSessionKey = (chatKey: string) => `${chatKey}:landing`;
+
+const storedText = (value: unknown): string | null => (typeof value === 'string' && /^[\w][\w .:/[\]-]{0,127}$/.test(value) ? value : null);
+
+/** The optional fields of a stored entry, each kept only when it has the expected shape. */
+function readEntryOptions(entry: Record<string, unknown>): Partial<BotSessionEntry> {
+    const model = storedText(entry.model);
+    const native = record(entry.native);
+    const restore = record(entry.restore);
+    return {
+        ...(entry.attached === true ? { attached: true as const } : {}),
+        ...(entry.landing === true ? { landing: true as const } : {}),
+        ...(model ? { model } : {}),
+        ...(native ? { native: { model: storedText(native.model), effort: storedText(native.effort) } } : {}),
+        ...(restore ? { restore: { ...(restore.model === true ? { model: true as const } : {}), ...(restore.effort === true ? { effort: true as const } : {}) } } : {}),
+    };
+}
 
 export const dmSessionKey = (accountId: string) => `dm:${accountId}`;
 /** Per-speaker group key: personal robots only (their owner is the only speaker). */
@@ -413,7 +624,7 @@ export function createBotSessionStore(filePath: string = join(process.env.DATA_D
                     const entry = record(value);
                     if (!entry || typeof entry.sessionId !== 'string' || !/^[\w-]{1,191}$/.test(entry.sessionId)) continue;
                     if (!BOT_ENGINES.includes(entry.engine as DingtalkBotEngine)) continue;
-                    sessions[key] = { sessionId: entry.sessionId, engine: entry.engine as DingtalkBotEngine, updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0 };
+                    sessions[key] = { sessionId: entry.sessionId, engine: entry.engine as DingtalkBotEngine, updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0, ...readEntryOptions(entry) };
                 }
             }
         } catch {
@@ -518,7 +729,24 @@ export interface DingtalkBotBackend {
      * attachment and announces it with an encrypted `file` event. Called before `postUserMessage`.
      */
     postAttachments?(input: { accountId: string; sessionId: string; files: BotMediaFile[] }): Promise<{ count: number }>;
-    /** The account's own most recent sessions, running or ended, newest first. */
+    /** Single chat only: true while an agent turn is running in this session. */
+    isSessionBusy?(sessionId: string): Promise<boolean>;
+    /**
+     * Single chat only: checks that the account may continue this session of its own from a single
+     * chat, wakes it when it has ended, and returns once it can take a message. Throws AccessError.
+     */
+    attachOrResumeSession?(input: { accountId: string; sessionId: string }): Promise<{ sessionId: string; engine: DingtalkBotEngine; native?: { model: string | null; effort: string | null } }>;
+    /**
+     * Group chat only: wakes the ended session of exactly this group. False when it cannot be used
+     * any more; throws AccessError when waking it failed.
+     */
+    resumeGroupSession?(input: { accountId: string; sessionId: string; conversationId: string }): Promise<boolean>;
+    /**
+     * Models the account may choose interactively on this engine, from live machine catalogs: the
+     * machine `sessionId` lives on when it is given and known, otherwise the compute cluster.
+     */
+    listAllowedModels?(accountId: string, role: AccountRole, engine: DingtalkBotEngine, sessionId?: string): Promise<BotAllowedModel[]>;
+    /** The account's own most recent sessions that can be continued from a single chat, running or ended, newest first. */
     listRecentSessions?(accountId: string, limit: number): Promise<BotRecentSession[]>;
     /** Encrypts, runs message governance, then stores and announces the message. Throws AccessError when refused. */
     postUserMessage(input: {
@@ -534,7 +762,22 @@ export interface DingtalkBotBackend {
     getAppToken(): Promise<string>;
 }
 
-export type BotRecentSession = { sessionId: string; title: string | null; active: boolean; updatedAt: number };
+export type BotRecentSession = { sessionId: string; title: string | null; active: boolean; engine: DingtalkBotEngine; updatedAt: number };
+
+/** `efforts`: the levels the model has and the member may use; empty when the machine does not say. */
+export type BotAllowedModel = { id: string; name: string; efforts: string[] };
+
+/**
+ * Waking a session failed for a reason that passes: it is running, starting, or there is no room
+ * right now. Starting another session instead would only leave a duplicate behind.
+ */
+const PASSING_RESUME_CODES = new Set(['session_busy', 'session_starting', 'session_draining', 'start_in_progress', 'start_timeout', 'resume_unconfirmed', 'concurrency_limit']);
+const isPassingResumeError = (error: unknown): error is AccessError => error instanceof AccessError && PASSING_RESUME_CODES.has(error.code);
+
+/** A message waiting for its session. The media is only referenced: it is fetched when the turn runs. */
+type BotStashedMessage = Pick<BotInbound, 'media' | 'mediaTruncated'> & { text: string };
+type BotRecentList = { entries: BotRecentSession[]; landing: BotRecentSession | null };
+type BotPicker = { entries: BotRecentSession[]; stash: BotStashedMessage | null; expiresAt: number };
 
 type TurnOutcome = 'done' | 'idle' | 'timeout' | 'stopped';
 
@@ -602,6 +845,12 @@ export function createDingtalkBotBridge(deps: {
     const aborts = new Set<() => void>();
     /** `/effort` choices, by single-chat session key. Kept for the life of the process. */
     const effortChoices = new Map<string, string>();
+    /** Open session lists, by single-chat session key. A number only means a choice while one is open. */
+    const pickers = new Map<string, BotPicker>();
+    /** Chats whose owner chose the landing session before it exists: until when the next message goes there without a list. */
+    const skipPickerOnce = new Map<string, number>();
+    /** `/model` chosen before the chat has any session: applied to the landing session it starts. */
+    const pendingModels = new Map<string, { engine: DingtalkBotEngine; model: string }>();
 
     const trim = <T>(map: Map<string, T>) => {
         if (map.size <= MAX_TRACKED_KEYS) return;
@@ -609,6 +858,11 @@ export function createDingtalkBotBridge(deps: {
             map.delete(key);
             if (map.size <= MAX_TRACKED_KEYS) break;
         }
+    };
+    const setBounded = <T>(map: Map<string, T>, key: string, value: T) => {
+        map.delete(key);
+        map.set(key, value);
+        trim(map);
     };
     /** True at most once per `intervalMs` for `key`: bounds how often the robot repeats a notice. */
     const once = (key: string, intervalMs: number): boolean => {
@@ -707,26 +961,278 @@ export function createDingtalkBotBridge(deps: {
 
     type BotAccess = Awaited<ReturnType<DingtalkBotBackend['resolveAccess']>>;
 
-    function routeFor(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, effort?: string | null): BotRouting | null {
-        return selectBotRouting({
+    function routingInput(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, dm?: { effort?: string | null; model?: string | null }) {
+        return {
             role: sender.role,
             policy: access.policy,
-            allowedEngines: access.allowedEngines,
             defaultEngine: runtime.botDefaultEngine,
             defaultModel: runtime.botDefaultModel,
             defaultEffort: runtime.botDefaultEffort,
-            // A group chat of a personal robot keeps the group defaults.
-            ...(inbound.isGroup ? {} : { dm: { effort: effort === undefined ? effortChoices.get(sessionKeyOf(inbound, sender.accountId)) ?? null : effort } }),
-        });
+            // Nobody chooses anything in a group chat of a personal robot.
+            ...(inbound.isGroup ? {} : { dm: { effort: effortChoices.get(sessionKeyOf(inbound, sender.accountId)) ?? null, ...dm } }),
+        };
     }
 
+    /** Routing of a session the robot starts itself. */
+    function routeFor(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, dm?: { effort?: string | null }): BotRouting | null {
+        const route = selectBotRouting({ ...routingInput(inbound, sender, runtime, access, dm), allowedEngines: access.allowedEngines });
+        const pending = inbound.isGroup ? undefined : pendingModels.get(sessionKeyOf(inbound, sender.accountId));
+        // Chosen for one engine: it means nothing once the robot would start another.
+        return route && pending?.engine === route.engine
+            ? selectBotRouting({ ...routingInput(inbound, sender, runtime, access, { ...dm, model: pending.model }), allowedEngines: [route.engine] })
+            : route;
+    }
+
+    /** Routing of an existing session of a single chat, on the engine it was started with. Null when the member may not use that engine here. */
+    function routeForSession(entry: BotSessionEntry, inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, dm?: { effort?: string | null }): BotRouting | null {
+        const input = routingInput(inbound, sender, runtime, access, { model: entry.model ?? null, ...dm });
+        if (entry.attached) {
+            if (sender.role !== 'admin' && access.policy.modelPolicy.workerOnlyEngines.includes(entry.engine)) return null;
+            return selectAttachedBotRouting({ ...input, engine: entry.engine, native: entry.native, restore: entry.restore });
+        }
+        return selectBotRouting({ ...input, allowedEngines: access.allowedEngines.filter((engine) => engine === entry.engine) });
+    }
+
+    /** The session this chat was last in, unless it has been idle for too long. */
+    function rememberedSession(key: string): BotSessionEntry | null {
+        const ttlMs = deps.sessionTtlMs?.() ?? null;
+        const remembered = sessions.get(key);
+        return remembered && (ttlMs === null || now() - remembered.updatedAt < ttlMs) ? remembered : null;
+    }
+
+    /** A single chat's session that nobody picked is its landing session, also when it was stored before there was one. */
+    const asDirectSession = (entry: BotSessionEntry | null): BotSessionEntry | null => (entry && !entry.attached ? { ...entry, landing: true } : entry);
+    const directSession = (key: string): BotSessionEntry | null => asDirectSession(rememberedSession(key));
+    /** The landing session of a single chat, however long ago it was used. */
+    function landingOf(key: string): BotSessionEntry | null {
+        const own = sessions.get(landingSessionKey(key));
+        if (own) return own;
+        const current = asDirectSession(sessions.get(key));
+        return current?.landing ? current : null;
+    }
+    function saveDirectSession(key: string, entry: BotSessionEntry): void {
+        sessions.set(key, entry);
+        if (entry.landing) sessions.set(landingSessionKey(key), entry);
+    }
+    /** Changes one session's stored choices wherever this chat remembers it, as it is stored right now. */
+    function patchDirectSession(key: string, sessionId: string, change: (entry: BotSessionEntry) => BotSessionEntry): void {
+        for (const slot of [key, landingSessionKey(key)]) {
+            const entry = sessions.get(slot);
+            if (entry?.sessionId === sessionId) sessions.set(slot, change(entry));
+        }
+    }
+
+    /** A turn in a group chat of a personal robot. */
     async function runTurn(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<void> {
         const routing = routeFor(inbound, sender, runtime, access);
         if (!routing) {
-            await say(inbound, '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。');
+            await say(inbound, BOT_NO_ENGINE_TEXT);
             return;
         }
         await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, sessionKeyOf(inbound, sender.accountId), null);
+    }
+
+    /**
+     * Single chat, inside the sender's turn slot: answers an open session list, continues the
+     * session this chat is in, asks which one to continue, or goes to the landing session. Returns
+     * whether an agent turn was run; a list or a switch alone does not count towards the cooldown.
+     */
+    async function runDirectMessage(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<boolean> {
+        const key = sessionKeyOf(inbound, sender.accountId);
+        const open = openPicker(key);
+        const use = /^\/use\s+(\S+)$/i.exec(inbound.typed);
+        const choice = use ? parseBotPickerDigit(use[1]) : open && inbound.media.length === 0 ? parseBotPickerDigit(inbound.typed) : null;
+        if (choice !== null) {
+            if (open) return pickSession(inbound, sender, runtime, access, key, open, choice);
+            const entries = choice === 0 ? [] : (await loadRecentSessions(key, sender.accountId))?.entries;
+            if (entries) return pickSession(inbound, sender, runtime, access, key, { entries, stash: null, expiresAt: 0 }, choice);
+            await say(inbound, BOT_SESSIONS_UNREADABLE_TEXT);
+            return false;
+        }
+
+        pickers.delete(key);
+        const stored = directSession(key);
+        if (stored && routeForSession(stored, inbound, sender, runtime, access) && await isLive(stored, sender)) {
+            // The member may be using a picked session elsewhere: never write into a running turn.
+            if (stored.attached && await deps.backend.isSessionBusy?.(stored.sessionId).catch(() => false)) {
+                await say(inbound, '当前续接的会话正在执行任务，请等它完成后再发。发送 `/sessions` 可以切换到其他会话。');
+                return false;
+            }
+            return continueSession(inbound, sender, runtime, access, key, stored, text);
+        }
+        const landingUntil = skipPickerOnce.get(key);
+        skipPickerOnce.delete(key);
+        // Typing on past an open list, or having just chosen the landing session, is an answer too.
+        if (!open && !(landingUntil !== undefined && now() < landingUntil)) {
+            const recent = await loadRecentSessions(key, sender.accountId);
+            if (recent && recent.entries.length > 0) {
+                const greeting = inbound.media.length === 0 && text === inbound.typed && isBotGreeting(text);
+                await showPicker(inbound, key, recent, greeting ? null : { text, media: inbound.media, mediaTruncated: inbound.mediaTruncated });
+                return false;
+            }
+        }
+        const landing = await openLanding(inbound, sender, runtime, access, key);
+        return landing
+            ? continueSession(inbound, sender, runtime, access, key, landing, text)
+            : startLanding(inbound, sender, runtime, access, key, text);
+    }
+
+    const isLive = (entry: BotSessionEntry, sender: BotSender): Promise<boolean> =>
+        deps.backend.isSessionUsable(sender.accountId, entry.sessionId, entry.engine).catch(() => false);
+
+    async function continueSession(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, key: string, stored: BotSessionEntry, text: string): Promise<boolean> {
+        const routing = routeForSession(stored, inbound, sender, runtime, access);
+        if (!routing) {
+            await say(inbound, BOT_NO_ENGINE_TEXT);
+            return false;
+        }
+        await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, key, null, stored);
+        return true;
+    }
+
+    /**
+     * Puts the chat back into its landing session, waking it when needed. Null when there is none yet
+     * or it can never be used again, so a new one has to be started. A failure that passes is thrown
+     * instead: the same session will do in a moment.
+     */
+    async function openLanding(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, key: string): Promise<BotSessionEntry | null> {
+        const landing = landingOf(key);
+        if (!landing || !routeForSession(landing, inbound, sender, runtime, access)) return null;
+        if (!(await isLive(landing, sender))) {
+            if (!deps.backend.attachOrResumeSession) return null;
+            await say(inbound, '正在唤醒默认承接会话，请稍候…');
+            try {
+                const woken = await deps.backend.attachOrResumeSession({ accountId: sender.accountId, sessionId: landing.sessionId });
+                if (woken.engine !== landing.engine) return null;
+            } catch (error) {
+                if (isPassingResumeError(error)) throw error;
+                log('DingTalk robot starts a new landing session: the old one could not be resumed');
+                return null;
+            }
+        }
+        const entry: BotSessionEntry = { ...landing, landing: true, updatedAt: now() };
+        saveDirectSession(key, entry);
+        return entry;
+    }
+
+    async function startLanding(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, key: string, text: string): Promise<boolean> {
+        const routing = routeFor(inbound, sender, runtime, access);
+        if (!routing) {
+            await say(inbound, BOT_NO_ENGINE_TEXT);
+            return false;
+        }
+        await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, key, null, null);
+        return true;
+    }
+
+    /**
+     * Carries out a choice. The waiting message is answered on the webhook of the message that chose,
+     * and it is only let go once its session is ready: after a failure another number still runs it.
+     */
+    async function pickSession(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, key: string, picker: BotPicker, choice: number): Promise<boolean> {
+        const { stash } = picker;
+        const keepOpen = () => {
+            if (picker.entries.length > 0 || stash) setBounded(pickers, key, { ...picker, expiresAt: now() + BOT_PICKER_WINDOW_MS });
+        };
+        const resumed = stash ? { ...inbound, text: stash.text, typed: stash.text, media: stash.media, mediaTruncated: stash.mediaTruncated } : inbound;
+        if (choice === 0) {
+            let landing: BotSessionEntry | null;
+            try {
+                landing = await openLanding(inbound, sender, runtime, access, key);
+            } catch (error) {
+                if (!(error instanceof AccessError)) throw error;
+                keepOpen();
+                await say(inbound, `默认承接会话暂时不能使用：${error.message}${stash ? '\n\n你刚才的消息仍然保留，稍后回复 0 即可继续。' : ''}`);
+                return false;
+            }
+            pickers.delete(key);
+            if (landing) {
+                skipPickerOnce.delete(key);
+                if (stash) return continueSession(resumed, sender, runtime, access, key, landing, stash.text);
+                await say(inbound, `已回到默认承接会话（${ENGINE_LABELS[landing.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
+                return false;
+            }
+            sessions.delete(key);
+            if (stash) return startLanding(resumed, sender, runtime, access, key, stash.text);
+            setBounded(skipPickerOnce, key, now() + BOT_PICKER_WINDOW_MS);
+            await say(inbound, '已准备好默认承接会话，请直接发送你的问题。');
+            return false;
+        }
+        const entry = picker.entries[choice - 1];
+        if (!entry) {
+            keepOpen();
+            await say(inbound, `没有编号为 ${choice} 的会话，发送 \`/sessions\` 可以查看列表。`);
+            return false;
+        }
+        const title = sessionTitle(entry.title);
+        let attached: Awaited<ReturnType<NonNullable<DingtalkBotBackend['attachOrResumeSession']>>>;
+        try {
+            if (!deps.backend.attachOrResumeSession) throw new AccessError(503, 'attach_unavailable', '当前暂时无法续接会话，请稍后再试。');
+            if (!entry.active) await say(inbound, `正在唤醒「${title}」，请稍候…`);
+            attached = await deps.backend.attachOrResumeSession({ accountId: sender.accountId, sessionId: entry.sessionId });
+        } catch (error) {
+            if (!(error instanceof AccessError)) log('DingTalk robot could not attach a session');
+            keepOpen();
+            await say(inbound, `没能续接「${title}」：${error instanceof AccessError ? error.message : '处理时出了点问题，请稍后重试。'}\n\n可以回复其他编号，或回复 0 进入默认承接会话${stash ? '；你刚才的消息仍然保留' : ''}。`);
+            return false;
+        }
+        pickers.delete(key);
+        skipPickerOnce.delete(key);
+        // Leaving the landing session: keep it for the next time, also when it was stored before landing sessions had a place of their own.
+        const landing = landingOf(key);
+        if (landing) sessions.set(landingSessionKey(key), landing);
+        const previous = sessions.get(key);
+        const stored: BotSessionEntry = previous?.attached && previous.sessionId === attached.sessionId && previous.engine === attached.engine
+            ? { ...previous, updatedAt: now() }
+            : { sessionId: attached.sessionId, engine: attached.engine, updatedAt: now(), attached: true, ...(attached.native ? { native: attached.native } : {}) };
+        sessions.set(key, stored);
+        if (stash) return continueSession(resumed, sender, runtime, access, key, stored, stash.text);
+        await say(inbound, `已切换到「${title}」（${ENGINE_LABELS[attached.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
+        return false;
+    }
+
+    function openPicker(key: string): BotPicker | null {
+        const picker = pickers.get(key);
+        return picker && now() < picker.expiresAt ? picker : null;
+    }
+
+    /** What the list may offer besides the landing session, or null when it cannot be read right now. */
+    async function loadRecentSessions(key: string, accountId: string): Promise<BotRecentList | null> {
+        if (!deps.backend.listRecentSessions) return null;
+        const landingId = landingOf(key)?.sessionId;
+        // One more than is shown: the landing session has its own line.
+        const recent = await deps.backend.listRecentSessions(accountId, BOT_PICKER_MAX + 1).catch((): null => null);
+        if (!recent) return null;
+        const usable = recent.filter((entry) => /^[\w-]{1,191}$/.test(entry.sessionId));
+        return {
+            entries: usable.filter((entry) => entry.sessionId !== landingId).slice(0, BOT_PICKER_MAX),
+            landing: usable.find((entry) => entry.sessionId === landingId) ?? null,
+        };
+    }
+
+    async function showPicker(inbound: BotInbound, key: string, recent: BotRecentList, stash: BotStashedMessage | null): Promise<void> {
+        const current = rememberedSession(key)?.sessionId ?? null;
+        const landing = landingOf(key);
+        // Nobody's waiting message outlives its list by long.
+        for (const [other, picker] of pickers) if (now() >= picker.expiresAt) pickers.delete(other);
+        setBounded(pickers, key, { entries: recent.entries, stash, expiresAt: now() + BOT_PICKER_WINDOW_MS });
+        const state = (entry: BotRecentSession) =>
+            ` · ${entry.active ? '进行中' : '已休眠'} · ${ENGINE_LABELS[entry.engine]} · ${relativeTime(entry.updatedAt)}${entry.sessionId === current ? ' · 当前单聊' : ''}`;
+        await say(inbound, [
+            '**要接着哪个会话继续？** 2 分钟内回复编号即可。',
+            // Bullets, not an ordered list: Markdown would renumber the trailing 0.
+            [
+                ...recent.entries.map((entry, index) => `- **${index + 1}** [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId})${state(entry)}`),
+                landing
+                    ? `- **0** [继续默认承接会话](${origin}/session/${landing.sessionId})${recent.landing ? state(recent.landing) : ''}`
+                    : '- **0** 进入默认承接会话',
+            ].join('\n'),
+            stash
+                ? `你刚才的消息${stash.text ? `「${sessionTitle(stash.text)}」` : ''}已保留，选好后会直接处理，不用重发。`
+                : current
+                    ? '不选择、直接发送消息，会继续当前单聊的会话。'
+                    : '不选择、直接发送消息，会在默认承接会话中处理。',
+        ].join('\n\n'));
     }
 
     /**
@@ -753,6 +1259,21 @@ export function createDingtalkBotBridge(deps: {
         await runRoutedTurn(inbound, { accountId: host.accountId, role: 'admin' }, runtime, text, routing, unifiedGroupSessionKey(inbound.conversationId), speaker);
     }
 
+    /**
+     * A group keeps one session: an ended one is woken rather than replaced. False when it is gone
+     * for good; a failure that passes is thrown, so the group is told to wait instead of being split.
+     */
+    async function wakeGroupSession(inbound: BotInbound, accountId: string, sessionId: string): Promise<boolean> {
+        if (!inbound.isGroup || !deps.backend.resumeGroupSession) return false;
+        try {
+            return await deps.backend.resumeGroupSession({ accountId, sessionId, conversationId: inbound.conversationId });
+        } catch (error) {
+            if (isPassingResumeError(error)) throw error;
+            log('DingTalk robot starts a new group session: the old one could not be resumed');
+            return false;
+        }
+    }
+
     async function runRoutedTurn(
         inbound: BotInbound,
         sender: { accountId: string; role: AccountRole },
@@ -762,28 +1283,42 @@ export function createDingtalkBotBridge(deps: {
         key: string,
         /** Set for a unified group turn: who is speaking. */
         speaker: BotGroupSpeaker | null,
+        /** Single chat: the session already chosen for this turn, or null for a new one. Absent: looked up here. */
+        chosen?: BotSessionEntry | null,
     ): Promise<void> {
         // Autonomous in single chat only; a group session of any robot never gets it.
         const permissionMode = speaker ? undefined : botPermissionMode(inbound.isGroup, routing.engine);
-        const ttlMs = deps.sessionTtlMs?.() ?? null;
-        const remembered = sessions.get(key);
-        const stored = remembered && (ttlMs === null || now() - remembered.updatedAt < ttlMs) ? remembered : null;
-        let sessionId = stored && stored.engine === routing.engine && await deps.backend.isSessionUsable(sender.accountId, stored.sessionId, routing.engine).catch(() => false)
-            ? stored.sessionId
-            : null;
+        let sessionId = chosen?.sessionId ?? null;
+        if (chosen === undefined) {
+            const stored = rememberedSession(key);
+            if (stored && stored.engine === routing.engine) {
+                const live = await deps.backend.isSessionUsable(sender.accountId, stored.sessionId, routing.engine).catch(() => false);
+                if (live || await wakeGroupSession(inbound, sender.accountId, stored.sessionId)) sessionId = stored.sessionId;
+            }
+        }
         if (!sessionId) {
             const created = await deps.backend.createSession({
                 accountId: sender.accountId,
                 role: sender.role,
                 routing,
-                title: ((personal ? '个人机器人 · ' : '') + (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? '群聊'}` : '钉钉单聊')).slice(0, 80),
+                title: ((personal ? '个人机器人 · ' : '') + (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? inbound.conversationId.slice(-8)}` : '钉钉单聊 · 默认承接')).slice(0, 80),
                 botContext: { mode: inbound.isGroup ? 'group' : 'dm', conversationId: inbound.conversationId },
                 ...(speaker ? { sharedGroup: true as const } : {}),
                 ...(permissionMode ? { permissionMode } : {}),
             });
             sessionId = created.sessionId;
         }
-        sessions.set(key, { sessionId, engine: routing.engine, updatedAt: now() });
+        if (chosen === undefined) {
+            sessions.set(key, { sessionId, engine: routing.engine, updatedAt: now() });
+        } else if (chosen) {
+            // A choice made while this turn was being prepared is already stored: keep it for the next one.
+            const latest = asDirectSession(sessions.get(key));
+            saveDirectSession(key, { ...(latest?.sessionId === chosen.sessionId ? latest : chosen), updatedAt: now() });
+        } else {
+            const model = pendingModels.get(key)?.model;
+            pendingModels.delete(key);
+            saveDirectSession(key, { sessionId, engine: routing.engine, updatedAt: now(), landing: true, ...(model && model === routing.model ? { model } : {}) });
+        }
 
         const reply = createBotReplySession({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken, timers, now }, {
             sessionWebhook: inbound.sessionWebhook,
@@ -931,6 +1466,8 @@ export function createDingtalkBotBridge(deps: {
                 }),
                 ...(speaker ? { strictReview: { text: turnText, engine: routing.engine } } : {}),
             });
+            // The session took the message that undid an earlier choice: nothing is left to undo.
+            if (chosen?.restore) patchDirectSession(key, sessionId, ({ restore: _done, ...entry }) => entry);
             replyOpen = true;
             await reply.start('正在思考…');
             postedSeq = posted.seq;
@@ -1003,12 +1540,14 @@ export function createDingtalkBotBridge(deps: {
         return [
             '**Yulor 机器人**',
             '- 直接发送文字即可提问，回复会同步保存在你的 Yulor 会话中。',
-            '- `/new` 开启新的会话上下文',
+            isGroup ? '- `/new` 开启新的会话上下文' : '- `/new` 另开一个全新的默认承接会话',
             ...(isGroup ? [] : [
                 '- 单聊中可直接发送图片和文件，机器人会把任务做完并在这里完整回复。',
-                '- `/status` 查看当前会话',
-                '- `/sessions` 查看最近的会话',
-                '- `/effort low|medium|high|reset` 调整思考深度',
+                '- `/sessions` 查看最近的会话并切换，`/use 编号` 直接切换，`/use 0` 回到默认承接会话',
+                '- `/model` 查看可用模型，`/model 名称` 切换，`/model reset` 恢复默认',
+                '- `/effort low|medium|high|xhigh|reset` 调整思考深度',
+                '- 也可以单独发送「切换模型」「切到 模型名」「切换思考层级为 高」',
+                '- `/status` 查看当前会话、引擎、模型和思考深度',
             ]),
             '- `/help` 查看本说明',
         ].join('\n');
@@ -1016,78 +1555,208 @@ export function createDingtalkBotBridge(deps: {
 
     const sessionTitle = (title: string | null): string =>
         (title ?? '').replace(/[\[\]()<>`*_~|\\\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || '未命名会话';
-    const shortTime = (at: number): string => new Date(at).toISOString().slice(5, 16).replace('T', ' ');
+    /** Model ids and other machine-reported names, safe inside a Markdown message. */
+    const plain = (value: string): string => (sanitizeDingtalkDisplayName(value) ?? '').replace(/[\[\]()<>`*~|\\]/g, ' ').trim();
+    const relativeTime = (at: number): string => {
+        const minutes = Math.max(0, Math.floor((now() - at) / 60_000));
+        if (minutes < 1) return '刚刚';
+        if (minutes < 60) return `${minutes} 分钟前`;
+        if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} 小时前`;
+        return `${Math.floor(minutes / (24 * 60))} 天前`;
+    };
 
-    /** Single chat only (the caller guarantees it): `/effort [low|medium|high|reset]`. */
+    /** The session `/model`, `/effort` and `/status` speak about: the current one, or else the landing session. */
+    const settingsTarget = (key: string): BotSessionEntry | null => directSession(key) ?? landingOf(key);
+
+    function targetRoute(target: BotSessionEntry | null, inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, dm?: { effort?: string | null }): BotRouting | null {
+        return (target ? routeForSession(target, inbound, sender, runtime, access, dm) : null) ?? routeFor(inbound, sender, runtime, access, dm);
+    }
+
+    /** The model a route runs on, as far as the server knows it: what it sends, or what a picked session came with. */
+    const modelInForce = (target: BotSessionEntry | null, route: BotRouting): string | null =>
+        route.model ?? (target?.attached ? target.native?.model ?? null : null);
+
+    function describeModel(target: BotSessionEntry | null, route: BotRouting, key: string): string {
+        const model = modelInForce(target, route);
+        if (route.model && route.model === (target ? target.model : pendingModels.get(key)?.model)) return `${plain(route.model)}（本会话指定）`;
+        return target?.attached && !route.model ? `会话自带设置${model ? `（${plain(model)}）` : ''}` : `${model ? plain(model) : '引擎默认'}（默认）`;
+    }
+    function describeEffort(target: BotSessionEntry | null, route: BotRouting, key: string): string {
+        if (route.effort) return `${route.effort}${effortChoices.get(key) === route.effort ? '' : '（默认）'}`;
+        return target?.attached ? `会话自带设置${target.native?.effort ? `（${plain(target.native.effort)}）` : ''}` : '引擎默认';
+    }
+
+    const loadAllowedModels = (sender: BotSender, engine: DingtalkBotEngine, target: BotSessionEntry | null): Promise<BotAllowedModel[] | null> =>
+        deps.backend.listAllowedModels
+            ? deps.backend.listAllowedModels(sender.accountId, sender.role, engine, target?.sessionId).catch((): null => null)
+            : Promise.resolve(null);
+    const modelLines = (models: readonly BotAllowedModel[]): string =>
+        models.slice(0, BOT_MODEL_LIST_MAX).map((model) => `- ${plain(model.id)}${model.efforts.length > 0 ? ` · ${model.efforts.map(plain).join(' / ')}` : ''}`).join('\n')
+        + (models.length > BOT_MODEL_LIST_MAX ? `\n- 另有 ${models.length - BOT_MODEL_LIST_MAX} 个，可发送 \`/model 名称\` 直接匹配` : '');
+
+    /**
+     * Single chat only (the caller guarantees it): shows or changes the model of the chat's session.
+     * Only what `listAllowedModels` returns can be chosen, and the policy is asked once more before
+     * the choice is stored; it is judged again for every message. Returns false, having said nothing,
+     * when `tentative` words turn out not to name a model.
+     */
+    async function handleModelCommand(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, query: string | null, tentative = false): Promise<boolean> {
+        const key = sessionKeyOf(inbound, sender.accountId);
+        const target = settingsTarget(key);
+        const route = targetRoute(target, inbound, sender, runtime, access);
+        if (!route) {
+            if (!tentative) await say(inbound, BOT_NO_ENGINE_TEXT);
+            return !tentative;
+        }
+        // A landing session on an engine the member lost is replaced by the next message.
+        const owner = target?.engine === route.engine ? target : null;
+        if (query?.toLowerCase() === 'reset') {
+            pendingModels.delete(key);
+            if (owner) patchDirectSession(key, owner.sessionId, ({ model, ...entry }) => ({ ...entry, ...(entry.attached && model ? { restore: { ...entry.restore, model: true as const } } : {}) }));
+            const after = settingsTarget(key);
+            await say(inbound, `已恢复默认模型：${describeModel(after, targetRoute(after, inbound, sender, runtime, access) ?? route, key)}，从下一条消息起生效。`);
+            return true;
+        }
+        const models = await loadAllowedModels(sender, route.engine, owner);
+        if (!models || models.length === 0) {
+            if (tentative) return false;
+            await say(inbound, `当前引擎：${ENGINE_LABELS[route.engine]}\n\n当前模型：${describeModel(owner, route, key)}\n\n${models ? '没有你可以切换的模型。' : '暂时读不到可用模型列表，请稍后再试。'}`);
+            return true;
+        }
+        if (!query) {
+            await say(inbound, `当前引擎：${ENGINE_LABELS[route.engine]}\n\n当前模型：${describeModel(owner, route, key)}\n\n**你可以使用的模型**\n\n${modelLines(models)}\n\n发送 \`/model 名称\` 切换，\`/model reset\` 恢复默认。`);
+            return true;
+        }
+        const matches = matchBotModels(models, query);
+        const family = modelFamilyEngine(query);
+        if (matches.length === 0 && tentative && !(family && !/\s/.test(query))) return false;
+        if (matches.length > 1) {
+            await say(inbound, `「${plain(query)}」匹配到多个模型，请写得更具体一些：\n\n${modelLines(matches)}`);
+            return true;
+        }
+        let refusal = matches.length === 0 ? '当前会话没有你可以使用的这个模型' : null;
+        try {
+            assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: route.engine, modelMode: matches[0]?.id ?? query, effortLevel: null, fastMode: null, sessionRole: 'interactive' });
+        } catch (error) {
+            refusal = error instanceof AccessError ? error.message : '你的账号不能使用这个模型';
+        }
+        if (matches.length === 0 && family && family !== route.engine) {
+            refusal = `当前会话使用 ${ENGINE_LABELS[route.engine]} 引擎，不能切换到 ${ENGINE_LABELS[family]} 的模型；可发送 \`/sessions\` 换一个会话`;
+        }
+        if (refusal) {
+            await say(inbound, `没有切换到「${plain(query)}」：${refusal}。\n\n**你可以使用的模型**\n\n${modelLines(models)}`);
+            return true;
+        }
+        const model = matches[0].id;
+        if (owner) {
+            patchDirectSession(key, owner.sessionId, (entry) => {
+                const { model: _undone, ...restore } = entry.restore ?? {};
+                const { restore: _old, ...rest } = entry;
+                return { ...rest, model, ...(Object.keys(restore).length > 0 ? { restore } : {}) };
+            });
+        } else {
+            setBounded(pendingModels, key, { engine: route.engine, model });
+        }
+        const after = targetRoute(settingsTarget(key), inbound, sender, runtime, access);
+        await say(inbound, `模型已切换为 ${plain(model)}${after?.effort ? `（思考深度 ${after.effort}）` : ''}，从下一条消息起生效。`);
+        return true;
+    }
+
+    /** Single chat only (the caller guarantees it): `/effort [low|medium|high|xhigh|reset]`. */
     async function handleEffortCommand(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, argument: string): Promise<void> {
         const key = sessionKeyOf(inbound, sender.accountId);
+        const target = settingsTarget(key);
+        // Without the current choice: what is judged is the model the chat would run on.
+        const base = targetRoute(target, inbound, sender, runtime, access, { effort: null });
+        if (!base) {
+            await say(inbound, BOT_NO_ENGINE_TEXT);
+            return;
+        }
+        const describe = () => describeEffort(settingsTarget(key), targetRoute(settingsTarget(key), inbound, sender, runtime, access) ?? base, key);
         if (!argument) {
-            const current = routeFor(inbound, sender, runtime, access);
-            await say(inbound, `当前思考深度：${current?.effort ?? '默认'}${effortChoices.has(key) ? '' : '（默认）'}\n\n发送 \`/effort low|medium|high\` 调整，\`/effort reset\` 恢复默认。`);
+            await say(inbound, `当前思考深度：${describe()}\n\n发送 \`/effort low|medium|high|xhigh\` 调整，\`/effort reset\` 恢复默认。`);
             return;
         }
         if (argument === 'reset') {
-            effortChoices.delete(key);
-            await say(inbound, `已恢复默认思考深度：${routeFor(inbound, sender, runtime, access)?.effort ?? '默认'}。`);
+            const had = effortChoices.delete(key);
+            if (had && target?.attached) patchDirectSession(key, target.sessionId, (entry) => ({ ...entry, restore: { ...entry.restore, effort: true } }));
+            await say(inbound, `已恢复默认思考深度：${describe()}。`);
             return;
         }
         if (!(BOT_DM_EFFORTS as readonly string[]).includes(argument)) {
-            await say(inbound, '用法：`/effort low|medium|high|reset`');
+            await say(inbound, '用法：`/effort low|medium|high|xhigh|reset`');
             return;
         }
         // Judged against the engine and model this chat would use, by the same rule as the web app.
-        const base = routeFor(inbound, sender, runtime, access, null);
-        if (!base) {
-            await say(inbound, '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。');
-            return;
-        }
+        const model = modelInForce(target, base);
         try {
-            assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: base.engine, modelMode: base.model, effortLevel: argument, fastMode: null, sessionRole: 'interactive' });
-        } catch {
-            await say(inbound, `你的账号不能在当前模型上使用 ${argument} 思考深度，已保持原设置。`);
+            assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: base.engine, modelMode: model, effortLevel: argument, fastMode: null, sessionRole: 'interactive' });
+        } catch (error) {
+            await say(inbound, `你的账号不能在当前模型上使用 ${argument} 思考深度，已保持原设置。${error instanceof AccessError ? `\n\n${error.message}` : ''}`);
             return;
         }
-        effortChoices.delete(key);
-        effortChoices.set(key, argument);
-        trim(effortChoices);
+        // The policy allows it; the model itself may not have that level.
+        const known = model ? (await loadAllowedModels(sender, base.engine, target?.engine === base.engine ? target : null))?.find((entry) => entry.id === model) : undefined;
+        if (known && known.efforts.length > 0 && !known.efforts.includes(argument)) {
+            await say(inbound, `${plain(known.id)} 不支持 ${argument} 思考深度，已保持原设置。可用：${known.efforts.map(plain).join(' / ')}`);
+            return;
+        }
+        setBounded(effortChoices, key, argument);
+        if (target?.restore?.effort) {
+            patchDirectSession(key, target.sessionId, (entry) => {
+                const { restore: _drop, ...rest } = entry;
+                return entry.restore?.model ? { ...rest, restore: { model: true } } : rest;
+            });
+        }
         await say(inbound, `思考深度已调整为 ${argument}，从下一条消息起生效。`);
     }
 
-    /** Single chat only (the caller guarantees it): the sender's own recent sessions, running or ended. */
+    /** Single chat only (the caller guarantees it): lists the sender's own sessions and waits for a number. */
     async function handleSessionsCommand(inbound: BotInbound, sender: BotSender): Promise<void> {
-        const recent = deps.backend.listRecentSessions
-            ? await deps.backend.listRecentSessions(sender.accountId, 8).catch((): BotRecentSession[] | null => null)
-            : null;
+        const key = sessionKeyOf(inbound, sender.accountId);
+        const recent = await loadRecentSessions(key, sender.accountId);
         if (!recent) {
-            await say(inbound, '暂时无法读取会话列表，请稍后再试。');
+            await say(inbound, BOT_SESSIONS_UNREADABLE_TEXT);
             return;
         }
-        if (recent.length === 0) {
-            await say(inbound, '你还没有会话，直接发送消息即可开始。');
+        if (recent.entries.length === 0 && !landingOf(key)) {
+            await say(inbound, '你还没有可以续接的会话，直接发送消息即可开始。');
             return;
         }
-        const current = sessions.get(sessionKeyOf(inbound, sender.accountId))?.sessionId ?? null;
-        await say(inbound, [
-            '**最近的会话**',
-            ...recent.slice(0, 8).map((entry, index) => {
-                if (!/^[\w-]{1,191}$/.test(entry.sessionId)) return `${index + 1}. ${sessionTitle(entry.title)}`;
-                return `${index + 1}. [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId}) · ${entry.active ? '进行中' : '已结束'} · ${shortTime(entry.updatedAt)}${entry.sessionId === current ? ' · 当前单聊' : ''}`;
-            }),
-        ].join('\n'));
+        // The command itself is never kept; a message still waiting for its session stays waiting.
+        await showPicker(inbound, key, recent, openPicker(key)?.stash ?? null);
     }
 
-    async function handleCommand(inbound: BotInbound, sender: BotSender, command: string): Promise<void> {
+    async function handleCommand(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, command: string): Promise<void> {
         const key = sessionKeyOf(inbound, sender.accountId);
         if (command === '/help') {
             await say(inbound, helpText(inbound.isGroup));
         } else if (command === '/new') {
             sessions.delete(key);
-            await say(inbound, '已开启新的会话上下文，下一条消息将从头开始。');
+            if (inbound.isGroup) {
+                await say(inbound, '已开启新的会话上下文，下一条消息将从头开始。');
+                return;
+            }
+            // The only way to a second landing session. The old one stays in the member's session list.
+            sessions.delete(landingSessionKey(key));
+            pickers.delete(key);
+            pendingModels.delete(key);
+            setBounded(skipPickerOnce, key, Number.POSITIVE_INFINITY);
+            await say(inbound, '已开启新的会话上下文，下一条消息会进入全新的默认承接会话。原来的会话可发送 `/sessions` 找回。');
         } else if (command === '/status') {
-            const stored = sessions.get(key);
-            await say(inbound, stored
-                ? `当前会话：[在 Yulor 中查看](${origin}/session/${stored.sessionId})\n\n引擎：${stored.engine}`
-                : '当前还没有进行中的会话，直接发送消息即可开始。');
+            const target = settingsTarget(key);
+            const route = target && targetRoute(target, inbound, sender, runtime, access);
+            if (!target || !route) {
+                await say(inbound, '当前还没有进行中的会话，直接发送消息即可开始。');
+                return;
+            }
+            const where = directSession(key) ? (target.attached ? '当前会话（续接）' : '当前会话（默认承接）') : '默认承接会话（当前未进入）';
+            await say(inbound, [
+                `${where}：[在 Yulor 中查看](${origin}/session/${target.sessionId})`,
+                `引擎：${ENGINE_LABELS[target.engine]}`,
+                `模型：${describeModel(target, route, key)}`,
+                `思考深度：${describeEffort(target, route, key)}`,
+            ].join('\n\n'));
         }
     }
 
@@ -1167,11 +1836,11 @@ export function createDingtalkBotBridge(deps: {
             await notice(inbound, `unsupported:${who}`, inbound.unsupported ? '目前只支持文字消息。' : '没有收到文字内容，请直接发送你的问题。');
             return;
         }
-        if (inbound.text.length > BOT_MAX_INBOUND_CHARS) {
+        if (inbound.typed.length > BOT_MAX_INBOUND_CHARS) {
             await notice(inbound, `too-long:${who}`, '这条消息太长了，请精简后再发，或到 Yulor 网页端继续。');
             return;
         }
-        const command = inbound.text.toLowerCase();
+        const command = inbound.typed.toLowerCase();
         if (isDmOnlyCommand(command)) {
             await notice(inbound, `dm-only:${who}`, BOT_DM_ONLY_COMMAND_TEXT);
             return;
@@ -1297,22 +1966,33 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
         const text = inbound.text ?? '';
-        if (text.length > BOT_MAX_INBOUND_CHARS) {
+        if (inbound.typed.length > BOT_MAX_INBOUND_CHARS) {
             await notice(inbound, `too-long:${sender.accountId}`, '这条消息太长了，请精简后再发，或到 Yulor 网页端继续。');
             return;
         }
-        const command = text.toLowerCase();
-        if (isDmOnlyCommand(command)) {
+        const command = inbound.typed.toLowerCase();
+        // `/use N` may wake a session and run a waiting message, so it takes a turn slot like one.
+        const useCommand = !inbound.isGroup && /^\/use\s+\S+$/.test(command) && parseBotPickerDigit(command.slice('/use'.length)) !== null;
+        if (isDmOnlyCommand(command) && !useCommand) {
             if (inbound.isGroup) {
                 await notice(inbound, `dm-only:${sender.accountId}`, BOT_DM_ONLY_COMMAND_TEXT);
             } else if (once(`command:${sender.accountId}`, 1_000)) {
-                if (command === '/sessions') await handleSessionsCommand(inbound, sender);
+                if (command === '/sessions' || command === '/switch') await handleSessionsCommand(inbound, sender);
+                else if (command.startsWith('/use')) await say(inbound, '用法：`/use 编号`，编号为 `/sessions` 列表中的 1 到 8，`/use 0` 回到默认承接会话。');
+                else if (command.startsWith('/model')) await handleModelCommand(inbound, sender, runtime, access, command.slice('/model'.length).trim() || null);
                 else await handleEffortCommand(inbound, sender, runtime, access, command.slice('/effort'.length).trim());
             }
             return;
         }
+        // The same switches in plain words: single chat only, and only when the message is nothing else.
+        const intent = !inbound.isGroup && !hasMedia && text === inbound.typed ? parseBotSwitchIntent(text) : null;
+        if (intent?.kind === 'effort') {
+            await handleEffortCommand(inbound, sender, runtime, access, intent.effort);
+            return;
+        }
+        if (intent && await handleModelCommand(inbound, sender, runtime, access, intent.query, !intent.explicit)) return;
         if (command === '/help' || command === '/new' || (command === '/status' && !inbound.isGroup)) {
-            if (once(`command:${sender.accountId}`, 1_000)) await handleCommand(inbound, sender, command);
+            if (once(`command:${sender.accountId}`, 1_000)) await handleCommand(inbound, sender, runtime, access, command);
             return;
         }
 
@@ -1355,7 +2035,13 @@ export function createDingtalkBotBridge(deps: {
             trim(groupWindows);
         }
         try {
-            await runTurn(inbound, sender, runtime, text, access);
+            if (inbound.isGroup) {
+                await runTurn(inbound, sender, runtime, text, access);
+            } else if (!(await runDirectMessage(inbound, sender, runtime, text, access))) {
+                // Nothing ran: the answer to a list, or the message after a switch, is not "too fast".
+                if (previous === undefined) lastTurnAt.delete(turnKey);
+                else lastTurnAt.set(turnKey, previous);
+            }
         } catch (error) {
             // AccessError messages are written for end users; anything else stays internal.
             await say(inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');

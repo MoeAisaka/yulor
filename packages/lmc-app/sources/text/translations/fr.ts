@@ -3266,7 +3266,7 @@ export const fr: TranslationStructure = {
             model: "Modèle léger par défaut (facultatif)",
             modelHint: "Indiquez un modèle du moteur choisi, ou laissez vide pour son modèle par défaut.",
             effort: "Effort par défaut",
-            effortHint: "Faible est la valeur par défaut, recommandée pour des réponses rapides.",
+            effortHint: "Moyen est la valeur par défaut, recommandée pour équilibrer qualité et rapidité.",
             effortLow: "Faible",
             effortMedium: "Moyen",
             effortHigh: "Élevé",

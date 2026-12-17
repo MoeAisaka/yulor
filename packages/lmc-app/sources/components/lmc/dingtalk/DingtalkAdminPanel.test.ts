@@ -289,10 +289,10 @@ describe('DingtalkAdminPanel robot replies', () => {
     });
 
     it.each([
-        ['a missing effort as Low', undefined, 'low'],
+        ['a missing effort as Medium', undefined, 'medium'],
         ['a saved Auto as Auto', null, 'auto'],
         ['a saved choice as is', 'high', 'high'],
-    ])('shows %s, and recommends Low', async (_name, botDefaultEffort, shown) => {
+    ])('shows %s, and recommends Medium', async (_name, botDefaultEffort, shown) => {
         const tree = await mountOn({ botDefaultEffort });
         const control = tree.root.findAll((n: any) => n.type === 'SettingsSegmentedControl' && n.props.testIDPrefix === 'dingtalk-bot-effort')[0];
         expect(control.props.value).toBe(shown);

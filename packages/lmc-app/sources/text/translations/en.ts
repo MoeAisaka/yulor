@@ -3016,7 +3016,7 @@ export const en: TranslationStructure = {
             model: "Default lightweight model (optional)",
             modelHint: "Use a model of the selected engine, or leave blank for its default.",
             effort: "Default effort",
-            effortHint: "Low is the default and recommended for quick replies.",
+            effortHint: "Medium is the default and recommended for balanced quality and speed.",
             effortLow: "Low",
             effortMedium: "Medium",
             effortHigh: "High",

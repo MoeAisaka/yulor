@@ -3266,7 +3266,7 @@ export const zhMO: TranslationStructure = {
             model: "預設輕量模型（選填）",
             modelHint: "填寫所選引擎的模型，留空則使用該引擎的預設模型。",
             effort: "預設思考強度",
-            effortHint: "預設並建議「低」，回覆更快。",
+            effortHint: "預設並建議「中」，兼顧回覆速度與推理品質。",
             effortLow: "低",
             effortMedium: "中",
             effortHigh: "高",

@@ -3266,7 +3266,7 @@ export const ja: TranslationStructure = {
             model: "既定の軽量モデル（任意）",
             modelHint: "選択したエンジンのモデルを入力します。空欄ならエンジンの既定モデルを使います。",
             effort: "既定の思考レベル",
-            effortHint: "すばやく返信できる「低」が既定で、おすすめです。",
+            effortHint: "速度と品質のバランスが良い「中」が既定で、おすすめです。",
             effortLow: "低",
             effortMedium: "中",
             effortHigh: "高",

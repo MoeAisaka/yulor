@@ -41,7 +41,7 @@ export const BOT_DEFAULTS = Object.freeze({
     botCardContentKey: 'content',
     botDefaultEngine: 'agy' as DingtalkBotEngine,
     botDefaultModel: null,
-    botDefaultEffort: 'low' as DingtalkBotEffort,
+    botDefaultEffort: 'medium' as DingtalkBotEffort,
     botMaxConcurrent: 3,
     botUserCooldownSec: 5,
     botGroupRateLimitPerMin: 6,

@@ -3266,7 +3266,7 @@ export const zhSG: TranslationStructure = {
             model: "默认轻量模型（可选）",
             modelHint: "填写所选引擎的模型，留空则使用该引擎的默认模型。",
             effort: "默认思考强度",
-            effortHint: "默认并推荐“低”，回复更快。",
+            effortHint: "默认并推荐“中”，兼顾回复速度与推理质量。",
             effortLow: "低",
             effortMedium: "中",
             effortHigh: "高",

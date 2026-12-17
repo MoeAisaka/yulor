@@ -1285,6 +1285,164 @@ export async function resumeSharedWorkerRun(input: {
     return { sessionId: input.sessionId };
 }
 
+export type ResumeSessionResult = {
+    type: 'success';
+    sessionId: string;
+    machineId?: string;
+    previousMachineId?: string;
+    leaseEpoch?: number;
+    reason?: string;
+};
+
+/**
+ * Brings an ended session back on behalf of `actorId`, who must hold `send` on it. One path for the
+ * web route and the chat robot:
+ *   - a session its owner runs directly on their own machine is resumed by that machine's daemon;
+ *   - a shared-device or cluster session is moved to a healthy node of its owner's pool when needed,
+ *     re-authorized against live machine and engine permissions, and dispatched.
+ * Every refusal is an `AccessError` written for end users.
+ *
+ * `keepHost` (server-internal, never taken from a request) resumes a shared-device session on the
+ * machine it already lives on or not at all. Shared group sessions use it: they run on an admin
+ * account, whose reach is every compute pool, and must not drift out of the shared one.
+ */
+export async function resumeSessionForActor(input: { actorId: string; sessionId: string; keepHost?: boolean }): Promise<ResumeSessionResult> {
+    const { actorId, sessionId } = input;
+    // A session shared by its existing owner keeps the owner's native
+    // runner. The caller receives neither the machine key nor token.
+    if (!await db.lmcDeviceRun.findUnique({ where: { sessionId } })) {
+        let delivery: Promise<unknown> | undefined;
+        const machine = await accessTransaction(async tx => {
+            const { session } = await requireSessionAction(tx, actorId, sessionId, 'send');
+            if (!session.dataEncryptionKey) throw new AccessError(409, 'legacy_key', '旧会话不支持协作恢复');
+            const metadata = await lmcAuth.withResourceKey(tx, { accountId: session.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' }, key => decryptResourceJson(key, session.metadata)) as Record<string, unknown>;
+            if (typeof metadata.machineId !== 'string') throw new AccessError(409, 'machine_missing', '此会话没有可恢复的设备');
+            const host = await tx.machine.findUnique({ where: { id: metadata.machineId } });
+            if (!host?.dataEncryptionKey || host.accountId !== session.accountId) throw new AccessError(403, 'host_mismatch', '会话与设备归属不匹配');
+            const target = await sharedMachineTarget(host.accountId, host.id);
+            const params = await lmcAuth.withResourceKey(tx, { accountId: host.accountId, ownerKey: host.dataEncryptionKey, keyMode: 'sealed' }, key => encryptResourceJson(key, { sessionId }));
+            delivery = target.timeout(100_000).emitWithAck('rpc-request', { method: `${host.id}:resume-happy-session`, params });
+            void delivery.catch(() => {});
+            await tx.lmcAccessAudit.create({ data: { actorId, kind: 'session', targetId: sessionId, action: 'session.resume' } });
+            return host;
+        });
+        let result: unknown;
+        try { result = await delivery; } catch { throw new AccessError(504, 'resume_unconfirmed', '恢复结果尚未确认，请查看会话状态'); }
+        const response = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, result as string))) as any;
+        if (response?.type !== 'success' || response.sessionId !== sessionId) {
+            const limitInfo = extractConcurrencyLimitError(response?.errorMessage ?? response?.error);
+            if (limitInfo) {
+                throw new AccessError(
+                    409,
+                    'concurrency_limit',
+                    limitInfo.message,
+                    limitInfo.scope
+                        ? { concurrency: { scope: limitInfo.scope, current: limitInfo.current, limit: limitInfo.limit } }
+                        : undefined,
+                );
+            }
+            const hostError = typeof (response?.errorMessage ?? response?.error) === 'string' && String(response?.errorMessage ?? response?.error).trim()
+                ? String(response?.errorMessage ?? response?.error).trim().slice(0, 300)
+                : null;
+            throw new AccessError(409, 'resume_failed', hostError ?? '设备未能恢复此会话，请检查设备状态');
+        }
+        return { type: 'success', sessionId };
+    }
+    // v2.9.0: cluster sessions fail over / rebalance to the optimal healthy node on resume.
+    // Sanitize stale revoked interactive model/effort/fastMode overrides up front so BOTH
+    // cluster rebalance and same-host resume launch cleanly under current member policy.
+    const resumeContext = await accessTransaction(async tx => {
+        await requireSessionAction(tx, actorId, sessionId, 'send');
+        const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } });
+        if (!run) return null;
+        const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
+        return {
+            runAccountId: run.accountId,
+            engine: run.engine,
+            actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
+        };
+    });
+    if (resumeContext && resumeContext.actorRole !== 'admin') {
+        await transformSharedSessionMetadata(sessionId, resumeContext.runAccountId, (currentMeta) => {
+            const sanitized = sanitizeInteractiveSessionPolicyFields(
+                currentMeta,
+                resumeContext.runAccountId,
+                resumeContext.actorRole,
+                resumeContext.engine,
+            );
+            return { nextMeta: sanitized.nextMeta, result: sanitized.changed, skipWrite: !sanitized.changed };
+        }).catch(() => {});
+    }
+    const rebalanced = input.keepHost ? null : await rebalanceClusterRun({
+        actorId,
+        sessionId,
+        dispatch: (id) => dispatchSharedDeviceRun(id),
+        patchMetadata: patchSharedSessionRefreshMetadata,
+        syncPortableSsh: async (accountId, targetMachineId) => {
+            if (await isGroupBotSession(sessionId, accountId)) return;
+            await ensurePortableSshProfileOnHost(accountId, targetMachineId);
+        },
+    }).catch((error) => {
+        // Rebalance is best-effort: fall through on machine/engine revocation so the
+        // revocation drain handler below can seamlessly relocate onto a remaining authorized host.
+        if (
+            error instanceof AccessError
+            && error.status === 403
+            && error.code !== 'device_forbidden'
+            && error.code !== 'engine_forbidden'
+        ) {
+            throw error;
+        }
+        return null;
+    });
+    if (rebalanced) {
+        return { type: 'success', sessionId, machineId: rebalanced.machineId, previousMachineId: rebalanced.previousMachineId, leaseEpoch: rebalanced.leaseEpoch, reason: rebalanced.reason };
+    }
+    let resumePlan: { replaceZombie: boolean; runAccountId: string; engine: string; actorRole: AccountRole };
+    try {
+        resumePlan = await accessTransaction(async tx => {
+            await requireSessionAction(tx, actorId, sessionId, 'send');
+            const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
+            if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
+            const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
+            const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+            if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
+            if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
+            const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
+            await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
+            await tx.lmcAccessAudit.create({ data: { actorId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
+            return {
+                replaceZombie: sessionRow ? !sessionRow.active : false,
+                runAccountId: run.accountId,
+                engine: run.engine,
+                actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
+            };
+        });
+    } catch (error) {
+        if (
+            !input.keepHost
+            && error instanceof AccessError
+            && error.status === 403
+            && (error.code === 'device_forbidden' || error.code === 'engine_forbidden')
+        ) {
+            const drainHandler = getRevokedResumeDrainHandler();
+            if (drainHandler) {
+                const drained = await drainHandler({
+                    actorId,
+                    sessionId,
+                    dispatch: (id, opts) => dispatchSharedDeviceRun(id, opts),
+                });
+                if (drained) {
+                    return { type: 'success', ...drained };
+                }
+            }
+        }
+        throw error;
+    }
+    await dispatchSharedDeviceRun(sessionId, { replaceZombie: resumePlan.replaceZombie });
+    return { type: 'success', sessionId };
+}
+
 export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
     app.register(async scope => {
         scope.addHook('onRequest', async (req, reply) => {
@@ -2958,138 +3116,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         scope.post('/v1/lmc/runtime/:id/resume', async req => {
             const actor = await identity(req.headers.authorization, 'web');
             const { id: sessionId } = idSchema.parse(req.params);
-            // A session shared by its existing owner keeps the owner's native
-            // runner. The caller receives neither the machine key nor token.
-            if (!await db.lmcDeviceRun.findUnique({ where: { sessionId } })) {
-                let delivery: Promise<unknown> | undefined;
-                const machine = await accessTransaction(async tx => {
-                    const { session } = await requireSessionAction(tx, actor.userId, sessionId, 'send');
-                    if (!session.dataEncryptionKey) throw new AccessError(409, 'legacy_key', '旧会话不支持协作恢复');
-                    const metadata = await lmcAuth.withResourceKey(tx, { accountId: session.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' }, key => decryptResourceJson(key, session.metadata)) as Record<string, unknown>;
-                    if (typeof metadata.machineId !== 'string') throw new AccessError(409, 'machine_missing', '此会话没有可恢复的设备');
-                    const host = await tx.machine.findUnique({ where: { id: metadata.machineId } });
-                    if (!host?.dataEncryptionKey || host.accountId !== session.accountId) throw new AccessError(403, 'host_mismatch', '会话与设备归属不匹配');
-                    const target = await sharedMachineTarget(host.accountId, host.id);
-                    const params = await lmcAuth.withResourceKey(tx, { accountId: host.accountId, ownerKey: host.dataEncryptionKey, keyMode: 'sealed' }, key => encryptResourceJson(key, { sessionId }));
-                    delivery = target.timeout(100_000).emitWithAck('rpc-request', { method: `${host.id}:resume-happy-session`, params });
-                    void delivery.catch(() => {});
-                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'session.resume' } });
-                    return host;
-                });
-                let result: unknown;
-                try { result = await delivery; } catch { throw new AccessError(504, 'resume_unconfirmed', '恢复结果尚未确认，请查看会话状态'); }
-                const response = await db.$transaction(tx => lmcAuth.withResourceKey(tx, { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, result as string))) as any;
-                if (response?.type !== 'success' || response.sessionId !== sessionId) {
-                    const limitInfo = extractConcurrencyLimitError(response?.errorMessage ?? response?.error);
-                    if (limitInfo) {
-                        throw new AccessError(
-                            409,
-                            'concurrency_limit',
-                            limitInfo.message,
-                            limitInfo.scope
-                                ? { concurrency: { scope: limitInfo.scope, current: limitInfo.current, limit: limitInfo.limit } }
-                                : undefined,
-                        );
-                    }
-                    const hostError = typeof (response?.errorMessage ?? response?.error) === 'string' && String(response?.errorMessage ?? response?.error).trim()
-                        ? String(response?.errorMessage ?? response?.error).trim().slice(0, 300)
-                        : null;
-                    throw new AccessError(409, 'resume_failed', hostError ?? '设备未能恢复此会话，请检查设备状态');
-                }
-                return { type: 'success', sessionId };
-            }
-            // v2.9.0: cluster sessions fail over / rebalance to the optimal healthy node on resume.
-            // Sanitize stale revoked interactive model/effort/fastMode overrides up front so BOTH
-            // cluster rebalance and same-host resume launch cleanly under current member policy.
-            const resumeContext = await accessTransaction(async tx => {
-                await requireSessionAction(tx, actor.userId, sessionId, 'send');
-                const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } });
-                if (!run) return null;
-                const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
-                return {
-                    runAccountId: run.accountId,
-                    engine: run.engine,
-                    actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
-                };
-            });
-            if (resumeContext && resumeContext.actorRole !== 'admin') {
-                await transformSharedSessionMetadata(sessionId, resumeContext.runAccountId, (currentMeta) => {
-                    const sanitized = sanitizeInteractiveSessionPolicyFields(
-                        currentMeta,
-                        resumeContext.runAccountId,
-                        resumeContext.actorRole,
-                        resumeContext.engine,
-                    );
-                    return { nextMeta: sanitized.nextMeta, result: sanitized.changed, skipWrite: !sanitized.changed };
-                }).catch(() => {});
-            }
-            const rebalanced = await rebalanceClusterRun({
-                actorId: actor.userId,
-                sessionId,
-                dispatch: (id) => dispatchSharedDeviceRun(id),
-                patchMetadata: patchSharedSessionRefreshMetadata,
-                syncPortableSsh: async (accountId, targetMachineId) => {
-                    if (await isGroupBotSession(sessionId, accountId)) return;
-                    await ensurePortableSshProfileOnHost(accountId, targetMachineId);
-                },
-            }).catch((error) => {
-                // Rebalance is best-effort: fall through on machine/engine revocation so the
-                // revocation drain handler below can seamlessly relocate onto a remaining authorized host.
-                if (
-                    error instanceof AccessError
-                    && error.status === 403
-                    && error.code !== 'device_forbidden'
-                    && error.code !== 'engine_forbidden'
-                ) {
-                    throw error;
-                }
-                return null;
-            });
-            if (rebalanced) {
-                return { type: 'success', sessionId, machineId: rebalanced.machineId, previousMachineId: rebalanced.previousMachineId, leaseEpoch: rebalanced.leaseEpoch, reason: rebalanced.reason };
-            }
-            let resumePlan: { replaceZombie: boolean; runAccountId: string; engine: string; actorRole: AccountRole };
-            try {
-                resumePlan = await accessTransaction(async tx => {
-                    await requireSessionAction(tx, actor.userId, sessionId, 'send');
-                    const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
-                    if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
-                    const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
-                    const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
-                    if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
-                    if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
-                    const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
-                    await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'pending', launchId: randomUUID(), policyVersion: access.version } });
-                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'session', targetId: sessionId, action: 'device.session.resume' } });
-                    return {
-                        replaceZombie: sessionRow ? !sessionRow.active : false,
-                        runAccountId: run.accountId,
-                        engine: run.engine,
-                        actorRole: (ownerAccount?.role as AccountRole) ?? 'member',
-                    };
-                });
-            } catch (error) {
-                if (
-                    error instanceof AccessError
-                    && error.status === 403
-                    && (error.code === 'device_forbidden' || error.code === 'engine_forbidden')
-                ) {
-                    const drainHandler = getRevokedResumeDrainHandler();
-                    if (drainHandler) {
-                        const drained = await drainHandler({
-                            actorId: actor.userId,
-                            sessionId,
-                            dispatch: (id, opts) => dispatchSharedDeviceRun(id, opts),
-                        });
-                        if (drained) {
-                            return { type: 'success', ...drained };
-                        }
-                    }
-                }
-                throw error;
-            }
-            await dispatchSharedDeviceRun(sessionId, { replaceZombie: resumePlan.replaceZombie });
-            return { type: 'success', sessionId };
+            return resumeSessionForActor({ actorId: actor.userId, sessionId });
         });
         // Safe in-place refresh for shared-device member sessions:
         // drives the exact same `sessionConfigState` lifecycle (`queued/preflight` ->

@@ -275,6 +275,9 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsText).toContain('manage_extensions');
         expect(agentsText).toContain('Dual-Delivery File Card Rule');
         expect(agentsText).toContain('publish_file');
+        expect(agentsText).toContain('dingtalk-dm');
+        expect(agentsText).toContain('dingtalk-group');
+        expect(agentsText).toContain('shared-all');
         expect(agentsText).toContain(SHARED_LAN_DEVICES_BEGIN);
         expect(agentsText).toContain('member-alice');
         expect(agentsText).toContain('`alice-pc`');

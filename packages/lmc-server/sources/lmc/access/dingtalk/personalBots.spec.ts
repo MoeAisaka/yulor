@@ -160,7 +160,7 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
         syncIntervalMinutes: 30, autoProvisionPending: false,
         botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [],
         botCardTemplateId: null, botCardContentKey: 'content',
-        botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: 'low',
+        botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: null,
         botMaxConcurrent: 2, botUserCooldownSec: 0, botGroupRateLimitPerMin: 6,
         ...opts.runtime,
     };
@@ -363,18 +363,25 @@ describe('personal independent robot: ownership and isolation', () => {
         expect(w.created).toHaveLength(1);
     });
 
-    it('keeps one session per chat, apart from other robots, and starts afresh after the idle limit', async () => {
+    it('keeps one session per chat, apart from other robots; after the idle limit a group starts afresh and single chat returns to its landing session', async () => {
         const w = bridgeWorld({ personal: true, runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] } });
         w.state.access.personalBot = true;
         await w.bridge.handleMessage(message());
         await w.bridge.handleMessage(message({ text: { content: 'second' } }));
         expect(w.created).toHaveLength(1);
         expect(w.posted).toHaveLength(2);
+        // No effort configured for this robot: medium, like the company one.
+        expect(w.created[0].routing.effort).toBe('medium');
         await w.bridge.handleMessage(groupMessage());
         expect(w.created).toHaveLength(2); // the group chat has its own session
         w.advance(3_600_000 + 1);
+        expect(w.created[0].title).toBe('个人机器人 · 钉钉单聊 · 默认承接');
         await w.bridge.handleMessage(message({ text: { content: 'next day' } }));
+        expect(w.created).toHaveLength(2);
+        expect(w.posted.at(-1)!.sessionId).toBe('sess-1');
+        await w.bridge.handleMessage(groupMessage());
         expect(w.created).toHaveLength(3);
+        expect(w.created[2].title).toBe('个人机器人 · 钉钉群聊 · Product Team');
     });
 });
 

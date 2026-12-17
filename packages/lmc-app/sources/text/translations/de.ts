@@ -3266,7 +3266,7 @@ export const de: TranslationStructure = {
             model: "Leichtes Standardmodell (optional)",
             modelHint: "Geben Sie ein Modell der gewählten Engine an oder lassen Sie das Feld für deren Standard leer.",
             effort: "Standard-Denkaufwand",
-            effortHint: "Niedrig ist Standard und für schnelle Antworten empfohlen.",
+            effortHint: "Mittel ist Standard und für ausgewogene Qualität und Geschwindigkeit empfohlen.",
             effortLow: "Niedrig",
             effortMedium: "Mittel",
             effortHigh: "Hoch",

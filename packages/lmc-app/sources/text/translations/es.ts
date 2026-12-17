@@ -3266,7 +3266,7 @@ export const es: TranslationStructure = {
             model: "Modelo ligero predeterminado (opcional)",
             modelHint: "Usa un modelo del motor elegido o déjalo vacío para su modelo predeterminado.",
             effort: "Esfuerzo predeterminado",
-            effortHint: "Bajo es el valor predeterminado y el recomendado para responder rápido.",
+            effortHint: "Medio es el valor predeterminado y el recomendado para equilibrar calidad y rapidez.",
             effortLow: "Bajo",
             effortMedium: "Medio",
             effortHigh: "Alto",

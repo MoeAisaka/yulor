@@ -666,7 +666,7 @@ describe('robot settings and status contract', () => {
         botCardContentKey: 'content',
         botDefaultEngine: 'agy',
         botDefaultModel: null,
-        botDefaultEffort: 'low',
+        botDefaultEffort: 'medium',
         botMaxConcurrent: 3,
         botUserCooldownSec: 5,
         botGroupRateLimitPerMin: 6,

@@ -13,18 +13,77 @@ import { SHARED_MACHINE_ENGINES } from '../policy';
 import { prismaDepartmentStore, resolveAccountDepartment, resolveDepartmentFromDeptIds } from './departments';
 import { isMachineInAccountPool, resolveAccountClusterPoolId } from '../clusterPools';
 import { clusterStore } from '../clusterStore';
-import { authorizeDeviceRun } from '../deviceRuns';
-import { memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
+import { authorizeDeviceRun, resumeSessionForActor } from '../deviceRuns';
+import { requireCollaborationAgent } from '../execution';
+import { assertModelSelectionAllowed, isStoredSessionWorker, memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
 import { AccessError, type AccountRole } from '../policy';
 import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
 import { botScopeFromSessionMetadata } from '../runtimeScope';
 import { accessTransaction } from '../transaction';
-import { botPermissionMode, type BotRecentSession, type DingtalkBotBackend } from './botBridge';
+import { isSessionCurrentlyThinking } from '../userTelemetry';
+import { botPermissionMode, type BotAllowedModel, type BotRecentSession, type DingtalkBotBackend } from './botBridge';
 import { buildBotFileRecord, deriveSessionBlobKey, encryptSessionBlob, newSessionAttachmentRef } from './botMedia';
 import type { DingtalkClient } from './client';
-import type { DingtalkBotEngine } from './config';
+import { BOT_ENGINES, type DingtalkBotEngine } from './config';
 import { prismaDingtalkRepo } from './repo';
+
+/** Rows read per page, and at most in all, while looking for sessions a member can continue. */
+const RECENT_SCAN_PAGE = 40;
+const RECENT_SCAN_MAX = 200;
+/** How long a resumed session may take to bring its runner online before the member is asked to retry. */
+const RUNNER_ONLINE_ATTEMPTS = 30;
+const RUNNER_ONLINE_INTERVAL_MS = 500;
+/**
+ * A runner that takes over a directly owned session skips whatever is in its history when it first
+ * reads it, so a message is only posted once that first read is over.
+ */
+const DIRECT_RUNNER_SETTLE_MS = 1_500;
+
+type SessionMeta = Record<string, unknown>;
+
+/**
+ * Where a session answers, read strictly: `null` is an ordinary personal session, and metadata that
+ * is not an object or carries a marker nobody can read counts as a group session.
+ */
+function strictBotScope(meta: unknown): 'dm' | 'group' | null {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return 'group';
+    const marker = (meta as SessionMeta).dingtalkBot;
+    if (marker === undefined || marker === null) return null;
+    return botScopeFromSessionMetadata(meta)?.botMode ?? 'group';
+}
+
+/** A member's own conversation: not a group session, not a delegated worker, not a hidden side chat. */
+function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
+    return meta !== null && strictBotScope(meta) !== 'group' && !isStoredSessionWorker(meta) && meta.isSideChat !== true;
+}
+
+/** The run row is authoritative; a directly owned session only has what its runner wrote. */
+function sessionEngine(meta: SessionMeta | null, runEngine?: string | null): DingtalkBotEngine | null {
+    const raw = runEngine ?? (typeof meta?.flavor === 'string' ? meta.flavor.trim() : null);
+    return BOT_ENGINES.find((engine) => engine === raw) ?? null;
+}
+
+function sessionTitleOf(meta: SessionMeta): string | null {
+    const summary = meta.summary as { text?: unknown } | null | undefined;
+    const title = [meta.customName, summary?.text, meta.name].find((value) => typeof value === 'string' && value.trim());
+    return typeof title === 'string' ? title.trim().slice(0, 200) : null;
+}
+
+const optionalText = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 128) : null);
+
+/** Models of one engine as a machine reports them: `{ models: [...] }` or a bare list, of ids or objects. */
+function readCatalog(raw: unknown): BotAllowedModel[] {
+    const list = Array.isArray(raw) ? raw : (raw as { models?: unknown } | null | undefined)?.models;
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((item): BotAllowedModel[] => {
+        const model = (typeof item === 'string' ? { id: item } : item ?? {}) as { id?: unknown; name?: unknown; efforts?: unknown };
+        const id = optionalText(model.id);
+        if (!id || id.toLowerCase() === 'default') return [];
+        const efforts = Array.isArray(model.efforts) ? model.efforts.filter((effort): effort is string => typeof effort === 'string') : [];
+        return [{ id, name: optionalText(model.name) ?? id, efforts }];
+    });
+}
 
 /**
  * Production side of the robot bridge: bindings and accounts in the database, sessions on the
@@ -59,7 +118,42 @@ export function createDingtalkBotBackend(deps: {
     /** Organisation of the company robot, for storing departments seen in group chats. */
     corpId?: () => string | null;
     onSuspended?: (accountId: string) => void;
+    sleep?: (ms: number) => Promise<void>;
 }): DingtalkBotBackend {
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+    /** Decrypted session metadata, or null when it cannot be read. */
+    const readMetadata = async (accountId: string, row: { metadata: string; dataEncryptionKey: Uint8Array | null }): Promise<SessionMeta | null> => {
+        const ownerKey = row.dataEncryptionKey;
+        if (!ownerKey) return null;
+        try {
+            const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                tx,
+                { accountId, ownerKey, keyMode: 'sealed' },
+                (key) => decryptResourceJson(key, row.metadata),
+            ));
+            return meta && typeof meta === 'object' && !Array.isArray(meta) ? meta as SessionMeta : null;
+        } catch {
+            return null;
+        }
+    };
+    /** Engines the account may drive interactively right now; none for a disabled or unknown account. */
+    const interactiveEngines = async (accountId: string): Promise<DingtalkBotEngine[]> => {
+        const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true, enabled: true } });
+        if (!account?.enabled) return [];
+        if (account.role === 'admin') return [...BOT_ENGINES];
+        const { workerOnlyEngines } = resolveEffectiveMemberPolicy(accountId, account.role as AccountRole).modelPolicy;
+        return BOT_ENGINES.filter((engine) => !workerOnlyEngines.includes(engine));
+    };
+    /** False only when no runner is connected; one that predates collaboration still counts as connected. */
+    const isRunnerOnline = async (accountId: string, sessionId: string, retryDelayMs?: number): Promise<boolean> => {
+        try {
+            await requireCollaborationAgent(accountId, sessionId, retryDelayMs);
+            return true;
+        } catch (error) {
+            if (error instanceof AccessError) return error.code !== 'session_offline';
+            throw error;
+        }
+    };
     const requireSession = async (accountId: string, sessionId: string) => {
         const session = await db.session.findFirst({
             where: { id: sessionId, accountId },
@@ -67,6 +161,32 @@ export function createDingtalkBotBackend(deps: {
         });
         if (!session?.dataEncryptionKey) throw new AccessError(409, 'session_unavailable', '当前会话不可用，请发送 /new 重新开始。');
         return { id: session.id, metadata: session.metadata, dataEncryptionKey: session.dataEncryptionKey };
+    };
+
+    /** Wakes an ended session and returns once its runner can take a message. */
+    const wakeSession = async (accountId: string, sessionId: string, opts: { direct: boolean; keepHost?: boolean }): Promise<void> => {
+        await resumeSessionForActor({ actorId: accountId, sessionId, ...(opts.keepHost ? { keepHost: true } : {}) });
+        for (let attempt = 0; attempt < RUNNER_ONLINE_ATTEMPTS; attempt += 1) {
+            if (attempt > 0) await sleep(RUNNER_ONLINE_INTERVAL_MS);
+            if (!(await isRunnerOnline(accountId, sessionId, 0))) continue;
+            if (opts.direct) await sleep(DIRECT_RUNNER_SETTLE_MS);
+            return;
+        }
+        throw new AccessError(409, 'session_starting', '会话仍在启动，请稍等片刻再试。');
+    };
+    /** What the machine this session lives on can run, or an empty list when it cannot be told. */
+    const sessionMachineCatalog = async (accountId: string, sessionId: string, engine: DingtalkBotEngine): Promise<BotAllowedModel[]> => {
+        const [session, run] = await Promise.all([
+            db.session.findFirst({ where: { id: sessionId, accountId }, select: { metadata: true, dataEncryptionKey: true } }),
+            db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, machineId: true, hostOwnerId: true } }),
+        ]);
+        if (!session || (run && run.accountId !== accountId)) return [];
+        const machineId = run?.machineId ?? optionalText((await readMetadata(accountId, session))?.machineId);
+        const ownerId = run?.hostOwnerId ?? accountId;
+        const machine = machineId ? await db.machine.findUnique({ where: { id: machineId }, select: { accountId: true, metadata: true, dataEncryptionKey: true } }) : null;
+        if (!machine || machine.accountId !== ownerId) return [];
+        const catalogs = (await readMetadata(ownerId, machine))?.modelCatalogs as Record<string, unknown> | null | undefined;
+        return readCatalog(catalogs?.[engine]);
     };
 
     return {
@@ -140,18 +260,110 @@ export function createDingtalkBotBackend(deps: {
                 policy: resolveEffectiveMemberPolicy(accountId, role),
             };
         },
-        /** Only a session whose runner is alive is continued; anything else starts a fresh one. */
+        /** Only a session whose runner is alive and still permitted is continued. */
         async isSessionUsable(accountId, sessionId, engine) {
             const [session, run] = await Promise.all([
-                db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, dataEncryptionKey: true } }),
+                db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
                 db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true, machineId: true } }),
             ]);
-            if (!(session?.active && session.dataEncryptionKey && run && run.accountId === accountId && run.engine === engine)) return false;
+            if (!session?.active || !session.dataEncryptionKey) return false;
+            if (!run) {
+                // Runs directly on the member's own machine: there is no run row, only the runner's metadata.
+                const meta = await readMetadata(accountId, session);
+                return isContinuableMeta(meta) && sessionEngine(meta) === engine;
+            }
+            if (run.accountId !== accountId || run.engine !== engine) return false;
+            try {
+                await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
+            } catch (error) {
+                // A revoked machine or engine ends the chat's hold on this session; a passing state does not.
+                if (error instanceof AccessError && error.status === 403) return false;
+                if (!(error instanceof AccessError)) throw error;
+            }
             // v2.10.50: a chat left on a machine outside the member's compute pool starts afresh inside it.
             if (clusterStore.getMachineMode(run.machineId) !== 'cluster' || !clusterStore.hasCustomPools()) return true;
             const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
             if (!account) return false;
             return isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolId(accountId, account.role));
+        },
+        isSessionBusy: async (sessionId) => isSessionCurrentlyThinking(sessionId),
+        /**
+         * Puts a session the member picked under this chat, waking it first when it has ended. Every
+         * condition is checked here, whatever the list the member picked from said.
+         */
+        async attachOrResumeSession({ accountId, sessionId }) {
+            const [session, run] = await Promise.all([
+                db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
+                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } }),
+            ]);
+            if (!session || (run && run.accountId !== accountId)) throw new AccessError(404, 'not_found', '这个会话不存在，或不属于你的账号。');
+            const meta = await readMetadata(accountId, session);
+            if (!isContinuableMeta(meta)) throw new AccessError(403, 'session_not_attachable', '这个会话不能在单聊中续接。');
+            const engine = sessionEngine(meta, run?.engine);
+            if (!engine || !(await interactiveEngines(accountId)).includes(engine)) {
+                throw new AccessError(403, 'engine_forbidden', '你的账号当前不能使用这个会话的引擎。');
+            }
+            const native = { model: optionalText(meta.modelMode) ?? optionalText(meta.currentModelCode), effort: optionalText(meta.effortLevel) };
+            if (session.active) {
+                if (isSessionCurrentlyThinking(sessionId)) throw new AccessError(409, 'session_busy', '这个会话正在执行任务，请等它完成后再续接。');
+                await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
+                // Marked active but without a runner (a crash not yet noticed): wake it like an ended one.
+                if (await isRunnerOnline(accountId, sessionId)) return { sessionId, engine, native };
+            }
+            await wakeSession(accountId, sessionId, { direct: !run });
+            return { sessionId, engine, native };
+        },
+        /**
+         * Wakes the stored session of a group chat, so the group keeps one session. False when it is
+         * not that group's ended session, or may not run where it lives any more.
+         */
+        async resumeGroupSession({ accountId, sessionId, conversationId }) {
+            const [session, run] = await Promise.all([
+                db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
+                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, machineId: true } }),
+            ]);
+            if (!session || session.active || !run || run.accountId !== accountId) return false;
+            const marker = (await readMetadata(accountId, session))?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | null | undefined;
+            if (marker?.mode !== 'group' || marker.conversationId !== conversationId) return false;
+            const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
+            if (!account) return false;
+            // An admin's own sessions may move to any pool; a group session stays in the shared one.
+            const keepHost = account.role === 'admin' && clusterStore.hasCustomPools();
+            if (keepHost) {
+                const { poolId } = await loadGroupSessionNodes();
+                if (poolId !== null && clusterStore.getMachinePoolId(run.machineId) !== poolId) return false;
+            }
+            await wakeSession(accountId, sessionId, { direct: false, keepHost });
+            return true;
+        },
+        /**
+         * Models the member may pick in a conversation right now: what the session's machine (or else
+         * the compute cluster) reports, cut down by the live interactive policy. Models and engines
+         * kept for delegated workers never appear for anyone but admins.
+         */
+        async listAllowedModels(accountId, role, engine, sessionId) {
+            const policy = resolveEffectiveMemberPolicy(accountId, role);
+            const permitted = (modelMode: string, effortLevel: string | null): boolean => {
+                try {
+                    assertModelSelectionAllowed({ role, policy, engine, modelMode, effortLevel, fastMode: null, sessionRole: 'interactive' });
+                    return true;
+                } catch {
+                    return false;
+                }
+            };
+            let catalog = sessionId ? await sessionMachineCatalog(accountId, sessionId, engine) : [];
+            if (catalog.length === 0) {
+                const nodes = await loadClusterNodes({ poolId: await resolveAccountClusterPoolId(accountId, role) });
+                catalog = nodes.filter((node) => node.active && node.cliAvailability[engine] === true).flatMap((node) => readCatalog(node.modelCatalogs?.[engine]));
+            }
+            // No machine reports a catalog: the member's own allowlist is all that is known.
+            if (catalog.length === 0) catalog = (policy.modelPolicy.allowedModels[engine] ?? []).map((id) => ({ id, name: id, efforts: [] }));
+            const byId = new Map<string, BotAllowedModel>();
+            for (const model of catalog) {
+                if (byId.has(model.id) || !permitted(model.id, null)) continue;
+                byId.set(model.id, { ...model, efforts: model.efforts.filter((effort) => permitted(model.id, effort)) });
+            }
+            return [...byId.values()];
         },
         async createSession(input) {
             const result = await createClusterRun({
@@ -226,15 +438,15 @@ export function createDingtalkBotBackend(deps: {
                 tx,
                 { accountId: input.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
                 (key) => {
-                    // Second lock on the group rule: a session marked as a group session takes no files,
-                    // and one whose marker cannot be read is treated as one.
-                    let scope: ReturnType<typeof botScopeFromSessionMetadata>;
+                    // Second lock on the group rule: single-chat and ordinary personal sessions take files; a
+                    // group session, or one whose metadata or marker cannot be read, never does.
+                    let scope: ReturnType<typeof strictBotScope>;
                     try {
-                        scope = botScopeFromSessionMetadata(decryptResourceJson(key, session.metadata));
+                        scope = strictBotScope(decryptResourceJson(key, session.metadata));
                     } catch {
-                        scope = { botMode: 'group' };
+                        scope = 'group';
                     }
-                    if (scope?.botMode !== 'dm') throw new AccessError(403, 'attachments_forbidden', '当前会话不能接收附件。');
+                    if (scope === 'group') throw new AccessError(403, 'attachments_forbidden', '当前会话不能接收附件。');
                     const blobKey = deriveSessionBlobKey(key);
                     try {
                         return input.files.map((file) => {
@@ -267,32 +479,40 @@ export function createDingtalkBotBackend(deps: {
             }
             return { count: sealed.length };
         },
-        /** The account's own sessions only, running or ended, newest first; a title that cannot be read is null. */
+        /**
+         * The account's own sessions a member could continue from a single chat, running or ended,
+         * newest first. Group sessions, workers, side chats, sessions that cannot be read and engines
+         * the member may not drive are left out, so it reads on past them up to a fixed bound.
+         */
         async listRecentSessions(accountId, limit) {
-            const rows = await db.session.findMany({
-                where: { accountId },
-                orderBy: { updatedAt: 'desc' },
-                take: Math.max(1, Math.min(20, Math.floor(limit))),
-                select: { id: true, active: true, updatedAt: true, metadata: true, dataEncryptionKey: true },
-            });
+            const wanted = Math.max(1, Math.min(20, Math.floor(limit)));
+            const engines = await interactiveEngines(accountId);
             const recent: BotRecentSession[] = [];
-            for (const row of rows) {
-                let title: string | null = null;
-                if (row.dataEncryptionKey) {
-                    const ownerKey = row.dataEncryptionKey;
-                    try {
-                        const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
-                            tx,
-                            { accountId, ownerKey, keyMode: 'sealed' },
-                            (key) => decryptResourceJson(key, row.metadata),
-                        )) as { name?: unknown; summary?: { text?: unknown } } | null;
-                        const text = typeof meta?.summary?.text === 'string' && meta.summary.text ? meta.summary.text : meta?.name;
-                        title = typeof text === 'string' && text ? text.slice(0, 200) : null;
-                    } catch {
-                        title = null;
-                    }
+            if (engines.length === 0) return recent;
+            for (let skip = 0; skip < RECENT_SCAN_MAX; skip += RECENT_SCAN_PAGE) {
+                const rows = await db.session.findMany({
+                    where: { accountId },
+                    orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+                    skip,
+                    take: RECENT_SCAN_PAGE,
+                    select: { id: true, active: true, updatedAt: true, metadata: true, dataEncryptionKey: true },
+                });
+                const runs = rows.length === 0 ? [] : await db.lmcDeviceRun.findMany({
+                    where: { sessionId: { in: rows.map((row) => row.id) } },
+                    select: { sessionId: true, accountId: true, engine: true },
+                });
+                const runOf = new Map(runs.map((run) => [run.sessionId, run]));
+                for (const row of rows) {
+                    const run = runOf.get(row.id);
+                    if (run && run.accountId !== accountId) continue;
+                    const meta = await readMetadata(accountId, row);
+                    if (!isContinuableMeta(meta)) continue;
+                    const engine = sessionEngine(meta, run?.engine);
+                    if (!engine || !engines.includes(engine)) continue;
+                    recent.push({ sessionId: row.id, title: sessionTitleOf(meta), active: row.active, engine, updatedAt: row.updatedAt.getTime() });
+                    if (recent.length >= wanted) return recent;
                 }
-                recent.push({ sessionId: row.id, title, active: row.active, updatedAt: row.updatedAt.getTime() });
+                if (rows.length < RECENT_SCAN_PAGE) break;
             }
             return recent;
         },

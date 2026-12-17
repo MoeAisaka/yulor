@@ -10,8 +10,8 @@ export type BotNumberField = keyof typeof BOT_NUMBER_LIMITS;
 
 export const BOT_GROUP_LIMIT = 100;
 export const DEFAULT_CARD_CONTENT_KEY = 'content';
-/** DingTalk answers on a phone, so it favours speed; sessions opened in Yulor keep their own effort. */
-const DEFAULT_EFFORT: DingtalkBotEffort = 'low';
+/** DingTalk defaults to balanced medium effort; sessions opened in Yulor keep their own effort. */
+const DEFAULT_EFFORT: DingtalkBotEffort = 'medium';
 
 const GROUP_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
 const CARD_TEMPLATE_RE = /^[A-Za-z0-9._-]{4,128}$/;
