@@ -104,8 +104,10 @@ describe('SettingsSelect button layer & menu interaction', () => {
             typeof trigger.props.style === 'function' ? trigger.props.style({ pressed: false }) : trigger.props.style,
         );
 
-        expect(Number(restingStyle.paddingLeft)).toBeGreaterThanOrEqual(12);
-        expect(Number(restingStyle.paddingRight)).toBeGreaterThanOrEqual(10);
+        expect(Number(restingStyle.paddingHorizontal)).toBeGreaterThanOrEqual(12);
+        // A one-sided override would win over paddingHorizontal and undo it.
+        expect(restingStyle.paddingLeft).toBeUndefined();
+        expect(restingStyle.paddingRight).toBeUndefined();
         expect(Number(restingStyle.gap)).toBeGreaterThanOrEqual(6);
         expect(restingStyle.borderWidth).toBe(1);
         expect(restingStyle.borderRadius).toBe(10);

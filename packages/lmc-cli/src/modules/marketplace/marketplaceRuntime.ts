@@ -4,9 +4,12 @@ import {
     accessSync,
     constants as fsConstants,
     existsSync,
+    lstatSync,
     mkdirSync,
     readdirSync,
     readFileSync,
+    realpathSync,
+    renameSync,
     rmSync,
     statSync,
     unlinkSync,
@@ -1194,9 +1197,16 @@ export function syncOwnerAgyMarketplaceMcpConfig(
         let existing: Record<string, any> = {};
         if (existsSync(mcpConfigPath)) {
             try {
-                const parsed = JSON.parse(readFileSync(mcpConfigPath, 'utf8'));
-                if (parsed && typeof parsed === 'object') existing = parsed;
-            } catch {}
+                const rawContent = readFileSync(mcpConfigPath, 'utf8').replace(/^\uFEFF/, '');
+                if (rawContent.trim().length > 0) {
+                    const parsed = JSON.parse(rawContent);
+                    if (parsed && typeof parsed === 'object') existing = parsed;
+                }
+            } catch (error) {
+                const errorName = error instanceof Error ? error.name : 'Error';
+                logger.warn(`[marketplaceRuntime] Refusing to overwrite malformed owner Agy MCP config at ${mcpConfigPath} (${errorName})`);
+                return;
+            }
         }
         const existingServers: Record<string, Record<string, unknown>> =
             existing.mcpServers && typeof existing.mcpServers === 'object' ? { ...existing.mcpServers } : {};
@@ -1239,7 +1249,22 @@ export function syncOwnerAgyMarketplaceMcpConfig(
         }
 
         if (nextManaged.length > 0 || previousManaged.size > 0) {
-            writeFileSync(mcpConfigPath, JSON.stringify({ ...existing, mcpServers: existingServers }, null, 2), { mode: 0o600 });
+            let targetConfigPath = mcpConfigPath;
+            try {
+                if (lstatSync(mcpConfigPath).isSymbolicLink()) {
+                    targetConfigPath = realpathSync(mcpConfigPath);
+                }
+            } catch {
+                // New or dangling path; write directly to mcpConfigPath.
+            }
+            const targetConfigDir = dirname(targetConfigPath);
+            const tempConfigPath = join(targetConfigDir, `.mcp_config.${process.pid}.${Date.now()}.tmp`);
+            try {
+                writeFileSync(tempConfigPath, JSON.stringify({ ...existing, mcpServers: existingServers }, null, 2), { mode: 0o600, flag: 'wx' });
+                renameSync(tempConfigPath, targetConfigPath);
+            } finally {
+                try { if (existsSync(tempConfigPath)) unlinkSync(tempConfigPath); } catch {}
+            }
             writeFileSync(manifestPath, JSON.stringify(nextManaged, null, 2), { mode: 0o600 });
         }
     } catch (error) {

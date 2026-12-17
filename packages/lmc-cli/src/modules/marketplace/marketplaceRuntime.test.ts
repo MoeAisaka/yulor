@@ -155,6 +155,21 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         });
     });
 
+    it('preserves malformed owner Agy MCP config and atomically merges valid JSON', () => {
+        const configDir = join(tempDir, 'agy-safe');
+        const configPath = join(configDir, 'mcp_config.json');
+        mkdirSync(configDir, { recursive: true });
+        writeFileSync(configPath, '{ broken json');
+        syncOwnerAgyMarketplaceMcpConfig(sampleBundle, configPath);
+        expect(readFileSync(configPath, 'utf8')).toBe('{ broken json');
+        writeFileSync(configPath, JSON.stringify({ custom: true, mcpServers: { manual: { command: 'keep' } } }));
+        syncOwnerAgyMarketplaceMcpConfig(sampleBundle, configPath);
+        const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+        expect(parsed.custom).toBe(true);
+        expect(parsed.mcpServers.manual.command).toBe('keep');
+        expect(parsed.mcpServers.yunxiao.command).toBe('npx');
+    });
+
     it('blocks protected env vars during managed env injection', () => {
         const env: Record<string, string> = { HOME: '/real/home' };
         applyManagedMarketplaceEnv(env, sampleBundle.managedEnv);
@@ -968,5 +983,62 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(sessionMeta.appliedMcpRevision).toBe('mcp-rev-00000001');
         await publishMarketplaceSummaryToSession(fakeSession, updated);
         expect(sessionMeta.appliedMcpRevision).toBe('mcp-rev-00000002');
+    });
+
+    it('accepts empty or UTF-8 BOM owner Agy mcp_config.json and preserves symlinked targets', async () => {
+        const { lstatSync, symlinkSync } = await import('node:fs');
+        const emptyPath = join(tempDir, 'agy-empty', 'mcp_config.json');
+        mkdirSync(join(tempDir, 'agy-empty'), { recursive: true });
+        writeFileSync(emptyPath, '   \n');
+
+        const bomPath = join(tempDir, 'agy-bom', 'mcp_config.json');
+        mkdirSync(join(tempDir, 'agy-bom'), { recursive: true });
+        writeFileSync(bomPath, '\uFEFF{"mcpServers":{"user-custom":{"command":"echo"}}}');
+
+        const dotfilesDir = join(tempDir, 'dotfiles-agy');
+        const linkDir = join(tempDir, 'agy-symlink');
+        mkdirSync(dotfilesDir, { recursive: true });
+        mkdirSync(linkDir, { recursive: true });
+        const realTarget = join(dotfilesDir, 'mcp_config.json');
+        const symlinkPath = join(linkDir, 'mcp_config.json');
+        writeFileSync(realTarget, JSON.stringify({ mcpServers: { 'keep-me': { command: 'true' } } }));
+        symlinkSync(realTarget, symlinkPath);
+
+        const bundle: MarketplaceRuntimeBundle = {
+            accountId: 'owner-1',
+            revision: 3,
+            builtinRequiredMcps: ['lmc'],
+            mcpServers: [
+                {
+                    itemId: 'docs-http',
+                    name: 'Docs',
+                    serverName: 'docs-http',
+                    transport: 'http',
+                    locked: false,
+                    blindProxy: false,
+                    url: 'https://docs.example/mcp',
+                },
+            ],
+            skills: [],
+            workflows: [],
+            contexts: [],
+            managedEnv: {},
+            managedSshHosts: [],
+            summary: { revision: 3, mcpCount: 1, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+        };
+
+        syncOwnerAgyMarketplaceMcpConfig(bundle, emptyPath);
+        expect(JSON.parse(readFileSync(emptyPath, 'utf8')).mcpServers['docs-http']).toEqual({ serverUrl: 'https://docs.example/mcp' });
+
+        syncOwnerAgyMarketplaceMcpConfig(bundle, bomPath);
+        const bomParsed = JSON.parse(readFileSync(bomPath, 'utf8'));
+        expect(bomParsed.mcpServers['user-custom']).toEqual({ command: 'echo' });
+        expect(bomParsed.mcpServers['docs-http']).toEqual({ serverUrl: 'https://docs.example/mcp' });
+
+        syncOwnerAgyMarketplaceMcpConfig(bundle, symlinkPath);
+        expect(lstatSync(symlinkPath).isSymbolicLink()).toBe(true);
+        const targetParsed = JSON.parse(readFileSync(realTarget, 'utf8'));
+        expect(targetParsed.mcpServers['keep-me']).toEqual({ command: 'true' });
+        expect(targetParsed.mcpServers['docs-http']).toEqual({ serverUrl: 'https://docs.example/mcp' });
     });
 });

@@ -174,7 +174,7 @@ describe('usage storage contract', () => {
         // admin-1 has measured traffic in `now` hour AND unmeasured historical tokens in `prevHour` -> hybrid!
         mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
         mocks.account.findMany.mockResolvedValueOnce([
-            { id: 'admin-1', username: 'Yukina', role: 'admin', enabled: true },
+            { id: 'admin-1', username: 'AdminUser', role: 'admin', enabled: true },
             { id: 'member-1', username: 'zhouzhenjie', role: 'member', enabled: true },
             { id: 'member-2', username: 'yuqingzhi', role: 'member', enabled: true },
         ]);

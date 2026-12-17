@@ -41,11 +41,11 @@ export const uiHeight = { xs: 24, sm: 28, md: 32, lg: 40, touch: 44 } as const;
 /** Nested corners: inner = outer minus the padding between them. */
 export const uiRadius = { tag: 6, control: 8, card: 12, dialog: 16, pill: 999 } as const;
 
+/** Every card in Settings, matched to ItemGroup: 14 outside, 4 of padding, 10 on the rows inside. */
+export const uiSettingsCardRadius = 14;
+
 /** Window sizes: a wide workspace, a compact form, and a workspace split in two. */
 export const uiDialog = { workspaceWidth: 1100, workspaceHeight: 840, compactWidth: 640, splitWidth: 1420 } as const;
-
-/** Measure for a single column of settings, so a switch stays near its label in a wide window. */
-export const uiFormColumn = { width: '100%', maxWidth: 720, alignSelf: 'center' } as const;
 
 /** Web only. Holds the scrollbar's lane open so content keeps its width when it starts to overflow. */
 export const uiStableGutter = { scrollbarGutter: 'stable' } as object;

@@ -12,11 +12,12 @@ export interface MachineCpuSample { cores: number; usagePct: number; load1m?: nu
 let previousCpuTicks: { idle: number; total: number } | undefined;
 export function resetCpuSampleState(): void { previousCpuTicks = undefined; }
 /** Zero subprocess CPU sampler based on cumulative per-core OS ticks. */
-export function sampleMachineCpu(platform = process.platform): MachineCpuSample {
+export function sampleMachineCpu(platform = process.platform): MachineCpuSample | undefined {
     const cpus = os.cpus();
     let idle = 0, total = 0;
     for (const cpu of cpus) for (const [kind, ticks] of Object.entries(cpu.times)) { total += ticks; if (kind === 'idle') idle += ticks; }
     const prev = previousCpuTicks; previousCpuTicks = { idle, total };
+    if (platform === 'win32' && !prev) return undefined;
     const di = prev ? Math.max(0, idle - prev.idle) : 0, dt = prev ? Math.max(0, total - prev.total) : 0;
     const rawPct = dt > 0
         ? Math.max(0, Math.min(100, (1 - di / dt) * 100))
@@ -173,7 +174,8 @@ export function startMachineResources(options: MachineResourcesOptions) {
             // its own process only, never as a tree.
             const sessions = aggregateProcessTrees(table, roots());
             const daemonRssBytes = table.find(record => record.pid === daemonPid)?.rssBytes;
-            const next: MachineResources = { sampledAt: Date.now(), memory, cpu: sampleCpu(), sessions, daemonRssBytes };
+            const cpu = sampleCpu();
+            const next: MachineResources = { sampledAt: Date.now(), memory, ...(cpu ? { cpu } : {}), sessions, daemonRssBytes };
             if (stopped || !resourcesChanged(published, next)) return;
             await publish(next);
             published = next;

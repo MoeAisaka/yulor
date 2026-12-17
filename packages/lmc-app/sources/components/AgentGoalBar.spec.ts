@@ -11,6 +11,7 @@ vi.mock('react-native', () => ({
     Pressable: ({ children, ...props }: Record<string, any>) => React.createElement('Pressable', props, children),
     Text: ({ children, ...props }: Record<string, any>) => React.createElement('Text', props, children),
     View: ({ children, ...props }: Record<string, any>) => React.createElement('View', props, children),
+    Platform: { OS: 'ios', select: (map: Record<string, unknown>) => map.ios ?? map.native ?? map.default },
 }));
 
 vi.mock('react-native-unistyles', () => ({

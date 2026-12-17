@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
@@ -11,6 +11,7 @@ import { getCurrentLanguage, t } from '@/text';
 import { describeClusterBreaker, presentClusterNodeEgress, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { usePaneInset } from '../settings/flatSettings';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
 
 /** Cluster health at the top of the Devices pane. Only administrators can change it. */
@@ -25,6 +26,7 @@ export function ClusterOverviewCard({
 }) {
     const tokens = useSettingsTokens();
     const { theme } = tokens;
+    const inset = usePaneInset();
     const copy = getV290Copy(getCurrentLanguage());
     const [saving, setSaving] = React.useState(false);
     const [resetting, setResetting] = React.useState(false);
@@ -70,7 +72,7 @@ export function ClusterOverviewCard({
     return (
         <SettingsCard
             testID="devices-cluster-overview"
-            style={{ marginHorizontal: Platform.select({ ios: 16, default: 14 }), marginTop: 6, marginBottom: 4, paddingVertical: 12, paddingHorizontal: 14, gap: 10 }}
+            style={{ marginHorizontal: inset, marginTop: 6, marginBottom: 4, paddingVertical: 12, paddingHorizontal: 14, gap: 10 }}
         >
             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <Ionicons name="git-merge-outline" size={15} color={tokens.accentInk} />

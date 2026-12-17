@@ -725,11 +725,17 @@ export class CodexAppServerClient {
             );
         }
 
-        const startupIsolationArgs = this.isolationOptions?.isolatedSharedAccount
-            ? resolveCodexSharedAccountIsolation({
+        let startupIsolationArgs: string[] = [];
+        if (this.isolationOptions?.isolatedSharedAccount) {
+            const isolatedCodexHomeDir = this.isolationOptions.extraEnv?.CODEX_HOME?.trim();
+            if (!isolatedCodexHomeDir) {
+                throw new Error('Refusing to start isolated shared-account Codex session without an isolated CODEX_HOME');
+            }
+            startupIsolationArgs = resolveCodexSharedAccountIsolation({
                 workspaceDir: this.isolationOptions.workspaceDir ?? process.cwd(),
-            }).startupCliArgs
-            : [];
+                codexHomeDir: isolatedCodexHomeDir,
+            }).startupCliArgs;
+        }
         let command = executable;
         let args = ['app-server', ...startupIsolationArgs, '--listen', 'stdio://'];
         this.sandboxEnabled = false;
@@ -978,16 +984,24 @@ export class CodexAppServerClient {
     }
 
     private buildThreadConfig(mcpServers?: Record<string, unknown>): Record<string, unknown> | null {
-        const config: Record<string, unknown> = this.isolationOptions?.isolatedSharedAccount
-            ? {
+        let config: Record<string, unknown>;
+        if (this.isolationOptions?.isolatedSharedAccount) {
+            const isolatedCodexHomeDir = this.isolationOptions.extraEnv?.CODEX_HOME?.trim();
+            if (!isolatedCodexHomeDir) {
+                throw new Error('Refusing to build isolated shared-account Codex thread config without an isolated CODEX_HOME');
+            }
+            config = {
                 ...resolveCodexSharedAccountIsolation({
                     workspaceDir: this.isolationOptions.workspaceDir ?? this.threadDefaults?.cwd ?? process.cwd(),
                     ignoreWorkspaceConfig: this.isolationOptions.ignoreWorkspaceConfig,
                     managedMcpServers: this.isolationOptions.managedMcpServers,
                     sessionMcpServers: mcpServers,
+                    codexHomeDir: isolatedCodexHomeDir,
                 }).threadConfig,
-            }
-            : (mcpServers ? { mcp_servers: mcpServers } : {});
+            };
+        } else {
+            config = mcpServers ? { mcp_servers: mcpServers } : {};
+        }
         if (this.serviceTier !== undefined) config.service_tier = this.serviceTier;
         if (this.serviceTier === 'fast') config['features.fast_mode'] = true;
         if (this.contextLimits.contextWindow !== undefined) config.model_context_window = this.contextLimits.contextWindow;

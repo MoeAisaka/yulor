@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -15,7 +15,8 @@ import {
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
 import { UtilityDialog } from './UtilityDialog';
-import { uiDialog } from '@/components/ui/tokens';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
+import { useDialogInset } from './settings/flatSettings';
 
 export interface AgyStorageMaintenanceDialogProps {
     machineId: string;
@@ -46,6 +47,7 @@ export function AgyStorageMaintenanceDialog({
 }: AgyStorageMaintenanceDialogProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const inset = useDialogInset();
     const zh = isChineseLanguage(getCurrentLanguage());
 
     const [sort, setSort] = React.useState<'size' | 'age'>('size');
@@ -368,8 +370,8 @@ export function AgyStorageMaintenanceDialog({
             testID="agy-storage-maintenance-dialog"
         >
             <ScrollView
-                style={{ flex: 1, minHeight: 0 }}
-                contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 24 }}
+                style={[{ flex: 1, minHeight: 0 }, Platform.OS === 'web' && uiStableGutter]}
+                contentContainerStyle={{ paddingHorizontal: inset, paddingTop: 16, paddingBottom: 24, gap: 12 }}
             >
                 {loading && items.length === 0 ? (
                     <View style={{ paddingVertical: 40, alignItems: 'center', gap: 10 }}>

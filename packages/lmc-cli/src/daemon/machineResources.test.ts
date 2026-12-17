@@ -57,6 +57,8 @@ describe('machine resource sampling', () => {
     it('samples CPU utilization without subprocesses and republishes on >=8% CPU delta', () => {
         resetCpuSampleState();
         const first = sampleMachineCpu();
+        expect(first).toBeDefined();
+        if (!first) throw new Error('expected non-Windows CPU sample');
         expect(first.cores).toBeGreaterThan(0);
         expect(first.usagePct).toBeGreaterThanOrEqual(0);
         expect(first.usagePct).toBeLessThanOrEqual(100);
@@ -70,5 +72,10 @@ describe('machine resource sampling', () => {
         expect(resourcesChanged(base, { ...base, sampledAt: 2, cpu: { cores: 8, usagePct: 27.5 } })).toBe(false);
         expect(resourcesChanged(base, { ...base, sampledAt: 3, cpu: { cores: 8, usagePct: 28 } })).toBe(true);
         expect(resourcesChanged(base, { ...base, sampledAt: 4, cpu: undefined })).toBe(true);
+    });
+    it('omits the initial Windows CPU sample until tick deltas exist', () => {
+        resetCpuSampleState();
+        expect(sampleMachineCpu('win32')).toBeUndefined();
+        expect(sampleMachineCpu('win32')).toBeDefined();
     });
 });

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.46 / Agent 1.2.287 — 能力市场 MCP 请求头合法性校验与本地代理防崩溃容错",
+  "latestTitle": "Yulor 2.10.47 / Agent 1.2.288 — 设置页全分区组件宽度统一、Codex 共享隔离修复与全平台回归收口",
   "entries": [
+    {
+      "title": "Yulor 2.10.47 / Agent 1.2.288 — 设置页全分区组件宽度统一、Codex 共享隔离修复与全平台回归收口",
+      "summary": "2026-12-17 · 全面完成设置页宽度统一与主干全量回归修复：（1）用 `PaneFillContext` 取代旧的 `uiFormColumn` 720px 列与 `ItemGroup` 800px 居中上限，彻底消除设备页沙漏宽窄交替与切换标签 76px 左缘横跳，统一桌面 20px / 手机 16px 边距、14px 卡片圆角及稳定滚动条槽，并修复复用执行节点等待计时误取十小时前旧轮次时间的问题；（2）修复共享账号拉起 Codex 时 HTTP 类型 MCP 混入 `args`/`env` 被 Codex 0.177+ 严格校验拒启动的阻塞故障，并强制隔离 `CODEX_HOME` 失败即拒启动；（3）修复高负载宿主机不迁出空闲集群会话、`mcp_config.json` 语法错误被静默覆盖、Web Push 异常拖累 Expo 手机推送、迁移沿用旧模型、Windows 首次 CPU 采样归零及待撤销队列超限丢弃，同时修复 10 条前端基线与 5 条服务端 CI 过期用例。",
+      "markdown": "- **设置页全分区宽度统一与执行节点等待计时修复（`LmcSettingsDialog.tsx` + `ItemGroup.tsx` + `ItemList.tsx` + `flatSettings.ts` + `hubWorkerActivity.ts` + `settingsPaneWidth.test.ts`）**：\n  - 新增 `PaneFillContext` / `useDialogInset()` 并移除 `WIDE_SECTIONS`、`FormColumnContext` 与 `uiFormColumn`，`ItemGroup` 在填满上下文下铺满 `100%`、桌面端标题与卡片统一对齐 `20px`（手机 `16px`），彻底消除设备页宽窄交替与跨标签 `76px` 横跳；同步统一 `14px` 卡片圆角、为成员详情和存储维护弹窗补齐稳定滚动条槽，并统一对齐 AI 个性化、钉钉/SSO 面板与懒加载骨架屏边距。\n  - 修复 `hubWorkerActivity.ts` 复用常驻执行节点时未校验 `turnLifecycle.timing.status === 'running'` 与当前派单时间导致等待计时跳出十余小时历史耗时的问题。\n  - 清理前端 10 条历史过期基线单测，`lmc-app` 全量 438 组 3710 条单元测试恢复零失败。\n- **Codex 共享账号隔离与全平台稳定性加固（`sharedAccountIsolation.ts` + `sharedAccountPolicyProxy.ts` + `codexAppServerClient.ts` + `marketplaceRuntime.ts` + `clusterScheduler.ts` + `pushDispatch.ts`）**：\n  - 修复同名 MCP 覆盖时向 `streamable_http` 注入 `args`/`env` 触发 Codex 0.177+ 拒启动的问题，改为严格按传输协议输出单协议字段；同步向 `CodexAppServerClient` 转发隔离 `CODEX_HOME`，并在准备失败或缺失隔离目录时严格 fail-closed 拒绝回落宿主机配置。\n  - 修复 `clusterScheduler.ts` 宿主机因 CPU ≥ 90% 或内存紧张被剔除候选池后无法触发 `hardware_pressure` 迁出集群会话的缺陷（同时校验目标节点剩余额度达标），迁移改用实时解析模型，Windows 首次无差值采样省略 0% CPU 假空闲。\n  - 保护本地 `mcp_config.json`：文件语法错误时拒绝覆盖并脱敏记录错误类型，空文件与 UTF-8 BOM 正常兼容，软链接解析真实路径后再做同目录临时文件原子替换。\n  - 隔离 `pushDispatch.ts` 中 Web Push 异常确保 Expo 原生推送不受波及，待撤销队列超 512 淘汰时正常触发到期执行器，补齐 `pushRoutes.spec.ts` 模拟表恢复服务端 CI 全绿，并清理公开测试与日志中的个人设备名。\n- **验证**：`lmc-app` `tsc --noEmit` 与全量 3710 条 Vitest 全绿及四档无头 Chrome 宽度实测完全重合；`lmc-server` `typecheck` / `typecheck:prod` + 83 条回归用例全绿；`lmc-cli` `build`（`1.2.288`）+ 188 条回归用例全绿，经双轮跨模型独立复核通过。"
+    },
     {
       "title": "Yulor 2.10.46 / Agent 1.2.287 — 能力市场 MCP 请求头合法性校验与本地代理防崩溃容错",
       "summary": "2026-12-17 · 修复成员在能力市场 HTTP/SSE MCP 的请求头或访问令牌字段误填中文、换行或非 ASCII 字符后，发消息拉起本地 MCP 代理时触发 Node `ERR_INVALID_CHAR` 未捕获异常导致所有会话反复退出、无法激活的严重问题：（1）服务端在所有能力市场保存入口严格校验 HTTP 请求头名称与 ASCII 字符集并在视图中对历史坏配置标红，同时在运行时与探活阶段隔离坏头 MCP；（2）客户端共享代理与只读 SQL 代理补齐请求头预检、`try/catch` 错误隔离与 `runAgy` 未捕获异常日志落盘，确保单个异常 MCP 绝不拖垮整个会话进程。",
@@ -718,7 +723,7 @@
     },
     {
       "title": "Yulor 2.2.28 — 修复 Windows Companion 桌面截屏/操控 PowerShell 引号解析问题与本机版本快照同步（Agent 1.2.223 / Companion 1.1.2）",
-      "summary": "2026-12-08 · 通过 Yukina-work Windows 实机全链路验收捕获并修复了 Yulor Companion 桌面截屏/操控在 Windows PowerShell `-Command` 模式下剥离 `Add-Type` 内层双引号导致的报错，将 Companion 全部 Windows PowerShell 调用升级为无引号歧义的 UTF-16LE `-EncodedCommand`（Companion 1.1.2 / Agent 1.2.223）；同步修复长会话调用 `list_machines` 时本机版本号被旧会话快照覆盖的问题。",
+      "summary": "2026-12-08 · 通过 Windows 实机全链路验收捕获并修复了 Yulor Companion 桌面截屏/操控在 Windows PowerShell `-Command` 模式下剥离 `Add-Type` 内层双引号导致的报错，将 Companion 全部 Windows PowerShell 调用升级为无引号歧义的 UTF-16LE `-EncodedCommand`（Companion 1.1.2 / Agent 1.2.223）；同步修复长会话调用 `list_machines` 时本机版本号被旧会话快照覆盖的问题。",
       "markdown": "- **Windows Yulor Companion 桌面截屏、窗口、操控与剪贴板全面升级 `-EncodedCommand`（Companion `1.1.2` / Agent `1.2.223`）**：将 `handleDesktopScreenshot`、`handleDesktopAction`、`handleDesktopWindows`、`handleClipboardRead` 与 `spawnShellCommand` 统一通过 UTF-16LE Base64 `-EncodedCommand`（`runWinPowerShell`）调用，并将 C# `Add-Type -MemberDefinition` 改为单引号包裹、`handleClipboardWrite` 升级为 UTF-8 `stdin` 管道，彻底消除 Windows 实机下双引号被剥离与超长剪贴板截断问题。\n- **修复 `list_machines` 本机 Agent 版本显示滞后**：长生命周期会话在宿主机守护进程热升级后合并本地能力快照时，优先保留守护进程 KV 中最新的语义化 `agentVersion`，不再被旧会话启动版本号覆盖。"
     },
     {

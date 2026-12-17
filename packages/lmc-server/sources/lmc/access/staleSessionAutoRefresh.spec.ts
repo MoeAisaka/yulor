@@ -90,7 +90,7 @@ describe('staleSessionAutoRefresh', () => {
             listOnlineMachineIds: async () => ['m-work'],
             loadMachineSnapshot: async () => ({
                 machineId: 'm-work',
-                machineName: 'Yukina-work',
+                machineName: 'win-workstation',
                 machineVersion: '1.2.237',
                 online: true,
                 totalActive: 4,

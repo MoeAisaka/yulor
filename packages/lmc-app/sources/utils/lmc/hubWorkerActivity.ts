@@ -5,6 +5,8 @@ import type { TurnElapsed } from '@/utils/turnElapsed';
 
 const DISPATCH_GRACE_MS = 10 * 60_000;
 const HUB_TO_WORKER_HANDOFF_GRACE_MS = 120_000;
+/** The board stamp can land just after the worker's turn began, or on another host's clock. */
+const DISPATCH_CLOCK_SKEW_MS = 10_000;
 
 const validTimestamp = (n: unknown): n is number =>
     typeof n === 'number' && Number.isFinite(n) && n > 0;
@@ -82,14 +84,21 @@ export function findWorkingHubWorkers(
 
         if (!isHubWorkerWorking(worker, latestTask, false, now)) continue;
 
-        const lifecycleStart = worker.turnLifecycle?.timing?.startedAt;
-        const startedAt = validTimestamp(lifecycleStart)
-            ? lifecycleStart
-            : (latestTask?.state === 'dispatched' && validTimestamp(latestTask.updatedAt))
-                ? latestTask.updatedAt
-                : (worker.thinking && validTimestamp(worker.thinkingAt))
-                    ? worker.thinkingAt
-                    : null;
+        // A reused worker still carries its previous turn's lifecycle until the new
+        // turn starts, so only a running turn that belongs to this task may time it.
+        const dispatchStart = latestTask?.state === 'dispatched' && validTimestamp(latestTask.updatedAt)
+            ? latestTask.updatedAt
+            : null;
+        const timing = worker.turnLifecycle?.timing;
+        const lifecycleStart = timing?.status === 'running'
+            && timing.endedAt === null
+            && validTimestamp(timing.startedAt)
+            && (dispatchStart === null || timing.startedAt >= dispatchStart - DISPATCH_CLOCK_SKEW_MS)
+            ? timing.startedAt
+            : null;
+        const startedAt = lifecycleStart
+            ?? dispatchStart
+            ?? (worker.thinking && validTimestamp(worker.thinkingAt) ? worker.thinkingAt : null);
 
         working.push({
             sessionId: worker.id,

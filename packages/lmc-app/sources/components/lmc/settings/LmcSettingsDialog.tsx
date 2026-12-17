@@ -26,8 +26,8 @@ import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
-import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiFormColumn, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
-import { FlatSettingsContext, FormColumnContext, PaneInsetContext } from './flatSettings';
+import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
+import { FlatSettingsContext, PaneFillContext, PaneInsetContext } from './flatSettings';
 import {
     SettingsNavigationContext,
     type SettingsNavigationController,
@@ -57,9 +57,6 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
     { key: 'workspace', sections: ['devices', 'agents', 'marketplace'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
-
-/** Catalogs and tables that use the whole pane; every other section is one column of rows. */
-const WIDE_SECTIONS: ReadonlySet<LmcSettingsSection> = new Set(['marketplace', 'members', 'devices']);
 
 const webDialog = Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {};
 const webGutter = Platform.OS === 'web' ? uiStableGutter : undefined;
@@ -106,7 +103,7 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 8,
-        paddingLeft: 16,
+        paddingLeft: 20,
         paddingRight: 10,
         minHeight: 52,
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -147,7 +144,7 @@ const styles = StyleSheet.create((theme) => ({
     breadcrumbButton: { flexShrink: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 7 },
     breadcrumbLink: { fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
     subpageTitle: { flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') },
-    results: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 20 },
+    results: { paddingTop: 6, paddingBottom: 20 },
     result: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 12, marginVertical: 2, borderRadius: 10 },
     resultDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, opacity: 0.55, marginHorizontal: 12 },
     resultHint: { fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 3, ...Typography.default() },
@@ -358,6 +355,7 @@ export function LmcSettingsDialog({
     }), [close, popSubpage, popToIndex, pushSubpage, resetSubpages]);
 
     const isWide = width >= 680;
+    const paneInset = isWide ? 20 : 16;
     const select = React.useCallback((next: LmcSettingsSection) => {
         Keyboard.dismiss();
         setSubpages([]);
@@ -414,7 +412,7 @@ export function LmcSettingsDialog({
         : section === 'members' ? <LazyMembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />
         : section === 'devices' ? <ScrollView style={webGutter} contentContainerStyle={styles.scrollPaneContent}><LazyDevicesUpgradePane onNavigate={close} /></ScrollView>
-        : <ScrollView style={webGutter} contentContainerStyle={[styles.scrollPaneContent, isWide && uiFormColumn]}><AboutPane onNavigate={close} /></ScrollView>;
+        : <ScrollView style={webGutter} contentContainerStyle={styles.scrollPaneContent}><AboutPane onNavigate={close} /></ScrollView>;
 
     const subpageHeaderInner = activeSubpage ? (
         <>
@@ -455,7 +453,7 @@ export function LmcSettingsDialog({
     ) : null;
 
     const searchResultsNode = (
-        <ScrollView style={webGutter} contentContainerStyle={[styles.results, isWide && uiFormColumn]} keyboardShouldPersistTaps="handled">
+        <ScrollView style={webGutter} contentContainerStyle={[styles.results, { paddingHorizontal: paneInset }]} keyboardShouldPersistTaps="handled">
             {visible.map((item, idx) => <React.Fragment key={item.key}>
                 <Pressable accessibilityRole="button" onPress={() => select(item.key)} style={({ pressed }) => [styles.result, Platform.OS !== 'web' && pressed && { opacity: 0.6 }]}>
                     <YulorIcon name={item.icon} size={18} color={theme.colors.text} />
@@ -474,7 +472,8 @@ export function LmcSettingsDialog({
     const mountedPaneNode = (
         <SettingsNavigationContext.Provider value={settingsNav}>
             <FlatSettingsContext.Provider value={true}>
-            <PaneInsetContext.Provider value={isWide ? 20 : 16}>
+            <PaneFillContext.Provider value={true}>
+            <PaneInsetContext.Provider value={paneInset}>
                 <View
                     key={section}
                     testID="settings-root-pane"
@@ -484,7 +483,7 @@ export function LmcSettingsDialog({
                     pointerEvents={subpages.length === 0 ? 'auto' : 'none'}
                     style={[styles.pane, subpages.length > 0 && { display: 'none' }]}
                 >
-                    <FormColumnContext.Provider value={isWide && !WIDE_SECTIONS.has(section)}>{pane}</FormColumnContext.Provider>
+                    {pane}
                 </View>
                 {subpages.map((entry, idx) => {
                     const isTop = idx === subpages.length - 1;
@@ -498,11 +497,12 @@ export function LmcSettingsDialog({
                             pointerEvents={isTop ? 'auto' : 'none'}
                             style={[styles.pane, !isTop && { display: 'none' }]}
                         >
-                            <FormColumnContext.Provider value={isWide}>{entry.render()}</FormColumnContext.Provider>
+                            {entry.render()}
                         </View>
                     );
                 })}
             </PaneInsetContext.Provider>
+            </PaneFillContext.Provider>
             </FlatSettingsContext.Provider>
         </SettingsNavigationContext.Provider>
     );

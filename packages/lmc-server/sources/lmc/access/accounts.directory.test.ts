@@ -50,9 +50,9 @@ describe('accountsService.directory', () => {
         findManyMock.mockResolvedValue([
             {
                 id: 'acc-1',
-                username: 'MoeAisaka',
-                firstName: 'Aisaka',
-                lastName: 'Moe',
+                username: 'alex',
+                firstName: 'Alex',
+                lastName: 'Chen',
                 avatar: { path: 'avatars/acc-1/pic.webp', width: 128, height: 128 },
             },
             {
@@ -75,8 +75,8 @@ describe('accountsService.directory', () => {
         expect(rows).toEqual([
             {
                 id: 'acc-1',
-                username: 'MoeAisaka',
-                displayName: 'Aisaka Moe',
+                username: 'alex',
+                displayName: 'Alex Chen',
                 avatarUrl: 'https://yulor.example/files/avatars/acc-1/pic.webp',
             },
             {

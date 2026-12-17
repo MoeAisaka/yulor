@@ -1348,7 +1348,7 @@ export async function startSharedAccountPolicyRuntime(
         ? undefined
         : rawSpaceId;
 
-    if (policy || opts.workspaceDir) {
+    if (policy || opts.workspaceDir || opts.engine === 'codex') {
         env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
         const wsPaths = resolveSharedAccountWorkspacePaths({
             accountId: safeAccountId,
@@ -1458,33 +1458,35 @@ export async function startSharedAccountPolicyRuntime(
 
         // Isolate Codex global rules & config via dedicated per-account `CODEX_HOME`
         // (symlinks ONLY `auth.json` + host `installation_id`; zero host rules/MCPs/plugins/skills).
+        // Fail closed on failure: falling back to the host CODEX_HOME could allow Codex's recursive
+        // TOML merge to bleed host MCP credentials into a colliding member workspace MCP entry.
         if (opts.engine === 'codex') {
-            try {
-                const codexHome = prepareCodexSharedAccountHome({
-                    accountId: safeAccountId,
-                    lmcHomeDir,
-                    hostHomeDir,
-                    hostCodexHomeDir: codexHomeDir,
-                    userRoot: wsPaths.userRoot,
-                    spaceId: resolvedSpaceId,
-                    memoryEnabled: !nmemDisabledByMarketplace,
-                    lanDevices,
-                    sshConfigPath: userSshConfigPath,
-                    portRange,
-                    aiPersonalizationBlock,
-                    pinnedContextsBlock,
-                    marketplaceCatalogBlock,
-                });
-                env.CODEX_HOME = codexHome.codexHomeDir;
-                isolatedCodexAgentsPath = join(codexHome.codexHomeDir, 'AGENTS.md');
-                if (opts.marketplaceBundle) {
+            const codexHome = prepareCodexSharedAccountHome({
+                accountId: safeAccountId,
+                lmcHomeDir,
+                hostHomeDir,
+                hostCodexHomeDir: codexHomeDir,
+                userRoot: wsPaths.userRoot,
+                spaceId: resolvedSpaceId,
+                memoryEnabled: !nmemDisabledByMarketplace,
+                lanDevices,
+                sshConfigPath: userSshConfigPath,
+                portRange,
+                aiPersonalizationBlock,
+                pinnedContextsBlock,
+                marketplaceCatalogBlock,
+            });
+            env.CODEX_HOME = codexHome.codexHomeDir;
+            isolatedCodexAgentsPath = join(codexHome.codexHomeDir, 'AGENTS.md');
+            if (opts.marketplaceBundle) {
+                try {
                     materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
                         skillDirs: [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')],
                         workflowDirs: [join(codexHome.codexHomeDir, 'prompts')],
                     });
+                } catch (skillsErr) {
+                    logger.debug('[sharedAccountPolicyProxy] Failed to materialize Codex marketplace skills:', skillsErr);
                 }
-            } catch (codexErr) {
-                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated CODEX_HOME:', codexErr);
             }
         }
         // Isolate Claude Code config & transcripts via dedicated per-account `CLAUDE_CONFIG_DIR`
@@ -1658,7 +1660,7 @@ export async function startSharedAccountPolicyRuntime(
 
     if (policy?.env) {
         for (const [k, v] of Object.entries(policy.env)) {
-            if (k === 'HOME' || k === 'USERPROFILE') continue;
+            if (k === 'HOME' || k === 'USERPROFILE' || k === 'CODEX_HOME' || k === 'CLAUDE_CONFIG_DIR') continue;
             if (nmemDisabledByMarketplace && k === 'NMEM_SPACE') continue;
             env[k] = v;
         }

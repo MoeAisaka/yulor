@@ -28,6 +28,7 @@ import {
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { requireSessionAction } from './execution';
+import { resolveSharedRuntimeLaunchModes } from './launchModes';
 import { trafficEgressStore, type MachineTrafficEgressBinding, type StoredTrafficEgressProfile } from './trafficEgress';
 
 /**
@@ -717,9 +718,8 @@ export async function rebalanceClusterRun(input: {
     const settings = clusterStore.getSettings();
     const breakers = clusterBreakers.activeKeys();
     const launchMeta = rec(metadata?.sharedLaunch);
-    const sessionModelMode = (typeof launchMeta?.modelMode === 'string' && launchMeta.modelMode.trim())
-        ? launchMeta.modelMode.trim()
-        : (typeof metadata?.modelMode === 'string' && metadata.modelMode.trim() ? metadata.modelMode.trim() : null);
+    const resolvedLaunchModes = resolveSharedRuntimeLaunchModes(metadata, launchMeta ?? {});
+    const sessionModelMode = resolvedLaunchModes.modelMode ?? null;
     let ranked: string[];
     let reason: ClusterRebindResult['reason'];
     if (input.targetMachineId) {

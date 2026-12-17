@@ -149,6 +149,18 @@ describe('selectClusterHost', () => {
 });
 
 describe('shouldRebalanceClusterSession', () => {
+    it('rebalances hardware pressure at CPU 90% but not 89%, and honors the idle rebalance toggle', () => {
+        const input = (usagePct: number, rebalanceIdleSessions = true) => shouldRebalanceClusterSession({
+            engine: 'claude', currentMachineId: 'cur', activeBreakers: new Set(), settings: { ...settings, rebalanceIdleSessions },
+            candidates: [cand('cur', { cpu: { cores: 8, usagePct } }), cand('peer')],
+        });
+        expect(input(89).rebalance).toBe(false);
+        expect(input(90)).toMatchObject({ rebalance: true, reason: 'hardware_pressure', currentFailure: 'cpu_saturated' });
+        expect(input(90, false).rebalance).toBe(false);
+        const mem = shouldRebalanceClusterSession({ engine: 'claude', currentMachineId: 'cur', activeBreakers: new Set(), settings,
+            candidates: [cand('cur', { memory: { totalBytes: 16e9, availableBytes: 512e6 } }), cand('peer')] });
+        expect(mem).toMatchObject({ rebalance: true, reason: 'hardware_pressure', currentFailure: 'memory_pressure' });
+    });
     it('always moves off an unhealthy current host', () => {
         const d = shouldRebalanceClusterSession({ engine: 'claude', candidates: [cand('cur'), cand('peer')], activeBreakers: new Set(['machine:cur']), settings, currentMachineId: 'cur' });
         expect(d).toMatchObject({ rebalance: true, reason: 'current_unhealthy', currentFailure: 'machine_breaker' });
@@ -641,5 +653,20 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             settings: DEFAULT_CLUSTER_SETTINGS,
         });
         expect(allTight.best).toBeDefined();
+
+        // Do not migrate an overloaded host onto a peer below lowQuotaFloorPct (e.g. 0% quota)
+        const zeroQuotaPeer = cand('m-zero-quota', {
+            quota: { sevenDayRemainingPct: 0, fiveHourRemainingPct: 0 },
+            memory: { totalBytes: 32 * GIB, availableBytes: 24 * GIB },
+            cpu: { cores: 12, usagePct: 10 },
+        });
+        const blockedByQuota = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [tightCpu, zeroQuotaPeer],
+            activeBreakers: new Set(),
+            settings: { ...DEFAULT_CLUSTER_SETTINGS, rebalanceIdleSessions: true },
+            currentMachineId: 'm-tight-cpu',
+        });
+        expect(blockedByQuota.rebalance).toBe(false);
     });
 });

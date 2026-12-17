@@ -59,7 +59,8 @@ import {
     useSettingsTokens,
 } from './settings/settingsPrimitives';
 import { UtilityDialog } from './UtilityDialog';
-import { uiDialog, uiStableGutter, uiFormColumn } from '@/components/ui/tokens';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
+import { useDialogInset } from './settings/flatSettings';
 
 interface HostOption {
     id: string;
@@ -134,6 +135,7 @@ export type LanSshGuideFocus = 'ssh' | 'companion' | 'devices';
 export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => void; initialFocus?: LanSshGuideFocus }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
+    const inset = useDialogInset();
     const locale = getDateLocale();
     const storedSshDownloadDirs = useSetting('sshDeviceDownloadDirs');
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -1156,7 +1158,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             <ScrollView
                 ref={scrollRef}
                 style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]}
-                contentContainerStyle={{ padding: 18, gap: 16, ...uiFormColumn }}
+                contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 18, gap: 16 }}
                 showsVerticalScrollIndicator
             >
                 <YulorTierSteps summary={tierSummary} />

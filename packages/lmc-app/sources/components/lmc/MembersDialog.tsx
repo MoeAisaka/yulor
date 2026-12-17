@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { useSettingsNavigation } from './settings/settingsNavigation';
+import { useDialogInset } from './settings/flatSettings';
 import {
     SettingsSegmentedControl,
     SettingsBadge,
@@ -94,6 +95,7 @@ const MEMBERS_TAB_ORDER: readonly MembersTab[] = ['members', 'defaults', 'invite
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
+    const inset = useDialogInset();
     const settingsNav = useSettingsNavigation();
     const { width: windowWidth } = useWindowDimensions();
     const locale = getDateLocale();
@@ -518,7 +520,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
     return (
         <UtilityDialog title={t('lmc.sharing.membersTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="members-dialog">
-            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 16 }} keyboardShouldPersistTaps="handled">
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 16, gap: 16 }} keyboardShouldPersistTaps="handled">
                 {/* Command bar: tabs on the left, invite + refresh on the right */}
                 <View testID="members-command-bar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                     <SettingsSegmentedControl<MembersTab>

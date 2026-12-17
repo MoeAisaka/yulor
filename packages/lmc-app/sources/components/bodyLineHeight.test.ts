@@ -36,7 +36,7 @@ describe('LMC 1.75 body line-height baseline', () => {
         expect(BODY_LINE_HEIGHT_RATIO).toBe(1.75);
         expect(MULTI_TEXT_INPUT_LINE_HEIGHT / MULTI_TEXT_INPUT_FONT_SIZE).toBe(1.75);
         expect(WEB_LINE_HEIGHT / WEB_FONT_SIZE).toBe(1.75);
-        expect(readingStyles).toContain('[data-lmc-prose] { min-width: 0; overflow-wrap: anywhere; line-height: 1.75; }');
+        expect(readingStyles).toContain('[data-lmc-prose] { min-width: 0; overflow-wrap: anywhere; line-height: 1.75; color: var(--lmc-prose-text, inherit); }');
         expect(readingStyles).toContain('font-size: calc(16px * var(--lmc-text-scale, 1)); line-height: calc(28px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1));');
     });
 

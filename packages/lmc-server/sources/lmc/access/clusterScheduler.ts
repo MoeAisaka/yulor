@@ -392,7 +392,7 @@ function modelMatches(c: ClusterCandidate, modelMode: string): boolean {
 
 /**
  * Pure, deterministic cluster host selection.
- * Weights: quota 32% · weekly reset urgency 10% · concurrency 24% · egress 15% · memory 9% · affinity/hysteresis 10%.
+ * Weights: quota 29% · weekly reset urgency 9% · concurrency 22% · egress 14% · hardware 16% · affinity/hysteresis up to 12 points.
  */
 export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectionResult {
     const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
@@ -493,7 +493,7 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
     return { best: ranked[0] ?? null, ranked, excluded };
 }
 
-export type ClusterRebalanceReason = 'current_unhealthy' | 'egress_degraded' | 'quota_pressure' | 'score_delta' | null;
+export type ClusterRebalanceReason = 'current_unhealthy' | 'hardware_pressure' | 'egress_degraded' | 'quota_pressure' | 'score_delta' | null;
 
 export interface ClusterRebalanceDecision {
     rebalance: boolean;
@@ -514,6 +514,16 @@ export function shouldRebalanceClusterSession(
     const selection = selectClusterHost(input);
     const peers = selection.ranked.filter((r) => r.machineId !== input.currentMachineId);
     const bestPeer = peers[0] ?? null;
+
+    const pressureFailure = selection.excluded[input.currentMachineId];
+    const pressurePeer = peers.find((p) => p.quotaPct >= input.settings.lowQuotaFloorPct) ?? null;
+    if (
+        input.settings.rebalanceIdleSessions
+        && pressurePeer
+        && (pressureFailure === 'memory_pressure' || pressureFailure === 'cpu_saturated')
+    ) {
+        return { rebalance: true, reason: 'hardware_pressure', target: pressurePeer, currentScore: null, currentFailure: pressureFailure };
+    }
 
     if (currentFailure) {
         return { rebalance: Boolean(bestPeer), reason: bestPeer ? 'current_unhealthy' : null, target: bestPeer, currentScore: null, currentFailure };

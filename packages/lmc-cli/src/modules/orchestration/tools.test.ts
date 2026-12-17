@@ -771,9 +771,9 @@ describe('await_report and queued report cleanup', () => {
             success: true,
             sessionId: 'W-remote-direct',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'win-workstation',
             resumed: false,
-            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            directory: '/home/test-user/repo/.lmc-worktrees/review',
             worktreeBranch: 'lmc/wt/review',
             worktreeHeadSha: 'deadbee',
         }));
@@ -783,8 +783,8 @@ describe('await_report and queued report cleanup', () => {
         const spawned = await spawnWorker(p, {
             duty: '评审',
             name: 'review',
-            machine: 'yukina-work2-ubuntu',
-            directory: '/home/yukina/repo',
+            machine: 'win-workstation',
+            directory: '/home/test-user/repo',
             agent: 'claude',
             model: 'claude-opus-5-5',
             effort: 'high',
@@ -792,7 +792,7 @@ describe('await_report and queued report cleanup', () => {
             worktree_branch: 'lmc/wt/review',
         });
         expect(spawned.isError).toBe(false);
-        expect(spawned.text).toContain('Worker W-remote-direct started on machine "yukina-work2-ubuntu"');
+        expect(spawned.text).toContain('Worker W-remote-direct started on machine "win-workstation"');
         expect(spawned.text).toContain('isolated worktree branch lmc/wt/review @ deadbee');
         expect(sendMail).toHaveBeenCalledWith('W-remote-direct', expect.stringContaining('[config '));
         const orchAfterSpawn = p.metadata()?.orchestration;
@@ -800,8 +800,8 @@ describe('await_report and queued report cleanup', () => {
         expect(orchAfterSpawn?.role === 'hub' && orchAfterSpawn.workers[0]).toMatchObject({
             sessionId: 'W-remote-direct',
             machine: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
-            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            machineName: 'win-workstation',
+            directory: '/home/test-user/repo/.lmc-worktrees/review',
         });
 
         // Subsequent spawn_worker targeting the same machineName & directory wakes the dormant worker directly
@@ -809,26 +809,26 @@ describe('await_report and queued report cleanup', () => {
             success: true,
             sessionId: 'W-remote-direct',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'win-workstation',
             resumed: true,
-            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            directory: '/home/test-user/repo/.lmc-worktrees/review',
             worktreeBranch: '',
             worktreeHeadSha: '',
         });
         const woken = await spawnWorker(p, {
             duty: '评审',
             name: 'review',
-            machine: 'yukina-work2-ubuntu',
-            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            machine: 'win-workstation',
+            directory: '/home/test-user/repo/.lmc-worktrees/review',
             agent: 'claude',
             model: 'claude-opus-5-5',
             effort: 'high',
         });
         expect(woken.isError).toBe(false);
-        expect(woken.text).toContain('Woke and reused archived 【评审】 worker W-remote-direct on machine "yukina-work2-ubuntu"');
+        expect(woken.text).toContain('Woke and reused archived 【评审】 worker W-remote-direct on machine "win-workstation"');
         expect(spawnRemote).toHaveBeenLastCalledWith(expect.objectContaining({
             resumeSessionId: 'W-remote-direct',
-            machine: 'yukina-work2-ubuntu',
+            machine: 'win-workstation',
         }));
 
         // assign_task direct auto-wake passes resumeOnly: true and writes zero spawnRequests
@@ -836,9 +836,9 @@ describe('await_report and queued report cleanup', () => {
             success: true,
             sessionId: 'W-remote-direct',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'win-workstation',
             resumed: true,
-            directory: '/home/yukina/repo/.lmc-worktrees/review',
+            directory: '/home/test-user/repo/.lmc-worktrees/review',
             worktreeBranch: '',
             worktreeHeadSha: '',
         });

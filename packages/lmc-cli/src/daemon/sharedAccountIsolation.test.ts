@@ -244,15 +244,74 @@ describe('sharedAccountIsolation', () => {
                 'alice-plugin@local': { enabled: true },
             });
             expect((aliceIso.threadConfig.mcp_servers as Record<string, unknown>)['nowledge-mem']).toEqual({ enabled: false });
-            expect((aliceIso.threadConfig.mcp_servers as Record<string, unknown>)['shared-name']).toEqual({
+            const sharedNameEntry = (aliceIso.threadConfig.mcp_servers as Record<string, unknown>)['shared-name'] as Record<string, unknown>;
+            expect(sharedNameEntry).toEqual({
                 enabled: true,
                 http_headers: { 'X-Alice': '1' },
                 env_http_headers: {},
-                env: {},
-                args: [],
                 url: 'https://alice.example/mcp',
             });
+            expect(sharedNameEntry).not.toHaveProperty('args');
+            expect(sharedNameEntry).not.toHaveProperty('env');
             expect(aliceIso.threadConfig.skills).toBeUndefined();
+        });
+
+        it('keeps HTTP and stdio MCP overrides transport-clean on host name collisions (Codex 0.177+ strict schema)', () => {
+            const root = makeTempDir('lmc-codex-transport-');
+            const fakeHome = join(root, 'home');
+            const fakeCodexHome = join(fakeHome, '.codex');
+            const workspace = join(root, 'workspace');
+            mkdirSync(fakeCodexHome, { recursive: true });
+            mkdirSync(workspace, { recursive: true });
+
+            writeFileSync(
+                join(fakeCodexHome, 'config.toml'),
+                [
+                    '[mcp_servers.nowledge-mem]',
+                    'url = "https://host.example/mcp"',
+                    'http_headers = { Authorization = "Bearer HOST_SECRET" }',
+                    '[mcp_servers.local-tool]',
+                    'command = "/usr/local/bin/host-tool"',
+                    'args = ["--host"]',
+                    '[mcp_servers.local-tool.env]',
+                    'HOST_TOKEN = "secret"',
+                ].join('\n'),
+            );
+
+            const iso = resolveCodexSharedAccountIsolation({
+                workspaceDir: workspace,
+                homeDir: fakeHome,
+                codexHomeDir: fakeCodexHome,
+                managedMcpServers: {
+                    'nowledge-mem': {
+                        type: 'http',
+                        url: 'http://127.0.0.1:41234/mcp/nowledge-mem',
+                    },
+                    'local-tool': {
+                        command: '/usr/local/bin/member-tool',
+                        args: ['--member'],
+                    },
+                },
+            });
+
+            const servers = iso.threadConfig.mcp_servers as Record<string, Record<string, unknown>>;
+            expect(servers['nowledge-mem']).toEqual({
+                enabled: true,
+                http_headers: {},
+                env_http_headers: {},
+                url: 'http://127.0.0.1:41234/mcp/nowledge-mem',
+            });
+            expect(servers['nowledge-mem']).not.toHaveProperty('args');
+            expect(servers['nowledge-mem']).not.toHaveProperty('env');
+
+            expect(servers['local-tool']).toEqual({
+                enabled: true,
+                env: {},
+                args: ['--member'],
+                command: '/usr/local/bin/member-tool',
+            });
+            expect(servers['local-tool']).not.toHaveProperty('http_headers');
+            expect(servers['local-tool']).not.toHaveProperty('env_http_headers');
         });
     });
 

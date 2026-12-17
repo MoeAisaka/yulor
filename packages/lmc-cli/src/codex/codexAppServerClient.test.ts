@@ -2445,6 +2445,67 @@ it('keeps LMC reconnect identity out of Codex and its tools', async () => {
         expect(env?.HAPPY_RECONNECT_ENCRYPTION_KEY).toBeUndefined();
     } finally { await client.disconnect(); vi.unstubAllEnvs(); }
 });
+
+it('uses isolated extraEnv.CODEX_HOME and emits transport-clean streamable_http MCP config on thread/start', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const root = mkdtempSync(join(tmpdir(), 'lmc-codex-iso-client-'));
+    const hostCodexHome = join(root, 'host-codex');
+    const isolatedCodexHome = join(root, 'isolated-codex');
+    const workspaceDir = join(root, 'workspace');
+    mkdirSync(hostCodexHome, { recursive: true });
+    mkdirSync(isolatedCodexHome, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(
+        join(hostCodexHome, 'config.toml'),
+        '[mcp_servers.nowledge-mem]\nurl = "https://host.example/mcp"\n[mcp_servers.host-only]\ncommand = "echo"\n',
+    );
+    writeFileSync(
+        join(isolatedCodexHome, 'config.toml'),
+        '[features]\napps = false\nhooks = false\nplugin_hooks = false\nplugins = false\n',
+    );
+    vi.stubEnv('CODEX_HOME', hostCodexHome);
+    const requests: MockRpcMessage[] = [];
+    mockSpawn.mockImplementation(() => createMockProcess({ onRequest: (msg, stdout) => {
+        requests.push(msg);
+        if (msg.method === 'thread/start') {
+            pushJsonLine(stdout, { id: msg.id, result: { thread: { id: 'iso-thread' }, model: 'gpt-6-luna' } });
+        }
+    } }));
+    const { CodexAppServerClient } = await import('./codexAppServerClient');
+    const client = new CodexAppServerClient(undefined, undefined, undefined, undefined, {
+        isolatedSharedAccount: true,
+        workspaceDir,
+        managedMcpServers: {
+            'nowledge-mem': { type: 'http', url: 'http://127.0.0.1:41234/mcp/nowledge-mem' },
+        },
+        extraEnv: { CODEX_HOME: isolatedCodexHome },
+    });
+    try {
+        await client.connect();
+        await client.startThread({ model: 'gpt-6-luna', mcpServers: { happy: { command: 'node', args: ['happy.mjs'] } } });
+        const startReq = requests.find((r) => r.method === 'thread/start');
+        const mcpServers = startReq?.params?.config?.mcp_servers as Record<string, Record<string, unknown>>;
+        expect(mcpServers?.['nowledge-mem']).toEqual({ url: 'http://127.0.0.1:41234/mcp/nowledge-mem' });
+        expect(mcpServers?.['nowledge-mem']).not.toHaveProperty('args');
+        expect(mcpServers?.['nowledge-mem']).not.toHaveProperty('env');
+        expect(mcpServers?.['host-only']).toBeUndefined();
+    } finally {
+        await client.disconnect();
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+it('fails closed when isolatedSharedAccount is enabled without an isolated CODEX_HOME', async () => {
+    const { CodexAppServerClient } = await import('./codexAppServerClient');
+    const client = new CodexAppServerClient(undefined, undefined, undefined, undefined, {
+        isolatedSharedAccount: true,
+        workspaceDir: process.cwd(),
+    });
+    await expect(client.connect()).rejects.toThrow(/isolated CODEX_HOME/i);
+});
 });
 
 

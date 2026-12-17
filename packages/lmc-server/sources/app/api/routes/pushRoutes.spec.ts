@@ -36,7 +36,8 @@ const {
         accountPushToken: {
             findMany: vi.fn(async () => state.tokens),
             deleteMany: vi.fn(async () => ({ count: 0 }))
-        }
+        },
+        accountWebPushSubscription: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 0 })), deleteMany: vi.fn(async () => ({ count: 0 })) }
     };
 
     const pushSendMock = vi.fn(async (messages: Array<{ to: string; title?: string }>) => {

@@ -1,10 +1,12 @@
 import React from 'react';
-import { ScrollView, TextInput, View } from 'react-native';
+import { Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { uiStableGutter } from '@/components/ui/tokens';
+import { useDialogInset } from './settings/flatSettings';
 import {
     SettingsBadge,
     SettingsBanner,
@@ -144,6 +146,7 @@ export function MemberDetailView({
 }) {
     const { theme } = useUnistyles();
     const tokens = useSettingsTokens();
+    const inset = useDialogInset();
     const copy = getMembersDirectoryCopy(language);
     const tierCopy = getYulorTierCopy(language);
     const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
@@ -159,7 +162,7 @@ export function MemberDetailView({
 
     return (
         <View testID="member-detail-view" style={{ flex: 1, minHeight: 0 }}>
-            <View style={{ paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: tokens.divider }}>
+            <View style={{ paddingHorizontal: inset, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: tokens.divider }}>
                 <Pressable
                     testID="member-detail-back"
                     accessibilityRole="button"
@@ -171,6 +174,8 @@ export function MemberDetailView({
                         gap: 4,
                         alignSelf: 'flex-start',
                         minHeight: 32,
+                        // Hangs the padding outside the column, so the chevron lines up with the cards below.
+                        marginLeft: -6,
                         paddingLeft: 6,
                         paddingRight: 12,
                         borderRadius: 9,
@@ -185,8 +190,8 @@ export function MemberDetailView({
             </View>
 
             <ScrollView
-                style={{ flexGrow: 0, flexShrink: 1 }}
-                contentContainerStyle={{ padding: 18, gap: 16 }}
+                style={[{ flexGrow: 0, flexShrink: 1 }, Platform.OS === 'web' && uiStableGutter]}
+                contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 16, gap: 16 }}
                 keyboardShouldPersistTaps="handled"
             >
                 {error ? (

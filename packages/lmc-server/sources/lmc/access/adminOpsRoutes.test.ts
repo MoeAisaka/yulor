@@ -186,7 +186,7 @@ describe('Admin Ops Control Plane Routes', () => {
             { id: 'member-2', username: 'bob', role: 'member', enabled: true },
         ]);
         mocks.decryptResourceJson.mockImplementation((_k: any, ct: string) => {
-            if (ct === 'enc-machine-meta') return { host: 'Yukina-work', happyCliVersion: '1.2.230' };
+            if (ct === 'enc-machine-meta') return { host: 'win-workstation', happyCliVersion: '1.2.230' };
             if (ct === 'enc-daemon-state') return { resources: { sessions: { 's-shared-stale': { rssBytes: 512_000_000 } } } };
             if (ct === 'enc-owner-fresh') return { machineId: 'm1', version: '1.2.230', flavor: 'agy' };
             if (ct === 'enc-shared-stale') return { machineId: 'm1', version: '1.2.229', flavor: 'agy' };

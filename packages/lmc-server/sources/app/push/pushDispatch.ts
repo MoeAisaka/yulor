@@ -75,7 +75,12 @@ async function fetchTokensAndSend(params: {
 
     const [tokens, webSummary] = await Promise.all([
         findExpoTokens(params.userId),
-        deliverWebPush(webPushRepo, params.userId, webMessage, deps.webPushDeps),
+        deliverWebPush(webPushRepo, params.userId, webMessage, deps.webPushDeps).catch((error) => {
+            const errName = error instanceof Error ? error.name : 'Error';
+            const errCode = typeof (error as { code?: unknown })?.code === 'string' ? `:${(error as { code: string }).code}` : '';
+            log({ module: 'push', level: 'error' }, `Web Push failed (${errName}${errCode}); continuing Expo delivery for session ${params.sessionId}`);
+            return { attempted: 0, delivered: 0, gone: 0, failed: 1, unavailable: false };
+        }),
     ]);
 
     let expoOk = 0;

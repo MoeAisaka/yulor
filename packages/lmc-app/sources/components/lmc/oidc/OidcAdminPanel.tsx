@@ -2,6 +2,7 @@ import * as React from 'react';
 import { TextInput, View } from 'react-native';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
+import { usePaneInset } from '../settings/flatSettings';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
 import { Text } from '@/components/StyledText';
@@ -54,6 +55,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
  * endpoint and claim overrides, the redirect URL to register, and a discovery test.
  */
 export function OidcAdminPanel() {
+    const inset = usePaneInset();
     const tokens = useSettingsTokens();
     const copy = currentOidcCopy().admin;
     const [config, setConfig] = React.useState<OidcConfig | null>(null);
@@ -203,7 +205,7 @@ export function OidcAdminPanel() {
     return (
         <ItemList>
             {!config.multiAccountEnabled && (
-                <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                <View style={{ paddingHorizontal: inset, paddingTop: 12 }}>
                     <SettingsBanner tone="warning" icon="alert-circle-outline" message={copy.multiAccountRequired} />
                 </View>
             )}

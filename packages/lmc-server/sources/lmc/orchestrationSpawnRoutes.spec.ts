@@ -17,7 +17,7 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
         return {
             type: 'success',
             sessionId: 'sess-remote-1',
-            directory: typeof payload.directory === 'string' ? payload.directory : '/home/yukina/repo',
+            directory: typeof payload.directory === 'string' ? payload.directory : '/home/dev/repo',
             ...(payload.isolation === 'worktree'
                 ? { worktreeBranch: (payload.worktreeBranch as string) || 'lmc/wt/review', worktreeHeadSha: 'abc1234' }
                 : {}),
@@ -51,7 +51,7 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
                 return {
                     kind: 'owner',
                     machineId: 'mid-work2',
-                    machineName: 'yukina-work2-ubuntu',
+                    machineName: 'linux-worker-02',
                     ownerId: 'acct-owner',
                     hasEncryptionKey: true,
                 };
@@ -69,7 +69,7 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
                 return {
                     kind: 'shared',
                     machineId: 'mid-work2',
-                    machineName: 'yukina-work2-ubuntu',
+                    machineName: 'linux-worker-02',
                     ownerId: 'acct-owner',
                     hasEncryptionKey: true,
                 };
@@ -114,7 +114,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
     const basePayload = {
         hubSessionId: 'hub-1',
         machine: 'work2',
-        directory: '/home/yukina/repo',
+        directory: '/home/dev/repo',
         agent: 'claude',
         model: 'claude-opus-5-5',
         effort: 'high',
@@ -136,9 +136,9 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             type: 'success',
             sessionId: 'sess-remote-1',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'linux-worker-02',
             resumed: false,
-            directory: '/home/yukina/repo',
+            directory: '/home/dev/repo',
             worktreeBranch: 'lmc/wt/review',
             worktreeHeadSha: 'abc1234',
         });
@@ -147,7 +147,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             'mid-work2',
             'spawn-happy-session',
             expect.objectContaining({
-                directory: '/home/yukina/repo',
+                directory: '/home/dev/repo',
                 approvedNewDirectoryCreation: false,
                 agent: 'claude',
                 modelMode: 'claude-opus-5-5',
@@ -163,14 +163,14 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
 
     it('surfaces 409 directory_unavailable when remote daemon requests directory creation approval', async () => {
         const { app } = makeApp({
-            callOwnerMachineRpc: async () => ({ type: 'requestToApproveDirectoryCreation', directory: '/home/yukina/typo' }),
+            callOwnerMachineRpc: async () => ({ type: 'requestToApproveDirectoryCreation', directory: '/home/dev/typo' }),
         });
         apps.push(app);
         const res = await app.inject({
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, directory: '/home/yukina/typo' },
+            payload: { ...basePayload, directory: '/home/dev/typo' },
         });
         expect(res.statusCode).toBe(409);
         expect(res.json()).toMatchObject({ code: 'directory_unavailable' });
@@ -190,7 +190,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             type: 'success',
             sessionId: 'sess-old-work2',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'linux-worker-02',
             resumed: true,
         });
         expect(callOwnerMachineRpc).toHaveBeenCalledTimes(1);
@@ -224,7 +224,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
     it('falls back to fresh spawn on definitive non-concurrency daemon refusal when resumeOnly=false, and stops when resumeOnly=true', async () => {
         const callOwnerMachineRpc = vi.fn<OrchestrationSpawnRouteDeps['callOwnerMachineRpc']>(async (_o, _m, method) => {
             if (method === 'resume-happy-session') return { error: 'Session not tracked by this daemon' };
-            return { type: 'success', sessionId: 'sess-replacement-1', directory: '/home/yukina/repo' };
+            return { type: 'success', sessionId: 'sess-replacement-1', directory: '/home/dev/repo' };
         });
         const { app } = makeApp({ callOwnerMachineRpc });
         apps.push(app);
@@ -415,7 +415,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             type: 'success',
             sessionId: 'sess-shared-1',
             machineId: 'mid-work2',
-            machineName: 'yukina-work2-ubuntu',
+            machineName: 'linux-worker-02',
             resumed: false,
         });
         expect(sharedOk.json().directory).toBeUndefined();

@@ -38,6 +38,14 @@ describe('sessionDrain pure helpers', () => {
         clearSessionTelemetrySample('sess-grace-3');
     });
 
+    it('executes an evicted pending drain when the capacity limit is reached', () => {
+        const evicted: string[] = [];
+        setPendingDrainExecutor(async (entry, trigger) => { if (trigger === 'expired') evicted.push(entry.sessionId); });
+        for (let i = 0; i < 513; i++) registerPendingDrain({ sessionId: `capacity-${i}`, accountId: 'acct', sourceMachineId: 'machine', engine: 'claude', actorId: 'admin', excludedMachineIds: [], now: 1_000_000 });
+        expect(evicted).toContain('capacity-0');
+        expect(getPendingDrain('capacity-0', 1_000_000)).toBeNull();
+    });
+
     it('ranks online CLI-ready healthy-egress pinned machines by lowest active runs first', () => {
         const ranked = rankAuthorizedPinnedCandidates([
             {

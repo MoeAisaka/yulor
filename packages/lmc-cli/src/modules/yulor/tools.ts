@@ -132,7 +132,7 @@ async function sampleLocalAdminHardware(): Promise<YulorAdminHardware | null> {
         const memFloor = hasMem
             ? (mem!.totalBytes < 4 * GIB_BYTES ? 512 * MIB_BYTES : Math.max(Math.round(1.5 * GIB_BYTES), Math.floor(mem!.totalBytes * 0.08)))
             : 0;
-        const cpuUsage = hasCpu ? Math.round(cpu.usagePct * 10) / 10 : undefined;
+        const cpuUsage = hasCpu ? Math.round(cpu!.usagePct * 10) / 10 : undefined;
         const cpuIdle = cpuUsage !== undefined ? Math.max(0, Math.min(100, Math.round((100 - cpuUsage) * 10) / 10)) : undefined;
         const memTight = hasMem && (mem!.availableBytes < memFloor || (memPct !== undefined && memPct < 12));
         const cpuTight = cpuUsage !== undefined && cpuUsage >= 90;
@@ -152,10 +152,10 @@ async function sampleLocalAdminHardware(): Promise<YulorAdminHardware | null> {
                 memoryAvailablePct: memPct,
             } : {}),
             ...(hasCpu ? {
-                cpuCores: cpu.cores,
+                cpuCores: cpu!.cores,
                 cpuUsagePct: cpuUsage,
                 cpuIdlePct: cpuIdle,
-                ...(typeof cpu.load1m === 'number' ? { load1m: cpu.load1m } : {}),
+                ...(typeof cpu!.load1m === 'number' ? { load1m: cpu!.load1m } : {}),
             } : {}),
         };
     } catch {

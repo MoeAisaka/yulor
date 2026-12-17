@@ -155,12 +155,16 @@ vi.mock('react-native-unistyles', () => {
         useUnistyles: () => ({ theme }),
     };
 });
-vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+// Text and ItemList report the pane context they were drawn in: every section renders at least one.
+vi.mock('@/components/StyledText', async () => {
+    const { usePaneFill, usePaneInset } = await import('./flatSettings');
+    return { Text: (props: any) => React.createElement('Text', { ...props, paneFill: usePaneFill(), paneInset: usePaneInset() }, props.children) };
+});
 vi.mock('@/components/Item', () => ({ Item: 'Item' }));
 vi.mock('@/components/ItemGroup', () => ({ ItemGroup: 'ItemGroup' }));
 vi.mock('@/components/ItemList', async () => {
-    const { useFormColumn } = await import('./flatSettings');
-    return { ItemList: (props: any) => React.createElement('ItemList', { ...props, formColumn: useFormColumn() }, props.children) };
+    const { usePaneFill, usePaneInset } = await import('./flatSettings');
+    return { ItemList: (props: any) => React.createElement('ItemList', { ...props, paneFill: usePaneFill(), paneInset: usePaneInset() }, props.children) };
 });
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/FileIcon', () => ({ FileIcon: 'FileIcon' }));
@@ -183,7 +187,7 @@ vi.mock('@/components/lmc/SponsorDialog', () => ({
 }));
 vi.mock('@/components/lmc/settings/ProfileSection', () => ({ ProfileSection: 'ProfileSection' }));
 vi.mock('@/components/lmc/settings/MarketplacePane', () => ({
-    MarketplacePane: () => React.createElement('View', { testID: 'marketplace-pane' }),
+    MarketplacePane: () => React.createElement('View', { testID: 'marketplace-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/settings/general', () => ({
     default: () => React.createElement('View', { testID: 'general-pane' }, React.createElement(ItemList)),
@@ -399,7 +403,7 @@ vi.mock('@/text', () => ({
         }[key] ?? key),
 }));
 
-import { LmcSettingsDialog } from './LmcSettingsDialog';
+import { LMC_SETTINGS_SECTIONS, LmcSettingsDialog } from './LmcSettingsDialog';
 import { preloadSettingsPanes } from './lazySettingsPanes';
 import { UtilityDialog } from '../UtilityDialog';
 import { ItemList } from '@/components/ItemList';
@@ -488,7 +492,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
         const aboutScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
-        expect(Object.assign({}, ...aboutScroll.props.contentContainerStyle)).toMatchObject({ paddingBottom: 16, maxWidth: 720, alignSelf: 'center' });
+        expect(aboutScroll.props.contentContainerStyle).toEqual({ paddingBottom: 16 });
         const changelogRow = tree.root.findAllByType('Item').find((n: any) => n.props.title === '更新日志');
         expect(changelogRow).toBeDefined();
 
@@ -710,40 +714,69 @@ describe('LmcSettingsDialog single-window navigation', () => {
         }
     });
 
-    it('opens as a wide workspace, with form sections in one centred column and catalogs full width', async () => {
-        mockWindow.width = 1440;
-        mockWindow.height = 1000;
+    it('opens as a wide workspace where every section fills the pane from the same left edge', async () => {
+        const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
         const open = async (section: any) => {
             let tree: any;
             await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section, onClose: vi.fn() })); });
-            const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
-            const size = flat(tree.root.findByProps({ testID: 'lmc-settings-dialog' }).props.style);
             const root = tree.root.findByProps({ testID: 'settings-root-pane' });
             const scrollers = root.findAll((n: any) => n.type === 'ScrollView' && !n.props.horizontal);
-            // ItemList carries its own column and gutter (ItemList.test.ts).
-            const columns = [...root.findAllByType('ItemList').map((n: any) => n.props.formColumn), ...scrollers.map((n: any) => flat(n.props.contentContainerStyle).maxWidth === 720)];
-            const gutters = scrollers.map((n: any) => flat(n.props.style).scrollbarGutter);
+            const drawn = [...root.findAllByType('Text'), ...root.findAllByType('ItemList')];
+            const result = {
+                size: flat(tree.root.findByProps({ testID: 'lmc-settings-dialog' }).props.style),
+                selected: tree.root.findByProps({ testID: `settings-tab-${section}` }).props.accessibilityState.selected,
+                fill: drawn.map((n: any) => n.props.paneFill),
+                inset: drawn.map((n: any) => n.props.paneInset),
+                caps: scrollers.map((n: any) => flat(n.props.contentContainerStyle).maxWidth).filter((v: any) => typeof v === 'number'),
+                gutters: scrollers.map((n: any) => flat(n.props.style).scrollbarGutter),
+            };
             await act(async () => tree.unmount());
-            return { size, columns, gutters };
+            return result;
         };
-        for (const section of ['general', 'appearance', 'conversation', 'agents', 'account', 'about']) {
-            const { size, columns } = await open(section);
-            expect(size).toMatchObject({ width: 1100, height: 840 });
-            expect(columns[0], section).toBe(true);
+        for (const [width, inset] of [[1440, 20], [1024, 20], [768, 20], [390, 16]]) {
+            mockWindow.width = width;
+            mockWindow.height = 1000;
+            // Read from the navigation itself, so a new section is covered the day it is added.
+            for (const { key } of LMC_SETTINGS_SECTIONS) {
+                const at = `${key} at ${width}`;
+                const result = await open(key);
+                expect(result.selected, at).toBe(true);
+                expect(new Set(result.fill), at).toEqual(new Set([true]));
+                expect(new Set(result.inset), at).toEqual(new Set([inset]));
+                expect(result.caps, at).toEqual([]);
+                expect(result.gutters.every((gutter: any) => gutter === 'stable'), at).toBe(true);
+                if (width === 1440) expect(result.size, at).toMatchObject({ width: 1100, height: 840 });
+            }
         }
-        for (const section of ['marketplace', 'members', 'devices']) {
-            const { columns, gutters } = await open(section);
-            expect(columns, section).not.toContain(true);
-            // The catalog is a stub here; webPerformanceGuards checks its own scroller.
-            if (section !== 'marketplace') expect(gutters, section).toContain('stable');
-        }
-        // Below the cap the window keeps its margin; on a phone the column is the window.
+        // Below the cap the window keeps its margin.
         mockWindow.width = 1000;
         expect((await open('general')).size.width).toBe(976);
-        mockWindow.width = 390;
-        expect((await open('general')).columns[0]).toBe(false);
         mockWindow.width = 1280;
         mockWindow.height = 900;
+        vi.unstubAllGlobals();
+    });
+
+    it('lines the desktop title and the search results up with the cards', async () => {
+        const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+        const search = async () => {
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'general', onClose: vi.fn() })); });
+            if (mockWindow.width < 680) await act(async () => { tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'settings-mobile-search-toggle')[0].props.onPress(); });
+            await act(async () => { tree.root.findByType('TextInput').props.onChangeText('SSH'); });
+            const pane = tree.root.findByProps({ testID: 'settings-pane' });
+            const results = flat(pane.findByType('ScrollView').props.contentContainerStyle);
+            const header = pane.parent.children[0];
+            const title = flat(header.props.style).paddingLeft;
+            await act(async () => tree.unmount());
+            return { results, title };
+        };
+        const desktop = await search();
+        expect(desktop.results.paddingHorizontal).toBe(20);
+        expect(desktop.results.maxWidth).toBeUndefined();
+        expect(desktop.title).toBe(20);
+        mockWindow.width = 390;
+        expect((await search()).results.paddingHorizontal).toBe(16);
+        mockWindow.width = 1280;
         vi.unstubAllGlobals();
     });
 

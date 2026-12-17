@@ -26,14 +26,27 @@ describe('web composer Enter and IME', () => {
     afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
     it('forwards plain Enter and the Shift modifier without losing focus', () => {
         expect(key().defaultPrevented).toBe(true); key({ shiftKey: true });
-        expect(onKeyPress.mock.calls).toEqual([[{ key: 'Enter', shiftKey: false }], [{ key: 'Enter', shiftKey: true }]]);
+        const enter = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, repeat: false };
+        expect(onKeyPress.mock.calls).toEqual([[enter], [{ ...enter, shiftKey: true }]]);
         expect(document.activeElement).toBe(input);
     });
     it('does not send while composition is active even if a key event omits isComposing', () => {
         act(() => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
         key(); expect(onKeyPress).not.toHaveBeenCalled();
-        act(() => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' })));
-        key(); expect(onKeyPress).toHaveBeenCalledTimes(1);
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            act(() => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' })));
+            // The Enter that confirms the candidate arrives right after, no longer marked as composing.
+            now.mockReturnValue(1_000_079);
+            expect(key().defaultPrevented).toBe(true); expect(onKeyPress).not.toHaveBeenCalled();
+            now.mockReturnValue(1_000_080);
+            key(); expect(onKeyPress).toHaveBeenCalledTimes(1);
+        } finally { now.mockRestore(); }
+    });
+    it('forwards the modifiers and auto-repeat that shortcuts depend on', () => {
+        key({ ctrlKey: true }); key({ metaKey: true }); key({ repeat: true });
+        expect(onKeyPress.mock.calls.map(([event]: any) => [event.ctrlKey, event.metaKey, event.repeat]))
+            .toEqual([[true, false, false], [false, true, false], [false, false, true]]);
     });
     it('does not send native composing Enter or WebKit legacy keyCode 229', () => {
         key({ isComposing: true }); key({ keyCode: 229 }); expect(onKeyPress).not.toHaveBeenCalled();

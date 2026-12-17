@@ -122,15 +122,15 @@ describe('session ownership at the daemon boundary', () => {
     it('recognizes managed Agent releases under both ~/.lmc/agent-releases and ~/.lmc/agent/releases', () => {
         expect(looksLikeHappyCli({
             pid: 26061,
-            cmd: 'node --no-warnings --no-deprecation /Users/yukina/.lmc/agent/releases/deploy-v234-local-20261209/dist/index.mjs agy --resume 4898fcfe --started-by daemon',
+            cmd: 'node --no-warnings --no-deprecation /Users/test-user/.lmc/agent/releases/deploy-v234-local-20261209/dist/index.mjs agy --resume 4898fcfe --started-by daemon',
         })).toBe(true);
         expect(looksLikeHappyCli({
             pid: 26062,
-            cmd: 'node --no-warnings /home/yukina/.lmc/agent/releases/deploy-v237-local-20261210/dist/index.mjs claude --started-by daemon',
+            cmd: 'node --no-warnings /home/test-user/.lmc/agent/releases/deploy-v237-local-20261210/dist/index.mjs claude --started-by daemon',
         })).toBe(true);
         expect(looksLikeHappyCli({
             pid: 26063,
-            cmd: 'node /Users/yukina/.lmc/agent-releases/deploy-v237/dist/index.mjs codex --started-by daemon',
+            cmd: 'node /Users/test-user/.lmc/agent-releases/deploy-v237/dist/index.mjs codex --started-by daemon',
         })).toBe(true);
         expect(looksLikeHappyCli({
             pid: 26064,

@@ -5,6 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { uiSettingsCardRadius } from '@/components/ui/tokens';
 import { usePaneInset } from './flatSettings';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
@@ -127,7 +128,7 @@ export function ProfileSection({
                 marginTop: 10,
                 marginBottom: 8,
                 padding: 16,
-                borderRadius: 16,
+                borderRadius: uiSettingsCardRadius,
                 borderWidth: 1,
                 borderColor: theme.dark ? 'rgba(255, 255, 255, 0.09)' : theme.colors.divider,
                 backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.03)' : theme.colors.surfaceHigh,

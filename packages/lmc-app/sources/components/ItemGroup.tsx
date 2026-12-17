@@ -4,8 +4,8 @@ import { View, StyleProp, ViewStyle, TextStyle, Platform } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
 import { StyleSheet } from 'react-native-unistyles';
-import { uiSettingsFont } from './ui/tokens';
-import { useFlatSettings, usePaneInset } from './lmc/settings/flatSettings';
+import { uiSettingsCardRadius, uiSettingsFont } from './ui/tokens';
+import { useFlatSettings, usePaneFill, usePaneInset } from './lmc/settings/flatSettings';
 import { lmcElevation } from './lmc/elevation';
 
 interface ItemChildProps {
@@ -75,7 +75,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.025)',
         paddingVertical: 2,
         paddingHorizontal: 4,
-        borderRadius: 14,
+        borderRadius: uiSettingsCardRadius,
         borderWidth: 1,
         borderColor: theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)',
         overflow: 'hidden',
@@ -99,6 +99,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const styles = stylesheet;
     const flat = useFlatSettings();
     const inset = usePaneInset();
+    const fill = usePaneFill();
 
     const {
         title,
@@ -114,7 +115,8 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
 
     return (
         <View style={[styles.wrapper, style]}>
-            <View style={[styles.container, flat && { paddingHorizontal: 0 }]}>
+            {/* '100%', not undefined: undefined would leave the stylesheet's cap in force. */}
+            <View style={[styles.container, flat && { paddingHorizontal: 0 }, fill && { maxWidth: '100%' }]}>
                 {/* Header */}
                 {title ? (
                     <View style={[styles.header, flat && styles.flatHeader, flat && { paddingHorizontal: inset + 8 }, headerStyle]}>

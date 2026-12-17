@@ -162,8 +162,10 @@ export function registerPendingDrain(input: {
     if (!pendingDrains.has(input.sessionId) && pendingDrains.size >= MAX_PENDING_DRAINS) {
         const oldestKey = pendingDrains.keys().next().value;
         if (oldestKey !== undefined) {
+            const evicted = pendingDrains.get(oldestKey);
             pendingDrains.delete(oldestKey);
             clearTimer(oldestKey);
+            if (evicted && pendingDrainExecutor) void pendingDrainExecutor(evicted, 'expired').catch(() => {});
         }
     }
 

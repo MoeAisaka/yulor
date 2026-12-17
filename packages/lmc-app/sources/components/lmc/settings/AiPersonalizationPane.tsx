@@ -296,7 +296,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
 
     if (!loaded && error) {
         return (
-            <View testID="ai-personalization-error" style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+            <View testID="ai-personalization-error" style={{ paddingHorizontal: inset, paddingTop: 8 }}>
                 <SettingsBanner
                     tone="danger"
                     icon="alert-circle-outline"

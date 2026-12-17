@@ -163,7 +163,7 @@ describe('hostPoolPeers', () => {
         const res = aggregateFleetLiveConcurrency([
             {
                 id: 'm-work1',
-                metadata: { platform: 'win32', host: 'Yukina-work' },
+                metadata: { platform: 'win32', host: 'win-workstation' },
                 daemonState: {
                     clusterPools: {
                         hostKey: '1111111111111111',
@@ -180,7 +180,7 @@ describe('hostPoolPeers', () => {
             },
             {
                 id: 'm-work2',
-                metadata: { platform: 'linux', host: 'yukina-work2-ubuntu' },
+                metadata: { platform: 'linux', host: 'linux-worker-02' },
                 daemonState: {
                     clusterPools: {
                         hostKey: '2222222222222222',
@@ -196,7 +196,7 @@ describe('hostPoolPeers', () => {
             // Duplicate machine row sharing same hostKey takes max instead of doubling
             {
                 id: 'm-work2-dup',
-                metadata: { platform: 'linux', host: 'yukina-work2-ubuntu' },
+                metadata: { platform: 'linux', host: 'linux-worker-02' },
                 daemonState: {
                     clusterPools: {
                         hostKey: '2222222222222222',

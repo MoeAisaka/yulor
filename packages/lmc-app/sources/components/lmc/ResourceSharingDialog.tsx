@@ -12,9 +12,10 @@ import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 import { useTabPanel } from '@/hooks/useTabPanel';
-import { uiDialog, uiStableGutter, uiFormColumn } from '@/components/ui/tokens';
+import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcSurfaceBorder } from './elevation';
 import { useSettingsNavigation } from './settings/settingsNavigation';
+import { useDialogInset } from './settings/flatSettings';
 import {
     accountDirectory,
     accountMe,
@@ -331,6 +332,7 @@ export function ResourceSharingDialog({
     onSaved?: (policy: SharingPolicy) => void;
 }) {
     const { theme } = useUnistyles();
+    const inset = useDialogInset();
     const settingsNav = useSettingsNavigation();
     const locale = getDateLocale();
     const navigateToSession = useNavigateToSession();
@@ -439,7 +441,7 @@ export function ResourceSharingDialog({
 
     return (
         <UtilityDialog title={t('lmc.sharing.settingsTitle')} onClose={onClose} maxWidth={uiDialog.compactWidth} testID="resource-sharing-dialog">
-            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 18, ...uiFormColumn }}>
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20, gap: 18 }}>
                 <View
                     style={{
                         padding: 14,
@@ -999,6 +1001,7 @@ export const openResourceSharing = (
 
 export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; onClose?: () => void }) {
     const { theme } = useUnistyles();
+    const inset = useDialogInset();
     const settingsNav = useSettingsNavigation();
     const locale = getDateLocale();
     const allSessions = useAllSessions();
@@ -1194,7 +1197,7 @@ export function ResourceSharingList({ ownerId, onClose }: { ownerId?: string; on
 
     return (
         <UtilityDialog title={t('lmc.sharing.resourceSharingTitle')} onClose={onClose} maxWidth={uiDialog.compactWidth} testID="resource-sharing-list">
-            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ padding: 20, gap: 16, ...uiFormColumn }}>
+            <ScrollView style={Platform.OS === 'web' ? uiStableGutter : undefined} contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 20, gap: 16 }}>
                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                     {t('lmc.sharing.resourceSharingIntro')}
                 </Text>

@@ -6,7 +6,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { MachineDeviceRole } from '@/sync/apiAccounts';
-import { touchSlop, uiFont, uiHeight, uiRadius, uiSegmented, uiSegmentedColors, uiTones, type UiTone, uiSettingsFont } from '@/components/ui/tokens';
+import { touchSlop, uiFont, uiHeight, uiRadius, uiSegmented, uiSegmentedColors, uiTones, type UiTone, uiSettingsFont, uiSettingsCardRadius } from '@/components/ui/tokens';
 import { lmcColors } from '../lmcColors';
 
 export type SettingsTone = UiTone;
@@ -41,7 +41,7 @@ export function useSettingsTokens() {
             codeBg: dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(15, 23, 42, 0.035)',
             tones,
             radius: {
-                card: uiRadius.card,
+                card: uiSettingsCardRadius,
                 control: uiRadius.control,
                 pill: uiRadius.pill,
             },
@@ -499,7 +499,7 @@ export const SettingsBanner = React.memo(function SettingsBanner({
                 gap: 10,
                 paddingHorizontal: 12,
                 paddingVertical: 10,
-                borderRadius: uiRadius.card,
+                borderRadius: tokens.radius.card,
                 borderWidth: 1,
                 borderColor: palette.border,
                 backgroundColor: palette.bg,

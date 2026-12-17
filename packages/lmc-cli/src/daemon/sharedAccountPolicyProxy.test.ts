@@ -407,10 +407,10 @@ describe('sharedAccountPolicyProxy', () => {
             enabled: true,
             http_headers: { Authorization: 'Bearer EPHEMERAL_TOKEN', APP: 'Shared' },
             env_http_headers: {},
-            env: {},
-            args: [],
             url: 'http://127.0.0.1:54321/mcp/nowledge-mem',
         });
+        expect(codexMcps['nowledge-mem']).not.toHaveProperty('args');
+        expect(codexMcps['nowledge-mem']).not.toHaveProperty('env');
 
         // Antigravity precedence + plugin link + stale proxy cleanup + HOME protection
         const agyIso = prepareAgySharedAccountIsolation({
@@ -1064,5 +1064,22 @@ describe('sharedAccountPolicyProxy', () => {
             if (rt) await rt.stop();
             await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));
         }
+    });
+
+    it('fails closed when isolated CODEX_HOME cannot be prepared for a shared Codex session', async () => {
+        const root = makeTempDir('lmc-codex-failclosed-');
+        const hostHome = join(root, 'host-home');
+        const lmcHome = join(root, 'lmc-home');
+        mkdirSync(join(hostHome, '.codex'), { recursive: true });
+        mkdirSync(join(lmcHome, 'shared-profiles', 'acct_codex_fail'), { recursive: true });
+        // Place a regular file at codex-home so prepareCodexSharedAccountHome fails when mkdirSync runs.
+        writeFileSync(join(lmcHome, 'shared-profiles', 'acct_codex_fail', 'codex-home'), 'blocker');
+
+        await expect(startSharedAccountPolicyRuntime({
+            accountId: 'acct_codex_fail',
+            engine: 'codex',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        })).rejects.toThrow();
     });
 });

@@ -48,7 +48,8 @@ describe('Yulor unified dialog button contract', () => {
         const webAppearance = dialogAppearance(fakeLightTheme) as any;
         expect(webAppearance.button.flexBasis).toBe('auto');
         expect(webAppearance.button.flexShrink).toBe(0);
-        expect(webAppearance.buttonContainer.flexWrap).toBe('nowrap');
+        // Labels never break; when a row is too narrow a whole button moves to the next line.
+        expect(webAppearance.buttonContainer.flexWrap).toBe('wrap');
         expect(webAppearance.buttonText.whiteSpace).toBe('nowrap');
     });
 

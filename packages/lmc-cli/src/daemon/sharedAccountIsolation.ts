@@ -431,16 +431,38 @@ export function resolveCodexSharedAccountIsolation(
         mcpServersOverride[hostMcpName] = { enabled: false };
     }
     for (const [name, accountEntry] of Object.entries(combinedAccountMcps)) {
+        const isStdio = typeof accountEntry.command === 'string' && accountEntry.command.trim().length > 0;
+        const isHttp = !isStdio && typeof accountEntry.url === 'string' && accountEntry.url.trim().length > 0;
         if (Object.prototype.hasOwnProperty.call(hostMcpServers, name)) {
-            // Clear host-defined fields on name collision so host headers/env never bleed through.
-            mcpServersOverride[name] = {
-                enabled: true,
-                http_headers: {},
-                env_http_headers: {},
-                env: {},
-                args: [],
-                ...accountEntry,
-            };
+            // Keep collision overrides strictly single-transport so Codex 0.177+ never rejects
+            // `args`/`env` on `streamable_http` or `http_headers` on `stdio`. Note: Codex merges
+            // TOML tables recursively, so real credential isolation relies on fail-closed
+            // `prepareCodexSharedAccountHome` providing an empty `config.toml` with zero host MCPs.
+            if (isHttp) {
+                const { command: _cmd, args: _args, env: _env, cwd: _cwd, ...httpEntry } = accountEntry;
+                mcpServersOverride[name] = {
+                    enabled: true,
+                    http_headers: {},
+                    env_http_headers: {},
+                    ...httpEntry,
+                };
+            } else if (isStdio) {
+                const {
+                    url: _url,
+                    http_headers: _hh,
+                    env_http_headers: _ehh,
+                    bearer_token_env_var: _bt,
+                    ...stdioEntry
+                } = accountEntry;
+                mcpServersOverride[name] = {
+                    enabled: true,
+                    env: {},
+                    args: [],
+                    ...stdioEntry,
+                };
+            } else {
+                mcpServersOverride[name] = { enabled: true, ...accountEntry };
+            }
         } else {
             mcpServersOverride[name] = { ...accountEntry };
         }

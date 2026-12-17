@@ -13,14 +13,16 @@ vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { colors: { surface: '#fff', groupped: { background: '#eee' } } } }),
 }));
 
+vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
+
 import { ItemList } from './ItemList';
-import { FormColumnContext } from './lmc/settings/flatSettings';
+import { PaneFillContext } from './lmc/settings/flatSettings';
 
 const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
-const scroller = (formColumn: boolean) => {
+const scroller = (fill: boolean, containerStyle?: any) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let tree: any;
-    act(() => { tree = create(React.createElement(FormColumnContext.Provider, { value: formColumn }, React.createElement(ItemList, null, 'rows'))); });
+    act(() => { tree = create(React.createElement(PaneFillContext.Provider, { value: fill }, React.createElement(ItemList, { containerStyle, children: 'rows' }))); });
     const { style, contentContainerStyle } = tree.root.findByType('ScrollView').props;
     act(() => tree.unmount());
     vi.unstubAllGlobals();
@@ -28,11 +30,20 @@ const scroller = (formColumn: boolean) => {
 };
 
 describe('ItemList', () => {
-    it('keeps the scrollbar lane open, and at the window edge while the rows sit in one column', () => {
-        const wide = scroller(true);
-        expect(wide.list).toMatchObject({ flex: 1, scrollbarGutter: 'stable' });
-        expect(wide.list.maxWidth).toBeUndefined();
-        expect(wide.content).toMatchObject({ width: '100%', maxWidth: 720, alignSelf: 'center', paddingBottom: 16 });
-        expect(scroller(false).content.maxWidth).toBeUndefined();
+    it('fills the settings pane, with the scrollbar lane open at its edge', () => {
+        const { list, content } = scroller(true);
+        expect(list).toMatchObject({ flex: 1, scrollbarGutter: 'stable' });
+        expect(list.maxWidth).toBeUndefined();
+        expect(content).toMatchObject({ paddingBottom: 16 });
+        expect(content.maxWidth).toBeUndefined();
+        expect(content.alignSelf).toBeUndefined();
+    });
+
+    it('bounds the rows on a standalone web route while the scrollbar stays at the window edge', () => {
+        const { list, content } = scroller(false);
+        expect(list).toMatchObject({ flex: 1, scrollbarGutter: 'stable' });
+        expect(list.maxWidth).toBeUndefined();
+        expect(content).toMatchObject({ width: '100%', maxWidth: 800, alignSelf: 'center', paddingBottom: 16 });
+        expect(scroller(false, { paddingTop: 44, maxWidth: 600 }).content).toMatchObject({ paddingTop: 44, maxWidth: 600 });
     });
 });

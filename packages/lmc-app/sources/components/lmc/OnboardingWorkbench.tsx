@@ -27,6 +27,8 @@ import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { YulorIcon } from './YulorIcon';
 import { openHostNetworkEnvDialog } from './HostNetworkEnvDialog';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
+import { usePaneFill, usePaneInset } from './settings/flatSettings';
+import { uiStableGutter, uiSettingsCardRadius } from '@/components/ui/tokens';
 
 type AgentOsTab = 'posix' | 'windows';
 
@@ -58,6 +60,9 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
     const router = useRouter();
     const { width } = useWindowDimensions();
     const isCompact = width < 680;
+    // Opened as a Settings page it shares the pane's column; elsewhere it centres its own.
+    const fill = usePaneFill();
+    const inset = usePaneInset();
     const { connectTerminal, isLoading: pairing } = useConnectTerminal();
     const currentAccount = useCurrentLmcAccount();
     const machines = useAllMachines({ includeOffline: true });
@@ -179,7 +184,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
     );
 
     const cardStyle = {
-        borderRadius: 16,
+        borderRadius: fill ? uiSettingsCardRadius : 16,
         padding: isCompact ? 14 : 16,
         backgroundColor: cardBg,
         ...lmcSurfaceBorder(theme),
@@ -190,16 +195,16 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
     return (
         <ScrollView
             testID="yulor-onboarding-workbench"
-            style={{ flex: 1 }}
+            style={[{ flex: 1 }, Platform.OS === 'web' && fill && uiStableGutter]}
             contentContainerStyle={{
-                paddingHorizontal: embedded ? 14 : (isCompact ? 16 : 28),
+                paddingHorizontal: fill ? inset : embedded ? 14 : (isCompact ? 16 : 28),
                 paddingTop: embedded ? 10 : (isCompact ? 18 : 28),
                 paddingBottom: embedded ? 24 : 44,
                 alignItems: 'center',
             }}
             keyboardShouldPersistTaps="handled"
         >
-            <View style={{ width: '100%', maxWidth: 760, gap: 14 }}>
+            <View style={{ width: '100%', maxWidth: fill ? '100%' : 760, gap: 14 }}>
                 {/* Header */}
                 <View style={{ gap: 6 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>

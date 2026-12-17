@@ -8,8 +8,9 @@ import {
     ScrollViewProps
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { FlatSettingsContext, useFlatSettings, useFormColumn } from './lmc/settings/flatSettings';
-import { uiFormColumn, uiStableGutter } from './ui/tokens';
+import { FlatSettingsContext, useFlatSettings, usePaneFill } from './lmc/settings/flatSettings';
+import { layout } from './layout';
+import { uiStableGutter } from './ui/tokens';
 
 export interface ItemListProps extends ScrollViewProps {
     children: React.ReactNode;
@@ -45,7 +46,7 @@ export const ItemList = React.memo<ItemListProps>((props) => {
     const isWeb = Platform.OS === 'web';
     
     const flat = useFlatSettings() || isWeb;
-    const formColumn = useFormColumn();
+    const fill = usePaneFill();
     const backgroundColor = flat ? theme.colors.surface : theme.colors.groupped.background;
 
     return (
@@ -60,7 +61,8 @@ export const ItemList = React.memo<ItemListProps>((props) => {
             contentContainerStyle={[
                 styles.contentContainer,
                 flat && { paddingBottom: 16 },
-                formColumn && uiFormColumn,
+                // A standalone route has no window around it, so the list bounds every card alike.
+                isWeb && !fill && { width: '100%', maxWidth: layout.maxWidth, alignSelf: 'center' },
                 containerStyle
             ]}
             showsVerticalScrollIndicator={scrollViewProps.showsVerticalScrollIndicator !== undefined 

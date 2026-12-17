@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { layout } from '@/components/layout';
+import { usePaneFill, usePaneInset } from '@/components/lmc/settings/flatSettings';
+import { uiStableGutter } from '@/components/ui/tokens';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
@@ -352,6 +354,8 @@ export default function ChangelogScreen() {
     const [rawEntries, setRawEntries] = useState<ChangelogEntry[]>(() => getChangelogEntries());
     const [loading, setLoading] = useState<boolean>(() => getChangelogEntries().length === 0);
     const safeArea = useSafeAreaInsets();
+    const fill = usePaneFill();
+    const inset = usePaneInset();
     const indicatorTopInset = safeArea.top + MOBILE_GLASS_HEADER_HEIGHT;
 
     const parsedEntries = useMemo(
@@ -423,9 +427,10 @@ export default function ChangelogScreen() {
 
     return (
         <ScrollView
-            style={styles.scroll}
+            style={[styles.scroll, Platform.OS === 'web' && fill && uiStableGutter]}
             contentContainerStyle={[
                 styles.content,
+                fill && { maxWidth: '100%', paddingHorizontal: inset },
                 {
                     paddingTop: Platform.OS === 'ios' ? safeArea.top + MOBILE_GLASS_HEADER_HEIGHT + 12 : 12,
                     paddingBottom: Math.max(28, safeArea.bottom + 20),

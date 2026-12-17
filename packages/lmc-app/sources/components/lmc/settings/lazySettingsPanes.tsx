@@ -2,8 +2,9 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
-import { uiFont, uiSpace, uiSettingsFont } from '@/components/ui/tokens';
+import { uiFont, uiSpace, uiSettingsFont, uiSettingsCardRadius } from '@/components/ui/tokens';
 import { t } from '@/text';
+import { usePaneInset } from './flatSettings';
 import { SettingsButton } from './settingsPrimitives';
 
 /** A bundle that did not arrive: offline, or replaced by a newer release. */
@@ -41,6 +42,7 @@ function paneLoader<P>(importPane: () => Promise<React.ComponentType<P>>): PaneL
 /** Holds the pane's place on the same background; content, not a spinner, is what should draw the eye. */
 export function SettingsPaneFallback() {
     const { theme } = useUnistyles();
+    const inset = usePaneInset();
     const block = theme.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.035)';
     return (
         <View
@@ -48,10 +50,10 @@ export function SettingsPaneFallback() {
             accessibilityState={{ busy: true }}
             accessibilityLabel={t('common.loading')}
             {...(Platform.OS === 'web' ? ({ dataSet: { lmcSkeletonPulse: 'true' } } as object) : {})}
-            style={{ flex: 1, padding: uiSpace.lg, gap: uiSpace.md }}
+            style={{ flex: 1, paddingHorizontal: inset, paddingVertical: uiSpace.lg, gap: uiSpace.md }}
         >
             {[40, 96, 96].map((height, index) => (
-                <View key={index} style={{ height, borderRadius: 12, backgroundColor: block }} />
+                <View key={index} style={{ height, borderRadius: uiSettingsCardRadius, backgroundColor: block }} />
             ))}
         </View>
     );
