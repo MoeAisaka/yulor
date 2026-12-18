@@ -2,8 +2,9 @@ import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
-import { christmasSkinColors, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
+import { christmasSkinColors, newYearSkinColors, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
 import { CHRISTMAS_HAT_VIEWBOX, renderChristmasHat, resolveSvgFactory } from './christmasSkinArt';
+import { NEW_YEAR_CROWN_VIEWBOX, renderNewYearCrown } from './newYearSkinArt';
 
 export type BrandLogoAccent = Personalization['accent'];
 
@@ -15,7 +16,7 @@ export interface YulorLogoProps {
     style?: StyleProp<ViewStyle>;
     testID?: string;
     /**
-     * Seasonal decoration drawn over the mark (e.g. the Christmas Santa hat). Defaults to none,
+     * Seasonal decoration drawn over the mark (the Christmas Santa hat or the New Year gala crown). Defaults to none,
      * so settings and other logo placements stay untouched; the sidebar easter egg opts in.
      * The layout box always stays exactly `size × size`: the decoration overflows visibly.
      */
@@ -102,12 +103,13 @@ export const YulorLogo = React.memo(function YulorLogo({
     const rx = borderRadius != null && size > 0
         ? Math.min(VIEWBOX_SIZE / 2, Math.max(0, Number(((borderRadius / size) * VIEWBOX_SIZE).toFixed(2))))
         : DEFAULT_RX;
-    const skinFactory = seasonalSkin === 'christmas' ? resolveSvgFactory() : null;
+    const skinFactory = seasonalSkin === 'christmas' || seasonalSkin === 'newyear' ? resolveSvgFactory() : null;
+    const skinDark = Boolean((theme as { dark?: boolean } | undefined)?.dark);
     const hatOverlay = skinFactory
         ? skinFactory(
             'svg',
             {
-                viewBox: CHRISTMAS_HAT_VIEWBOX,
+                viewBox: seasonalSkin === 'newyear' ? NEW_YEAR_CROWN_VIEWBOX : CHRISTMAS_HAT_VIEWBOX,
                 width: size * 2,
                 height: size * 2,
                 'data-yulor-seasonal-skin': seasonalSkin,
@@ -129,7 +131,9 @@ export const YulorLogo = React.memo(function YulorLogo({
                         style: { position: 'absolute', left: -size / 2, top: -size / 2 },
                     }),
             },
-            renderChristmasHat(skinFactory, christmasSkinColors(Boolean((theme as { dark?: boolean } | undefined)?.dark)), gradId, rx),
+            seasonalSkin === 'newyear'
+                ? renderNewYearCrown(skinFactory, newYearSkinColors(skinDark), gradId, rx)
+                : renderChristmasHat(skinFactory, christmasSkinColors(skinDark), gradId, rx),
         )
         : null;
 

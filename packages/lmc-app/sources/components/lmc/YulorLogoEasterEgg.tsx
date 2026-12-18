@@ -7,10 +7,15 @@ import { Typography } from '@/constants/Typography';
 import { lmcColors } from './lmcColors';
 import { YulorLogo, type YulorLogoProps } from './YulorLogo';
 import { ChristmasStarGlyph } from './christmasSkinArt';
+import { NewYearStarGlyph } from './newYearSkinArt';
 import {
     CHRISTMAS_SPARK_OFFSETS,
     christmasSkinColors,
     christmasSparkColor,
+    NEW_YEAR_SPARK_OFFSETS,
+    newYearSkinColors,
+    newYearSparkColor,
+    resolveNewYearGreeting,
     useSeasonalSkin,
 } from '@/utils/lmc/seasonalSkin';
 
@@ -54,6 +59,9 @@ export function nextLogoEasterEggCount(prevCount: number, elapsedMs: number): nu
  * - During the Christmas auto-skin (Dec 24–26) the Santa hat is mounted inside the boop
  *   wrapper so hat, pom-pom and squircle wobble as one, and the 10th click says
  *   "Merry Xmas!" with crimson / gold / frost sparkles instead.
+ * - During the New Year's Day auto-skin (Dec 31 – Jan 2) the gala crown, its star tip and the two
+ *   firework starlets ride the same wrapper, and the 10th click says "Happy {year}!" with
+ *   champagne / gold / coral sparkles.
  */
 export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     size = 26,
@@ -70,6 +78,26 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     const skin = seasonalSkin === undefined ? autoSkin : seasonalSkin;
     const isChristmas = skin === 'christmas';
     const xmas = isChristmas ? christmasSkinColors(Boolean(theme.dark)) : null;
+    const ny = skin === 'newyear' ? newYearSkinColors(Boolean(theme.dark)) : null;
+    const festive = xmas
+        ? {
+            offsets: CHRISTMAS_SPARK_OFFSETS,
+            spark: (idx: number) => christmasSparkColor(xmas, idx),
+            pillBorder: xmas.pillBorder,
+            pillText: xmas.pillText,
+            glyph: <ChristmasStarGlyph size={10} colors={xmas} />,
+            label: 'Merry Xmas!',
+        }
+        : ny
+            ? {
+                offsets: NEW_YEAR_SPARK_OFFSETS,
+                spark: (idx: number) => newYearSparkColor(ny, idx),
+                pillBorder: ny.pillBorder,
+                pillText: ny.pillText,
+                glyph: <NewYearStarGlyph size={10} colors={ny} />,
+                label: resolveNewYearGreeting(),
+            }
+            : null;
     const [boopState, setBoopState] = React.useState<'idle' | 'a' | 'b' | 'celebrate'>('idle');
     const [bursts, setBursts] = React.useState<LogoEasterEggBurst[]>([]);
     const [sparkKey, setSparkKey] = React.useState(0);
@@ -178,7 +206,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                         zIndex: 40,
                     }}
                 >
-                    {(xmas ? CHRISTMAS_SPARK_OFFSETS : SPARK_OFFSETS).map((sp, idx) => (
+                    {(festive ? festive.offsets : SPARK_OFFSETS).map((sp, idx) => (
                         <View
                             key={idx}
                             {...({
@@ -190,8 +218,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                     width: 5,
                                     height: 5,
                                     borderRadius: 2.5,
-                                    backgroundColor: xmas
-                                        ? christmasSparkColor(xmas, idx)
+                                    backgroundColor: festive
+                                        ? festive.spark(idx)
                                         : idx % 2 === 0 ? colors.brandInk : '#F59E0B',
                                     '--egg-tx': `${sp.x}px`,
                                     '--egg-ty': `${sp.y}px`,
@@ -234,7 +262,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: burst.isThanks && xmas ? xmas.pillBorder : pillBorder,
+                                        borderColor: burst.isThanks && festive ? festive.pillBorder : pillBorder,
                                         backgroundColor: pillBg,
                                         boxShadow: theme.dark
                                             ? '0 4px 12px rgba(0, 0, 0, 0.38)'
@@ -255,24 +283,24 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: burst.isThanks && xmas ? xmas.pillBorder : pillBorder,
+                                        borderColor: burst.isThanks && festive ? festive.pillBorder : pillBorder,
                                         backgroundColor: pillBg,
                                     },
                                 })}
                         >
-                            {burst.isThanks && xmas ? (
+                            {burst.isThanks && festive ? (
                                 <>
-                                    <ChristmasStarGlyph size={10} colors={xmas} />
+                                    {festive.glyph}
                                     <Text
                                         numberOfLines={1}
                                         style={{
                                             fontSize: 12,
                                             lineHeight: 14,
-                                            color: xmas.pillText,
+                                            color: festive.pillText,
                                             ...Typography.default('semiBold'),
                                         }}
                                     >
-                                        Merry Xmas!
+                                        {festive.label}
                                     </Text>
                                 </>
                             ) : (

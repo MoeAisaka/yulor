@@ -12,6 +12,7 @@ import { formatYulorTierStatus, getYulorTierCopy } from '@/utils/lmc/yulorTierCo
 import { SettingsBadge, SettingsRowIcon, useSettingsTokens, type SettingsTone } from './settings/settingsPrimitives';
 import { openYulorTierDialog } from './YulorTierDialog';
 import { ChristmasAvatarFrame } from './ChristmasAvatarFrame';
+import { NewYearAvatarFrame } from './NewYearAvatarFrame';
 import { useSeasonalSkin, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
 import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
 import {
@@ -99,7 +100,7 @@ export const TierAvatar = React.memo(function TierAvatar({
     tier?: YulorTierId | null;
     hasCompanionUpdate?: boolean;
     testID?: string;
-    /** `'auto'` follows the calendar (Christmas wreath Dec 24–26); pass a value to force or `null` to opt out. */
+    /** `'auto'` follows the calendar (Christmas wreath Dec 24–26, New Year laurel Dec 31 – Jan 2); pass a value to force or `null` to opt out. */
     seasonalSkin?: SeasonalSkin | null | 'auto';
 }) {
     const { theme } = useUnistyles();
@@ -132,7 +133,9 @@ export const TierAvatar = React.memo(function TierAvatar({
     const outerSize = size + 6;
     const seasonalFrame = skin === 'christmas'
         ? <ChristmasAvatarFrame outerSize={outerSize} ringed={Boolean(ring)} testID={`${testID}-xmas-frame`} />
-        : null;
+        : skin === 'newyear'
+            ? <NewYearAvatarFrame outerSize={outerSize} ringed={Boolean(ring)} testID={`${testID}-ny-frame`} />
+            : null;
     if (!ring) {
         return (
             <View

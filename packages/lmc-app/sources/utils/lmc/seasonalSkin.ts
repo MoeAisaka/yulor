@@ -1,18 +1,21 @@
 /**
- * Seasonal auto-skins (currently only the three-day Christmas skin, Dec 24–26 local time).
+ * Seasonal auto-skins, each three days in local time: Christmas (Dec 24–26) and
+ * New Year's Day (Dec 31 – Jan 2).
  *
  * - `resolveSeasonalSkin` is pure: it reads only the given local date and an optional
- *   Web query string (`?holiday=christmas` previews the skin any day, `?holiday=off` hides it).
- * - `useSeasonalSkin` shares one timer aimed at the next switch (Dec 24 00:00 on, Dec 27 00:00
- *   off) across every subscriber, so open sessions change without a reload. The timer is armed
+ *   Web query string (`?holiday=christmas` / `?holiday=newyear` previews a skin any day,
+ *   `?holiday=off` hides it).
+ * - `useSeasonalSkin` shares one timer aimed at the next switch (Dec 24 on, Dec 27 off,
+ *   Dec 31 on, Jan 3 off, all at local midnight) across every subscriber, so open sessions change without a reload. The timer is armed
  *   only when that switch is under 73 hours away (re-checked whenever a subscriber mounts and on
  *   Web focus / visibility return); every render also reads the live date. A far-off timer
  *   would otherwise let fake-timer tests (`runAllTimers`) jump the clock by weeks.
- * - `CHRISTMAS_SKIN_PALETTE` holds every festive color, so components never add raw hex.
+ * - `CHRISTMAS_SKIN_PALETTE` / `NEW_YEAR_SKIN_PALETTE` hold every festive color, so components
+ *   never add raw hex.
  */
 import * as React from 'react';
 
-export type SeasonalSkin = 'christmas';
+export type SeasonalSkin = 'christmas' | 'newyear';
 
 const HOLIDAY_PARAM = /(?:^|[?&])holiday=([^&#]*)/i;
 
@@ -29,29 +32,51 @@ export function parseHolidayOverride(webSearch?: string | null): SeasonalSkin | 
     }
     value = value.trim().toLowerCase();
     if (value === 'christmas' || value === 'xmas') return 'christmas';
+    if (value === 'newyear' || value === 'new-year' || value === 'ny') return 'newyear';
     if (value === 'off' || value === 'none' || value === '0') return 'off';
     return undefined;
 }
 
 export function resolveSeasonalSkin(now: Date = new Date(), webSearch?: string | null): SeasonalSkin | null {
     const override = parseHolidayOverride(webSearch);
-    if (override === 'christmas') return 'christmas';
     if (override === 'off') return null;
+    if (override) return override;
     const month = now.getMonth();
     const day = now.getDate();
-    return month === 11 && day >= 24 && day <= 26 ? 'christmas' : null;
+    if (month === 11 && day >= 24 && day <= 26) return 'christmas';
+    if ((month === 11 && day === 31) || (month === 0 && day >= 1 && day <= 2)) return 'newyear';
+    return null;
+}
+
+/** "Happy 2027!" from Dec 2026 through Jan 10 2027: the year being welcomed. */
+export function resolveNewYearGreeting(now: Date = new Date()): string {
+    const year = now.getFullYear();
+    const welcomed = now.getMonth() === 0 && now.getDate() <= 10 ? year : year + 1;
+    return `Happy ${welcomed}!`;
 }
 
 /** Largest delay `setTimeout` accepts before it overflows a signed 32-bit int and fires at once. */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-/** Local midnight at which the calendar Christmas skin next turns on (Dec 24) or off (Dec 27). */
+/** Local-midnight season boundaries as [month, day]: Christmas on/off, then New Year on/off (Jan 3). */
+const SEASON_BOUNDARIES: ReadonlyArray<readonly [number, number]> = [[11, 24], [11, 27], [11, 31], [0, 3]];
+
+/**
+ * Next local midnight at which a calendar skin turns on or off: Dec 24 (Christmas on),
+ * Dec 27 (off), Dec 31 (New Year on) or Jan 3 of the following year (off).
+ */
 export function nextSeasonalSwitch(now: Date = new Date()): Date | null {
-    if (!Number.isFinite(now.getTime())) return null;
+    const t = now.getTime();
+    if (!Number.isFinite(t)) return null;
     const year = now.getFullYear();
-    if (resolveSeasonalSkin(now) === 'christmas') return new Date(year, 11, 27, 0, 0, 0, 0);
-    const start = new Date(year, 11, 24, 0, 0, 0, 0);
-    return now.getTime() < start.getTime() ? start : new Date(year + 1, 11, 24, 0, 0, 0, 0);
+    let next: Date | null = null;
+    for (const y of [year, year + 1]) {
+        for (const [month, day] of SEASON_BOUNDARIES) {
+            const at = new Date(y, month, day, 0, 0, 0, 0);
+            if (at.getTime() > t && (!next || at.getTime() < next.getTime())) next = at;
+        }
+    }
+    return next;
 }
 
 /**
@@ -81,7 +106,7 @@ function readWebSearch(): string | null {
     return stickyHolidaySearch;
 }
 
-/** Arm the switch timer only this close to Dec 24 / Dec 27 midnight (covers the whole 72h season). */
+/** Arm the switch timer only this close to a season boundary (covers each whole 72h season). */
 export const SEASONAL_TIMER_ARM_WINDOW_MS = 73 * 3600_000;
 
 const listeners = new Set<() => void>();
@@ -280,5 +305,133 @@ export const CHRISTMAS_SPARK_OFFSETS: ReadonlyArray<{ x: number; y: number; scal
 
 export function christmasSparkColor(colors: ChristmasSkinColors, index: number): string {
     const cycle = [colors.sparkCrimson, colors.sparkGold, colors.sparkFrost];
+    return cycle[index % cycle.length];
+}
+
+export interface NewYearSkinColors {
+    /** Crown body gradient (top highlight → champagne → deep gold) and its outline / right-hand shade. */
+    crownLight: string;
+    crownMid: string;
+    crownDeep: string;
+    crownStroke: string;
+    crownShade: string;
+    crownHighlight: string;
+    /** Rich gold for rivets, lozenge, star tip and the avatar charm (diagonal gradient). */
+    goldBright: string;
+    goldLight: string;
+    goldMid: string;
+    goldDeep: string;
+    /** Garnet velvet band. */
+    garnetTop: string;
+    garnetMid: string;
+    garnetBottom: string;
+    bandSheen: string;
+    /** Ruby jewel / charm (radial). */
+    rubyHighlight: string;
+    rubyMid: string;
+    rubyShade: string;
+    /** Pearl crown tips (radial). */
+    pearlCenter: string;
+    pearlMid: string;
+    pearlEdge: string;
+    starCore: string;
+    starletCore: string;
+    /** Soft contact shadow under the crown, clipped to the logo squircle. */
+    contactShadow: string;
+    /** Drop shadow behind the whole crown (Web only). */
+    dropShadow: string;
+    /** Gold hairlines on the band and firework rays. */
+    goldHairline: string;
+    /** Laurel frame on the avatar. */
+    goldRing: string;
+    leaf1: string;
+    leaf2: string;
+    leafRib: string;
+    champ1: string;
+    champ2: string;
+    champ3: string;
+    /** "Happy 2027!" opaque pill and the 10-click sparkles. */
+    pillText: string;
+    pillBorder: string;
+    starLight: string;
+    starMid: string;
+    starDeep: string;
+    sparkChampagne: string;
+    sparkGold: string;
+    sparkCoral: string;
+}
+
+const NEW_YEAR_SHARED = {
+    crownLight: '#FFF3D1',
+    crownMid: '#DDB463',
+    crownDeep: '#9F7224',
+    crownStroke: '#8E6420',
+    crownShade: '#6E4A10',
+    crownHighlight: '#FFFFFF',
+    goldBright: '#FFF1C9',
+    goldLight: '#E6C27A',
+    goldMid: '#B8862E',
+    goldDeep: '#8E6420',
+    garnetTop: '#B42840',
+    garnetMid: '#7E1229',
+    garnetBottom: '#4E0818',
+    bandSheen: '#FFFFFF',
+    rubyHighlight: '#FF9AA8',
+    rubyMid: '#D3203F',
+    rubyShade: '#7C0A20',
+    pearlCenter: '#FFFFFF',
+    pearlMid: '#F6EEDD',
+    pearlEdge: '#CDBB98',
+    starCore: '#FFF6DA',
+    starletCore: '#FFF1C9',
+    contactShadow: '#000000',
+    starLight: '#FFF1C9',
+    starMid: '#E6C27A',
+    starDeep: '#A57824',
+    sparkChampagne: '#F4D58D',
+    sparkGold: '#D9A441',
+    sparkCoral: '#FF8A72',
+} as const;
+
+export const NEW_YEAR_SKIN_PALETTE: Record<'light' | 'dark', NewYearSkinColors> = {
+    light: {
+        ...NEW_YEAR_SHARED,
+        dropShadow: 'rgba(15, 23, 42, 0.30)',
+        goldHairline: '#B4862F',
+        goldRing: '#B4862F',
+        leaf1: '#C99A45',
+        leaf2: '#A97A2C',
+        leafRib: '#7A5718',
+        champ1: '#E6CC96',
+        champ2: '#A47A3E',
+        champ3: '#DDBE85',
+        pillText: '#9A5B12',
+        pillBorder: 'rgba(180, 134, 47, 0.45)',
+    },
+    dark: {
+        ...NEW_YEAR_SHARED,
+        dropShadow: 'rgba(0, 0, 0, 0.55)',
+        goldHairline: '#E2C17A',
+        goldRing: '#E2C17A',
+        leaf1: '#ECCB86',
+        leaf2: '#C9A05A',
+        leafRib: '#8E6A2A',
+        champ1: '#F4E6C6',
+        champ2: '#C29A5E',
+        champ3: '#EED9AE',
+        pillText: '#F4D58D',
+        pillBorder: 'rgba(226, 193, 122, 0.40)',
+    },
+};
+
+export function newYearSkinColors(dark: boolean): NewYearSkinColors {
+    return dark ? NEW_YEAR_SKIN_PALETTE.dark : NEW_YEAR_SKIN_PALETTE.light;
+}
+
+/** New Year 10-click burst reuses the 9 festive offsets, cycling champagne / gold / coral. */
+export const NEW_YEAR_SPARK_OFFSETS: ReadonlyArray<{ x: number; y: number; scale: number }> = CHRISTMAS_SPARK_OFFSETS;
+
+export function newYearSparkColor(colors: NewYearSkinColors, index: number): string {
+    const cycle = [colors.sparkChampagne, colors.sparkGold, colors.sparkCoral];
     return cycle[index % cycle.length];
 }

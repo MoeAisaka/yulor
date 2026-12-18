@@ -26,8 +26,9 @@ vi.mock('./settings/settingsPrimitives', () => ({
     useSettingsTokens: () => ({ dark: false, radius: { pill: 999 } }),
 }));
 
-import { CHRISTMAS_SKIN_PALETTE } from '@/utils/lmc/seasonalSkin';
+import { CHRISTMAS_SKIN_PALETTE, NEW_YEAR_SKIN_PALETTE } from '@/utils/lmc/seasonalSkin';
 import { hollyWreathGeometry } from './christmasSkinArt';
+import { laurelFrameGeometry } from './newYearSkinArt';
 import { TierAvatar } from './YulorTierCard';
 
 type Tier = 'basic' | 'plus' | 'pro';
@@ -128,5 +129,89 @@ describe('TierAvatar Christmas holly wreath', () => {
         tree = renderAvatars(['basic', 'pro']);
         expect(frames(tree)).toHaveLength(0);
         act(() => tree.unmount());
+    });
+});
+
+const nyFrames = (tree: any) => tree.root.findAll((n: any) => n.type === 'svg' && n.props['data-yulor-seasonal-skin'] === 'newyear');
+
+describe('TierAvatar New Year laurel frame', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        themeRef.current = { ...themeRef.current, dark: false };
+    });
+
+    it('mounts NewYearAvatarFrame on Basic (r=16.5) and Plus/Pro (r=19.25) without changing the 36px box', () => {
+        const tree = renderAvatars(['basic', 'plus', 'pro'], { seasonalSkin: 'newyear' });
+        const svgs = nyFrames(tree);
+        expect(svgs).toHaveLength(3);
+        expect(frames(tree)).toHaveLength(0);
+        for (const svg of svgs) {
+            expect(svg.props.viewBox).toBe('-9 -9 54 54');
+            expect(svg.props.width).toBe(54);
+            expect(svg.props.style).toMatchObject({ position: 'absolute', left: -9, top: -9, pointerEvents: 'none' });
+            expect(svg.findAll((n: any) => n.props['data-yulor-ny-charm'] === 'true')).toHaveLength(1);
+        }
+        const ring = (svg: any) => svg.find((n: any) => n.type === 'circle' && n.props.stroke === NEW_YEAR_SKIN_PALETTE.light.goldRing);
+        expect(ring(svgs[0]).props.r).toBe(16.5);
+        expect(ring(svgs[1]).props.r).toBe(19.25);
+        expect(ring(svgs[2]).props.r).toBe(19.25);
+        expect(svgs[0].findByProps({ 'data-yulor-ny-laurel': 'bare' })).toBeTruthy();
+        expect(svgs[2].findByProps({ 'data-yulor-ny-laurel': 'ringed' })).toBeTruthy();
+        expect(tree.root.findByProps({ testID: 'av-plus-1-ny-frame' })).toBeTruthy();
+
+        const ids = tree.root.findAll((n: any) => typeof n.type === 'string' && typeof n.props.id === 'string').map((n: any) => n.props.id);
+        expect(ids).toHaveLength(9);
+        expect(new Set(ids).size).toBe(9);
+
+        ['basic', 'plus', 'pro'].forEach((tier, i) => {
+            const outer = tree.root.find((n: any) => n.type === 'View' && n.props.testID === `av-${tier}-${i}`);
+            expect(outer.props.style.overflow).toBe('visible');
+            expect(outer.props.style.width).toBe(36);
+            const kids = outer.children.map((c: any) => c.props?.testID ?? c.props?.['data-yulor-seasonal-skin'] ?? null);
+            const frameIndex = kids.indexOf(`av-${tier}-${i}-ny-frame`);
+            const dotIndex = kids.findIndex((k: any) => typeof k === 'string' && k.endsWith('-update-dot'));
+            expect(frameIndex).toBeGreaterThanOrEqual(0);
+            if (dotIndex >= 0) expect(frameIndex).toBeLessThan(dotIndex);
+        });
+        tree.unmount();
+    });
+
+    it('keeps the bottom-right corner clear for the companion update dot', () => {
+        for (const ringed of [true, false]) {
+            const g = laurelFrameGeometry(ringed);
+            expect(g.ringRadius).toBe(ringed ? 19.25 : 16.5);
+            expect(g.leaves.length).toBeGreaterThan(20);
+            for (const point of [...g.leaves, g.base, g.charm]) {
+                expect(point.x > 26 && point.y > 26).toBe(false);
+            }
+            // Charm sits upper-left; the branch starts at the bottom and grows clockwise to the left.
+            expect(g.charm.x < 18 && g.charm.y < 18).toBe(true);
+            expect(g.base.x).toBeLessThan(18);
+        }
+    });
+
+    it('uses dark palette tokens in dark mode', () => {
+        themeRef.current = { ...themeRef.current, dark: true };
+        const tree = renderAvatars(['plus'], { seasonalSkin: 'newyear' });
+        const svg = nyFrames(tree)[0];
+        expect(svg.findAll((n: any) => n.props.fill === NEW_YEAR_SKIN_PALETTE.dark.leaf1).length).toBeGreaterThan(0);
+        expect(svg.findAll((n: any) => n.props.stroke === NEW_YEAR_SKIN_PALETTE.dark.goldRing)).toHaveLength(1);
+        tree.unmount();
+    });
+
+    it('follows the calendar: laurel on Dec 31 and Jan 2, wreath on Dec 25, nothing on Jan 3', () => {
+        vi.useFakeTimers();
+        for (const [date, ny, xmas] of [
+            [new Date(2026, 11, 31, 9), 1, 0],
+            [new Date(2027, 0, 2, 22), 1, 0],
+            [new Date(2026, 11, 25, 9), 0, 1],
+            [new Date(2027, 0, 3, 9), 0, 0],
+        ] as const) {
+            vi.setSystemTime(date);
+            const tree = renderAvatars(['basic']);
+            expect(nyFrames(tree)).toHaveLength(ny);
+            expect(frames(tree)).toHaveLength(xmas);
+            act(() => tree.unmount());
+        }
     });
 });

@@ -856,6 +856,72 @@ html[data-lmc-motion="off"] .yulor-xmas-pom {
     }
 }
 
+/* New Year's Day auto-skin (Dec 31 - Jan 2): the gala crown's star tip and two firework starlets
+   live inside the logo boop wrapper. A few gentle idle twinkles after mount (finite, so the
+   sidebar never paints forever), and a spin-kick on every click. Each group pivots on its own
+   local origin (the star / starlet center). */
+@keyframes yulor-ny-twinkle {
+    0%, 100% { transform: scale(0.9); opacity: 0.85; }
+    50% { transform: scale(1.1); opacity: 1; }
+}
+@keyframes yulor-ny-star-kick {
+    0% { transform: rotate(0deg) scale(1); }
+    40% { transform: rotate(45deg) scale(1.3); }
+    100% { transform: rotate(90deg) scale(1); }
+}
+@keyframes yulor-ny-fw-glow {
+    0%, 100% { transform: rotate(0deg) scale(0.82); opacity: 0.55; }
+    50% { transform: rotate(22deg) scale(1.08); opacity: 1; }
+}
+@keyframes yulor-ny-fw-kick {
+    0% { transform: rotate(0deg) scale(0.7); opacity: 0.6; }
+    35% { transform: rotate(60deg) scale(1.45); opacity: 1; }
+    100% { transform: rotate(120deg) scale(1); opacity: 0.9; }
+}
+.yulor-ny-star,
+.yulor-ny-fw,
+.yulor-ny-fw-2 {
+    transform-box: view-box;
+    transform-origin: 0 0;
+}
+.yulor-ny-star {
+    animation: yulor-ny-twinkle 3.2s ease-in-out 3;
+}
+.yulor-ny-fw {
+    animation: yulor-ny-fw-glow 3.8s ease-in-out 3;
+}
+.yulor-ny-fw-2 {
+    animation: yulor-ny-fw-glow 4.6s ease-in-out -1.7s 3;
+}
+[data-yulor-logo-boop] .yulor-ny-star {
+    animation: yulor-ny-star-kick 520ms cubic-bezier(.22, 1.3, .36, 1);
+}
+[data-yulor-logo-boop] .yulor-ny-fw,
+[data-yulor-logo-boop] .yulor-ny-fw-2 {
+    animation: yulor-ny-fw-kick 640ms cubic-bezier(.22, 1.3, .36, 1);
+}
+[data-yulor-logo-boop="celebrate"] .yulor-ny-fw,
+[data-yulor-logo-boop="celebrate"] .yulor-ny-fw-2 {
+    animation: yulor-ny-fw-kick 820ms cubic-bezier(.22, 1.38, .36, 1);
+}
+html[data-lmc-motion="off"] .yulor-ny-star,
+html[data-lmc-motion="off"] .yulor-ny-fw,
+html[data-lmc-motion="off"] .yulor-ny-fw-2 {
+    animation: none !important;
+    transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .yulor-ny-star,
+    .yulor-ny-fw,
+    .yulor-ny-fw-2,
+    [data-yulor-logo-boop] .yulor-ny-star,
+    [data-yulor-logo-boop] .yulor-ny-fw,
+    [data-yulor-logo-boop] .yulor-ny-fw-2 {
+        animation: none !important;
+        transform: none !important;
+    }
+}
+
 /* Desktop hover tooltip floating pill (GPU opacity/transform only, zero layout shift). */
 @keyframes yulor-tooltip-in-bottom {
     from { opacity: 0; transform: translate3d(0, -3px, 0) scale(.97); }
