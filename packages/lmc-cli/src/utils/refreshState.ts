@@ -1,4 +1,25 @@
 import type { Metadata } from '@/api/types';
+import type { SwitchableEngine } from '@/daemon/sessionRefresh';
+
+const SWITCHABLE_ENGINES = new Set<SwitchableEngine>(['claude', 'codex', 'agy']);
+
+export type CancelRefreshRequest = {
+    clearError: boolean;
+    target?: SwitchableEngine;
+};
+
+/** Parses optional arguments on `cancel-session-refresh` while failing closed on unknown values. */
+export function parseCancelRefreshRequest(request: unknown): CancelRefreshRequest {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        return { clearError: false };
+    }
+    const raw = request as { clearError?: unknown; target?: unknown };
+    const clearError = raw.clearError === true;
+    const target = typeof raw.target === 'string' && SWITCHABLE_ENGINES.has(raw.target as SwitchableEngine)
+        ? raw.target as SwitchableEngine
+        : undefined;
+    return target ? { clearError, target } : { clearError };
+}
 
 /** Whether a refresh is somewhere between being asked for and having landed. */
 export function isPendingState(state: Metadata['sessionConfigState']): boolean {

@@ -8,6 +8,9 @@ import {
     DINGTALK_CARD_CREATE_URL,
     DINGTALK_CARD_STREAM_URL,
     DINGTALK_PROACTIVE_DM_URL,
+    DINGTALK_CARD_UPDATE_URL,
+    createAndDeliverInteractiveCard,
+    updateInteractiveCard,
     replyViaSessionWebhook,
     sendProactiveDmMarkdown,
     splitBotReplyChunks,
@@ -379,5 +382,54 @@ describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
         await reply.start('正在思考…');
         expect(await reply.finish('answer')).toBeNull();
         expect(failing.of(DINGTALK_PROACTIVE_DM_URL)).toHaveLength(0);
+    });
+});
+
+describe('interactive cards and the AI Card quick-action bar (v2.10.55)', () => {
+    const deps = (fake: ReturnType<typeof fakeDingtalk>) => ({ fetch: fake.fetch, getAppToken: async () => 'TEST-app-token' });
+
+    it('passes extra template fields on a single-chat AI Card and forces the bar off in a group', async () => {
+        const fake = fakeDingtalk();
+        await createAndDeliverAiCard(deps(fake), { cardTemplateId: 'tpl-ai-1.schema', contentKey: 'content', initialText: 'hi', target: { isGroup: false, conversationId: 'cidDM0001', senderStaffId: 'staff001', robotCode: 'dingROBOT01' }, extraParams: { dmBar: '1', content: 'never-overrides' } });
+        await createAndDeliverAiCard(deps(fake), { cardTemplateId: 'tpl-ai-1.schema', contentKey: 'content', initialText: 'hi', target: { isGroup: true, conversationId: 'cidGROUP0001', senderStaffId: 'staff001', robotCode: 'dingROBOT01' }, extraParams: { dmBar: '1' } });
+        const [direct, grouped] = fake.of(DINGTALK_CARD_CREATE_URL);
+        expect(direct.body.cardData.cardParamMap).toEqual({ dmBar: '1', content: 'hi' });
+        expect(grouped.body.cardData.cardParamMap).toEqual({ dmBar: '0', content: 'hi' });
+
+        const session = createBotReplySession(deps(fake), { sessionWebhook: WEBHOOK, title: 'Yulor', isGroup: false, conversationId: 'cidDM0001', senderStaffId: 'staff001', robotCode: 'dingROBOT01', cardTemplateId: 'tpl-ai-1.schema', cardContentKey: 'content', extraParams: { dmBar: '1' } });
+        expect(session.outTrackId()).toBeNull();
+        await session.start('thinking');
+        expect(session.outTrackId()).toBe(fake.of(DINGTALK_CARD_CREATE_URL)[2].body.outTrackId);
+        expect(fake.of(DINGTALK_CARD_CREATE_URL)[2].body.cardData.cardParamMap).toEqual({ dmBar: '1', content: 'thinking' });
+    });
+
+    it('delivers an interactive control card into single chat only, with STREAM callbacks and no redirects', async () => {
+        const fake = fakeDingtalk();
+        const params = { title: 'Yulor 控制台', body: 'x', b0: '切换会话', c0: 'gray' };
+        const id = await createAndDeliverInteractiveCard(deps(fake), { cardTemplateId: 'tpl-ctrl-1.schema', cardParamMap: params, target: { senderStaffId: 'staff001', robotCode: 'dingROBOT01' } });
+        const [call] = fake.of(DINGTALK_CARD_CREATE_URL);
+        expect(id).toBe(call.body.outTrackId);
+        expect(call.redirect).toBe('error');
+        expect(call.headers?.['x-acs-dingtalk-access-token']).toBe('TEST-app-token');
+        expect(call.body).toMatchObject({
+            cardTemplateId: 'tpl-ctrl-1.schema', callbackType: 'STREAM', userIdType: 1, cardData: { cardParamMap: params },
+            openSpaceId: 'dtv1.card//IM_ROBOT.staff001', imRobotOpenSpaceModel: { supportForward: true }, imRobotOpenDeliverModel: { spaceType: 'IM_ROBOT', robotCode: 'dingROBOT01' },
+        });
+        expect(JSON.stringify(call.body)).not.toContain('IM_GROUP');
+        expect(await createAndDeliverInteractiveCard(deps(fakeDingtalk({ createStatus: 500 })), { cardTemplateId: 'tpl-ctrl-1.schema', cardParamMap: params, target: { senderStaffId: 'staff001', robotCode: 'dingROBOT01' } })).toBeNull();
+        const untouched = fakeDingtalk();
+        expect(await createAndDeliverInteractiveCard(deps(untouched), { cardTemplateId: 'tpl-ctrl-1.schema', cardParamMap: params, target: { senderStaffId: '', robotCode: 'dingROBOT01' } })).toBeNull();
+        expect(untouched.calls).toHaveLength(0);
+    });
+
+    it('updates a delivered card in place by key with PUT /v1.0/card/instances', async () => {
+        const fake = fakeDingtalk();
+        expect(DINGTALK_CARD_UPDATE_URL).toBe('https://api.dingtalk.com/v1.0/card/instances');
+        expect(await updateInteractiveCard(deps(fake), { outTrackId: 'track-1', cardParamMap: { title: '模型已切换' } })).toBe(true);
+        const [call] = fake.calls;
+        expect(call).toMatchObject({ url: DINGTALK_CARD_UPDATE_URL, method: 'PUT', redirect: 'error' });
+        expect(call.body).toEqual({ outTrackId: 'track-1', userIdType: 1, cardData: { cardParamMap: { title: '模型已切换' } }, cardUpdateOptions: { updateCardDataByKey: true } });
+        expect(await updateInteractiveCard({ fetch: fake.fetch, getAppToken: async () => { throw new Error('no'); } }, { outTrackId: 't', cardParamMap: {} })).toBe(false);
+        expect(await updateInteractiveCard({ fetch: async () => ({ status: 404, ok: false, json: async () => ({}) }), getAppToken: async () => 't' }, { outTrackId: 't', cardParamMap: {} })).toBe(false);
     });
 });

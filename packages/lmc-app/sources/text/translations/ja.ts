@@ -3270,6 +3270,8 @@ export const ja: TranslationStructure = {
             repliesHint: "DingTalk では応答が速く気配りのあるモデルを自動で優先します。Yulor Web は深く考えるモデルのままです。",
             cardTemplate: "AI カードのテンプレート ID（任意）",
             cardTemplateHint: "空欄の場合は sessionWebhook 経由で Markdown で返信します。入力すると AI カードにリアルタイムで表示します。",
+            controlCardTemplate: 'インタラクティブ制御カードテンプレート ID（任意）',
+            controlCardTemplateHint: 'ダイレクトチャットでセッション・モデル・思考レベルをボタンで切り替えるカードテンプレートです。空欄の場合はクリック可能な Markdown リンクにフォールバックします。',
             cardTemplateInvalid: "英数字、ドット、ハイフン、アンダースコアを 4～128 文字で入力してください。",
             cardKey: "カードの Markdown 変数名",
             cardKeyInvalid: "英数字、ドット、ハイフン、アンダースコアを 1～64 文字で入力してください。",

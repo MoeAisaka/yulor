@@ -27,6 +27,7 @@ export type PersonalBotForm = {
     corpId: string;
     cardTemplateId: string;
     cardContentKey: string;
+    controlCardTemplateId: string;
     engine: DingtalkBotEngine | 'auto';
     model: string;
     effort: DingtalkBotEffort | 'auto';
@@ -45,6 +46,7 @@ export function personalBotFormFromConfig(config: PersonalDingtalkBotView): Pers
         corpId: config.corpId ?? '',
         cardTemplateId: config.cardTemplateId ?? '',
         cardContentKey: config.cardContentKey || DEFAULT_CARD_CONTENT_KEY,
+        controlCardTemplateId: config.controlCardTemplateId ?? '',
         engine: config.defaultEngine ?? 'auto',
         model: config.defaultModel ?? '',
         effort: config.defaultEffort ?? 'auto',
@@ -64,6 +66,8 @@ export function buildPersonalBotPatch(form: PersonalBotForm): { patch: PersonalD
     if (cardTemplateId && !CARD_TEMPLATE_RE.test(cardTemplateId)) invalid.push('cardTemplateId');
     const cardContentKey = form.cardContentKey.trim() || DEFAULT_CARD_CONTENT_KEY;
     if (!CARD_KEY_RE.test(cardContentKey)) invalid.push('cardContentKey');
+    const controlCardTemplateId = form.controlCardTemplateId.trim();
+    if (controlCardTemplateId && !CARD_TEMPLATE_RE.test(controlCardTemplateId)) invalid.push('controlCardTemplateId');
     const number = (field: PersonalBotNumberField): number => {
         const { min, max, fallback } = PERSONAL_BOT_NUMBER_LIMITS[field];
         const text = form[field].trim();
@@ -76,6 +80,7 @@ export function buildPersonalBotPatch(form: PersonalBotForm): { patch: PersonalD
         corpId: form.corpId.trim() || null,
         cardTemplateId: cardTemplateId || null,
         cardContentKey,
+        controlCardTemplateId: controlCardTemplateId || null,
         defaultEngine: form.engine === 'auto' ? null : form.engine,
         defaultModel: form.model.trim() || null,
         defaultEffort: form.effort === 'auto' ? null : form.effort,

@@ -129,3 +129,33 @@ it('heals stale queued metadata when cancel-session-refresh runs with nothing pe
         sessionConfigUpdatedAt: undefined,
     });
 });
+
+it('clears failed switch error metadata and emits engine-switch-cancelled when clearError is requested', async () => {
+    const f = fixture();
+    await f.session.updateMetadata((m: any) => ({
+        ...m,
+        sessionConfigState: 'error',
+        sessionConfigErrorKind: 'preflight',
+        sessionConfigError: '无法核验 codex 的认证或可用性，原会话已保留',
+        sessionConfigRequestedAt: 1000,
+        sessionConfigUpdatedAt: 2000,
+        pendingHandoff: { from: 'Antigravity', source: 'engine', briefing: 'x' },
+    }));
+
+    // Plain cancel without clearError leaves terminal error intact.
+    expect(await f.handlers['cancel-session-refresh']()).toEqual({ status: 'nothing-pending' });
+    expect(f.metadata().sessionConfigState).toBe('error');
+    expect(f.session.sendSessionEvent).not.toHaveBeenCalled();
+
+    // Explicit clearError cleans error + pendingHandoff and broadcasts cancellation for target !== agy.
+    expect(await f.handlers['cancel-session-refresh']({ clearError: true, target: 'codex' })).toEqual({ status: 'cancelled' });
+    expect(f.metadata()).toMatchObject({
+        sessionConfigState: 'applied',
+        sessionConfigError: undefined,
+        sessionConfigErrorKind: undefined,
+        sessionConfigRequestedAt: undefined,
+        sessionConfigUpdatedAt: undefined,
+        pendingHandoff: undefined,
+    });
+    expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'engine-switch-cancelled', target: 'codex' });
+});

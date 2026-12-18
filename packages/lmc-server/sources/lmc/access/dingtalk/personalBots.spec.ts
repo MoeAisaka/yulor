@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SessionObserverEvent } from '@/app/events/eventRouter';
 import { memberPolicyStore, resolveDingtalkBotAccess, resolveEffectiveMemberPolicy } from '../memberPolicies';
 import type { AccountRole } from '../policy';
+import { PersonalBotConfigPatchSchema } from './personalBots';
 import {
     BOT_COMPANY_ACCESS_DENIED_TEXT,
     BOT_PERSONAL_ACCESS_DENIED_TEXT,
@@ -65,7 +66,7 @@ describe('personal robot store', () => {
     it('starts empty, fail-closed, with the documented defaults', () => {
         expect(personalBotStore.view('acct-a', true)).toEqual({
             accountId: 'acct-a', enabled: false, active: false, appKey: null, corpId: null,
-            appSecret: { configured: false, updatedAt: null }, cardTemplateId: null, cardContentKey: 'content',
+            appSecret: { configured: false, updatedAt: null }, cardTemplateId: null, controlCardTemplateId: null, cardContentKey: 'content',
             defaultEngine: null, defaultModel: null, defaultEffort: null, maxConcurrent: 2, sessionTtlHours: 24,
             allowGroup: false, allowedGroupIds: [], updatedAt: null,
         });
@@ -119,6 +120,27 @@ describe('personal robot store', () => {
         expect(personalBotStore.view('acct-a', true).enabled).toBe(false);
     });
 
+    it('stores an optional control card template, validated, and loads files written before it existed (v2.10.55)', () => {
+        // The route parses with the patch schema: trimmed, and the same rule as the AI Card template.
+        expect(PersonalBotConfigPatchSchema.parse({ controlCardTemplateId: ' tpl-ctrl-1.schema ' }).controlCardTemplateId).toBe('tpl-ctrl-1.schema');
+        expect(PersonalBotConfigPatchSchema.parse({ controlCardTemplateId: null }).controlCardTemplateId).toBeNull();
+        for (const bad of ['bad template', 'abc', 'x'.repeat(129)]) {
+            expect(PersonalBotConfigPatchSchema.safeParse({ controlCardTemplateId: bad }).success).toBe(false);
+        }
+        configure('acct-a', { controlCardTemplateId: 'tpl-ctrl-1.schema' });
+        expect(personalBotStore.view('acct-a', true).controlCardTemplateId).toBe('tpl-ctrl-1.schema');
+        expect(personalBotStore.runtime('acct-a', true).botControlCardTemplateId).toBe('tpl-ctrl-1.schema');
+        personalBotStore.update('acct-a', { controlCardTemplateId: null }, 'acct-a');
+        expect(personalBotStore.view('acct-a', true).controlCardTemplateId).toBeNull();
+        // A file from before the field: it loads, and the field reads as null.
+        const file = JSON.parse(readFileSync(storeFile(), 'utf8'));
+        delete file.bots['acct-a'].controlCardTemplateId;
+        writeFileSync(storeFile(), JSON.stringify(file), { mode: 0o600 });
+        resetPersonalBotStoreCacheForTest();
+        expect(personalBotStore.view('acct-a', true)).toMatchObject({ active: true, controlCardTemplateId: null });
+        expect(personalBotStore.runtime('acct-a', true)).toMatchObject({ botActive: true, botControlCardTemplateId: null });
+    });
+
     it('clears the secret, keeps unrelated fields and removes an account', () => {
         configure('acct-a', { allowGroup: true, allowedGroupIds: ['cidGROUP0001', 'cidGROUP0001', 'cidGROUP0002'] });
         expect(personalBotStore.view('acct-a', true).allowedGroupIds).toEqual(['cidGROUP0001', 'cidGROUP0002']);
@@ -159,7 +181,7 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
         credentials: { appKey: APP_KEY, appSecret: SECRET, corpId: opts.personal ? '' : CORP },
         syncIntervalMinutes: 30, autoProvisionPending: false,
         botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [],
-        botCardTemplateId: null, botCardContentKey: 'content',
+        botCardTemplateId: null, botControlCardTemplateId: null, botCardContentKey: 'content',
         botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: null,
         botMaxConcurrent: 2, botUserCooldownSec: 0, botGroupRateLimitPerMin: 6,
         ...opts.runtime,

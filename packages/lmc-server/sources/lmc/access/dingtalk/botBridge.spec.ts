@@ -23,6 +23,9 @@ import {
     botAutonomousPermissionMode,
     botPermissionMode,
     buildBotUserRecord,
+    botPanelParams,
+    dtmdLink,
+    parseDingtalkCardCallback,
     extractAgentTurnProgress,
     extractBotQuote,
     isBotGreeting,
@@ -107,7 +110,7 @@ function world(opts: {
         credentials: { appKey: 'dingTESTAPPKEY01', appSecret: 'TEST-app-secret-value-0123456789', corpId: CORP },
         syncIntervalMinutes: 30, autoProvisionPending: false,
         botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [],
-        botCardTemplateId: null, botCardContentKey: 'content',
+        botCardTemplateId: null, botControlCardTemplateId: null, botCardContentKey: 'content',
         botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: 'medium',
         botMaxConcurrent: 3, botUserCooldownSec: 5, botGroupRateLimitPerMin: 6,
         ...opts.runtime,
@@ -2284,5 +2287,247 @@ describe('usage channel of robot turns', () => {
         expect(w.posted).toHaveLength(0);
         // Refused before posting (`!replyOpen`): cleared immediately in `finally` with no grace window.
         expect(getActiveBotTurnChannel('sess-1', Date.now())).toBeNull();
+    });
+});
+
+describe('interactive cards: DM control panel and card callbacks (v2.10.55)', () => {
+    const CTRL = 'tpl-ctrl-1.schema';
+    const click = (params: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+        outTrackId: 'unknown-track', userId: 'staff001', corpId: CORP, spaceType: 'IM_ROBOT', spaceId: 'staff001',
+        content: JSON.stringify({ cardPrivateData: { params } }), ...over,
+    });
+    const cards = (w: ReturnType<typeof world>) => w.http.filter((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === CTRL);
+    const updates = (w: ReturnType<typeof world>) => w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/instances' && call.method === 'PUT');
+    const lastParams = (w: ReturnType<typeof world>) => {
+        const all = [...cards(w).map((call) => ({ at: w.http.indexOf(call), map: call.body.cardData.cardParamMap })), ...updates(w).map((call) => ({ at: w.http.indexOf(call), map: call.body.cardData.cardParamMap }))];
+        return all.sort((a, b) => a.at - b.at).pop()!.map as Record<string, string>;
+    };
+    const models = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `gemini-test-${index}`, name: `Gemini Test ${index}`, efforts: ['low', 'medium', 'high'] }));
+
+    it('parses the click from content or value, with string or object params', () => {
+        expect(parseDingtalkCardCallback(click({ slot: 'b3' }))).toEqual({ outTrackId: 'unknown-track', userId: 'staff001', corpId: CORP, spaceType: 'im_robot', spaceId: 'staff001', params: { slot: 'b3' } });
+        expect(parseDingtalkCardCallback({ userId: 'u', value: JSON.stringify({ cardPrivateData: { params: { act: 'open_model' } } }) }).params).toEqual({ act: 'open_model' });
+        expect(parseDingtalkCardCallback({ userId: 'u', value: { params: { act: 'new_session' } } }).params).toEqual({ act: 'new_session' });
+        expect(parseDingtalkCardCallback({ content: '{not json' }).params).toEqual({});
+        expect(parseDingtalkCardCallback({}).userId).toBeNull();
+        expect(dtmdLink('切 [模型]', '/model x')).toBe('[切  模型 ](dtmd://dingtalkclient/sendMessage?content=%2Fmodel%20x)');
+    });
+
+    it('writes every slot of the control template, so old buttons disappear', () => {
+        const params = botPanelParams({ title: 'T', body: '', buttons: [{ label: 'a', command: '/x', active: true }, { label: 'b', command: '/y' }], footer: [{ label: 'f', command: '/z' }] });
+        expect(params).toMatchObject({ title: 'T', body: 'T', b0: '✓ a', c0: 'blue', b1: 'b', c1: 'gray', b2: '', b11: '', c11: 'gray', f0: 'f', f1: '', f3: '' });
+        expect(Object.keys(params)).toHaveLength(2 + 12 + 12 + 4);
+    });
+
+    it('opens the console from an AI Card button as a new control card in single chat, then updates it in place per click', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        w.member('staff001');
+        await w.bridge.handleCardCallback(click({ act: 'open_status' }));
+        expect(cards(w)).toHaveLength(1);
+        const created = cards(w)[0];
+        expect(created.body.openSpaceId).toBe('dtv1.card//IM_ROBOT.staff001');
+        expect(lastParams(w)).toMatchObject({ title: 'Yulor 控制台', b0: '切换会话', b1: '切换模型', b2: '调整思考深度', b3: '新建默认会话', b4: '恢复默认模型与思考', b5: '' });
+        const track = created.body.outTrackId as string;
+
+        // Effort panel, in place; then a level, in place with the checkmark moved.
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId: track }));
+        expect(updates(w)).toHaveLength(1);
+        expect(lastParams(w)).toMatchObject({ title: '调整思考深度', b0: 'low · 快速', b1: '✓ medium · 均衡', c1: 'blue', b4: '恢复默认' });
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId: track }));
+        expect(lastParams(w)).toMatchObject({ title: '调整思考深度', b1: 'medium · 均衡', b2: '✓ high · 深度', c2: 'blue' });
+        await w.turn(dm('q'));
+        expect(w.posted.at(-1)!.record.meta.effort).toBe('high');
+        // Nothing is ever run from a click beyond the slot map: no agent turn came from the clicks.
+        expect(w.posted).toHaveLength(1);
+        expect(cards(w)).toHaveLength(1);
+    });
+
+    it('pages through models and offers effort on the same card after a model is picked', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        w.member('staff001');
+        w.catalog.models = { agy: models(14) };
+        await w.bridge.handleCardCallback(click({ act: 'open_model' }));
+        const track = cards(w)[0].body.outTrackId as string;
+        expect(lastParams(w)).toMatchObject({ title: '选择模型', b0: 'Gemini Test 0', b9: 'Gemini Test 9', b10: '下一页 ›', b11: '' });
+        await w.bridge.handleCardCallback(click({ slot: 'b10' }, { outTrackId: track }));
+        expect(lastParams(w)).toMatchObject({ title: '选择模型', b0: 'Gemini Test 10', b3: 'Gemini Test 13', b4: '‹ 上一页', b5: '' });
+        await w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId: track }));
+        expect(lastParams(w)).toMatchObject({ title: '模型已切换', b0: 'low · 快速', b3: 'xhigh · 极致', b4: '恢复默认' });
+        expect(lastParams(w).body).toContain('gemini-test-11');
+        expect(cards(w)).toHaveLength(1);
+        await w.turn(dm('q'));
+        expect(w.posted.at(-1)!.record.meta.model).toBe('gemini-test-11');
+    });
+
+    it('switches sessions from the picker card and starts a new session', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        const sender = w.member('staff001');
+        w.recent.push({ sessionId: 'native-a', title: '周报整理', active: true, engine: 'agy', updatedAt: w.now() - 60_000, accountId: sender.accountId } as BotRecentSession);
+        await w.bridge.handleCardCallback(click({ act: 'open_sessions' }));
+        const track = cards(w)[0].body.outTrackId as string;
+        expect(lastParams(w)).toMatchObject({ title: '切换会话', b1: '1 · 周报整理 · 1 分钟前', f0: '新建会话', f1: '切模型', f2: '思考深度', f3: '刷新' });
+        expect(lastParams(w).b0).toContain('0 · ');
+        await w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId: track }));
+        expect(lastParams(w)).toMatchObject({ title: '已切换会话', b0: '', f0: '切模型', f1: '思考深度', f2: '切会话', f3: '新会话' });
+        await w.bridge.handleCardCallback(click({ slot: 'f3' }, { outTrackId: track }));
+        expect(lastParams(w)).toMatchObject({ title: '已开启新会话', f0: '切会话', f1: '切模型', f2: '思考深度', f3: '' });
+        expect(cards(w)).toHaveLength(1);
+    });
+
+    it('answers an unknown or expired card with a fresh console instead of failing silently', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL } });
+        w.member('staff001');
+        await w.bridge.handleCardCallback(click({ slot: 'b4' }, { outTrackId: 'from-before-a-restart' }));
+        expect(updates(w)).toHaveLength(0);
+        expect(cards(w)).toHaveLength(1);
+        expect(lastParams(w).title).toBe('Yulor 控制台');
+    });
+
+    it('refuses group spaces, other people\'s cards, unbound or revoked senders, and any unknown action', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        w.member('staff001');
+        w.member('staff002');
+        await w.bridge.handleCardCallback(click({ act: 'open_status' }));
+        const track = cards(w)[0].body.outTrackId as string;
+        const before = w.http.length;
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId: track, userId: 'staff002' }));
+        await w.bridge.handleCardCallback(click({ act: 'open_model' }, { outTrackId: track, userId: 'staff002' }));
+        await w.bridge.handleCardCallback(click({ act: 'open_status' }, { spaceType: 'IM_GROUP', spaceId: 'cidGROUP0001' }));
+        await w.bridge.handleCardCallback(click({ act: 'rm -rf' }));
+        await w.bridge.handleCardCallback(click({ slot: '/model x' }, { outTrackId: track }));
+        await w.bridge.handleCardCallback(click({ command: '/new' }));
+        await w.bridge.handleCardCallback(click({ act: 'open_status' }, { userId: 'stranger1' }));
+        await w.bridge.handleCardCallback(click({ act: 'open_status' }, { corpId: 'dingOTHERCORP9' }));
+        // The unbound stranger may be told to bind once; nothing else is sent, and no card is made.
+        expect(w.http.slice(before).filter((call) => call.url === DINGTALK_CARD_CREATE_URL || call.method === 'PUT')).toHaveLength(0);
+        expect(w.posted).toHaveLength(0);
+
+        const revoked = world({ runtime: { botControlCardTemplateId: CTRL }, policy: policyOf({ dingtalkBotAccess: { companyBot: false } } as never) });
+        revoked.member('staff001');
+        await revoked.bridge.handleCardCallback(click({ act: 'open_status' }));
+        expect(cards(revoked)).toHaveLength(0);
+    });
+
+    it('falls back to clickable dtmd:// Markdown without a control template, or when the card cannot be made', async () => {
+        const w = world({ runtime: { botUserCooldownSec: 0 } });
+        w.member('staff001');
+        await w.turn(dm('/status'));
+        const status = w.replies().pop() ?? '';
+        expect(status).toContain('dtmd://dingtalkclient/sendMessage?content=%2Fsessions');
+        expect(status).toContain('dtmd://dingtalkclient/sendMessage?content=%2Fmodel');
+        await w.turn(dm('/effort'));
+        expect(w.replies().pop()).toContain('dtmd://dingtalkclient/sendMessage?content=%2Feffort%20high');
+        // A click has no webhook: the robot sends the Markdown itself.
+        await w.bridge.handleCardCallback(click({ act: 'open_effort' }));
+        expect(JSON.parse(w.proactive().pop()!.msgParam).text).toContain('dtmd://dingtalkclient/sendMessage?content=%2Feffort%20low');
+
+        const failing = world({ runtime: { botControlCardTemplateId: CTRL }, dingtalk: { createStatus: 500 } });
+        failing.member('staff001');
+        await failing.turn(dm('/menu'));
+        expect(failing.replies().pop()).toContain('dtmd://');
+
+        // A group keeps its plain /help and never sees DM links or control cards.
+        const g = world({ runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0, botControlCardTemplateId: CTRL } });
+        g.member('staff001');
+        await g.turn(group('/help'));
+        expect(g.replies().pop()).not.toContain('dtmd://');
+        expect(cards(g)).toHaveLength(0);
+    });
+
+    it('shows the quick-action bar on single-chat AI Cards only', async () => {
+        const w = world({ runtime: { botCardTemplateId: 'tpl-ai-1.schema', botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 } });
+        w.member('staff001');
+        await w.turn(dm('q'));
+        await w.turn(group('q'));
+        const ai = w.http.filter((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === 'tpl-ai-1.schema');
+        expect(ai.map((call) => call.body.cardData.cardParamMap.dmBar)).toEqual(['1', '0']);
+        expect(ai[1].body.openSpaceId).toContain('IM_GROUP');
+    });
+});
+
+describe('single-chat AI Cards are bound to their sender (v2.10.55 attempt 2)', () => {
+    it('ignores another user clicking a quick action on someone else\'s AI Card, and serves the owner', async () => {
+        const w = world({ runtime: { botCardTemplateId: 'tpl-ai-1.schema', botControlCardTemplateId: 'tpl-ctrl-1.schema', botUserCooldownSec: 0 } });
+        w.member('staff001');
+        w.member('staff002');
+        await w.turn(dm('q'));
+        const ai = w.http.find((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === 'tpl-ai-1.schema')!;
+        const track = ai.body.outTrackId as string;
+        const controls = () => w.http.filter((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === 'tpl-ctrl-1.schema');
+        const content = JSON.stringify({ cardPrivateData: { params: { act: 'open_model' } } });
+        await w.bridge.handleCardCallback({ outTrackId: track, userId: 'staff002', corpId: CORP, spaceType: 'IM_ROBOT', content });
+        expect(controls()).toHaveLength(0);
+        const aiWrites = () => w.http.filter((call) => call.body?.outTrackId === track).length;
+        const before = aiWrites();
+        await w.bridge.handleCardCallback({ outTrackId: track, userId: 'staff001', corpId: CORP, spaceType: 'IM_ROBOT', content });
+        expect(controls()).toHaveLength(1);
+        expect(controls()[0].body.openSpaceId).toBe('dtv1.card//IM_ROBOT.staff001');
+        expect(aiWrites()).toBe(before);
+    });
+
+    it('delivers first-message picker as a control card with concise body, and deduplicated dtmd:// fallback without a template', async () => {
+        const withCard = world({ runtime: { botControlCardTemplateId: 'tpl-ctrl-1.schema', botUserCooldownSec: 0 } });
+        const sender = withCard.member('staff001');
+        withCard.recent.push({ sessionId: 'native-first', title: '周报整理', active: true, engine: 'agy', updatedAt: withCard.now() - 120_000, accountId: sender.accountId } as BotRecentSession);
+        await withCard.bridge.handleMessage(dm('帮我整理本周数据'));
+        const created = withCard.http.filter((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === 'tpl-ctrl-1.schema');
+        expect(created).toHaveLength(1);
+        const params = created[0].body.cardData.cardParamMap as Record<string, string>;
+        expect(params.title).toBe('切换会话');
+        expect(params.body).toContain('帮我整理本周数据');
+        expect(params.body).not.toContain('周报整理');
+        expect(params.b0).toContain('0 · ');
+        expect(params.b1).toBe('1 · 周报整理 · 2 分钟前');
+        expect(withCard.posted).toHaveLength(0);
+
+        const noCard = world({ runtime: { botControlCardTemplateId: null, botUserCooldownSec: 0 } });
+        const s2 = noCard.member('staff001');
+        noCard.recent.push({ sessionId: 'native-first', title: '周报整理', active: true, engine: 'agy', updatedAt: noCard.now() - 120_000, accountId: s2.accountId } as BotRecentSession);
+        await noCard.bridge.handleMessage(dm('帮我整理本周数据'));
+        const firstMd = noCard.replies().pop() ?? '';
+        expect(firstMd.match(/dtmd:\/\/dingtalkclient\/sendMessage\?content=%2Fuse%201/g)).toHaveLength(1);
+        expect(firstMd.match(/dtmd:\/\/dingtalkclient\/sendMessage\?content=%2Fuse%200/g)).toHaveLength(1);
+        expect(firstMd.match(/周报整理/g)).toHaveLength(1);
+
+        noCard.catalog.models = { agy: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium'] }] };
+        await noCard.turn(dm('/model'));
+        const modelMd = noCard.replies().pop() ?? '';
+        expect(modelMd.match(/dtmd:\/\/dingtalkclient\/sendMessage\?content=%2Fmodel%20gemini-4-neon/g)).toHaveLength(1);
+        expect(modelMd).toContain('快捷操作：');
+    });
+
+    it('updates the picker control card in-place immediately before awaiting a stashed first message turn', async () => {
+        const w = world({ runtime: { botCardTemplateId: 'tpl-ai-1.schema', botControlCardTemplateId: 'tpl-ctrl-1.schema', botUserCooldownSec: 0 } });
+        const sender = w.member('staff001');
+        w.recent.push({ sessionId: 'native-stash', title: '数据分析', active: true, engine: 'agy', updatedAt: w.now() - 60_000, accountId: sender.accountId } as BotRecentSession);
+        await w.bridge.handleMessage(dm('汇总昨天的数据'));
+        const ctrl = w.http.find((call) => call.url === DINGTALK_CARD_CREATE_URL && call.body.cardTemplateId === 'tpl-ctrl-1.schema')!;
+        const track = ctrl.body.outTrackId as string;
+
+        const running = w.bridge.handleCardCallback({
+            outTrackId: track,
+            userId: 'staff001',
+            corpId: CORP,
+            spaceType: 'IM_ROBOT',
+            content: JSON.stringify({ cardPrivateData: { params: { slot: 'b1' } } }),
+        });
+        await settle();
+
+        // While the stashed AI turn is still in flight, the picker card has already updated in place.
+        expect(w.posted).toHaveLength(1);
+        expect(w.posted[0].sessionId).toBe('native-stash');
+        const updatesBefore = w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/instances' && call.method === 'PUT' && call.body.outTrackId === track);
+        expect(updatesBefore).toHaveLength(1);
+        expect(updatesBefore[0].body.cardData.cardParamMap.title).toBe('已切换会话');
+        expect(updatesBefore[0].body.cardData.cardParamMap.body).toContain('数据分析');
+        expect(updatesBefore[0].body.cardData.cardParamMap.body).toContain('正在处理你刚才的消息');
+
+        // Complete the deferred AI turn; the control card must not be overwritten a second time.
+        w.emit('native-stash', { role: 'session', content: { id: 'a1', time: 1, role: 'agent', ev: { t: 'text', text: '汇总完成' } } });
+        w.emit('native-stash', { role: 'session', content: { id: 'a2', time: 2, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } });
+        await running;
+
+        const updatesAfter = w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/instances' && call.method === 'PUT' && call.body.outTrackId === track);
+        expect(updatesAfter).toHaveLength(1);
     });
 });

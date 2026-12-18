@@ -3,6 +3,7 @@ import type { FetchLike } from './client';
 import {
     createDingtalkStreamClient,
     DINGTALK_BOT_MESSAGE_TOPIC,
+    DINGTALK_CARD_CALLBACK_TOPIC,
     DINGTALK_STREAM_OPEN_URL,
     STREAM_BACKOFF_MAX_MS,
     streamBackoffMs,
@@ -27,7 +28,8 @@ class FakeSocket implements StreamSocketLike {
     receive(frame: unknown) { this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) }); }
 }
 
-function harness(opts: { gateway?: () => { status: number; body: unknown } | Error; handler?: (payload: Record<string, unknown>) => Promise<void> | void } = {}) {
+function harness(opts: { gateway?: () => { status: number; body: unknown } | Error; handler?: (payload: Record<string, unknown>) => Promise<void> | void; cards?: (payload: Record<string, unknown>) => Promise<void> | void } = {}) {
+    const clicks: Array<{ payload: Record<string, unknown>; messageId: string }> = [];
     const sockets: FakeSocket[] = [];
     const fetchCalls: Array<{ url: string; method?: string; headers?: Record<string, string>; body: unknown }> = [];
     const pending: Array<{ fn: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
@@ -52,6 +54,7 @@ function harness(opts: { gateway?: () => { status: number; body: unknown } | Err
             handled.push(payload);
             await opts.handler?.(payload);
         },
+        ...(opts.cards ? { onCardCallback: async (payload: Record<string, unknown>, context: { messageId: string }) => { clicks.push({ payload, messageId: context.messageId }); await opts.cards?.(payload); } } : {}),
         onStateChange: (status) => { if (states[states.length - 1] !== status.state) states.push(status.state); },
         timers: {
             setTimeout: (fn, ms) => {
@@ -66,7 +69,7 @@ function harness(opts: { gateway?: () => { status: number; body: unknown } | Err
     });
     const live = () => pending.filter((entry) => !entry.cleared && !entry.fired);
     return {
-        client, sockets, fetchCalls, states, handled, live,
+        client, sockets, fetchCalls, states, handled, live, clicks,
         advance: (ms: number) => { clock += ms; },
         /** Fires the oldest live timer. */
         fire: () => {
@@ -310,5 +313,68 @@ describe('DingTalk stream client: reconnect and shutdown', () => {
         expect(h.client.status()).toMatchObject({ state: 'reconnecting', lastError: 'idle_timeout' });
         expect(h.sockets[0].closed).toBe(true);
         h.client.stop();
+    });
+});
+
+describe('interactive card callbacks (v2.10.55)', () => {
+    const cardClick = (messageId: string, data: unknown = { outTrackId: 'track-1', userId: 'staff001', content: '{"cardPrivateData":{"params":{"slot":"b0"}}}' }) => ({
+        specVersion: '1.0',
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_CARD_CALLBACK_TOPIC, messageId, contentType: 'application/json' },
+        data: typeof data === 'string' ? data : JSON.stringify(data),
+    });
+
+    it('subscribes the card topic only when a handler is given', async () => {
+        expect(DINGTALK_CARD_CALLBACK_TOPIC).toBe('/v1.0/card/instances/callback');
+        const plain = harness();
+        await plain.connect();
+        expect((plain.fetchCalls[0].body as { subscriptions: unknown[] }).subscriptions).toEqual([{ type: 'CALLBACK', topic: '/v1.0/im/bot/messages/get' }]);
+        const cards = harness({ cards: () => {} });
+        await cards.connect();
+        expect((cards.fetchCalls[0].body as { subscriptions: unknown[] }).subscriptions).toEqual([
+            { type: 'CALLBACK', topic: '/v1.0/im/bot/messages/get' },
+            { type: 'CALLBACK', topic: '/v1.0/card/instances/callback' },
+        ]);
+    });
+
+    it('acknowledges at once, de-duplicates, refreshes lastMessageAt and hands the click over', async () => {
+        let release: () => void = () => {};
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const h = harness({ cards: () => gate });
+        await h.connect();
+        const socket = h.sockets[0];
+        h.advance(5_000);
+        socket.receive(cardClick('card-1'));
+        expect(socket.frames()).toEqual([{ code: 200, headers: { contentType: 'application/json', messageId: 'card-1' }, message: 'OK', data: '{}' }]);
+        expect(h.client.status().lastMessageAt).toBe(1_005_000);
+        socket.receive(cardClick('card-1'));
+        socket.receive(cardClick('card-2', { outTrackId: 't2', userId: 'staff002' }));
+        await flush();
+        expect(h.clicks.map((click) => click.messageId)).toEqual(['card-1', 'card-2']);
+        expect(h.clicks[0].payload).toMatchObject({ outTrackId: 'track-1', userId: 'staff001' });
+        expect(h.handled).toEqual([]);
+        release();
+        await flush();
+    });
+
+    it('contains a failing card handler, ignores bad data, and drops card clicks when no handler is set', async () => {
+        const h = harness({ cards: () => { throw new Error('TEST-secret boom'); } });
+        await h.connect();
+        const socket = h.sockets[0];
+        socket.receive(cardClick('boom'));
+        socket.receive(cardClick('bad', '{not json'));
+        socket.receive(cardClick('array', '[1]'));
+        await flush();
+        socket.receive(callback('msg-after'));
+        await flush();
+        expect(h.clicks.map((click) => click.messageId)).toEqual(['boom']);
+        expect(h.handled).toHaveLength(1);
+
+        const none = harness();
+        await none.connect();
+        none.sockets[0].receive(cardClick('ignored'));
+        await flush();
+        expect(none.sockets[0].frames()).toEqual([]);
+        expect(none.handled).toEqual([]);
     });
 });

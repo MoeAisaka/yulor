@@ -24,6 +24,11 @@ export function peekPendingEngineModel(sessionId: string): { engine: SwitchableE
     return pendingEngineModel.get(sessionId) ?? null;
 }
 
+/** Drop any held destination model when a failed or cancelled switch is abandoned. */
+export function clearPendingEngineModel(sessionId: string): void {
+    pendingEngineModel.delete(sessionId);
+}
+
 /**
  * Applies a model that was chosen along with an engine, once the session is
  * actually on that engine. A no-op at every other moment, including the whole
@@ -354,6 +359,51 @@ export async function cancelSessionSwitch(sessionId: string): Promise<'cancelled
 
 /** The same RPC, for a refresh that is not a switch. */
 export const cancelSessionRefresh = cancelSessionSwitch;
+
+/**
+ * Best-effort cleanup when a user abandons a failed engine switch card.
+ * Always clears the local pending destination model; if the runner is online
+ * and still holds `sessionConfigState === 'error'`, asks it to clear the stale
+ * error metadata and emit `engine-switch-cancelled` so other devices reconcile
+ * too. Older Agents, offline sessions, or transport timeouts degrade silently
+ * because local dismissal already collapsed the card on this device.
+ */
+export async function dismissFailedSessionSwitch(
+    sessionId: string,
+    opts?: { target?: SwitchableEngine; emitCancelledEvent?: boolean },
+): Promise<'cancelled' | 'nothing-pending' | 'skipped'> {
+    pendingEngineModel.delete(sessionId);
+    const session = storage.getState().sessions[sessionId];
+    if (
+        !session?.metadata
+        || session.active === false
+        || session.metadata.sessionConfigState !== 'error'
+        || !sessionCapabilities(session.metadata).cancelRefresh
+    ) {
+        return 'skipped';
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const payload: { clearError: true; target?: SwitchableEngine } = {
+            clearError: true,
+            ...(opts?.emitCancelledEvent && opts.target ? { target: opts.target } : {}),
+        };
+        const result = await Promise.race([
+            apiSocket.sessionRPC<{ status?: string }, typeof payload>(sessionId, 'cancel-session-refresh', payload),
+            new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), CANCEL_RPC_TIMEOUT_MS);
+            }),
+        ]).finally(() => {
+            if (timer) clearTimeout(timer);
+        });
+        if (result?.status === 'cancelled' || result?.status === 'nothing-pending') {
+            return result.status;
+        }
+        return 'skipped';
+    } catch {
+        return 'skipped';
+    }
+}
 
 export async function retrySessionRefresh(sessionId: string, backgroundWork?: BackgroundWorkChoice) {
     const state = storage.getState();

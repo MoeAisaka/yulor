@@ -30,6 +30,8 @@ export const LocalSettingsSchema = z.object({
     collapsedProjects: z.record(z.string(), z.boolean()).describe('Collapsed state per sidebar project'),
     // Dismissed failed session-refresh banners - keyed by sessionId -> failure signature
     dismissedRefreshErrors: z.record(z.string(), z.string()).describe('Dismissed failed CLI refresh cards per session'),
+    // Dismissed failed engine-switch cards - keyed by `${sessionId}:${requestMessageId}` -> '1'
+    dismissedSwitchErrors: z.record(z.string(), z.string()).describe('Dismissed failed engine-switch cards per session and request'),
 
     browserPrivacyHintSeen: z.boolean().describe('The browser pane has explained once where typed credentials go'),
 
@@ -69,6 +71,7 @@ export const localSettingsDefaults: LocalSettings = {
     acknowledgedCliVersions: {},
     collapsedProjects: {},
     dismissedRefreshErrors: {},
+    dismissedSwitchErrors: {},
     browserPrivacyHintSeen: false,
     onboardingStep: null,
 };

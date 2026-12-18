@@ -7,7 +7,7 @@ import { isRefreshCliRequest, readAutoReloadRequest, readFallbackBriefing, readS
 import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
-import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState, parseCancelRefreshRequest } from '@/utils/refreshState';
 
 /** Only the runner's settled sendPrompt boundary may relinquish the session. */
 export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHandoffPort, boundary: {
@@ -98,11 +98,34 @@ export function agySessionRefresh(session: ApiSessionClient, handoff: ArmedHando
         setImmediate(() => { void refresh.request(engine ?? undefined); });
         return { status: 'queued' };
     });
-    session.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
+    session.rpcHandlerManager.registerHandler('cancel-session-refresh', async (request?: unknown) => {
         const target = await refresh.cancel();
         if (target === undefined) {
-            if (!refresh.pending && session.getMetadata()?.sessionConfigState === 'queued') {
-                await session.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            if (!refresh.pending) {
+                const state = session.getMetadata()?.sessionConfigState;
+                if (state === 'queued') {
+                    await session.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+                } else {
+                    const parsed = parseCancelRefreshRequest(request);
+                    if (parsed.clearError && state === 'error') {
+                        let clearedError = false;
+                        await session.updateMetadata(m => {
+                            if (m.sessionConfigState !== 'error') {
+                                clearedError = false;
+                                return m;
+                            }
+                            clearedError = true;
+                            return clearStaleRefreshMetadata(m, { clearPendingHandoff: true });
+                        });
+                        if (clearedError) {
+                            settings = {};
+                            if (parsed.target && parsed.target !== 'agy') {
+                                session.sendSessionEvent({ type: 'engine-switch-cancelled', target: parsed.target });
+                            }
+                            return { status: 'cancelled' };
+                        }
+                    }
+                }
             }
             return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
         }

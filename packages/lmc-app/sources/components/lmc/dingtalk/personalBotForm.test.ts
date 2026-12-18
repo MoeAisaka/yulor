@@ -53,7 +53,7 @@ describe('personal DingTalk bot form', () => {
         expect('patch' in result).toBe(true);
         if (!('patch' in result)) return;
         expect(Object.keys(result.patch).sort()).toEqual([
-            'appKey', 'cardContentKey', 'cardTemplateId', 'corpId', 'defaultEffort', 'defaultEngine', 'defaultModel', 'maxConcurrent', 'sessionTtlHours',
+            'appKey', 'cardContentKey', 'cardTemplateId', 'controlCardTemplateId', 'corpId', 'defaultEffort', 'defaultEngine', 'defaultModel', 'maxConcurrent', 'sessionTtlHours',
         ]);
         expect(result.patch).not.toHaveProperty('allowGroup');
         expect(result.patch).not.toHaveProperty('allowedGroupIds');
@@ -62,12 +62,12 @@ describe('personal DingTalk bot form', () => {
 
     it('checks the same limits as the server and falls back to defaults when blank', () => {
         const form = personalBotFormFromConfig(CONFIG);
-        expect(buildPersonalBotPatch({ ...form, maxConcurrent: '6', sessionTtlHours: '0', cardTemplateId: 'x y', cardContentKey: 'bad key' }))
-            .toEqual({ invalid: ['cardTemplateId', 'cardContentKey', 'maxConcurrent', 'sessionTtlHours'] });
-        const blank = buildPersonalBotPatch({ ...form, maxConcurrent: '', sessionTtlHours: ' ', cardContentKey: '', appKey: ' ', model: ' m ', engine: 'codex', effort: 'high' });
+        expect(buildPersonalBotPatch({ ...form, maxConcurrent: '6', sessionTtlHours: '0', cardTemplateId: 'x y', cardContentKey: 'bad key', controlCardTemplateId: 'bad tpl' }))
+            .toEqual({ invalid: ['cardTemplateId', 'cardContentKey', 'controlCardTemplateId', 'maxConcurrent', 'sessionTtlHours'] });
+        const blank = buildPersonalBotPatch({ ...form, maxConcurrent: '', sessionTtlHours: ' ', cardContentKey: '', controlCardTemplateId: ' ctrl-1.schema ', appKey: ' ', model: ' m ', engine: 'codex', effort: 'high' });
         expect(blank).toEqual({
             patch: {
-                appKey: null, corpId: 'dingcorp', cardTemplateId: null, cardContentKey: 'content',
+                appKey: null, corpId: 'dingcorp', cardTemplateId: null, cardContentKey: 'content', controlCardTemplateId: 'ctrl-1.schema',
                 defaultEngine: 'codex', defaultModel: 'm', defaultEffort: 'high', maxConcurrent: 2, sessionTtlHours: 24,
             },
         });

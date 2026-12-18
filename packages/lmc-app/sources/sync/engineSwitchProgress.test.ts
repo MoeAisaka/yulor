@@ -127,6 +127,36 @@ describe('engineSwitchProgress · login check and cancellation', () => {
         expect(p.steps[2].detail).toEqual({ kind: 'not-logged-in' });
     });
 
+    it('fails on the preflight step instead of restart when auth verification fails with preflight error kind', () => {
+        const p = run({
+            flavor: 'agy',
+            sessionConfigState: 'error',
+            sessionConfigErrorKind: 'preflight',
+            sessionConfigError: '无法核验 codex 的认证或可用性，原会话已保留',
+            sessionConfigRequestedAt: 1_200,
+            sessionConfigUpdatedAt: 4_500,
+        }, [], 2_400_000);
+        if (p?.phase !== 'failed') throw new Error(p?.phase);
+        expect(p.steps.map((s) => s.state)).toEqual(['done', 'done', 'failed', 'todo', 'todo']);
+        expect(p.steps[2].detail).toBeUndefined();
+        expect(p.error).toContain('无法核验 codex');
+        // Frozen at sessionConfigUpdatedAt - request.createdAt (3.5s), never wall-clock 39:59.
+        expect(p.elapsedMs).toBe(3_500);
+    });
+
+    it('freezes failed error duration via runner stamps when clock skew makes updatedAt precede request.createdAt', () => {
+        const p = run({
+            flavor: 'agy',
+            sessionConfigState: 'error',
+            sessionConfigErrorKind: 'relaunch',
+            sessionConfigError: 'daemon offline',
+            sessionConfigRequestedAt: 500,
+            sessionConfigUpdatedAt: 900,
+        }, [], 600_000);
+        if (p?.phase !== 'failed') throw new Error(p?.phase);
+        expect(p.elapsedMs).toBe(400);
+    });
+
     it('is cancellable only while queued on an Agent that can cancel', () => {
         const caps = { sessionCapabilities: { refresh: true, authentication: true, runtimeConfiguration: false, cancelRefresh: true } };
         const queued = run({ flavor: 'claude', sessionConfigState: 'queued', ...caps, pendingHandoff: { from: 'Claude Code', source: 'compiled', briefing: 'x' } });

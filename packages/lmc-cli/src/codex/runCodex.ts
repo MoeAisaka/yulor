@@ -15,7 +15,7 @@ import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/uti
 import { SessionRefreshQueue } from './sessionRefresh';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { EngineAuthPreflightError, refreshErrorKind, tagRefreshError } from '@/utils/refreshErrors';
-import { clearStaleRefreshMetadata, isPendingState, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState, parseCancelRefreshRequest, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { preserveRefreshSelection } from '@/daemon/sessionRefresh';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { readAutoReloadRequest, readFallbackBriefing, readSwitchEngine, readSwitchSettings, type AutoReloadRequest } from '@/utils/engineSwitchRequest';
@@ -1507,11 +1507,34 @@ export async function runCodex(opts: {
     // Calling a queued refresh or switch off. Honest about being too late: once
     // the drain is applying, the cursor is mid-handover and the daemon may
     // already hold a reservation.
-    session.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
+    session.rpcHandlerManager.registerHandler('cancel-session-refresh', async (request?: unknown) => {
         if (refreshHandoff || configurationQueue.isApplying) return { status: 'too-late' };
         if (!configurationQueue.hasPendingRefresh) {
-            if (session.getMetadata()?.sessionConfigState === 'queued') {
+            const state = session.getMetadata()?.sessionConfigState;
+            if (state === 'queued') {
                 await session.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            } else {
+                const parsed = parseCancelRefreshRequest(request);
+                if (parsed.clearError && state === 'error') {
+                    let clearedError = false;
+                    await session.updateMetadata(m => {
+                        if (m.sessionConfigState !== 'error') {
+                            clearedError = false;
+                            return m;
+                        }
+                        clearedError = true;
+                        return clearStaleRefreshMetadata(m, { clearPendingHandoff: true });
+                    });
+                    if (clearedError) {
+                        switchTarget = undefined;
+                        switchSettings = {};
+                        handoffPort.disarm();
+                        if (parsed.target && parsed.target !== 'codex') {
+                            session.sendSessionEvent({ type: 'engine-switch-cancelled', target: parsed.target });
+                        }
+                        return { status: 'cancelled' };
+                    }
+                }
             }
             return { status: 'nothing-pending' };
         }

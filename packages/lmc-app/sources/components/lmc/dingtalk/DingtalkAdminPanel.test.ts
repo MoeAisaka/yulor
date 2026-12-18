@@ -272,6 +272,7 @@ describe('DingtalkAdminPanel robot replies', () => {
         const tree = await mountOn();
         await typeInto(tree, 'dingtalk-bot-cardTemplateId', ' tpl-1234.schema ');
         await typeInto(tree, 'dingtalk-bot-cardContentKey', 'markdown');
+        await typeInto(tree, 'dingtalk-bot-controlCardTemplateId', ' ctrl-5678.schema ');
         await pick(tree, 'dingtalk-bot-engine', 'claude');
         await typeInto(tree, 'dingtalk-bot-model', ' small-model ');
         await pick(tree, 'dingtalk-bot-effort', 'low');
@@ -280,7 +281,7 @@ describe('DingtalkAdminPanel robot replies', () => {
         await typeInto(tree, 'dingtalk-bot-groupRateLimitPerMin', '60');
         await press(tree, 'dingtalk-bot-save');
         expect(api.dingtalkConfigPut.mock.calls).toEqual([[{
-            botCardTemplateId: 'tpl-1234.schema', botCardContentKey: 'markdown',
+            botCardTemplateId: 'tpl-1234.schema', botCardContentKey: 'markdown', botControlCardTemplateId: 'ctrl-5678.schema',
             botDefaultEngine: 'claude', botDefaultModel: 'small-model', botDefaultEffort: 'low',
             botMaxConcurrent: 20, botUserCooldownSec: 0, botGroupRateLimitPerMin: 60,
         }]]);
@@ -307,7 +308,7 @@ describe('DingtalkAdminPanel robot replies', () => {
         await pick(tree, 'dingtalk-bot-effort', 'auto');
         await press(tree, 'dingtalk-bot-save');
         expect(api.dingtalkConfigPut).toHaveBeenCalledWith({
-            botCardTemplateId: null, botCardContentKey: 'content',
+            botCardTemplateId: null, botCardContentKey: 'content', botControlCardTemplateId: null,
             botDefaultEngine: null, botDefaultModel: null, botDefaultEffort: null,
             botMaxConcurrent: 3, botUserCooldownSec: 5, botGroupRateLimitPerMin: 6,
         });
@@ -319,6 +320,7 @@ describe('DingtalkAdminPanel robot replies', () => {
         ['userCooldownSec', '301', 'dingtalk.bot.invalidRange {\\"min\\":0,\\"max\\":300}'],
         ['groupRateLimitPerMin', '61', 'dingtalk.bot.invalidRange {\\"min\\":1,\\"max\\":60}'],
         ['cardTemplateId', 'a b', 'dingtalk.bot.cardTemplateInvalid'],
+        ['controlCardTemplateId', 'a b', 'dingtalk.bot.cardTemplateInvalid'],
         ['cardContentKey', 'a b', 'dingtalk.bot.cardKeyInvalid'],
     ])('points at %s = "%s" and does not save', async (field, value, message) => {
         const tree = await mountOn();

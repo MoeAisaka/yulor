@@ -4,10 +4,11 @@ import { ActivityIndicator, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
-import { useSession, useSessionMessages } from '@/sync/storage';
+import { useLocalSettingMutable, useSession, useSessionMessages } from '@/sync/storage';
 import { engineSwitchProgress, type EngineSwitchProgress, type SwitchStep } from '@/sync/engineSwitchProgress';
 import { ENGINE_NAMES, engineModelGroups } from '@/sync/engineModelCatalog';
-import { cancelSessionSwitch, peekPendingEngineModel, retrySessionRefresh, switchSessionEngine } from '@/sync/sessionConfiguration';
+import { isRefreshPending } from '@/sync/sessionRefreshProgress';
+import { cancelSessionSwitch, clearPendingEngineModel, dismissFailedSessionSwitch, peekPendingEngineModel, retrySessionRefresh, switchSessionEngine } from '@/sync/sessionConfiguration';
 import type { UserTextMessage } from '@/sync/typesMessage';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
@@ -31,6 +32,8 @@ import { t } from '@/text';
 export function EngineSwitchCard({ sessionId, message }: { sessionId: string; message: UserTextMessage }) {
     const session = useSession(sessionId);
     const { messages } = useSessionMessages(sessionId);
+    const [dismissedSwitchErrors, setDismissedSwitchErrors] = useLocalSettingMutable('dismissedSwitchErrors');
+    const [dismissedRefreshErrors, setDismissedRefreshErrors] = useLocalSettingMutable('dismissedRefreshErrors');
     const [now, setNow] = React.useState(Date.now);
     const progress = React.useMemo(() => engineSwitchProgress({
         request: message,
@@ -39,21 +42,69 @@ export function EngineSwitchCard({ sessionId, message }: { sessionId: string; me
         session: session ?? {},
         now,
     }), [message, messages, session, now]);
-    const running = progress?.phase === 'running';
+    const switchDismissKey = `${sessionId}:${message.id}`;
+    const isDismissed = Boolean(dismissedSwitchErrors?.[switchDismissKey]);
+    const running = progress?.phase === 'running' && !isDismissed;
     React.useEffect(() => {
         if (!running) return;
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, [running]);
 
+    const dismissFailed = React.useCallback(() => {
+        clearPendingEngineModel(sessionId);
+        const nextSwitch: Record<string, string> = { ...(dismissedSwitchErrors ?? {}), [switchDismissKey]: '1' };
+        const switchKeys = Object.keys(nextSwitch);
+        if (switchKeys.length > 200) {
+            for (const oldKey of switchKeys.slice(0, switchKeys.length - 200)) {
+                delete nextSwitch[oldKey];
+            }
+        }
+        setDismissedSwitchErrors(nextSwitch);
+
+        const meta = session?.metadata;
+        if (meta?.sessionConfigState === 'error' || isRefreshPending(meta?.sessionConfigState)) {
+            const failureSignature = `${meta.sessionConfigUpdatedAt ?? ''}:${meta.sessionConfigRequestedAt ?? ''}:${meta.sessionConfigError ?? ''}`;
+            if (failureSignature) {
+                const nextRefresh: Record<string, string> = { ...(dismissedRefreshErrors ?? {}), [sessionId]: failureSignature };
+                const refreshKeys = Object.keys(nextRefresh);
+                if (refreshKeys.length > 200) {
+                    for (const oldKey of refreshKeys.slice(0, refreshKeys.length - 200)) {
+                        delete nextRefresh[oldKey];
+                    }
+                }
+                setDismissedRefreshErrors(nextRefresh);
+            }
+        }
+        if (progress?.phase === 'failed' && !progress.afterRestart && meta?.flavor !== progress.to) {
+            void dismissFailedSessionSwitch(sessionId, {
+                target: progress.to,
+                emitCancelledEvent: true,
+            });
+        }
+    }, [
+        dismissedRefreshErrors,
+        dismissedSwitchErrors,
+        progress,
+        session?.metadata,
+        sessionId,
+        setDismissedRefreshErrors,
+        setDismissedSwitchErrors,
+        switchDismissKey,
+    ]);
+
     if (!progress || progress.phase === 'complete') return null;
     if (progress.phase === 'superseded' || progress.phase === 'cancelled') {
         return <Text style={styles.superseded}>{t(progress.phase === 'cancelled' ? 'lmc.engineSwitch.cancelled' : 'lmc.engineSwitch.superseded')}</Text>;
     }
-    return <SwitchCard sessionId={sessionId} progress={progress} active={!!session?.active} host={session?.metadata?.host ?? null} />;
+    if (isDismissed) {
+        if (progress.phase === 'failed' && progress.afterRestart) return null;
+        return <Text style={styles.superseded}>{t('lmc.engineSwitch.cancelled')}</Text>;
+    }
+    return <SwitchCard sessionId={sessionId} progress={progress} active={!!session?.active} host={session?.metadata?.host ?? null} onDismissFailed={dismissFailed} />;
 }
 
-function SwitchCard({ sessionId, progress, active, host }: { sessionId: string; progress: Extract<EngineSwitchProgress, { phase: 'running' | 'failed' }>; active: boolean; host: string | null }) {
+function SwitchCard({ sessionId, progress, active, host, onDismissFailed }: { sessionId: string; progress: Extract<EngineSwitchProgress, { phase: 'running' | 'failed' }>; active: boolean; host: string | null; onDismissFailed: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [retrying, setRetrying] = React.useState(false);
@@ -145,6 +196,18 @@ function SwitchCard({ sessionId, progress, active, host }: { sessionId: string; 
                 <View style={styles.actions}>
                     {retryError ? <Text style={[styles.retryError, { color: theme.colors.status.error }]}>{retryError}</Text> : <View style={{ flex: 1 }} />}
                     <Pressable
+                        testID="engine-switch-cancel"
+                        accessibilityRole="button"
+                        disabled={retrying}
+                        onPress={onDismissFailed}
+                        style={({ pressed }) => [styles.cancel, { borderColor: colors.border, opacity: retrying ? 0.6 : pressed ? 0.7 : 1 }]}
+                    >
+                        <Text style={[styles.cancelLabel, { color: theme.colors.text }]}>
+                            {progress.afterRestart ? t('lmc.common.close') : t('lmc.engineSwitch.cancel')}
+                        </Text>
+                    </Pressable>
+                    <Pressable
+                        testID="engine-switch-retry"
                         accessibilityRole="button"
                         disabled={retrying}
                         onPress={retry}

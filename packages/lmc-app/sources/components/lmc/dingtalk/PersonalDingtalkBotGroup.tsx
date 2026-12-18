@@ -149,7 +149,7 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
         : groupState.kind === 'empty' ? t('orgAccess.personalBot.groupsOnEmpty')
             : t('orgAccess.personalBot.groupsOn', { count: groupState.count });
 
-    const textField = (field: 'appKey' | 'corpId' | 'cardTemplateId' | 'cardContentKey' | 'model', label: string, maxLength: number, placeholder?: string) => (
+    const textField = (field: 'appKey' | 'corpId' | 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId' | 'model', label: string, maxLength: number, placeholder?: string) => (
         <TextInput
             testID={`personal-bot-${field}`}
             accessibilityLabel={label}
@@ -295,6 +295,13 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                             {textField('cardContentKey', t('dingtalk.bot.cardKey'), 64, DEFAULT_CARD_CONTENT_KEY)}
                         </Field>
                     </View>
+                    <Field
+                        label={t('dingtalk.bot.controlCardTemplate')}
+                        hint={t('dingtalk.bot.controlCardTemplateHint')}
+                        error={invalid.includes('controlCardTemplateId') ? t('dingtalk.bot.cardTemplateInvalid') : undefined}
+                    >
+                        {textField('controlCardTemplateId', t('dingtalk.bot.controlCardTemplate'), 128)}
+                    </Field>
                     <Field label={t('dingtalk.bot.engine')}>
                         <SettingsSegmentedControl<DingtalkBotEngine | 'auto'>
                             testIDPrefix="personal-bot-engine"

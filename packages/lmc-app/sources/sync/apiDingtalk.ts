@@ -45,6 +45,7 @@ export type DingtalkConfig = {
     botAllowedGroups?: string[];
     botCardTemplateId?: string | null;
     botCardContentKey?: string;
+    botControlCardTemplateId?: string | null;
     botDefaultEngine?: DingtalkBotEngine | null;
     botDefaultModel?: string | null;
     botDefaultEffort?: DingtalkBotEffort | null;
@@ -66,6 +67,7 @@ export type DingtalkConfigPatch = {
     botAllowedGroups?: string[];
     botCardTemplateId?: string | null;
     botCardContentKey?: string;
+    botControlCardTemplateId?: string | null;
     botDefaultEngine?: DingtalkBotEngine | null;
     botDefaultModel?: string | null;
     botDefaultEffort?: DingtalkBotEffort | null;
@@ -105,6 +107,7 @@ export type PersonalDingtalkBotView = {
     appSecret: { configured: boolean; updatedAt: number | null };
     cardTemplateId: string | null;
     cardContentKey: string;
+    controlCardTemplateId?: string | null;
     defaultEngine: DingtalkBotEngine | null;
     defaultModel: string | null;
     defaultEffort: DingtalkBotEffort | null;
@@ -123,6 +126,7 @@ export type PersonalDingtalkBotPatch = {
     corpId?: string | null;
     cardTemplateId?: string | null;
     cardContentKey?: string;
+    controlCardTemplateId?: string | null;
     defaultEngine?: DingtalkBotEngine | null;
     defaultModel?: string | null;
     defaultEffort?: DingtalkBotEffort | null;
@@ -242,7 +246,7 @@ export const dingtalkBotReconnect = () =>
     dingtalkRequest<{ status: DingtalkBotStatus }>('/v1/lmc/dingtalk/bot/reconnect', { method: 'POST' });
 
 const PERSONAL_BOT_SELF_FIELDS = [
-    'enabled', 'appKey', 'appSecret', 'corpId', 'cardTemplateId', 'cardContentKey',
+    'enabled', 'appKey', 'appSecret', 'corpId', 'cardTemplateId', 'cardContentKey', 'controlCardTemplateId',
     'defaultEngine', 'defaultModel', 'defaultEffort', 'maxConcurrent', 'sessionTtlHours',
 ] as const satisfies ReadonlyArray<keyof PersonalDingtalkBotPatch>;
 

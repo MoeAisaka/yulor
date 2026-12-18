@@ -30,7 +30,7 @@ import { assertModelSelectionAllowed, type EffectiveMemberPolicy } from '../memb
 import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
-import { createBotReplySession, replyViaSessionWebhook, type BotReplyTimers } from './botReply';
+import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmMarkdown, updateInteractiveCard, type BotReplyTimers } from './botReply';
 import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
 import { clearActiveBotTurnChannel, markBotTurnAttributionEnded, markBotTurnChannelEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from './botTurnAttribution';
@@ -131,7 +131,89 @@ export type BotInbound = {
     /** Pictures and files of the message. Only ever downloaded for single chat. */
     media: BotInboundMedia[];
     mediaTruncated: boolean;
+    /** Set while a control panel is being built: what the robot would have said goes here instead. */
+    sink?: string[];
 };
+
+// ---------------------------------------------------------------------------------------------
+// Interactive cards (v2.10.55): the single-chat control panel and the AI Card quick-action bar
+// ---------------------------------------------------------------------------------------------
+
+export const BOT_CARD_SLOTS = 12;
+export const BOT_CARD_FOOTER_SLOTS = 4;
+export const BOT_CARD_REGISTRY_MAX = 500;
+export const BOT_CARD_REGISTRY_TTL_MS = 24 * 60 * 60_000;
+export const BOT_CARD_MODELS_PER_PAGE = 11;
+/** AI Card bottom-bar buttons and the command each one stands for. Nothing else is accepted. */
+export const BOT_CARD_ACTIONS: Record<string, string> = {
+    open_sessions: '/sessions',
+    open_model: '/model',
+    open_effort: '/effort',
+    open_status: '/menu',
+    new_session: '/new',
+};
+export const BOT_EFFORT_LABELS: Record<string, string> = { low: 'low · 快速', medium: 'medium · 均衡', high: 'high · 深度', xhigh: 'xhigh · 极致' };
+
+export type DingtalkCardCallback = {
+    outTrackId: string | null;
+    userId: string | null;
+    corpId: string | null;
+    spaceType: string | null;
+    spaceId: string | null;
+    params: Record<string, unknown>;
+};
+
+const jsonObject = (value: unknown): Record<string, unknown> | null => {
+    let parsed = value;
+    if (typeof value === 'string') {
+        if (value.length > 64 * 1024) return null;
+        try {
+            parsed = JSON.parse(value);
+        } catch {
+            return null;
+        }
+    }
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+};
+
+/**
+ * Reads one card callback: who clicked, on which card, in which space, and the button's params
+ * (`content.cardPrivateData.params`, else `value.cardPrivateData.params` or `value.params`).
+ */
+export function parseDingtalkCardCallback(payload: Record<string, unknown>): DingtalkCardCallback {
+    const str = (value: unknown, max = 256): string | null => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null);
+    const paramsOf = (source: Record<string, unknown> | null): Record<string, unknown> | null =>
+        jsonObject(jsonObject(source?.cardPrivateData)?.params) ?? jsonObject(source?.params);
+    const params = paramsOf(jsonObject(payload.content)) ?? paramsOf(jsonObject(payload.value)) ?? {};
+    return {
+        outTrackId: str(payload.outTrackId),
+        userId: str(payload.userId, 128),
+        corpId: str(payload.corpId, 64),
+        spaceType: str(payload.spaceType, 32)?.toLowerCase() ?? null,
+        spaceId: str(payload.spaceId),
+        params,
+    };
+}
+
+/** `[label](dtmd://…sendMessage…)`: one tap in the DingTalk client sends `command` as the member. */
+export function dtmdLink(label: string, command: string): string {
+    return `[${label.replace(/[\[\]()]/g, ' ')}](dtmd://dingtalkclient/sendMessage?content=${encodeURIComponent(command)})`;
+}
+
+export type BotPanelButton = { label: string; command: string; active?: boolean };
+export type BotPanel = { title: string; body: string; buttons: BotPanelButton[]; footer: BotPanelButton[] };
+
+/** The flat template fields of a control card; every slot is written, so stale buttons disappear. */
+export function botPanelParams(panel: BotPanel): Record<string, string> {
+    const params: Record<string, string> = { title: panel.title, body: panel.body.trim() || panel.title };
+    for (let index = 0; index < BOT_CARD_SLOTS; index += 1) {
+        const button = panel.buttons[index];
+        params[`b${index}`] = button ? (button.active ? `✓ ${button.label}` : button.label) : '';
+        params[`c${index}`] = button?.active ? 'blue' : 'gray';
+    }
+    for (let index = 0; index < BOT_CARD_FOOTER_SLOTS; index += 1) params[`f${index}`] = panel.footer[index]?.label ?? '';
+    return params;
+}
 
 const asString = (value: unknown, max: number): string | null =>
     typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
@@ -808,6 +890,8 @@ export function createDingtalkBotBridge(deps: {
     sessionTtlMs?: () => number | null;
 }): DingtalkBotControl & {
     handleMessage: (payload: Record<string, unknown>) => Promise<void>;
+    /** One click on a card the robot delivered (stream topic `/v1.0/card/instances/callback`). */
+    handleCardCallback: (payload: Record<string, unknown>) => Promise<void>;
     stop: () => void;
     activeTurns: () => number;
 } {
@@ -875,13 +959,26 @@ export function createDingtalkBotBridge(deps: {
         return true;
     };
     const say = async (inbound: BotInbound, text: string): Promise<void> => {
-        await replyViaSessionWebhook({ fetch: deps.fetch }, {
+        if (inbound.sink) {
+            inbound.sink.push(text);
+            return;
+        }
+        const sent = await replyViaSessionWebhook({ fetch: deps.fetch }, {
             sessionWebhook: inbound.sessionWebhook,
             title: 'Yulor',
             text,
             isGroup: inbound.isGroup,
             senderStaffId: inbound.senderStaffId,
         }).catch(() => false);
+        if (!sent && !inbound.isGroup && !inbound.sessionWebhook) {
+            const robotCode = inbound.robotCode ?? deps.runtime().credentials?.appKey ?? '';
+            await sendProactiveDmMarkdown({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken }, {
+                robotCode,
+                userId: inbound.senderStaffId,
+                title: 'Yulor',
+                text,
+            }).catch(() => false);
+        }
     };
     const notice = async (inbound: BotInbound, key: string, text: string, intervalMs = NOTICE_INTERVAL_MS): Promise<void> => {
         if (once(key, intervalMs)) await say(inbound, text);
@@ -1037,15 +1134,22 @@ export function createDingtalkBotBridge(deps: {
      * session this chat is in, asks which one to continue, or goes to the landing session. Returns
      * whether an agent turn was run; a list or a switch alone does not count towards the cooldown.
      */
-    async function runDirectMessage(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, text: string, access: BotAccess): Promise<boolean> {
+    async function runDirectMessage(
+        inbound: BotInbound,
+        sender: BotSender,
+        runtime: DingtalkRuntime,
+        text: string,
+        access: BotAccess,
+        onBeforeStashedTurn?: (noticeText: string) => Promise<void>,
+    ): Promise<boolean> {
         const key = sessionKeyOf(inbound, sender.accountId);
         const open = openPicker(key);
         const use = /^\/use\s+(\S+)$/i.exec(inbound.typed);
         const choice = use ? parseBotPickerDigit(use[1]) : open && inbound.media.length === 0 ? parseBotPickerDigit(inbound.typed) : null;
         if (choice !== null) {
-            if (open) return pickSession(inbound, sender, runtime, access, key, open, choice);
+            if (open) return pickSession(inbound, sender, runtime, access, key, open, choice, onBeforeStashedTurn);
             const entries = choice === 0 ? [] : (await loadRecentSessions(key, sender.accountId))?.entries;
-            if (entries) return pickSession(inbound, sender, runtime, access, key, { entries, stash: null, expiresAt: 0 }, choice);
+            if (entries) return pickSession(inbound, sender, runtime, access, key, { entries, stash: null, expiresAt: 0 }, choice, onBeforeStashedTurn);
             await say(inbound, BOT_SESSIONS_UNREADABLE_TEXT);
             return false;
         }
@@ -1067,7 +1171,15 @@ export function createDingtalkBotBridge(deps: {
             const recent = await loadRecentSessions(key, sender.accountId);
             if (recent && recent.entries.length > 0) {
                 const greeting = inbound.media.length === 0 && text === inbound.typed && isBotGreeting(text);
-                await showPicker(inbound, key, recent, greeting ? null : { text, media: inbound.media, mediaTruncated: inbound.mediaTruncated });
+                const stash = greeting ? null : { text, media: inbound.media, mediaTruncated: inbound.mediaTruncated };
+                if (runtime.botControlCardTemplateId) {
+                    // The list becomes session buttons on a control card; the Markdown list is only its fallback.
+                    inbound.sink = [];
+                    await showPicker(inbound, key, recent, stash);
+                    await deliverPanel({ kind: 'sessions', page: 0, inbound, sender, runtime, access }, null);
+                } else {
+                    await showPicker(inbound, key, recent, stash);
+                }
                 return false;
             }
         }
@@ -1129,12 +1241,22 @@ export function createDingtalkBotBridge(deps: {
      * Carries out a choice. The waiting message is answered on the webhook of the message that chose,
      * and it is only let go once its session is ready: after a failure another number still runs it.
      */
-    async function pickSession(inbound: BotInbound, sender: BotSender, runtime: DingtalkRuntime, access: BotAccess, key: string, picker: BotPicker, choice: number): Promise<boolean> {
+    async function pickSession(
+        inbound: BotInbound,
+        sender: BotSender,
+        runtime: DingtalkRuntime,
+        access: BotAccess,
+        key: string,
+        picker: BotPicker,
+        choice: number,
+        onBeforeStashedTurn?: (noticeText: string) => Promise<void>,
+    ): Promise<boolean> {
         const { stash } = picker;
         const keepOpen = () => {
             if (picker.entries.length > 0 || stash) setBounded(pickers, key, { ...picker, expiresAt: now() + BOT_PICKER_WINDOW_MS });
         };
-        const resumed = stash ? { ...inbound, text: stash.text, typed: stash.text, media: stash.media, mediaTruncated: stash.mediaTruncated } : inbound;
+        // Clear any panel sink before running a stashed turn so turn notices never go into a dead sink.
+        const resumed = stash ? { ...inbound, sink: undefined, text: stash.text, typed: stash.text, media: stash.media, mediaTruncated: stash.mediaTruncated } : inbound;
         if (choice === 0) {
             let landing: BotSessionEntry | null;
             try {
@@ -1148,12 +1270,18 @@ export function createDingtalkBotBridge(deps: {
             pickers.delete(key);
             if (landing) {
                 skipPickerOnce.delete(key);
-                if (stash) return continueSession(resumed, sender, runtime, access, key, landing, stash.text);
+                if (stash) {
+                    await onBeforeStashedTurn?.(`已回到默认承接会话（${ENGINE_LABELS[landing.engine]}），正在处理你刚才的消息…\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
+                    return continueSession(resumed, sender, runtime, access, key, landing, stash.text);
+                }
                 await say(inbound, `已回到默认承接会话（${ENGINE_LABELS[landing.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
                 return false;
             }
             sessions.delete(key);
-            if (stash) return startLanding(resumed, sender, runtime, access, key, stash.text);
+            if (stash) {
+                await onBeforeStashedTurn?.('已进入默认承接会话，正在处理你刚才的消息…');
+                return startLanding(resumed, sender, runtime, access, key, stash.text);
+            }
             setBounded(skipPickerOnce, key, now() + BOT_PICKER_WINDOW_MS);
             await say(inbound, '已准备好默认承接会话，请直接发送你的问题。');
             return false;
@@ -1186,7 +1314,10 @@ export function createDingtalkBotBridge(deps: {
             ? { ...previous, updatedAt: now() }
             : { sessionId: attached.sessionId, engine: attached.engine, updatedAt: now(), attached: true, ...(attached.native ? { native: attached.native } : {}) };
         sessions.set(key, stored);
-        if (stash) return continueSession(resumed, sender, runtime, access, key, stored, stash.text);
+        if (stash) {
+            await onBeforeStashedTurn?.(`已切换到「${title}」（${ENGINE_LABELS[attached.engine]}），正在处理你刚才的消息…\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
+            return continueSession(resumed, sender, runtime, access, key, stored, stash.text);
+        }
         await say(inbound, `已切换到「${title}」（${ENGINE_LABELS[attached.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
         return false;
     }
@@ -1222,10 +1353,10 @@ export function createDingtalkBotBridge(deps: {
             '**要接着哪个会话继续？** 2 分钟内回复编号即可。',
             // Bullets, not an ordered list: Markdown would renumber the trailing 0.
             [
-                ...recent.entries.map((entry, index) => `- **${index + 1}** [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId})${state(entry)}`),
+                ...recent.entries.map((entry, index) => `- **${index + 1}** [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId})${state(entry)} · ${dtmdLink('选择', `/use ${index + 1}`)}`),
                 landing
-                    ? `- **0** [继续默认承接会话](${origin}/session/${landing.sessionId})${recent.landing ? state(recent.landing) : ''}`
-                    : '- **0** 进入默认承接会话',
+                    ? `- **0** [继续默认承接会话](${origin}/session/${landing.sessionId})${recent.landing ? state(recent.landing) : ''} · ${dtmdLink('进入', '/use 0')}`
+                    : `- **0** 进入默认承接会话 · ${dtmdLink('进入', '/use 0')}`,
             ].join('\n'),
             stash
                 ? `你刚才的消息${stash.text ? `「${sessionTitle(stash.text)}」` : ''}已保留，选好后会直接处理，不用重发。`
@@ -1331,6 +1462,8 @@ export function createDingtalkBotBridge(deps: {
             cardContentKey: runtime.botCardContentKey,
             // The shared group session belongs to the host account: speakers get no link into it.
             ...(speaker ? {} : { suffix: `[在 Yulor 中查看](${origin}/session/${sessionId})` }),
+            // The quick-action bar (switch session / model / effort, new session) belongs to single chat only.
+            extraParams: { dmBar: inbound.isGroup ? '0' : '1' },
         });
 
         const texts: string[] = [];
@@ -1474,6 +1607,11 @@ export function createDingtalkBotBridge(deps: {
             if (chosen?.restore) patchDirectSession(key, sessionId, ({ restore: _done, ...entry }) => entry);
             replyOpen = true;
             await reply.start('正在思考…');
+            // A single-chat AI Card carries the quick-action bar: its clicks are bound to this sender.
+            const aiOutTrackId = !inbound.isGroup && !speaker ? reply.outTrackId() : null;
+            if (aiOutTrackId) {
+                registerCard(aiOutTrackId, { staffId: inbound.senderStaffId, accountId: sender.accountId, corpId: inbound.senderCorpId, conversationId: inbound.conversationId, isGroup: false, kind: 'ai', slots: {}, updatedAt: now() });
+            }
             postedSeq = posted.seq;
             for (const event of early.splice(0)) onEvent(event);
             let outcome = await finishedTurn;
@@ -1544,6 +1682,264 @@ export function createDingtalkBotBridge(deps: {
         }
     }
 
+    // ---- interactive cards ----------------------------------------------------------------
+
+    type CardEntry = {
+        staffId: string;
+        accountId: string;
+        corpId: string;
+        conversationId: string;
+        isGroup: false;
+        kind: 'control' | 'ai';
+        /** Slot -> command, decided here. A click can only ever run one of these. */
+        slots: Record<string, string>;
+        updatedAt: number;
+    };
+    const cardInstances = new Map<string, CardEntry>();
+    const cardEntry = (outTrackId: string | null): CardEntry | null => {
+        if (!outTrackId) return null;
+        const entry = cardInstances.get(outTrackId);
+        if (!entry) return null;
+        if (now() - entry.updatedAt > BOT_CARD_REGISTRY_TTL_MS) {
+            cardInstances.delete(outTrackId);
+            return null;
+        }
+        return entry;
+    };
+    const registerCard = (outTrackId: string, entry: CardEntry) => {
+        cardInstances.delete(outTrackId);
+        cardInstances.set(outTrackId, entry);
+        for (const [id, value] of cardInstances) if (now() - value.updatedAt > BOT_CARD_REGISTRY_TTL_MS) cardInstances.delete(id);
+        while (cardInstances.size > BOT_CARD_REGISTRY_MAX) {
+            const oldest = cardInstances.keys().next().value;
+            if (oldest === undefined) break;
+            cardInstances.delete(oldest);
+        }
+    };
+
+    type PanelKind = 'sessions' | 'switched' | 'model' | 'model-set' | 'effort' | 'status' | 'new';
+    type PanelRun = { kind: PanelKind; page: number; inbound: BotInbound; sender: BotSender; runtime: DingtalkRuntime; access: BotAccess };
+    /** Where a panel came from: a click on a card (updated in place when it is a control card), or a typed command. */
+    type CardOrigin = { outTrackId: string | null; fromControl: boolean };
+
+    /** Which panel a single-chat command opens; null when it stays an ordinary text reply. */
+    function panelKindOf(command: string, fromCard: boolean): { kind: PanelKind; page: number } | null {
+        if (command === '/sessions' || command === '/switch') return { kind: 'sessions', page: 0 };
+        if (command === '/model') return { kind: 'model', page: 0 };
+        if (command === '/effort') return { kind: 'effort', page: 0 };
+        if (command === '/status' || command === '/help' || command === '/menu' || command === '/reset') return { kind: 'status', page: 0 };
+        if (command === '/new') return { kind: 'new', page: 0 };
+        if (!fromCard) return null;
+        const page = /^#model-page:(\d{1,3})$/.exec(command);
+        if (page) return { kind: 'model', page: Number(page[1]) };
+        if (/^\/use\s+\d$/.test(command)) return { kind: 'switched', page: 0 };
+        if (/^\/model\s+\S+$/.test(command)) return { kind: 'model-set', page: 0 };
+        if (/^\/effort\s+\S+$/.test(command)) return { kind: 'effort', page: 0 };
+        return null;
+    }
+
+    const sessionsButton: BotPanelButton = { label: '切会话', command: '/sessions' };
+    const modelButton: BotPanelButton = { label: '切模型', command: '/model' };
+    const effortButton: BotPanelButton = { label: '思考深度', command: '/effort' };
+    const newButton: BotPanelButton = { label: '新会话', command: '/new' };
+    const consoleButton: BotPanelButton = { label: '控制台', command: '/menu' };
+
+    function effortButtons(route: BotRouting | null): BotPanelButton[] {
+        return [
+            ...Object.entries(BOT_EFFORT_LABELS).map(([level, label]) => ({ label, command: `/effort ${level}`, active: route?.effort === level })),
+            { label: '恢复默认', command: '/effort reset' },
+        ];
+    }
+
+    async function buildPanel(run: PanelRun): Promise<BotPanel> {
+        const { inbound, sender, runtime, access } = run;
+        const key = sessionKeyOf(inbound, sender.accountId);
+        const said = (inbound.sink ?? []).join('\n\n').trim();
+        const target = settingsTarget(key);
+        const route = targetRoute(target, inbound, sender, runtime, access);
+        const summary = route
+            ? `引擎：${ENGINE_LABELS[route.engine]} · 模型：${route.model ? plain(route.model) : '默认'} · 思考深度：${route.effort ?? '默认'}`
+            : BOT_NO_ENGINE_TEXT;
+        const current = rememberedSession(key);
+        switch (run.kind) {
+            case 'sessions': {
+                const picker = openPicker(key);
+                const recent = picker?.entries ?? [];
+                return {
+                    title: '切换会话',
+                    body: picker?.stash
+                        ? `点击下方按钮选择要续接的会话，刚才的消息${picker.stash.text ? `「${sessionTitle(picker.stash.text)}」` : ''}会在切换后自动处理（2 分钟内有效）。`
+                        : recent.length === 0 && !landingOf(key) && said
+                            ? said
+                            : current ? '点击下方按钮选择要续接的会话，或直接发消息继续当前会话。' : '点击下方按钮选择要续接的会话，或直接发消息进入默认承接会话。',
+                    buttons: [
+                        { label: landingOf(key) ? '0 · 继续默认承接会话' : '0 · 默认承接会话', command: '/use 0', active: Boolean(current && current.sessionId === landingOf(key)?.sessionId) },
+                        ...recent.slice(0, 8).map((entry, index) => ({
+                            label: `${index + 1} · ${sessionTitle(entry.title)} · ${relativeTime(entry.updatedAt)}`,
+                            command: `/use ${index + 1}`,
+                            active: entry.sessionId === current?.sessionId,
+                        })),
+                    ],
+                    footer: [{ label: '新建会话', command: '/new' }, modelButton, effortButton, { label: '刷新', command: '/sessions' }],
+                };
+            }
+            case 'switched':
+                return { title: '已切换会话', body: said || summary, buttons: [], footer: [modelButton, effortButton, sessionsButton, newButton] };
+            case 'new':
+                return { title: '已开启新会话', body: said || '下一条消息会进入全新的默认承接会话。', buttons: [], footer: [sessionsButton, modelButton, effortButton] };
+            case 'model-set':
+                return { title: '模型已切换', body: `${said ? `${said}\n\n` : ''}${summary}`, buttons: effortButtons(route), footer: [sessionsButton, consoleButton] };
+            case 'effort':
+                return {
+                    title: '调整思考深度',
+                    body: `${said && !said.startsWith('当前思考深度') ? `${said}\n\n` : ''}${summary}`,
+                    buttons: effortButtons(route),
+                    footer: [modelButton, sessionsButton, { label: '恢复默认', command: '/effort reset' }, consoleButton],
+                };
+            case 'model': {
+                const owner = route && target?.engine === route.engine ? target : null;
+                const models = route ? await loadAllowedModels(sender, route.engine, owner) ?? [] : [];
+                const paged = models.length > BOT_CARD_MODELS_PER_PAGE;
+                const perPage = paged ? BOT_CARD_MODELS_PER_PAGE - 1 : BOT_CARD_MODELS_PER_PAGE;
+                const pages = Math.max(1, Math.ceil(models.length / perPage));
+                const page = Math.min(Math.max(0, run.page), pages - 1);
+                const buttons: BotPanelButton[] = models.slice(page * perPage, (page + 1) * perPage).map((model) => ({
+                    label: plain(model.name || model.id) || model.id,
+                    command: `/model ${model.id}`,
+                    active: route?.model === model.id,
+                }));
+                if (paged) {
+                    if (page > 0) buttons.push({ label: '‹ 上一页', command: `#model-page:${page - 1}` });
+                    if (page < pages - 1) buttons.push({ label: '下一页 ›', command: `#model-page:${page + 1}` });
+                }
+                return {
+                    title: '选择模型',
+                    body: `${summary}${paged ? `\n\n第 ${page + 1}/${pages} 页` : ''}${models.length === 0 ? '\n\n暂时无法读取可用模型。' : ''}`,
+                    buttons: buttons.slice(0, BOT_CARD_SLOTS),
+                    footer: [effortButton, { label: '恢复默认', command: '/model reset' }, sessionsButton, consoleButton],
+                };
+            }
+            case 'status':
+            default:
+                return {
+                    title: 'Yulor 控制台',
+                    body: `${said && run.inbound.typed !== '/help' ? `${said}\n\n` : ''}当前会话：${current ? `[在 Yulor 中查看](${origin}/session/${current.sessionId})` : '尚未开始'}\n\n${summary}`,
+                    buttons: [
+                        { label: '切换会话', command: '/sessions' },
+                        { label: '切换模型', command: '/model' },
+                        { label: '调整思考深度', command: '/effort' },
+                        { label: '新建默认会话', command: '/new' },
+                        { label: '恢复默认模型与思考', command: '/reset' },
+                    ],
+                    footer: [],
+                };
+        }
+    }
+
+    /** Markdown to send to the chat itself, with every button as a one-tap `dtmd://` link. */
+    function panelMarkdown(panel: BotPanel, said: string): string {
+        const footer = panel.footer.filter((button) => !button.command.startsWith('#'));
+        // Commands whose text already includes inline dtmd:// links (sessions, model) only get the compact footer.
+        if (said && said.includes('dtmd://')) {
+            return [
+                said,
+                footer.length > 0 ? `快捷操作：${footer.map((button) => dtmdLink(button.label, button.command)).join(' · ')}` : '',
+            ].filter(Boolean).join('\n\n');
+        }
+        const buttons = [...panel.buttons, ...footer].filter((button) => !button.command.startsWith('#'));
+        return [
+            // The full answer the command gave, when it gave one; the card's short summary otherwise.
+            ...(said ? [said] : [`**${panel.title}**`, panel.body.trim()]),
+            buttons.map((button) => `- ${dtmdLink(`${button.active ? '✓ ' : ''}${button.label}`, button.command)}`).join('\n'),
+        ].filter(Boolean).join('\n\n');
+    }
+
+    /** Single chat, without a live webhook when the panel came from a click: the robot sends it itself. */
+    async function sayDirect(inbound: BotInbound, robotCode: string, text: string): Promise<void> {
+        const sent = await replyViaSessionWebhook({ fetch: deps.fetch }, { sessionWebhook: inbound.sessionWebhook, title: 'Yulor', text, isGroup: false, senderStaffId: inbound.senderStaffId }).catch(() => false);
+        if (!sent) await sendProactiveDmMarkdown({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken }, { robotCode, userId: inbound.senderStaffId, title: 'Yulor', text }).catch(() => false);
+    }
+
+    /** Shows the panel: in place on the clicked control card, else a new control card, else clickable Markdown. */
+    async function deliverPanel(run: PanelRun, origin: CardOrigin | null): Promise<void> {
+        const { inbound, sender, runtime } = run;
+        const panel = await buildPanel(run);
+        const said = (inbound.sink ?? []).join('\n\n').trim();
+        inbound.sink = undefined;
+        const robotCode = inbound.robotCode ?? runtime.credentials?.appKey ?? '';
+        const slots: Record<string, string> = {};
+        panel.buttons.slice(0, BOT_CARD_SLOTS).forEach((button, index) => { slots[`b${index}`] = button.command; });
+        panel.footer.slice(0, BOT_CARD_FOOTER_SLOTS).forEach((button, index) => { slots[`f${index}`] = button.command; });
+        const entry: CardEntry = {
+            staffId: inbound.senderStaffId,
+            accountId: sender.accountId,
+            corpId: inbound.senderCorpId,
+            conversationId: inbound.conversationId,
+            isGroup: false,
+            kind: 'control',
+            slots,
+            updatedAt: now(),
+        };
+        const templateId = runtime.botControlCardTemplateId;
+        if (templateId && robotCode) {
+            const cardDeps = { fetch: deps.fetch, getAppToken: deps.backend.getAppToken };
+            const params = botPanelParams(panel);
+            if (origin?.fromControl && origin.outTrackId && await updateInteractiveCard(cardDeps, { outTrackId: origin.outTrackId, cardParamMap: params })) {
+                registerCard(origin.outTrackId, entry);
+                return;
+            }
+            const outTrackId = await createAndDeliverInteractiveCard(cardDeps, { cardTemplateId: templateId, cardParamMap: params, target: { senderStaffId: inbound.senderStaffId, robotCode } });
+            if (outTrackId) {
+                registerCard(outTrackId, entry);
+                return;
+            }
+        }
+        await sayDirect(inbound, robotCode, panelMarkdown(panel, said));
+    }
+
+    /**
+     * One click on a card the robot delivered. Single chat only, from the person the card was
+     * delivered to: the click becomes that person's own command and passes every check a typed
+     * message passes (organisation, binding, owner of a personal robot, robot permission).
+     */
+    async function handleCardCallback(payload: Record<string, unknown>): Promise<void> {
+        const runtime = deps.runtime();
+        if (!runtime.botActive || !runtime.credentials) return;
+        const click = parseDingtalkCardCallback(payload);
+        if (!click.userId || !DINGTALK_USER_ID_RE.test(click.userId)) return;
+        if (click.spaceType === 'im_group' || click.spaceType === 'group') return;
+        const entry = cardEntry(click.outTrackId);
+        if (click.outTrackId && cardInstances.has(click.outTrackId) && cardInstances.get(click.outTrackId)!.staffId !== click.userId) return;
+        if (entry && (entry.staffId !== click.userId || entry.isGroup)) return;
+        const corpId = click.corpId ?? entry?.corpId ?? runtime.credentials.corpId;
+        let command: string | null = null;
+        let fromControl = false;
+        const slot = typeof click.params.slot === 'string' ? click.params.slot : null;
+        const act = typeof click.params.act === 'string' ? click.params.act : null;
+        if (slot !== null) {
+            if (!/^(?:b(?:[0-9]|1[01])|f[0-3])$/.test(slot)) return;
+            // Server-side lookup only; an expired or unknown card gets a fresh console instead.
+            command = entry?.kind === 'control' ? entry.slots[slot] ?? null : null;
+            fromControl = Boolean(entry && entry.kind === 'control');
+            if (!command) command = '/menu';
+        } else if (act !== null && Object.prototype.hasOwnProperty.call(BOT_CARD_ACTIONS, act)) {
+            command = BOT_CARD_ACTIONS[act];
+        } else {
+            return;
+        }
+        const conversationId = entry?.conversationId ?? `cardcb${click.userId.replace(/[^A-Za-z0-9_+=/.-]/g, '')}`.slice(0, 128);
+        await processMessage({
+            msgtype: 'text',
+            text: { content: command },
+            senderStaffId: click.userId,
+            senderCorpId: corpId,
+            conversationType: '1',
+            conversationId,
+            robotCode: runtime.credentials.appKey,
+            sessionWebhook: null,
+        }, { outTrackId: click.outTrackId, fromControl });
+    }
+
     function helpText(isGroup: boolean): string {
         return [
             '**Yulor 机器人**',
@@ -1599,7 +1995,7 @@ export function createDingtalkBotBridge(deps: {
             ? deps.backend.listAllowedModels(sender.accountId, sender.role, engine, target?.sessionId).catch((): null => null)
             : Promise.resolve(null);
     const modelLines = (models: readonly BotAllowedModel[]): string =>
-        models.slice(0, BOT_MODEL_LIST_MAX).map((model) => `- ${plain(model.id)}${model.efforts.length > 0 ? ` · ${model.efforts.map(plain).join(' / ')}` : ''}`).join('\n')
+        models.slice(0, BOT_MODEL_LIST_MAX).map((model) => `- ${plain(model.id)}${model.efforts.length > 0 ? ` · ${model.efforts.map(plain).join(' / ')}` : ''} · ${dtmdLink('切换', `/model ${model.id}`)}`).join('\n')
         + (models.length > BOT_MODEL_LIST_MAX ? `\n- 另有 ${models.length - BOT_MODEL_LIST_MAX} 个，可发送 \`/model 名称\` 直接匹配` : '');
 
     /**
@@ -1908,10 +2304,26 @@ export function createDingtalkBotBridge(deps: {
     }
 
     async function handleMessage(payload: Record<string, unknown>): Promise<void> {
+        await processMessage(payload, null);
+    }
+
+    async function processMessage(payload: Record<string, unknown>, cardOrigin: CardOrigin | null): Promise<void> {
+        const state: { switched: PanelRun | null } = { switched: null };
+        try {
+            await processMessageInner(payload, cardOrigin, state);
+        } finally {
+            // A session picked on a card: its panel follows whatever that pick ran.
+            if (state.switched) await deliverPanel(state.switched, cardOrigin);
+        }
+    }
+
+    async function processMessageInner(payload: Record<string, unknown>, cardOrigin: CardOrigin | null, state: { switched: PanelRun | null }): Promise<void> {
         const runtime = deps.runtime();
         if (!runtime.botActive || !runtime.credentials) return;
         const inbound = parseBotInbound(payload);
         if (!inbound) return;
+        // A click is never a group message, whatever its payload says.
+        if (cardOrigin && inbound.isGroup) return;
         // Only our own organisation: both the sender and (when stated) the robot's tenant. A personal
         // robot without a configured organisation is bound by its owner's binding instead (below).
         const corpId = runtime.credentials.corpId;
@@ -1978,7 +2390,39 @@ export function createDingtalkBotBridge(deps: {
             await notice(inbound, `too-long:${sender.accountId}`, '这条消息太长了，请精简后再发，或到 Yulor 网页端继续。');
             return;
         }
-        const command = inbound.typed.toLowerCase();
+        let command = inbound.typed.toLowerCase();
+        if (!inbound.isGroup && (command === '菜单' || command === '控制台')) command = '/menu';
+        // Single chat: menus answer with the control panel (a card when one is configured, else
+        // clickable Markdown). What the command would have said becomes the panel's summary.
+        const panelKind = !inbound.isGroup && !hasMedia && text === inbound.typed ? panelKindOf(command, cardOrigin !== null) : null;
+        if (panelKind) {
+            const run: PanelRun = { ...panelKind, inbound, sender, runtime, access };
+            inbound.sink = [];
+            try {
+                if (command === '/menu' || command.startsWith('#model-page:')) {
+                    // Nothing to run: the panel itself is the answer.
+                } else if (command === '/reset') {
+                    await handleModelCommand(inbound, sender, runtime, access, 'reset');
+                    await handleEffortCommand(inbound, sender, runtime, access, 'reset');
+                } else if (panelKind.kind === 'switched') {
+                    // `/use N` may wake a session and run a waiting message: it goes the ordinary way below.
+                    inbound.sink = undefined;
+                } else if (command === '/sessions' || command === '/switch') {
+                    await handleSessionsCommand(inbound, sender);
+                } else if (command.startsWith('/model')) {
+                    await handleModelCommand(inbound, sender, runtime, access, command.slice('/model'.length).trim() || null);
+                } else if (command.startsWith('/effort')) {
+                    await handleEffortCommand(inbound, sender, runtime, access, command.slice('/effort'.length).trim());
+                } else {
+                    await handleCommand(inbound, sender, runtime, access, command === '/menu' ? '/status' : command);
+                }
+            } finally {
+                if (panelKind.kind !== 'switched') await deliverPanel(run, cardOrigin);
+            }
+            if (panelKind.kind !== 'switched') return;
+            inbound.sink = [];
+            state.switched = run;
+        }
         // `/use N` may wake a session and run a waiting message, so it takes a turn slot like one.
         const useCommand = !inbound.isGroup && /^\/use\s+\S+$/.test(command) && parseBotPickerDigit(command.slice('/use'.length)) !== null;
         if (isDmOnlyCommand(command) && !useCommand) {
@@ -2043,9 +2487,18 @@ export function createDingtalkBotBridge(deps: {
             trim(groupWindows);
         }
         try {
+            const onBeforeStashedTurn = state.switched
+                ? async (noticeText: string) => {
+                    const switchedRun = state.switched;
+                    if (!switchedRun) return;
+                    state.switched = null;
+                    switchedRun.inbound.sink = [noticeText];
+                    await deliverPanel(switchedRun, cardOrigin);
+                }
+                : undefined;
             if (inbound.isGroup) {
                 await runTurn(inbound, sender, runtime, text, access);
-            } else if (!(await runDirectMessage(inbound, sender, runtime, text, access))) {
+            } else if (!(await runDirectMessage(inbound, sender, runtime, text, access, onBeforeStashedTurn))) {
                 // Nothing ran: the answer to a list, or the message after a switch, is not "too fast".
                 if (previous === undefined) lastTurnAt.delete(turnKey);
                 else lastTurnAt.set(turnKey, previous);
@@ -2110,6 +2563,7 @@ export function createDingtalkBotBridge(deps: {
             credentials: { clientId: credentials.appKey, clientSecret: credentials.appSecret },
             fetch: deps.fetch,
             onChatbotMessage: (payload) => handleMessage(payload),
+            onCardCallback: (payload) => handleCardCallback(payload),
             log,
         });
         stream.start();
@@ -2123,6 +2577,7 @@ export function createDingtalkBotBridge(deps: {
             else reconcile();
         },
         handleMessage,
+        handleCardCallback,
         /** Closes the connection and releases every waiting turn; no timer survives. */
         stop(): void {
             stopStream();

@@ -3270,6 +3270,8 @@ export const zhMO: TranslationStructure = {
             repliesHint: "釘釘自動優先使用回應快、高情商的模型，Yulor 網頁版仍使用完整深度的模型。",
             cardTemplate: "AI 卡片範本 ID（選填）",
             cardTemplateHint: "留空時透過 sessionWebhook 以 Markdown 回覆；填寫後以 AI 卡片實時串流回覆。",
+            controlCardTemplate: '互動控制面板卡片範本 ID（選填）',
+            controlCardTemplateHint: '用於單聊中透過原生按鈕切換工作階段、模型與思考深度；留空時自動退回為可點擊 Markdown 快捷連結。',
             cardTemplateInvalid: "請使用 4–128 個字母、數字、點、連字號或底線。",
             cardKey: "卡片 Markdown 變數名稱",
             cardKeyInvalid: "請使用 1–64 個字母、數字、點、連字號或底線。",

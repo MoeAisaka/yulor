@@ -62,6 +62,7 @@ export type PersonalDingtalkBotView = {
     corpId: string | null;
     appSecret: { configured: boolean; updatedAt: number | null };
     cardTemplateId: string | null;
+    controlCardTemplateId: string | null;
     /** default 'content' */
     cardContentKey: string;
     /** null = auto */
@@ -86,6 +87,7 @@ const StoredBotSchema = z.object({
     appSecretSealed: z.string().max(2048).nullable(),
     secretUpdatedAt: z.number().int().nullable(),
     cardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable(),
+    controlCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional().transform((value) => value ?? null),
     cardContentKey: z.string().regex(BOT_CARD_CONTENT_KEY_RE),
     defaultEngine: z.enum(BOT_ENGINES).nullable(),
     defaultModel: z.string().min(1).max(128).nullable(),
@@ -106,6 +108,7 @@ const emptyBot = (): StoredBot => ({
     appSecretSealed: null,
     secretUpdatedAt: null,
     cardTemplateId: null,
+    controlCardTemplateId: null,
     cardContentKey: PERSONAL_BOT_DEFAULTS.cardContentKey,
     defaultEngine: null,
     defaultModel: null,
@@ -131,6 +134,7 @@ export const PersonalBotConfigPatchSchema = z.object({
     appSecret: z.string().regex(APP_SECRET_RE).optional(),
     clearAppSecret: z.literal(true).optional(),
     cardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
+    controlCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     cardContentKey: z.string().trim().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
     defaultEngine: z.enum(BOT_ENGINES).nullable().optional(),
     defaultModel: z.string().trim().max(128).nullable().optional(),
@@ -214,6 +218,7 @@ function viewOf(accountId: string, stored: StoredBot, permitted: boolean): Perso
         corpId: stored.corpId,
         appSecret: { configured, updatedAt: configured ? stored.secretUpdatedAt : null },
         cardTemplateId: stored.cardTemplateId,
+        controlCardTemplateId: stored.controlCardTemplateId,
         cardContentKey: stored.cardContentKey,
         defaultEngine: stored.defaultEngine,
         defaultModel: stored.defaultModel,
@@ -245,7 +250,7 @@ export const personalBotStore = {
         const before = all[accountId] ?? emptyBot();
         const next: StoredBot = { ...before, allowedGroupIds: [...before.allowedGroupIds] };
         const changes: Record<string, unknown> = {};
-        const set = <K extends 'enabled' | 'appKey' | 'corpId' | 'cardTemplateId' | 'cardContentKey' | 'defaultEngine' | 'defaultModel' | 'defaultEffort' | 'maxConcurrent' | 'sessionTtlHours' | 'allowGroup'>(key: K, value: StoredBot[K] | undefined) => {
+        const set = <K extends 'enabled' | 'appKey' | 'corpId' | 'cardTemplateId' | 'controlCardTemplateId' | 'cardContentKey' | 'defaultEngine' | 'defaultModel' | 'defaultEffort' | 'maxConcurrent' | 'sessionTtlHours' | 'allowGroup'>(key: K, value: StoredBot[K] | undefined) => {
             if (value === undefined || value === before[key]) return;
             next[key] = value;
             changes[key] = value;
@@ -254,6 +259,7 @@ export const personalBotStore = {
         set('appKey', patch.appKey);
         set('corpId', patch.corpId);
         set('cardTemplateId', patch.cardTemplateId);
+        set('controlCardTemplateId', patch.controlCardTemplateId);
         set('cardContentKey', patch.cardContentKey);
         set('defaultEngine', patch.defaultEngine);
         // An empty model string means "choose automatically".
@@ -324,6 +330,7 @@ export const personalBotStore = {
             botAllowGroup: stored.allowGroup,
             botAllowedGroups: [...stored.allowedGroupIds],
             botCardTemplateId: stored.cardTemplateId,
+            botControlCardTemplateId: stored.controlCardTemplateId,
             botCardContentKey: stored.cardContentKey,
             botDefaultEngine: stored.defaultEngine,
             botDefaultModel: stored.defaultModel,

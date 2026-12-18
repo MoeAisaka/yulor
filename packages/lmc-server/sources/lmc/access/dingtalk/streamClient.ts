@@ -19,6 +19,8 @@ import { DINGTALK_API_BASE, type FetchLike } from './client';
 
 export const DINGTALK_STREAM_OPEN_URL = `${DINGTALK_API_BASE}/v1.0/gateway/connections/open`;
 export const DINGTALK_BOT_MESSAGE_TOPIC = '/v1.0/im/bot/messages/get';
+/** Button clicks on interactive cards the robot delivered (`callbackType: 'STREAM'`). */
+export const DINGTALK_CARD_CALLBACK_TOPIC = '/v1.0/card/instances/callback';
 export const DINGTALK_STREAM_UA = 'yulor-dingtalk-stream/1.0';
 export const STREAM_BACKOFF_MIN_MS = 1_000;
 export const STREAM_BACKOFF_MAX_MS = 60_000;
@@ -76,6 +78,8 @@ export function createDingtalkStreamClient(options: {
     fetch: FetchLike;
     /** Handler for one robot message (already acknowledged and de-duplicated). Its failure is contained. */
     onChatbotMessage: (payload: Record<string, unknown>, context: { messageId: string }) => Promise<void> | void;
+    /** Handler for one card button click (acknowledged and de-duplicated like a message). Absent: the topic is not subscribed. */
+    onCardCallback?: (payload: Record<string, unknown>, context: { messageId: string }) => Promise<void> | void;
     createSocket?: (url: string) => StreamSocketLike;
     onStateChange?: (status: DingtalkStreamStatus) => void;
     timers?: StreamTimers;
@@ -220,7 +224,11 @@ export function createDingtalkStreamClient(options: {
             return;
         }
 
-        if (frame.type === 'CALLBACK' && topic === DINGTALK_BOT_MESSAGE_TOPIC) {
+        const handler = frame.type !== 'CALLBACK' ? null
+            : topic === DINGTALK_BOT_MESSAGE_TOPIC ? options.onChatbotMessage
+            : topic === DINGTALK_CARD_CALLBACK_TOPIC && options.onCardCallback ? options.onCardCallback
+            : null;
+        if (handler) {
             const messageId = typeof headers.messageId === 'string' && headers.messageId.length > 0 && headers.messageId.length <= 256
                 ? headers.messageId
                 : null;
@@ -238,9 +246,9 @@ export function createDingtalkStreamClient(options: {
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
             void (async () => {
                 try {
-                    await options.onChatbotMessage(payload as Record<string, unknown>, { messageId });
+                    await handler(payload as Record<string, unknown>, { messageId });
                 } catch {
-                    log('DingTalk robot message handler failed');
+                    log(topic === DINGTALK_CARD_CALLBACK_TOPIC ? 'DingTalk card callback handler failed' : 'DingTalk robot message handler failed');
                 }
             })();
         }
@@ -256,7 +264,10 @@ export function createDingtalkStreamClient(options: {
                     clientId: options.credentials.clientId,
                     clientSecret: options.credentials.clientSecret,
                     ua: DINGTALK_STREAM_UA,
-                    subscriptions: [{ type: 'CALLBACK', topic: DINGTALK_BOT_MESSAGE_TOPIC }],
+                    subscriptions: [
+                        { type: 'CALLBACK', topic: DINGTALK_BOT_MESSAGE_TOPIC },
+                        ...(options.onCardCallback ? [{ type: 'CALLBACK', topic: DINGTALK_CARD_CALLBACK_TOPIC }] : []),
+                    ],
                 }),
                 signal: AbortSignal.timeout(openTimeoutMs),
                 redirect: 'error',

@@ -252,7 +252,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
     const note = { ...uiSettingsFont.meta, color: tokens.theme.colors.textSecondary };
     const heading = { ...uiSettingsFont.body, color: tokens.theme.colors.text, ...Typography.default('semiBold') };
 
-    const textField = (field: 'cardTemplateId' | 'cardContentKey' | 'model', label: string, maxLength: number, placeholder?: string) => (
+    const textField = (field: 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId' | 'model', label: string, maxLength: number, placeholder?: string) => (
         <TextInput
             testID={`dingtalk-bot-${field}`}
             accessibilityLabel={label}
@@ -450,6 +450,13 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                     {textField('cardContentKey', t('dingtalk.bot.cardKey'), 64, DEFAULT_CARD_CONTENT_KEY)}
                                 </Field>
                             </View>
+                            <Field
+                                label={t('dingtalk.bot.controlCardTemplate')}
+                                hint={t('dingtalk.bot.controlCardTemplateHint')}
+                                error={invalid.includes('controlCardTemplateId') ? t('dingtalk.bot.cardTemplateInvalid') : undefined}
+                            >
+                                {textField('controlCardTemplateId', t('dingtalk.bot.controlCardTemplate'), 128)}
+                            </Field>
                             <Field label={t('dingtalk.bot.engine')}>
                                 <SettingsSegmentedControl<DingtalkBotEngine | 'auto'>
                                     testIDPrefix="dingtalk-bot-engine"

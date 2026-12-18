@@ -22,6 +22,7 @@ export const isGroupId = (value: string) => GROUP_ID_RE.test(value);
 export type BotForm = {
     cardTemplateId: string;
     cardContentKey: string;
+    controlCardTemplateId: string;
     engine: DingtalkBotEngine | 'auto';
     model: string;
     effort: DingtalkBotEffort | 'auto';
@@ -32,6 +33,7 @@ export function botFormFromConfig(config: DingtalkConfig): BotForm {
     return {
         cardTemplateId: config.botCardTemplateId ?? '',
         cardContentKey: config.botCardContentKey ?? DEFAULT_CARD_CONTENT_KEY,
+        controlCardTemplateId: config.botControlCardTemplateId ?? '',
         engine: config.botDefaultEngine ?? 'auto',
         model: config.botDefaultModel ?? '',
         // null is a saved "Auto"; only a missing value takes the default.
@@ -49,6 +51,8 @@ export function buildBotPatch(form: BotForm): { patch: DingtalkConfigPatch } | {
     if (cardTemplateId && !CARD_TEMPLATE_RE.test(cardTemplateId)) invalid.push('cardTemplateId');
     const cardContentKey = form.cardContentKey.trim() || DEFAULT_CARD_CONTENT_KEY;
     if (!CARD_KEY_RE.test(cardContentKey)) invalid.push('cardContentKey');
+    const controlCardTemplateId = form.controlCardTemplateId.trim();
+    if (controlCardTemplateId && !CARD_TEMPLATE_RE.test(controlCardTemplateId)) invalid.push('controlCardTemplateId');
     const number = (field: BotNumberField): number => {
         const { min, max, fallback } = BOT_NUMBER_LIMITS[field];
         const text = form[field].trim();
@@ -59,6 +63,7 @@ export function buildBotPatch(form: BotForm): { patch: DingtalkConfigPatch } | {
     const patch: DingtalkConfigPatch = {
         botCardTemplateId: cardTemplateId || null,
         botCardContentKey: cardContentKey,
+        botControlCardTemplateId: controlCardTemplateId || null,
         botDefaultEngine: form.engine === 'auto' ? null : form.engine,
         botDefaultModel: form.model.trim() || null,
         botDefaultEffort: form.effort === 'auto' ? null : form.effort,

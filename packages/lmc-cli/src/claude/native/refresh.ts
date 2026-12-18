@@ -7,7 +7,7 @@ import { isRefreshCliRequest, readAutoReloadRequest, readBackgroundWorkChoice, r
 export type { BackgroundWorkChoice } from '@/utils/engineSwitchRequest';
 import { evaluateAutoReloadGuard } from '@/utils/autoReloadGuard';
 import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
-import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState, parseCancelRefreshRequest } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from '../utils/claudeCheckSession';
 import { applyQueueModeRequest } from '@/utils/sessionQueueControl';
@@ -113,11 +113,34 @@ export function nativeRefresh(session: Session, boundary: {
         if (refresh.pending) { await refresh.cancel(); }
         await refresh.request(); return { status: 'queued' };
     });
-    session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
+    session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async (request?: unknown) => {
         const target = await refresh.cancel();
         if (target === undefined) {
-            if (!refresh.pending && session.client.getMetadata?.()?.sessionConfigState === 'queued') {
-                await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            if (!refresh.pending) {
+                const state = session.client.getMetadata?.()?.sessionConfigState;
+                if (state === 'queued') {
+                    await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+                } else {
+                    const parsed = parseCancelRefreshRequest(request);
+                    if (parsed.clearError && state === 'error') {
+                        let clearedError = false;
+                        await session.client.updateMetadata(m => {
+                            if (m.sessionConfigState !== 'error') {
+                                clearedError = false;
+                                return m;
+                            }
+                            clearedError = true;
+                            return clearStaleRefreshMetadata(m, { clearPendingHandoff: true });
+                        });
+                        if (clearedError) {
+                            switchSettings = {}; backgroundWork = undefined;
+                            if (parsed.target && parsed.target !== 'claude') {
+                                session.client.sendSessionEvent({ type: 'engine-switch-cancelled', target: parsed.target });
+                            }
+                            return { status: 'cancelled' };
+                        }
+                    }
+                }
             }
             return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
         }

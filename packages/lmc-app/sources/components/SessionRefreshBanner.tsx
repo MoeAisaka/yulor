@@ -36,6 +36,7 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     const { theme } = useUnistyles();
     const [now, setNow] = React.useState(Date.now);
     const [dismissedRefreshErrors, setDismissedRefreshErrors] = useLocalSettingMutable('dismissedRefreshErrors');
+    const [dismissedSwitchErrors] = useLocalSettingMutable('dismissedSwitchErrors');
     const meta = session?.metadata;
     const state = meta?.sessionConfigState;
 
@@ -52,9 +53,10 @@ export function SessionRefreshBanner({ sessionId, maxWidth, minHeight }: { sessi
     const switchOwnsRefresh = React.useMemo(() => {
         const request = latestSwitchRequest(messages);
         if (!request) return false;
+        if (dismissedSwitchErrors?.[`${sessionId}:${request.id}`]) return false;
         const progress = engineSwitchProgress({ request, messages, metadata: meta, session: session ?? {}, now });
         return progress?.phase === 'running' || progress?.phase === 'failed';
-    }, [messages, meta, session, now]);
+    }, [messages, meta, session, now, dismissedSwitchErrors, sessionId]);
 
     const steps = React.useMemo(() => sessionRefreshSteps({ metadata: meta, session: session ?? {}, now, observedAt: observedAt.current }), [meta, session, now]);
     const ticking = steps.phase === 'running' || steps.phase === 'complete';

@@ -8,7 +8,7 @@ import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapsh
 import { applyQueueModeRequest, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { checkEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
 import { EngineAuthPreflightError } from '@/utils/refreshErrors';
-import { clearStaleRefreshMetadata, isPendingState } from '@/utils/refreshState';
+import { clearStaleRefreshMetadata, isPendingState, parseCancelRefreshRequest } from '@/utils/refreshState';
 import { prepareDaemonSessionRefresh } from '@/daemon/controlClient';
 import { claudeCheckSession } from './utils/claudeCheckSession';
 import { trackBackgroundTask, releaseForegroundTasks, type BackgroundTasks } from './utils/backgroundTasks';
@@ -284,11 +284,34 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     });
     // Calling a queued refresh or switch off. Answers honestly when it is too
     // late: once the boundary work has begun the daemon may hold a reservation.
-    session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async () => {
+    session.client.rpcHandlerManager.registerHandler('cancel-session-refresh', async (request?: unknown) => {
         const target = await refresh.cancel();
         if (target === undefined) {
-            if (!refresh.pending && session.client.getMetadata?.()?.sessionConfigState === 'queued') {
-                await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+            if (!refresh.pending) {
+                const state = session.client.getMetadata?.()?.sessionConfigState;
+                if (state === 'queued') {
+                    await session.client.updateMetadata(m => m.sessionConfigState === 'queued' ? clearStaleRefreshMetadata(m) : m);
+                } else {
+                    const parsed = parseCancelRefreshRequest(request);
+                    if (parsed.clearError && state === 'error') {
+                        let clearedError = false;
+                        await session.client.updateMetadata(m => {
+                            if (m.sessionConfigState !== 'error') {
+                                clearedError = false;
+                                return m;
+                            }
+                            clearedError = true;
+                            return clearStaleRefreshMetadata(m, { clearPendingHandoff: true });
+                        });
+                        if (clearedError) {
+                            switchSettings = {};
+                            if (parsed.target && parsed.target !== 'claude') {
+                                session.client.sendSessionEvent({ type: 'engine-switch-cancelled', target: parsed.target });
+                            }
+                            return { status: 'cancelled' };
+                        }
+                    }
+                }
             }
             return { status: refresh.pending ? 'too-late' : 'nothing-pending' };
         }

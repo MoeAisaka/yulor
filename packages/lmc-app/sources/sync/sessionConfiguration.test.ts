@@ -14,7 +14,7 @@ vi.mock('./apiSocket', () => ({apiSocket:{sessionRPC:rpc,machineRPC:machineRpc,r
 vi.mock('./ops', () => ({machineResumeSession:resume,sessionSetAgentModes:setModes}));
 vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
 vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
-import { applyPendingEngineModel, formatSessionRefreshNotice, refreshSessionCli, retrySessionRefresh, sessionRefreshNoticeTone, switchSessionEngine } from './sessionConfiguration';
+import { applyPendingEngineModel, clearPendingEngineModel, dismissFailedSessionSwitch, formatSessionRefreshNotice, peekPendingEngineModel, refreshSessionCli, retrySessionRefresh, sessionRefreshNoticeTone, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
     rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
     session.active=true;session.thinking=false;
@@ -322,4 +322,38 @@ it('carries the auto-reload request on both routes, and nothing extra on a refre
 it('never claims a skipped refresh is queued', ()=>{
     expect(formatSessionRefreshNotice('skipped')).not.toContain('自动应用');
     expect(sessionRefreshNoticeTone('skipped')).toBe('info');
+});
+
+it('clears pending engine model and best-effort notifies online runner when abandoning a failed switch', async () => {
+    metadata.flavor = 'agy';
+    (metadata as any).sessionCapabilities = { refresh: true, engineHandoff: true, authentication: true, runtimeConfiguration: false, cancelRefresh: true };
+    rpc.mockResolvedValueOnce({ status: 'queued' });
+    await switchSessionEngine('s', 'codex', 'gpt-6-luna');
+    expect(peekPendingEngineModel('s')).toEqual({ engine: 'codex', modelKey: 'gpt-6-luna' });
+
+    clearPendingEngineModel('s');
+    expect(peekPendingEngineModel('s')).toBeNull();
+
+    // Online error session clears stale error state via cancel-session-refresh({ clearError: true, target }).
+    metadata.sessionConfigState = 'error';
+    rpc.mockReset();
+    rpc.mockResolvedValueOnce({ status: 'cancelled' });
+    await expect(dismissFailedSessionSwitch('s', { target: 'codex', emitCancelledEvent: true })).resolves.toBe('cancelled');
+    expect(rpc).toHaveBeenCalledWith('s', 'cancel-session-refresh', { clearError: true, target: 'codex' });
+
+    // Offline or non-error sessions skip RPC cleanly.
+    rpc.mockReset();
+    session.active = false;
+    await expect(dismissFailedSessionSwitch('s', { target: 'codex', emitCancelledEvent: true })).resolves.toBe('skipped');
+    expect(rpc).not.toHaveBeenCalled();
+
+    session.active = true;
+    metadata.sessionConfigState = 'applied';
+    await expect(dismissFailedSessionSwitch('s', { target: 'codex', emitCancelledEvent: true })).resolves.toBe('skipped');
+    expect(rpc).not.toHaveBeenCalled();
+
+    // Transport failure degrades silently without throwing.
+    metadata.sessionConfigState = 'error';
+    rpc.mockRejectedValueOnce(new Error('offline'));
+    await expect(dismissFailedSessionSwitch('s', { target: 'codex', emitCancelledEvent: true })).resolves.toBe('skipped');
 });

@@ -17,6 +17,7 @@ import { DINGTALK_API_BASE, type FetchLike } from './client';
 
 export const DINGTALK_CARD_CREATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances/createAndDeliver`;
 export const DINGTALK_CARD_STREAM_URL = `${DINGTALK_API_BASE}/v1.0/card/streaming`;
+export const DINGTALK_CARD_UPDATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances`;
 export const DINGTALK_PROACTIVE_DM_URL = `${DINGTALK_API_BASE}/v1.0/robot/oToMessages/batchSend`;
 export const BOT_REPLY_MAX_CHARS = 12_000;
 /** A single-chat answer longer than one message is split into at most this many messages. */
@@ -164,6 +165,11 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
     initialText: string;
     target: AiCardTarget;
     outTrackId?: string;
+    /**
+     * More template fields, e.g. `{ dmBar: '1' }` for the single-chat quick-action bar. They never
+     * replace the streamed content field, and a group card always gets `dmBar: '0'`.
+     */
+    extraParams?: Record<string, string>;
 }): Promise<string | null> {
     let token: string;
     try {
@@ -175,7 +181,13 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
     const result = await postJson(deps.fetch, DINGTALK_CARD_CREATE_URL, 'POST', {
         cardTemplateId: input.cardTemplateId,
         outTrackId,
-        cardData: { cardParamMap: { [input.contentKey]: input.initialText } },
+        cardData: {
+            cardParamMap: {
+                ...(input.extraParams ?? {}),
+                ...(input.target.isGroup ? { dmBar: '0' } : {}),
+                [input.contentKey]: input.initialText,
+            },
+        },
         callbackType: 'STREAM',
         userIdType: 1,
         ...(input.target.isGroup
@@ -191,6 +203,57 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
             }),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
     return result && result.status === 200 ? outTrackId : null;
+}
+
+/**
+ * Creates and delivers one interactive (non-streaming) card into the member's single chat with the
+ * robot. Single chat only: there is no way to address a group from here.
+ */
+export async function createAndDeliverInteractiveCard(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
+    cardTemplateId: string;
+    cardParamMap: Record<string, string>;
+    target: { senderStaffId: string; robotCode: string };
+    outTrackId?: string;
+}): Promise<string | null> {
+    if (!input.target.senderStaffId || !input.target.robotCode) return null;
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        return null;
+    }
+    const outTrackId = input.outTrackId ?? randomUUID();
+    const result = await postJson(deps.fetch, DINGTALK_CARD_CREATE_URL, 'POST', {
+        cardTemplateId: input.cardTemplateId,
+        outTrackId,
+        cardData: { cardParamMap: input.cardParamMap },
+        callbackType: 'STREAM',
+        userIdType: 1,
+        openSpaceId: `dtv1.card//IM_ROBOT.${input.target.senderStaffId}`,
+        imRobotOpenSpaceModel: { supportForward: true },
+        imRobotOpenDeliverModel: { spaceType: 'IM_ROBOT', robotCode: input.target.robotCode },
+    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
+    return result && result.status === 200 ? outTrackId : null;
+}
+
+/** Rewrites the given fields of a delivered interactive card in place. */
+export async function updateInteractiveCard(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
+    outTrackId: string;
+    cardParamMap: Record<string, string>;
+}): Promise<boolean> {
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        return false;
+    }
+    const result = await postJson(deps.fetch, DINGTALK_CARD_UPDATE_URL, 'PUT', {
+        outTrackId: input.outTrackId,
+        userIdType: 1,
+        cardData: { cardParamMap: input.cardParamMap },
+        cardUpdateOptions: { updateCardDataByKey: true },
+    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
+    return Boolean(result && result.status === 200);
 }
 
 /** Replaces the card's streamed field with `content` (always the full text so far). */
@@ -244,6 +307,8 @@ export function createBotReplySession(deps: {
     cardContentKey: string;
     /** Appended to every text that is shown (the web link). */
     suffix?: string;
+    /** Extra AI Card template fields (`{ dmBar: '1' }` in single chat). Ignored without a card; forced off in a group. */
+    extraParams?: Record<string, string>;
 }) {
     const timers: BotReplyTimers = deps.timers ?? {
         setTimeout: (fn, ms) => {
@@ -296,6 +361,8 @@ export function createBotReplySession(deps: {
 
     return {
         mode: () => mode,
+        /** The delivered AI Card, or null when the reply runs on Markdown. */
+        outTrackId: () => outTrackId,
         async start(initialText: string): Promise<void> {
             if (!input.cardTemplateId) return;
             outTrackId = await createAndDeliverAiCard(card, {
@@ -303,6 +370,7 @@ export function createBotReplySession(deps: {
                 contentKey: input.cardContentKey,
                 initialText,
                 target: { isGroup: input.isGroup, conversationId: input.conversationId, senderStaffId: input.senderStaffId, robotCode: input.robotCode },
+                ...(input.extraParams ? { extraParams: input.extraParams } : {}),
             });
             if (outTrackId) {
                 mode = 'card';

@@ -3270,6 +3270,8 @@ export const zhSG: TranslationStructure = {
             repliesHint: "钉钉自动优先使用响应快、高情商的模型，Yulor 网页端仍使用完整深度的模型。",
             cardTemplate: "AI 卡片模板 ID（可选）",
             cardTemplateHint: "留空时通过 sessionWebhook 以 Markdown 回复；填写后用 AI 卡片实时流式回复。",
+            controlCardTemplate: '互动控制面板卡片模板 ID（可选）',
+            controlCardTemplateHint: '用于单聊中通过原生按钮切换会话、模型与思考深度；留空时自动回退为可点击 Markdown 快捷链接。',
             cardTemplateInvalid: "请使用 4–128 位字母、数字、点、短横线或下划线。",
             cardKey: "卡片 Markdown 变量名",
             cardKeyInvalid: "请使用 1–64 位字母、数字、点、短横线或下划线。",

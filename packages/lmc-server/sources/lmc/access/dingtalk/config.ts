@@ -38,6 +38,7 @@ export const BOT_DEFAULTS = Object.freeze({
     botEnabled: false,
     botAllowGroup: false,
     botCardTemplateId: null,
+    botControlCardTemplateId: null,
     botCardContentKey: 'content',
     botDefaultEngine: 'agy' as DingtalkBotEngine,
     botDefaultModel: null,
@@ -63,6 +64,7 @@ const StoredSchema = z.object({
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
     botCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
+    botControlCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botCardContentKey: z.string().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
     botDefaultEngine: z.enum(BOT_ENGINES).nullable().optional(),
     botDefaultModel: z.string().min(1).max(128).nullable().optional(),
@@ -88,6 +90,7 @@ const EMPTY: Stored = {
     botAllowGroup: BOT_DEFAULTS.botAllowGroup,
     botAllowedGroups: [],
     botCardTemplateId: BOT_DEFAULTS.botCardTemplateId,
+    botControlCardTemplateId: BOT_DEFAULTS.botControlCardTemplateId,
     botCardContentKey: BOT_DEFAULTS.botCardContentKey,
     botDefaultEngine: BOT_DEFAULTS.botDefaultEngine,
     botDefaultModel: BOT_DEFAULTS.botDefaultModel,
@@ -112,6 +115,7 @@ export const DingtalkConfigPatchSchema = z.object({
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().trim().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
     botCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
+    botControlCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botCardContentKey: z.string().trim().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
     botDefaultEngine: z.enum(BOT_ENGINES).nullable().optional(),
     botDefaultModel: z.string().trim().max(128).nullable().optional(),
@@ -130,6 +134,7 @@ export type DingtalkBotSettings = {
     botAllowGroup: boolean;
     botAllowedGroups: string[];
     botCardTemplateId: string | null;
+    botControlCardTemplateId: string | null;
     botCardContentKey: string;
     botDefaultEngine: DingtalkBotEngine | null;
     botDefaultModel: string | null;
@@ -293,6 +298,7 @@ function botSettings(stored: Stored, active: boolean): DingtalkBotSettings {
         botAllowGroup: stored.botAllowGroup === true,
         botAllowedGroups: [...(stored.botAllowedGroups ?? [])],
         botCardTemplateId: stored.botCardTemplateId ?? BOT_DEFAULTS.botCardTemplateId,
+        botControlCardTemplateId: stored.botControlCardTemplateId ?? BOT_DEFAULTS.botControlCardTemplateId,
         botCardContentKey: stored.botCardContentKey ?? BOT_DEFAULTS.botCardContentKey,
         // An explicit null means "pick the first engine the sender may use"; absent means the default.
         botDefaultEngine: stored.botDefaultEngine === undefined ? BOT_DEFAULTS.botDefaultEngine : stored.botDefaultEngine,
@@ -396,6 +402,7 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
     setBot('botEnabled', patch.botEnabled);
     setBot('botAllowGroup', patch.botAllowGroup);
     setBot('botCardTemplateId', patch.botCardTemplateId);
+    setBot('botControlCardTemplateId', patch.botControlCardTemplateId);
     setBot('botCardContentKey', patch.botCardContentKey);
     setBot('botDefaultEngine', patch.botDefaultEngine);
     // An empty model string means "choose automatically".

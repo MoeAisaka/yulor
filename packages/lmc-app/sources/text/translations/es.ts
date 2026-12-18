@@ -3270,6 +3270,8 @@ export const es: TranslationStructure = {
             repliesHint: "DingTalk prioriza automáticamente modelos rápidos y empáticos. Yulor Web mantiene sus modelos de máxima profundidad.",
             cardTemplate: "ID de plantilla de AI Card (opcional)",
             cardTemplateHint: "Déjalo vacío para responder en Markdown mediante el webhook de sesión. Complétalo para transmitir las respuestas en vivo en una AI Card.",
+            controlCardTemplate: 'ID de plantilla de tarjeta interactiva de control (opcional)',
+            controlCardTemplateHint: 'Plantilla opcional de tarjeta interactiva de DingTalk para cambiar sesión, modelo y nivel de razonamiento con botones en el chat directo. Déjalo vacío para usar enlaces Markdown clicables.',
             cardTemplateInvalid: "Usa de 4 a 128 letras, dígitos, puntos, guiones o guiones bajos.",
             cardKey: "Variable Markdown de la tarjeta",
             cardKeyInvalid: "Usa de 1 a 64 letras, dígitos, puntos, guiones o guiones bajos.",

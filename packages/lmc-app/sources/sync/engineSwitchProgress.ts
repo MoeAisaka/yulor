@@ -173,14 +173,32 @@ export function engineSwitchProgress(input: SwitchProgressInput): EngineSwitchPr
     // old engine never got as far as leaving. Reading the handoff has no
     // error of its own; it can only fail silently, by never happening.
     if (state === 'error') {
-        // The login check has its own kind, so it can be drawn on its own step
-        // with the command that fixes it; an armed briefing means the old
-        // engine never got as far as leaving; anything else is the relaunch.
-        const failedAt: SwitchStepKey = meta?.sessionConfigErrorKind === 'auth' ? 'preflight'
+        // The login/preflight check has its own step: `auth` renders the login
+        // command while `preflight` (e.g., unverifiable CLI availability) shows
+        // the runner's exact error on the preflight step instead of falsely
+        // marking login check done and failing on restart. An armed briefing
+        // means the old engine never got as far as leaving; anything else is
+        // the relaunch.
+        const isPreflightError = meta?.sessionConfigErrorKind === 'auth' || meta?.sessionConfigErrorKind === 'preflight';
+        const failedAt: SwitchStepKey = isPreflightError ? 'preflight'
             : pending ? (pending.source === 'engine' ? 'turn' : 'handoff') : 'restart';
         active = failedAt;
-        detail = failedAt === 'preflight' ? { kind: 'not-logged-in' } : undefined;
-        return { ...identity, phase: 'failed', steps: build(failedAt), elapsedMs, error: meta?.sessionConfigError ?? null, afterRestart: false, stillOn };
+        detail = meta?.sessionConfigErrorKind === 'auth' ? { kind: 'not-logged-in' } : undefined;
+        // A terminal failure is a receipt, not a live stopwatch: freeze at the
+        // runner's error timestamp so reopening the transcript later does not
+        // show a ticking elapsed counter.
+        const failedElapsedMs = (() => {
+            if (meta?.sessionConfigUpdatedAt != null && meta.sessionConfigUpdatedAt >= input.request.createdAt) {
+                return Math.min(elapsedMs, meta.sessionConfigUpdatedAt - input.request.createdAt);
+            }
+            if (meta?.sessionConfigUpdatedAt != null && meta?.sessionConfigRequestedAt != null
+                && meta.sessionConfigUpdatedAt >= meta.sessionConfigRequestedAt
+                && meta.sessionConfigUpdatedAt - meta.sessionConfigRequestedAt <= 30 * 60_000) {
+                return meta.sessionConfigUpdatedAt - meta.sessionConfigRequestedAt;
+            }
+            return elapsedMs;
+        })();
+        return { ...identity, phase: 'failed', steps: build(failedAt), elapsedMs: failedElapsedMs, error: meta?.sessionConfigError ?? null, afterRestart: false, stillOn };
     }
     const lostBeforeArming = !arrived && !isRefreshPending(state) && !pending && elapsedMs >= ARM_GRACE_MS;
     const lostAfterArrival = arrived && state === 'applied' && sinceUpdate >= READ_GRACE_MS;

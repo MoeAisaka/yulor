@@ -3017,6 +3017,8 @@ export const en = {
             repliesHint: "Auto picks fast, personable models for DingTalk. Yulor Web keeps its full-depth models.",
             cardTemplate: "AI Card template ID (optional)",
             cardTemplateHint: "Leave blank to reply in Markdown through the session webhook. Fill it in to stream replies in an AI Card.",
+            controlCardTemplate: 'Interactive control card template ID (optional)',
+            controlCardTemplateHint: 'Optional DingTalk interactive card template for direct-chat session, model, and reasoning-effort buttons. Leave blank to fall back to clickable Markdown links.',
             cardTemplateInvalid: "Use 4 to 128 letters, digits, dots, hyphens or underscores.",
             cardKey: "Card Markdown variable",
             cardKeyInvalid: "Use 1 to 64 letters, digits, dots, hyphens or underscores.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearStaleRefreshMetadata, isPendingState, shouldClearPendingRefreshOnExit } from './refreshState';
+import { clearStaleRefreshMetadata, isPendingState, parseCancelRefreshRequest, shouldClearPendingRefreshOnExit } from './refreshState';
 
 describe('refreshState', () => {
     it('identifies pending states accurately', () => {
@@ -49,5 +49,13 @@ describe('refreshState', () => {
         expect(shouldClearPendingRefreshOnExit({ sessionConfigState: 'applied' }, { refreshHandoff: false, archiveRequested: true })).toBe(false);
         expect(shouldClearPendingRefreshOnExit({ sessionConfigState: 'queued' }, { refreshHandoff: false, archiveRequested: false, ownershipLost: true })).toBe(false);
         expect(shouldClearPendingRefreshOnExit({ sessionConfigState: 'refreshing' }, { refreshHandoff: false, archiveRequested: true, ownershipLost: true })).toBe(false);
+    });
+
+    it('parses cancel-session-refresh request options fail-closed', () => {
+        expect(parseCancelRefreshRequest(undefined)).toEqual({ clearError: false });
+        expect(parseCancelRefreshRequest({})).toEqual({ clearError: false });
+        expect(parseCancelRefreshRequest({ clearError: 'true', target: 'codex' })).toEqual({ clearError: false, target: 'codex' });
+        expect(parseCancelRefreshRequest({ clearError: true, target: 'codex' })).toEqual({ clearError: true, target: 'codex' });
+        expect(parseCancelRefreshRequest({ clearError: true, target: 'bogus' })).toEqual({ clearError: true });
     });
 });

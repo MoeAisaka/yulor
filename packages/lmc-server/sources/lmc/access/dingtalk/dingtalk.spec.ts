@@ -663,6 +663,7 @@ describe('robot settings and status contract', () => {
         botAllowGroup: false,
         botAllowedGroups: [],
         botCardTemplateId: null,
+        botControlCardTemplateId: null,
         botCardContentKey: 'content',
         botDefaultEngine: 'agy',
         botDefaultModel: null,
@@ -737,6 +738,7 @@ describe('robot settings and status contract', () => {
             botAllowGroup: true,
             botAllowedGroups: [' cidGROUP0001 ', 'cidGROUP0002', 'cidGROUP0001', 'cid+/=.-_AZaz09'],
             botCardTemplateId: ' 6f1e2d3c-0001.schema ',
+            botControlCardTemplateId: ' tpl-ctrl-1.schema ',
             botCardContentKey: ' answer ',
             botDefaultEngine: 'claude',
             botDefaultModel: '  claude-sonnet-5-5  ',
@@ -750,6 +752,7 @@ describe('robot settings and status contract', () => {
             botAllowGroup: true,
             botAllowedGroups: ['cidGROUP0001', 'cidGROUP0002', 'cid+/=.-_AZaz09'],
             botCardTemplateId: '6f1e2d3c-0001.schema',
+            botControlCardTemplateId: 'tpl-ctrl-1.schema',
             botCardContentKey: 'answer',
             botDefaultEngine: 'claude',
             botDefaultModel: 'claude-sonnet-5-5',
@@ -759,8 +762,8 @@ describe('robot settings and status contract', () => {
             botGroupRateLimitPerMin: 60,
         });
         // Explicit nulls: automatic engine, automatic model, default effort.
-        const cleared = await put({ botDefaultEngine: null, botDefaultModel: '', botDefaultEffort: null, botCardTemplateId: null });
-        expect(cleared.json().config).toMatchObject({ botDefaultEngine: null, botDefaultModel: null, botDefaultEffort: null, botCardTemplateId: null });
+        const cleared = await put({ botDefaultEngine: null, botDefaultModel: '', botDefaultEffort: null, botCardTemplateId: null, botControlCardTemplateId: null });
+        expect(cleared.json().config).toMatchObject({ botDefaultEngine: null, botDefaultModel: null, botDefaultEffort: null, botCardTemplateId: null, botControlCardTemplateId: null });
 
         for (const bad of [
             { botAllowedGroups: Array.from({ length: 101 }, (_, i) => `cidGROUP${String(i).padStart(4, '0')}`) },
@@ -769,6 +772,9 @@ describe('robot settings and status contract', () => {
             { botAllowedGroups: 'cidGROUP0001' },
             { botCardTemplateId: 'bad template' },
             { botCardTemplateId: 'abc' },
+            { botControlCardTemplateId: 'bad template' },
+            { botControlCardTemplateId: 'abc' },
+            { botControlCardTemplateId: 'x'.repeat(129) },
             { botCardContentKey: '' },
             { botCardContentKey: 'bad key!' },
             { botDefaultEngine: 'gemini' },
