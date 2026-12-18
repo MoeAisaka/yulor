@@ -11,7 +11,7 @@ import { getCurrentLanguage, t } from '@/text';
 import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
 import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { lmcColors } from './lmcColors';
-import { parseQueuePreview, type QueuePreviewKind } from './queuePreview';
+import { describeQueueEntry, isInterSessionQueueKind, type QueueEntryKind, type QueuePreviewKind } from './queuePreview';
 import {
     DEFAULT_QUEUE_SETTLE_TIMEOUT_MS,
     filterUnmatchedOptimisticEntries,
@@ -62,6 +62,18 @@ const QUEUE_KIND_LABEL = {
     handoff: 'lmc.queue.kindHandoff',
 } as const satisfies Record<Exclude<QueuePreviewKind, 'routine'>, string>;
 
+const QUEUE_KIND_ICON: Record<QueueEntryKind, keyof typeof Ionicons.glyphMap> = {
+    me: 'time-outline',
+    workerReport: 'arrow-up',
+    hubTask: 'arrow-down',
+    agentMail: 'mail-unread-outline',
+    handoff: 'swap-horizontal',
+    routine: 'alarm-outline',
+};
+
+/** Below this strip width copy/edit fold behind a ··· button so a 390px phone never clips. */
+const QUEUE_NARROW_WIDTH = 520;
+
 export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -71,6 +83,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const [actionByKey, setActionByKey] = React.useState<Record<string, QueueRowActionState>>({});
     const [modeSwitching, setModeSwitching] = React.useState(false);
     const [optimisticMode, setOptimisticMode] = React.useState<QueueMode | null>(null);
+    const [narrow, setNarrow] = React.useState(false);
+    const [moreKey, setMoreKey] = React.useState<string | null>(null);
     const editingKeyRef = React.useRef<string | null>(null);
     const actionByKeyRef = React.useRef<Record<string, QueueRowActionState>>({});
     const modeSwitchingRef = React.useRef(false);
@@ -258,11 +272,11 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         void runRowAction(key, 'withdraw', () => props.onWithdraw(key, orphan));
     }, [runRowAction, props.onWithdraw]);
 
-    const handleToggleMode = React.useCallback(() => {
+    const handleSelectMode = React.useCallback((nextMode: QueueMode) => {
         if (modeSwitchingRef.current) return;
-        hapticsLight();
         const currentMode = optimisticMode ?? props.mode;
-        const nextMode: QueueMode = currentMode === 'batch' ? 'sequential' : 'batch';
+        if (nextMode === currentMode) return;
+        hapticsLight();
         modeSwitchingRef.current = true;
         setModeSwitching(true);
         setOptimisticMode(nextMode);
@@ -311,10 +325,82 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const accentSettled = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
     const settledFg = accentSettled;
     const spinnerInk = theme.colors.textSecondary;
+    const subtleRowBg = theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.022)';
+    const neutralBorder = theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
+    const dashedBorder = theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)';
+    // Restrained palette: neutral monochrome rows with a single 6px dot as the
+    // only color cue so stacked inter-session items never turn the strip loud.
+    const rowTone = (kind: QueueEntryKind) => {
+        switch (kind) {
+            case 'workerReport':
+            case 'hubTask':
+                return { bg: subtleRowBg, border: neutralBorder, dashed: false, dot: colors.brandInk, dotOpacity: 1, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.text };
+            case 'agentMail':
+            case 'handoff':
+                return { bg: subtleRowBg, border: neutralBorder, dashed: false, dot: theme.colors.textSecondary, dotOpacity: 0.55, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.textSecondary };
+            case 'routine':
+                return { bg: 'transparent', border: dashedBorder, dashed: true, dot: theme.colors.textSecondary, dotOpacity: 0.45, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.textSecondary };
+            default:
+                return { bg: 'transparent', border: 'transparent', dashed: false, dot: null as string | null, dotOpacity: 1, tileBg: 'transparent', tileFg: colors.placeholder, labelFg: theme.colors.textSecondary };
+        }
+    };
+    const entries = props.items.map((item) => describeQueueEntry(item.preview, item.copyText));
+    const fromOthers = entries.filter((entry) => isInterSessionQueueKind(entry.kind)).length;
+    const showRail = displayMode === 'batch' && totalVisibleRows > 1;
+    const headerCount = t('lmc.queue.headerCount', { count: totalVisibleRows });
+    const headerText = fromOthers > 0 ? `${headerCount} · ${t('lmc.queue.headerFromOthers', { count: fromOthers })}` : headerCount;
+    const modeOption = (value: QueueMode, label: string) => {
+        const active = displayMode === value;
+        return (
+            <Pressable
+                key={value}
+                testID={`queue-mode-${value}`}
+                accessibilityRole="tab"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active, disabled: modeSwitching, busy: modeSwitching && active }}
+                disabled={modeSwitching}
+                onPress={() => handleSelectMode(value)}
+                hitSlop={4}
+                style={(p) => [styles.modeOption, { backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.12)' : theme.colors.surface) : 'transparent', opacity: p.pressed ? 0.7 : 1 }]}
+            >
+                <Text numberOfLines={1} style={[styles.modeText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
+            </Pressable>
+        );
+    };
 
     return (
-        <View style={styles.strip} {...({ dataSet: { lmcQueueStrip: 'true' } } as any)}>
-            {props.items.map((item) => {
+        <View
+            style={styles.strip}
+            onLayout={(event) => {
+                const next = event.nativeEvent.layout.width < QUEUE_NARROW_WIDTH;
+                if (next !== narrow) setNarrow(next);
+            }}
+            {...({ dataSet: { lmcQueueStrip: 'true' } } as any)}
+        >
+            {totalVisibleRows === 0 ? null : (
+                <View testID="queue-header" style={styles.header}>
+                    <View style={styles.headerLeft}>
+                        <View style={[styles.liveDot, { backgroundColor: theme.colors.textSecondary, opacity: 0.65 }]} />
+                        <Text testID="queue-header-count" numberOfLines={1} style={styles.headerText}>{headerText}</Text>
+                    </View>
+                    <View
+                        testID="queue-mode-toggle"
+                        accessibilityRole="tablist"
+                        accessibilityLabel={modeSwitching ? feedbackCopy.switchingMode : t('lmc.queue.modeSwitch')}
+                        accessibilityState={{ busy: modeSwitching }}
+                        style={[styles.modeTrack, { opacity: modeSwitching ? 0.6 : 1 }]}
+                    >
+                        {modeOption('batch', t('lmc.queue.modeBatchShort'))}
+                        {modeOption('sequential', t('lmc.queue.modeSequentialShort'))}
+                        {modeSwitching ? (
+                            <View testID="queue-mode-slot" style={styles.modeSlot}>
+                                <ActivityIndicator size={12} color={colors.tertiary} />
+                            </View>
+                        ) : null}
+                    </View>
+                </View>
+            )}
+            {props.items.map((item, index) => {
                 const isLocalEditing = editingKey === item.key;
                 const isHeld = Boolean(item.editing) || isLocalEditing;
                 const rowAction = actionByKey[item.key];
@@ -400,14 +486,12 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
 
                 // Mail between sessions and scheduled routines are named cleanly
                 // instead of showing raw routing headers written for the engine.
-                const fullParsed = parseQueuePreview(item.copyText);
-                const mail = fullParsed?.kind === 'routine'
-                    ? fullParsed
-                    : (parseQueuePreview(item.preview) ?? fullParsed);
-                const mailKindTitle = mail
-                    ? (mail.kind === 'routine' ? feedbackCopy.kindRoutine : t(QUEUE_KIND_LABEL[mail.kind]))
-                    : null;
-                const mailLabel = mail && mailKindTitle ? [mailKindTitle, mail.from].filter(Boolean).join(' · ') : null;
+                const entry = entries[index];
+                const tone = rowTone(entry.kind);
+                const kindLabel = entry.kind === 'me'
+                    ? null
+                    : entry.kind === 'routine' ? feedbackCopy.kindRoutine : t(QUEUE_KIND_LABEL[entry.kind]);
+                const showSecondary = !narrow || moreKey === item.key;
                 const orphanAt = orphanWithdrawableAt(item, props.orphanWithdraw === true);
                 const orphan = orphanAt !== null && orphanAt <= now;
 
@@ -443,27 +527,60 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         key={item.key}
                         testID={`queue-row-${item.key}`}
                         {...rowWebDataSet}
-                        style={[styles.row, isWithdrawing && styles.rowWithdrawActive]}
+                        style={[
+                            styles.row,
+                            { backgroundColor: tone.bg, borderColor: tone.border, borderStyle: tone.dashed ? 'dashed' : 'solid' },
+                            isWithdrawing && styles.rowWithdrawActive,
+                        ]}
                     >
+                        <View testID={`queue-seq-${item.key}`} style={styles.seqCol}>
+                            <Text style={styles.seqText}>{index + 1}</Text>
+                            {showRail && index < totalVisibleRows - 1 ? (
+                                <View testID={`queue-rail-${item.key}`} pointerEvents="none" style={[styles.rail, { backgroundColor: neutralBorder }]} />
+                            ) : null}
+                        </View>
                         {rowAccent ? (
                             <View testID={`queue-accent-${item.key}`} pointerEvents="none" style={[styles.accentBar, { backgroundColor: rowAccent }]} />
                         ) : null}
-                        {isSettling ? (
-                            <Ionicons name="checkmark-circle" size={14} color={settledFg} />
-                        ) : item.awaitingAgent || isEditBusy || isSteering || isPromoting || isWithdrawing ? (
-                            <ActivityIndicator size={13} color={colors.placeholder} />
-                        ) : isHeld ? (
-                            <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
-                        ) : (
-                            <Ionicons
-                                name={mail?.kind === 'routine' ? 'alarm-outline' : mail ? 'mail-unread-outline' : 'time-outline'}
-                                size={14}
-                                color={colors.placeholder}
+                        {tone.dot ? (
+                            <View
+                                testID={`queue-dot-${item.key}`}
+                                pointerEvents="none"
+                                style={[styles.sourceDot, { backgroundColor: tone.dot, opacity: tone.dotOpacity }]}
                             />
-                        )}
-                        <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>
-                            {mailLabel ?? item.preview}
-                        </Text>
+                        ) : null}
+                        <View testID={`queue-tile-${item.key}`} style={[styles.tile, { backgroundColor: tone.tileBg }]}>
+                            {isSettling ? (
+                                <Ionicons name="checkmark-circle" size={14} color={settledFg} />
+                            ) : item.awaitingAgent || isEditBusy || isSteering || isPromoting || isWithdrawing ? (
+                                <ActivityIndicator size={13} color={colors.placeholder} />
+                            ) : isHeld ? (
+                                <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
+                            ) : (
+                                <Ionicons name={QUEUE_KIND_ICON[entry.kind]} size={14} color={tone.tileFg} />
+                            )}
+                        </View>
+                        <View
+                            style={styles.textCol}
+                            accessibilityLabel={[kindLabel, entry.duty, entry.title, entry.sourceDetail].filter(Boolean).join(' · ') || undefined}
+                            {...(Platform.OS === 'web' && entry.sourceDetail ? ({ title: entry.sourceDetail } as any) : {})}
+                        >
+                            {kindLabel ? (
+                                <>
+                                    <Text numberOfLines={1} style={[styles.kindLabel, { color: tone.labelFg }]}>{kindLabel}</Text>
+                                    {entry.duty ? (
+                                        <View testID={`queue-duty-${item.key}`} style={[styles.dutyPill, { borderColor: neutralBorder }]}>
+                                            <Text numberOfLines={1} style={[styles.dutyText, { color: theme.colors.textSecondary }]}>{entry.duty}</Text>
+                                        </View>
+                                    ) : null}
+                                    {entry.title ? (
+                                        <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{entry.title}</Text>
+                                    ) : null}
+                                </>
+                            ) : (
+                                <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{item.preview}</Text>
+                            )}
+                        </View>
                         {isHeld && (
                             <Pressable
                                 accessibilityRole="button"
@@ -476,8 +593,21 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                 <Text style={styles.resumeActionText}>{t('lmc.queue.resumeQueue')}</Text>
                             </Pressable>
                         )}
-                        <MessageCopyButton text={item.copyText} compact />
-                        {canEdit && (
+                        {showSecondary ? <MessageCopyButton text={item.copyText} compact /> : null}
+                        {narrow ? (
+                            <Pressable
+                                testID={`queue-more-button-${item.key}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.queue.moreActions')}
+                                accessibilityState={{ expanded: moreKey === item.key }}
+                                onPress={() => setMoreKey((current) => (current === item.key ? null : item.key))}
+                                hitSlop={4}
+                                style={(p) => [styles.iconAction, { opacity: p.pressed ? 0.5 : 1 }]}
+                            >
+                                <Ionicons name="ellipsis-horizontal" size={15} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        ) : null}
+                        {canEdit && showSecondary && (
                             <Pressable
                                 testID={`queue-edit-button-${item.key}`}
                                 interaction="control"
@@ -616,26 +746,6 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     <Ionicons name="close" size={13} color={colors.tertiary} style={styles.noticeIcon} />
                 </Pressable>
             ) : null}
-            {totalVisibleRows === 0 ? null : <Pressable
-                testID="queue-mode-toggle"
-                accessibilityRole="button"
-                accessibilityLabel={modeSwitching ? feedbackCopy.switchingMode : t('lmc.queue.modeSwitch')}
-                accessibilityState={{ disabled: modeSwitching, busy: modeSwitching }}
-                disabled={modeSwitching}
-                onPress={handleToggleMode}
-                hitSlop={4}
-                style={(p) => [styles.footer, { opacity: p.pressed ? 0.6 : 1 }]}
-            >
-                {/* The label never changes; only the fixed 12x12 trailing slot swaps chevron for spinner. */}
-                <Text style={[styles.modeText, modeSwitching && { opacity: 0.55 }]}>
-                    {displayMode === 'batch' ? t('lmc.queue.modeBatch') : t('lmc.queue.modeSequential')}
-                </Text>
-                <View testID="queue-mode-slot" style={styles.modeSlot}>
-                    {modeSwitching
-                        ? <ActivityIndicator size={12} color={colors.tertiary} />
-                        : <Ionicons name="chevron-down" size={12} color={colors.tertiary} />}
-                </View>
-            </Pressable>}
         </View>
     );
 });
@@ -656,9 +766,10 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingLeft: 10,
+        paddingLeft: 4,
         paddingRight: 4,
         paddingVertical: 4,
+        marginBottom: 3,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: 'transparent',
@@ -694,8 +805,114 @@ const styles = StyleSheet.create((theme) => ({
     modeSlot: {
         width: 12,
         height: 12,
+        marginHorizontal: 4,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    header: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingLeft: 8,
+        paddingRight: 2,
+        paddingBottom: 6,
+        minHeight: 30,
+    },
+    headerLeft: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+    },
+    liveDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 999,
+    },
+    headerText: {
+        flexShrink: 1,
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default('semiBold'),
+    },
+    modeTrack: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        padding: 2,
+        gap: 2,
+        borderRadius: 9,
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)',
+    },
+    modeOption: {
+        height: 24,
+        paddingHorizontal: 10,
+        borderRadius: 7,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    seqCol: {
+        position: 'relative',
+        width: 18,
+        alignSelf: 'stretch',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    seqText: {
+        fontSize: 11,
+        lineHeight: 14,
+        color: theme.colors.textSecondary,
+        ...Typography.default('semiBold'),
+    },
+    rail: {
+        position: 'absolute',
+        top: '72%',
+        bottom: -10,
+        width: StyleSheet.hairlineWidth,
+    },
+    sourceDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 999,
+        flexShrink: 0,
+    },
+    tile: {
+        width: 22,
+        height: 22,
+        borderRadius: 6,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    textCol: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    kindLabel: {
+        flexShrink: 0,
+        maxWidth: '45%',
+        fontSize: 12,
+        lineHeight: 16,
+        ...Typography.default('semiBold'),
+    },
+    dutyPill: {
+        flexShrink: 0,
+        maxWidth: 96,
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderRadius: 999,
+        borderWidth: 1,
+    },
+    dutyText: {
+        fontSize: 11,
+        lineHeight: 14,
+        ...Typography.default('semiBold'),
     },
     rowWithdrawActive: {
         opacity: 0.64,
@@ -736,7 +953,7 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.09)',
     },
     queueingBadgeText: {
-        fontSize: 11.5,
+        fontSize: 12,
         lineHeight: 15,
         color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
@@ -795,7 +1012,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.dark ? 'rgba(251,191,36,0.16)' : 'rgba(217,119,6,0.10)',
     },
     editingBadgeText: {
-        fontSize: 11.5,
+        fontSize: 12,
         lineHeight: 15,
         color: theme.dark ? '#FCD34D' : '#92400E',
         ...Typography.default('semiBold'),
@@ -810,7 +1027,7 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.dark ? 'rgba(255,255,255,0.16)' : '#DCDCDC',
         backgroundColor: theme.dark ? theme.colors.surface : '#FFFFFF',
         color: theme.colors.text,
-        fontSize: 13.5,
+        fontSize: 14,
         lineHeight: 20,
         textAlignVertical: 'top',
         ...Typography.default(),

@@ -505,6 +505,29 @@ describe('sharedAccountIsolation', () => {
             ensureSharedSkillsDirLinks([hostCodexSkills, hostAgentsSkills], join(codexHome.codexHomeDir, 'skills'));
             expect(() => lstatSync(join(codexHome.codexHomeDir, 'skills', 'product-prd'))).toThrow();
             expect(existsSync(join(codexHome.codexHomeDir, 'skills', 'member-custom', 'SKILL.md'))).toBe(true);
+
+            // Default Codex isolated config enforces at least 256 KiB project_doc_max_bytes for 64K CJK UTF-8 pinned contexts
+            const defaultConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
+            expect(defaultConfig).toContain('project_doc_max_bytes = 262144');
+
+            // Smaller host value is bumped to 262144; larger host value is preserved without duplicate keys; huge values are clamped
+            writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 32768\n');
+            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            const bumpedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
+            expect(bumpedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
+            expect(bumpedConfig).toContain('project_doc_max_bytes = 262144');
+
+            writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 524288\n');
+            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            const preservedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
+            expect(preservedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
+            expect(preservedConfig).toContain('project_doc_max_bytes = 524288');
+
+            writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 1e21\n');
+            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            const clampedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
+            expect(clampedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
+            expect(clampedConfig).toContain('project_doc_max_bytes = 16777216');
         });
     });
 });

@@ -104,10 +104,14 @@ export interface BoundLanWorkspacePickerProps {
     machineId?: string | null;
     onChange: (next: BoundLanWorkspace | null) => void | Promise<void>;
     onClose?: () => void;
+    /** Dialog title; defaults to linking a folder to a conversation. */
+    title?: string;
+    /** Skips the "linked" toast and the unlink button, for callers that only want a folder picked. */
+    pickOnly?: boolean;
 }
 
 /** Picks a folder on one of the user's own PCs for a conversation to work in. */
-export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose }: BoundLanWorkspacePickerProps) {
+export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose, title, pickOnly = false }: BoundLanWorkspacePickerProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { devices, hosts } = usePersonalPcDevices();
@@ -167,7 +171,7 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose }:
         setSaving(true);
         try {
             await onChange(next);
-            showToast(next ? t('lmc.boundFolder.saved') : t('lmc.boundFolder.cleared'), 'success');
+            if (!pickOnly) showToast(next ? t('lmc.boundFolder.saved') : t('lmc.boundFolder.cleared'), 'success');
             onClose?.();
         } catch {
             showToast(t('lmc.boundFolder.saveFailed'), 'error');
@@ -186,7 +190,7 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose }:
     };
 
     return (
-        <UtilityDialog title={t('lmc.boundFolder.title')} onClose={onClose} maxWidth={520} fitContent testID="bound-lan-workspace-picker">
+        <UtilityDialog title={title ?? t('lmc.boundFolder.title')} onClose={onClose} maxWidth={520} fitContent testID="bound-lan-workspace-picker">
             <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>{t('lmc.boundFolder.hint')}</Text>
 
@@ -206,7 +210,7 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose }:
                                         accessibilityState={{ selected: active }}
                                         accessibilityLabel={d.alias}
                                         onPress={() => { setAlias(d.alias); setPath(''); setInvalid(false); }}
-                                        style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider }, active && { backgroundColor: colors.brandSoft }]}
+                                        style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
                                     >
                                         <Ionicons name={d.os === 'windows' ? 'logo-windows' : d.os === 'macos' ? 'logo-apple' : 'terminal-outline'} size={13} color={active ? colors.brandInk : theme.colors.textSecondary} />
                                         <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{d.alias}</Text>
@@ -315,7 +319,7 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose }:
             </ScrollView>
 
             <View style={[styles.footer, { borderTopColor: theme.colors.divider }]}>
-                {value ? (
+                {value && !pickOnly ? (
                     <Pressable
                         testID="bound-lan-unbind"
                         accessibilityRole="button"

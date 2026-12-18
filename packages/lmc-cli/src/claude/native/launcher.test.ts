@@ -1,18 +1,31 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { NativeTerminalRelay } from './terminalRelay';
 import type { EnhancedMode } from '../loop';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
-const fixture = vi.hoisted(() => ({ options: null as any, mcpConfig: null as any, process: null as any, scanner: null as any, refresh: null as any, activate: vi.fn(), diagnostic: { status: 'none', checkedAt: 1 } as any }));
+const fixture = vi.hoisted(() => ({ options: null as any, mcpConfig: null as any, appendSystemPrompt: null as string | null, appendSystemPromptPath: null as string | null, process: null as any, scanner: null as any, refresh: null as any, activate: vi.fn(), diagnostic: { status: 'none', checkedAt: 1 } as any }));
 vi.mock('@/modules/diagnostics/systemDiagnostics', async importOriginal => ({ ...await importOriginal<any>(), detectSystemPrompt: async () => fixture.diagnostic, observeToolProcesses: async () => ({ status: 'alive', liveCount: 1, checkedAt: Date.now() }) }));
 vi.mock('./interactiveProcess', () => ({
     startNativeInteractiveProcess: vi.fn(async (options: any) => {
         fixture.options = options;
-        const cfgIdx = Array.isArray(options?.args) ? options.args.indexOf('--mcp-config') : -1;
-        fixture.mcpConfig = cfgIdx >= 0 && typeof options.args[cfgIdx + 1] === 'string'
-            ? JSON.parse(readFileSync(options.args[cfgIdx + 1], 'utf8'))
+        const args = Array.isArray(options?.args) ? options.args : [];
+        const cfgIdx = args.indexOf('--mcp-config');
+        fixture.mcpConfig = cfgIdx >= 0 && typeof args[cfgIdx + 1] === 'string'
+            ? JSON.parse(readFileSync(args[cfgIdx + 1], 'utf8'))
             : null;
+        const promptFileIdx = args.indexOf('--append-system-prompt-file');
+        const promptInlineIdx = args.indexOf('--append-system-prompt');
+        if (promptFileIdx >= 0 && typeof args[promptFileIdx + 1] === 'string') {
+            fixture.appendSystemPromptPath = args[promptFileIdx + 1];
+            fixture.appendSystemPrompt = readFileSync(args[promptFileIdx + 1], 'utf8');
+        } else if (promptInlineIdx >= 0 && typeof args[promptInlineIdx + 1] === 'string') {
+            fixture.appendSystemPromptPath = null;
+            fixture.appendSystemPrompt = args[promptInlineIdx + 1];
+        } else {
+            fixture.appendSystemPromptPath = null;
+            fixture.appendSystemPrompt = null;
+        }
         return fixture.process;
     }),
 }));
@@ -40,6 +53,8 @@ afterEach(async () => { finish?.({ exitCode: 0 }); await running; vi.useRealTime
 async function setup(fresh = false, mcpServers: Record<string, unknown> = { happy: {}, 'lmc-computer': { command: '/usr/local/bin/desktop', args: ['mcp'] } }) {
     fixture.activate.mockClear();
     fixture.mcpConfig = null;
+    fixture.appendSystemPrompt = null;
+    fixture.appendSystemPromptPath = null;
     vi.mocked(postSessionPushEvent).mockClear();
     vi.mocked(ensureClaudeOwnerWorkspaceTrusted).mockClear();
     fixture.refresh = { pending: false, blocksSteering: false, drain: async () => {}, cancel: async () => {}, dispose: () => {} };
@@ -534,7 +549,7 @@ describe('native LMC lifecycle', () => {
     });
     it.each([false, true])('delivers app reply-format metadata without restarting (background=%s)', async background => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
-        expect(fixture.options.args[1]).toContain(LMC_OPTIONS_SYSTEM_PROMPT);
+        expect(fixture.appendSystemPrompt).toContain(LMC_OPTIONS_SYSTEM_PROMPT);
         if (background) fixture.scanner.onMessage({ type: 'user', toolUseResult: { backgroundTaskId: 'task-1' }, message: { content: [] } });
         f.queue.push('check progress', { ...mode, appendSystemPrompt: LMC_OPTIONS_SYSTEM_PROMPT }, undefined, { key: 'app-prompt' });
         await vi.advanceTimersByTimeAsync(500);
@@ -674,8 +689,8 @@ describe('native LMC lifecycle', () => {
         expect(f.write).toHaveBeenCalledTimes(4);
         expect(fixture.options).toMatchObject({ resume: true, sessionId: 'provider-same' });
         expect(fixture.mcpConfig?.mcpServers).toHaveProperty('lmc-computer');
-        expect(fixture.options.args[1]).toContain('`lmc-computer`');
-        expect(fixture.options.args[1]).not.toContain('Do not silently substitute third-party desktop tools');
+        expect(fixture.appendSystemPrompt).toContain('`lmc-computer`');
+        expect(fixture.appendSystemPrompt).not.toContain('Do not silently substitute third-party desktop tools');
     });
     it('never retries unresponsive delivery; explicit terminal input remains available after timeout', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true); f.queue.push('once', mode);
@@ -913,8 +928,8 @@ describe('native LMC lifecycle', () => {
         });
         expect(fixture.mcpConfig?.mcpServers).toHaveProperty('yulor-desktop');
         expect(fixture.mcpConfig?.mcpServers).toHaveProperty('lmc-computer');
-        expect(fixture.options.args[1]).toContain('`yulor-desktop`');
-        expect(fixture.options.args[1]).not.toContain('Do not silently substitute third-party desktop tools');
+        expect(fixture.appendSystemPrompt).toContain('`yulor-desktop`');
+        expect(fixture.appendSystemPrompt).not.toContain('Do not silently substitute third-party desktop tools');
 
         finish({ exitCode: 0 });
         await running;
@@ -922,8 +937,8 @@ describe('native LMC lifecycle', () => {
         await setup(false, { happy: {} });
         expect(fixture.mcpConfig?.mcpServers).not.toHaveProperty('yulor-desktop');
         expect(fixture.mcpConfig?.mcpServers).not.toHaveProperty('lmc-computer');
-        expect(fixture.options.args[1]).not.toContain('For desktop GUI interaction');
-        expect(fixture.options.args[1]).not.toContain('built-in computer-use');
+        expect(fixture.appendSystemPrompt).not.toContain('For desktop GUI interaction');
+        expect(fixture.appendSystemPrompt).not.toContain('built-in computer-use');
     });
     it('pre-trusts the workspace only for owner bypassPermissions sessions and never for default or shared sessions', async () => {
         // Default mode does not pre-trust.
@@ -1110,5 +1125,48 @@ describe('native LMC lifecycle', () => {
         // Queued task remains untouched so claudeRemoteLauncher executes it immediately.
         expect(workerQueue.snapshot().map(i => i.key)).toEqual(['task-2']);
         expect(workerClient.sendSessionEvent.mock.calls.some((c: any[]) => String(c[0]?.message ?? '').includes('切换到后台无头模式'))).toBe(true);
+    });
+    it('passes large marketplace pinned-context prompts untruncated via --append-system-prompt-file and removes the temp file on exit', async () => {
+        fixture.appendSystemPrompt = null;
+        fixture.appendSystemPromptPath = null;
+        let largeFinish!: (result: { exitCode: number }) => void;
+        const relay = new NativeTerminalRelay({ write: vi.fn(), screen: () => ({ lines: ['$'], cursor: { x: 1, y: 0 }, composer: true }) });
+        fixture.process = { relay, write: vi.fn(), pid: 99995, settled: async () => {}, exit: new Promise(resolve => { largeFinish = resolve; }) };
+        const client = {
+            getMetadata: () => ({ name: 'Large Contexts' }),
+            getAuthToken: () => 't',
+            sessionId: 'lmc-large-ctx',
+            updateAgentState: vi.fn(),
+            updateMetadata: vi.fn(async () => {}),
+            sendSessionEvent: vi.fn(),
+            sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}),
+            closeClaudeSessionTurn: vi.fn(),
+            rpcHandlerManager: { registerHandler: vi.fn(), unregisterHandler: vi.fn() },
+        };
+        const tailMarker = 'END_OF_35K_PINNED_CONTEXT_MARKER';
+        const largeCatalogPrompt = `${'规则内容'.repeat(8800)}\n${tailMarker}`;
+        const largeSession = {
+            sessionId: 'p-large',
+            path: '/fixture',
+            getNativeMode: () => mode,
+            api: { push: () => ({ sendSessionNotification: vi.fn() }) },
+            client,
+            queue: new MessageQueue2<EnhancedMode>(m => JSON.stringify(m)),
+            mcpServers: { happy: {} },
+            marketplaceCatalogPrompt: largeCatalogPrompt,
+            onSessionFound: vi.fn(),
+            onThinkingChange: vi.fn(),
+        };
+        running = claudeNativeLauncher(largeSession as any);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fixture.options.args).toContain('--append-system-prompt-file');
+        expect(fixture.appendSystemPromptPath).toBeTruthy();
+        expect(fixture.appendSystemPrompt).toContain(tailMarker);
+        expect(fixture.appendSystemPrompt).not.toContain('…(truncated)');
+        const promptFile = fixture.appendSystemPromptPath!;
+        expect(existsSync(promptFile)).toBe(true);
+        largeFinish({ exitCode: 0 });
+        await running;
+        expect(existsSync(promptFile)).toBe(false);
     });
 });

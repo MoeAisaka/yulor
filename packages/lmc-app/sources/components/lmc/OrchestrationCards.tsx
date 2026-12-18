@@ -36,6 +36,7 @@ import { showToast } from './Toast';
 import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
 import { lmcColors } from './lmcColors';
 import { orchestrationTone } from './orchestrationTone';
+import { splitDutyTitle } from './queuePreview';
 import { isChineseLanguage, t } from '@/text';
 
 /** Keys built at runtime (a field or state name) have no static parameter type. */
@@ -832,29 +833,128 @@ function InlineWorkerReviewSection({
     );
 }
 
+/** Which kind of inter-session message a transcript card carries. */
+export type InterSessionKind = 'workerReport' | 'hubTask' | 'agentMail' | 'handoff';
+
+const INTER_SESSION_ICON: Record<InterSessionKind, keyof typeof Ionicons.glyphMap> = {
+    workerReport: 'arrow-up',
+    hubTask: 'arrow-down',
+    agentMail: 'mail-outline',
+    handoff: 'swap-horizontal',
+};
+
+/** Hub/worker traffic is marked with the brand; peer mail and handoffs stay neutral. */
+export function interSessionDotColor(kind: InterSessionKind, theme: { colors: { textSecondary: string } }, brandInk: string): string {
+    return kind === 'workerReport' || kind === 'hubTask' ? brandInk : theme.colors.textSecondary;
+}
+
+/** The sender's title out of the runner's `device · engine · title` description. */
+function senderTitleParts(who: string | null | undefined): { duty: string | null; title: string } {
+    const parts = (who ?? '').split('·').map((part) => part.trim()).filter(Boolean);
+    return splitDutyTitle(parts.length >= 3 ? parts.slice(2).join(' · ') : parts.join(' · '));
+}
+
+/**
+ * The leading marks of an inter-session card: a single small 6px round dot is
+ * the sole color cue (no side stripe, no colored square tile, no colored heading),
+ * paired with a plain monochrome icon, neutral kind label, and duty pill.
+ */
+function InterSessionLead({ kind, label, duty, testID }: { kind: InterSessionKind; label: string; duty?: string | null; testID?: string }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const dot = interSessionDotColor(kind, theme, colors.brandInk);
+    const brand = kind === 'workerReport' || kind === 'hubTask';
+    return (
+        <>
+            <View testID={testID ?? 'inter-session-dot'} style={[styles.sourceDot, { backgroundColor: dot, opacity: brand ? 1 : 0.55 }]} />
+            <Ionicons name={INTER_SESSION_ICON[kind]} size={13} color={theme.colors.textSecondary} />
+            <Text numberOfLines={1} style={[styles.headText, { color: theme.colors.text }]}>{label}</Text>
+            {duty ? (
+                <View testID="inter-session-duty" style={[styles.dutyPill, { borderColor: theme.colors.divider }]}>
+                    <Text numberOfLines={1} style={[styles.dutyText, { color: theme.colors.textSecondary }]}>{duty}</Text>
+                </View>
+            ) : null}
+        </>
+    );
+}
+
+function CrossSessionPill() {
+    const { theme } = useUnistyles();
+    return (
+        <View testID="inter-session-pill" style={[styles.pill, { backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.045)' }]}>
+            <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.textSecondary }]}>{t('lmc.orchestration.crossSession')}</Text>
+        </View>
+    );
+}
+
+/** A restrained caption so mail from another session is never mistaken for the person's own bubble. */
+export function InterSessionFromLine() {
+    const { theme } = useUnistyles();
+    return (
+        <View testID="inter-session-from-line" style={styles.fromLine}>
+            <View style={[styles.fromRule, { backgroundColor: theme.colors.divider }]} />
+            <Text numberOfLines={1} style={[styles.fromText, { color: theme.colors.textSecondary }]}>{t('lmc.orchestration.fromAnotherSession')}</Text>
+            <View style={[styles.fromRule, { backgroundColor: theme.colors.divider }]} />
+        </View>
+    );
+}
+
 /**
  * How a hub and its workers see each other in the transcript.
  *
- * Incoming reports & hub verdicts now collapse to compact 1-line milestones by
- * default so the main Hub thread stays clean and readable.
+ * Every inter-session message is a collapsed letter card by default: a header
+ * row and one line of preview; a tap opens the full body.
  */
 export function MailBlock({ text, sessionId }: { text: string; sessionId?: string }) {
     const { theme } = useUnistyles();
     const mail = React.useMemo(() => parseMail(text), [text]);
+    const [expanded, setExpanded] = React.useState(false);
     if (!mail) return null;
     const envelope = parseEnvelope(mail.body);
     if (envelope) {
-        return <EnvelopeCard envelope={envelope} direction="in" counterpartId={mail.senderId} counterpartLabel={mail.who} sessionId={sessionId} />;
-    }
-    const label = mail.relation === 'hub' ? t('lmc.orchestration.fromHub') : mail.relation === 'worker' ? t('lmc.orchestration.fromWorker') : t('lmc.orchestration.mailFrom', { who: mail.who });
-    return (
-        <View {...{ dataSet: { lmcMail: 'message' } }} style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-            <View style={styles.head}>
-                <Ionicons name="mail-outline" size={13} color={theme.colors.textSecondary} />
-                <Text style={[styles.headText, { color: theme.colors.textSecondary }]} numberOfLines={1}>{label}{mail.relation !== 'other' ? ` · ${mail.who}` : ''}</Text>
+        return (
+            <View>
+                <InterSessionFromLine />
+                <EnvelopeCard envelope={envelope} direction="in" counterpartId={mail.senderId} counterpartLabel={mail.who} sessionId={sessionId} />
             </View>
-            <View {...{ dataSet: { lmcMailSection: 'body' } }} style={styles.section}>
-                <MarkdownView markdown={mail.body} sessionId={sessionId} />
+        );
+    }
+    const kind: InterSessionKind = mail.relation === 'hub' ? 'hubTask' : mail.relation === 'worker' ? 'workerReport' : 'agentMail';
+    const label = mail.relation === 'hub' ? t('lmc.orchestration.fromHub') : mail.relation === 'worker' ? t('lmc.orchestration.fromWorker') : t('lmc.orchestration.kindAgentMail');
+    const { duty, title } = senderTitleParts(mail.who);
+    const preview = mail.body.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+    return (
+        <View>
+            <InterSessionFromLine />
+            <View {...{ dataSet: { lmcMail: 'message' } }} testID="inter-session-card" style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+                <Pressable dataSet={{ yulorHover: 'inset' }}
+                    testID={expanded ? 'mail-card-head' : 'mail-card-collapsed'}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded }}
+                    aria-expanded={expanded}
+                    accessibilityLabel={[label, duty, title || mail.who].filter(Boolean).join(' · ')}
+                    onPress={() => setExpanded((v) => !v)}
+                    style={({ pressed }) => [expanded ? styles.compactHead : styles.compactCollapsed, pressed && { opacity: 0.78 }]}
+                >
+                    <View style={styles.compactHeadRow}>
+                        <View style={styles.compactHeadLeft}>
+                            <InterSessionLead kind={kind} label={label} duty={duty} />
+                            <Text numberOfLines={1} style={[styles.identity, { color: theme.colors.text }]}>{title || mail.who}</Text>
+                        </View>
+                        <View style={styles.inlineHeadRight}>
+                            <CrossSessionPill />
+                            <SmoothChevron expanded={expanded} mode="forward-down" size={14} color={theme.colors.textSecondary} />
+                        </View>
+                    </View>
+                    {!expanded && !!preview && (
+                        <Text testID="mail-card-preview" numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>{preview}</Text>
+                    )}
+                </Pressable>
+                <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
+                    <View {...{ dataSet: { lmcMailSection: 'body' } }} style={[styles.compactBody, { borderTopColor: theme.colors.divider }]}>
+                        <MarkdownView markdown={mail.body} sessionId={sessionId} />
+                    </View>
+                </SmoothCollapsible>
             </View>
         </View>
     );
@@ -906,7 +1006,8 @@ function CompactEnvelopeCard({
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const [expanded, setExpanded] = React.useState(envelope.kind === 'task');
+    // Every inter-session card opens collapsed; a tap shows the fields.
+    const [expanded, setExpanded] = React.useState(false);
     const [showEvidence, setShowEvidence] = React.useState(false);
 
     const isTask = envelope.kind === 'task';
@@ -925,6 +1026,7 @@ function CompactEnvelopeCard({
             ? envelope.fields.summary
             : (envelope.fields.summary ?? envelope.fields.reasons);
     const previewText = (rawPreview ?? '').trim().split('\n')[0] ?? '';
+    const counterpartParts = senderTitleParts(counterpartLabel);
 
     return (
         <View {...{ dataSet: { lmcMail: envelope.kind } }} style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
@@ -939,11 +1041,17 @@ function CompactEnvelopeCard({
             >
                 <View style={styles.compactHeadRow}>
                     <View style={styles.compactHeadLeft}>
-                        <Text numberOfLines={1} style={[styles.headText, { color: accent }]}>
-                            {arrow} {kind}{attemptLabel}
-                        </Text>
+                        {direction === 'in' ? (
+                            <InterSessionLead kind={isTask ? 'hubTask' : 'workerReport'} label={`${kind}${attemptLabel}`} duty={counterpartParts.duty} />
+                        ) : (
+                            <Text numberOfLines={1} style={[styles.headText, { color: accent }]}>
+                                {arrow} {kind}{attemptLabel}
+                            </Text>
+                        )}
                         <Text numberOfLines={1} style={[styles.identity, { color: theme.colors.textSecondary }]}>
-                            {envelope.id}{counterpartLabel && direction === 'in' ? ` · ${counterpartLabel}` : ''}
+                            {direction === 'in' && counterpartParts.title
+                                ? `${counterpartParts.title} · ${envelope.id}`
+                                : `${envelope.id}${counterpartLabel && direction === 'in' ? ` · ${counterpartLabel}` : ''}`}
                         </Text>
                     </View>
                     <View style={styles.inlineHeadRight}>
@@ -952,6 +1060,7 @@ function CompactEnvelopeCard({
                                 <Text style={[styles.pillText, { color: pill.fg }]}>{tk(`lmc.orchestration.state.${status}`)}</Text>
                             </View>
                         )}
+                        {direction === 'in' ? <CrossSessionPill /> : null}
                         <SmoothChevron expanded={expanded} mode="forward-down" size={14} color={theme.colors.textSecondary} />
                     </View>
                 </View>
@@ -1285,6 +1394,14 @@ const styles = StyleSheet.create((theme) => ({
     card: { marginHorizontal: 16, marginVertical: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 12, minWidth: 0 },
     head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     headText: { fontSize: 12.5, lineHeight: 18, fontWeight: '600', flexShrink: 0 },
+    // A single 6px round dot in front of the header is the sole color mark.
+    // Deliberately no side stripe and no tinted square tile.
+    sourceDot: { width: 6, height: 6, borderRadius: 999, flexShrink: 0 },
+    dutyPill: { flexShrink: 0, maxWidth: 96, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+    dutyText: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
+    fromLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 24, marginTop: 8, marginBottom: 2, opacity: 0.72 },
+    fromRule: { flex: 1, height: StyleSheet.hairlineWidth },
+    fromText: { flexShrink: 1, fontSize: 11, lineHeight: 15 },
     identity: { fontSize: 12, lineHeight: 18, flexShrink: 1 },
     fields: { gap: 14 },
     section: { minWidth: 0, gap: 6 },

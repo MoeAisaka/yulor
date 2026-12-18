@@ -190,9 +190,10 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
             onLayout={(event) => onLayoutRow(entry.accountId, event.nativeEvent.layout.y)}
             style={[
                 styles.row,
-                { borderColor: theme.colors.divider },
-                entry.isMe && { backgroundColor: colors.brandSoft },
-                selected && !entry.isMe && { backgroundColor: colors.subtle },
+                {
+                    borderColor: theme.colors.divider,
+                    backgroundColor: entry.isMe ? colors.brandSoft : selected ? colors.subtle : 'transparent',
+                },
             ]}
         >
             <View style={[styles.rowAccent, { backgroundColor: highlighted || selected ? accent : 'transparent' }]} />
@@ -260,7 +261,7 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
                         accessibilityState={{ selected: active }}
                         accessibilityLabel={label(option)}
                         onPress={() => onChange(option)}
-                        style={[styles.segment, active && { backgroundColor: theme.colors.surface }]}
+                        style={[styles.segment, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                     >
                         <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.segmentTextActive]}>
                             {label(option)}
@@ -386,7 +387,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={`${chip.label} · ${t('lmc.leaderboard.memberCount', { count: chip.count })}`}
                                 onPress={() => { setTopDeptId(chip.topDeptId); setDrawerId(null); }}
-                                style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider }, active && { backgroundColor: colors.brandSoft }]}
+                                style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
                             >
                                 <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{chip.label}</Text>
                                 <Text style={[styles.chipCount, { color: active ? colors.brandInk : theme.colors.textSecondary }]}>{chip.count}</Text>

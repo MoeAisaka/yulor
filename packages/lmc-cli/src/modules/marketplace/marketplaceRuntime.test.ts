@@ -1102,3 +1102,69 @@ describe('group-safe MCP auto-allow', () => {
         expect(resolveGroupSafeMcpAccess(bundle(true, server('users-ro', 'sql')), registered).directSqlServers).toEqual([]);
     });
 });
+
+describe('pinned contexts full-budget render and changed-only hot-sync delta', () => {
+    const makeCtx = (slug: string, name: string, content: string) => ({
+        itemId: `ctx-${slug}`,
+        name,
+        slug,
+        description: name,
+        content,
+        locked: false,
+    });
+    const makeBundle = (
+        contexts: Array<ReturnType<typeof makeCtx>>,
+        summaryOverrides: Partial<MarketplaceRuntimeBundle['summary']> = {},
+    ): MarketplaceRuntimeBundle => ({
+        accountId: 'acct_member',
+        revision: 1,
+        hotRevision: 'hot-1',
+        mcpRevision: 'mcp-1',
+        builtinRequiredMcps: [],
+        managedEnv: {},
+        mcpServers: [],
+        skills: [],
+        workflows: [],
+        contexts,
+        catalogDigest: [],
+        summary: {
+            revision: 1,
+            mcpCount: 0,
+            skillCount: 0,
+            workflowCount: 0,
+            contextCount: contexts.length,
+            activeMcps: [],
+            activeSkills: [],
+            activeWorkflows: [],
+            activeContexts: contexts.map((c) => ({ id: c.itemId, name: c.name, slug: c.slug, locked: false })),
+            ...summaryOverrides,
+        },
+    });
+
+    it('renders 40K pinned contexts without legacy 24K truncation', () => {
+        const tail = 'TAIL_MARKER_40K';
+        const rendered = renderPinnedContextsPromptBlock({
+            contexts: [
+                makeCtx('rule-a', 'Rule A', 'A'.repeat(20_000)),
+                makeCtx('rule-b', 'Rule B', `${'B'.repeat(20_000)}\n${tail}`),
+            ],
+        });
+        expect(rendered).toContain(tail);
+        expect(rendered).not.toContain('…(truncated)');
+    });
+
+    it('hot-sync delta sends only added/changed contexts (up to 24K), lists removed contexts, and surfaces server truncation warning', () => {
+        const unchanged = makeCtx('unchanged', 'Unchanged Rule', 'UNCHANGED_BODY_DO_NOT_RESEND '.repeat(400));
+        const removed = makeCtx('removed', 'Removed Rule', 'OLD_BODY');
+        const updated = makeCtx('updated', 'Updated Rule', `${'NEW_RULE_'.repeat(1_200)}END_10K_DELTA`);
+        const prev = makeBundle([unchanged, removed]);
+        const next = makeBundle([unchanged, updated], { contextsTruncated: true, contextCharsLimit: 65_536 });
+
+        const notice = formatMarketplaceCatalogDeltaNotice(prev, next);
+        expect(notice).toContain('END_10K_DELTA');
+        expect(notice).not.toContain('UNCHANGED_BODY_DO_NOT_RESEND');
+        expect(notice).toContain('- Pinned Contexts removed: Removed Rule');
+        expect(notice).toContain('exceeded the 65536-character budget');
+        expect(notice).not.toContain('…(truncated; full rules synced on disk)');
+    });
+});

@@ -51,24 +51,30 @@ describe('buildAutoTitleInstruction', () => {
         expect(agy).toContain('ServerName: "lmc"');
         expect(agy).toContain('ToolName: "change_title"');
         expect(agy).toContain('ONCE');
+        expect(agy).toContain('4–10 Chinese characters');
         expect(agy).toContain('do not rename the session again automatically');
 
         const codex = buildAutoTitleInstruction('codex');
         expect(codex).toContain('functions.happy__change_title');
         expect(codex).toContain('ONCE');
+        expect(codex).toContain('4–10 Chinese characters');
         expect(codex).toContain('Do not call `change_title` again automatically');
 
         const claude = buildAutoTitleInstruction('claude');
         expect(claude).toContain('mcp__happy__change_title');
         expect(claude).toContain('ONCE');
+        expect(claude).toContain('4–10 Chinese characters');
         expect(claude).toContain('do NOT call "mcp__happy__change_title" again automatically');
     });
 });
 
 describe('normalizeAutoSessionTitle', () => {
-    it('collapses whitespace, strips wrapping quotes, and trims cleanly', () => {
+    it('collapses whitespace, strips wrapping quotes and trailing punctuation, and trims cleanly', () => {
         expect(normalizeAutoSessionTitle('  "修复\n登录  超时"  ')).toBe('修复 登录 超时');
         expect(normalizeAutoSessionTitle('「新会话自动重命名」')).toBe('新会话自动重命名');
+        expect(normalizeAutoSessionTitle('排障汇总。')).toBe('排障汇总');
+        expect(normalizeAutoSessionTitle('Fix login timeout...')).toBe('Fix login timeout');
+        expect(normalizeAutoSessionTitle('排查结果：')).toBe('排查结果');
         expect(normalizeAutoSessionTitle('   \n\t  ')).toBe('');
     });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseQueuePreview } from './queuePreview';
+import { describeQueueEntry, isInterSessionQueueKind, parseQueuePreview, splitDutyTitle } from './queuePreview';
 
 describe('queue strip entries that are mail, not typed prompts', () => {
     it('names a worker report by the worker, not by its routing header', () => {
@@ -30,5 +30,29 @@ describe('queue strip entries that are mail, not typed prompts', () => {
         expect(parseQueuePreview('看一下 [from your worker · x] 这条')).toBeNull();
         expect(parseQueuePreview('')).toBeNull();
         expect(parseQueuePreview(undefined)).toBeNull();
+    });
+});
+
+describe('describeQueueEntry', () => {
+    it('splits a worker report into duty, title and host/engine source detail', () => {
+        expect(describeQueueEntry('[from your worker · MacMini · Claude · 【部署】company-base] This is your worker'))
+            .toEqual({ kind: 'workerReport', duty: '部署', title: 'company-base', sourceDetail: 'MacMini · Claude' });
+    });
+    it('reads bracketed duties and titles without a duty', () => {
+        expect(splitDutyTitle('[coding] Yulor')).toEqual({ duty: 'coding', title: 'Yulor' });
+        expect(describeQueueEntry('[from your hub · Mac · Codex · Yulor] go')).toMatchObject({ kind: 'hubTask', duty: null, title: 'Yulor', sourceDetail: 'Mac · Codex' });
+        expect(describeQueueEntry('[handoff from Antigravity] You are taking over')).toEqual({ kind: 'handoff', duty: null, title: 'Antigravity', sourceDetail: null });
+        expect(describeQueueEntry('[agent mail from Box · Codex · 【总控】Box] hi')).toMatchObject({ kind: 'agentMail', duty: '总控', title: 'Box', sourceDetail: 'Box · Codex' });
+    });
+    it('keeps routines from the full text and treats anything else as the person’s own prompt', () => {
+        expect(describeQueueEntry('[agent mail from A · B · Unrelated] x', '[agent mail from A · B · Unrelated]\nx\n\n[定时巡检 · Legacy Check]\nrun'))
+            .toEqual({ kind: 'routine', duty: null, title: 'Legacy Check', sourceDetail: null });
+        expect(describeQueueEntry('Run unit tests next')).toEqual({ kind: 'me', duty: null, title: 'Run unit tests next', sourceDetail: null });
+        expect(describeQueueEntry('')).toMatchObject({ kind: 'me', title: '' });
+    });
+    it('marks only mail and orchestration as coming from another session', () => {
+        expect(['me', 'routine', 'workerReport', 'hubTask', 'agentMail', 'handoff'].map((kind) => isInterSessionQueueKind(kind as any)))
+            .toEqual([false, false, true, true, true, true]);
+        expect(splitDutyTitle('【编码】')).toEqual({ duty: '编码', title: '编码' });
     });
 });

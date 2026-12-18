@@ -216,6 +216,9 @@ describe('settings', () => {
                 sessionListGroupByEngine: true,
                 sessionListGroupByAccount: true,
                 sessionListSortMode: 'manual',
+                pinnedProjects: [],
+                sessionListViewMode: 'auto',
+                sessionProjectOverrides: {},
                 compactToolCalls: true,
                 reviewPromptAnswered: false,
                 reviewPromptLikedApp: null,
@@ -644,5 +647,28 @@ describe('settings', () => {
             expect(parsed.viewInline).toBe(settingsDefaults.viewInline);
             expect((parsed as any).futureUnknownFlag).toBe('keep-me');
         });
+    });
+});
+
+describe('pinned project settings', () => {
+    const project = { id: 'p1', name: 'App', kind: 'host', machineId: 'm1', path: '/srv/app', createdAt: 1, updatedAt: 1 };
+
+    it('salvages valid projects and overrides when another field is invalid', () => {
+        const parsed = settingsParse({
+            preferredLanguage: 'en',
+            pinnedProjects: [project, { id: 'bad', kind: 'lan', path: '/x' }],
+            sessionProjectOverrides: { s1: 'p1', s2: 42 },
+            sessionListViewMode: 'not-a-mode',
+        });
+        expect(parsed.preferredLanguage).toBe('en');
+        expect(parsed.pinnedProjects.map((item) => item.id)).toEqual(['p1']);
+        expect(parsed.sessionProjectOverrides).toEqual({ s1: 'p1' });
+        expect(parsed.sessionListViewMode).toBe('auto');
+    });
+
+    it('merges override deltas and drops cleared entries', () => {
+        const base = applySettings(settingsDefaults, { sessionProjectOverrides: { s1: 'p1', s2: '__none__' } });
+        const next = applySettings(base, { sessionProjectOverrides: { s1: null, s3: 'p1' } });
+        expect(next.sessionProjectOverrides).toEqual({ s2: '__none__', s3: 'p1' });
     });
 });

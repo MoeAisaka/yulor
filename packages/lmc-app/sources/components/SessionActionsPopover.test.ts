@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
     renamePress: vi.fn(),
     toolPress: vi.fn(),
     height: 800,
+    session: { id: 's1', shared: true } as any,
+    settings: {} as Record<string, unknown>,
+    openAssign: vi.fn(),
+    removeFromProject: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -43,7 +47,12 @@ vi.mock('@/hooks/useSessionQuickActions', () => ({
         actionItems: [{ id: 'rename', icon: 'pencil-outline', label: 'Rename', onPress: mocks.renamePress }],
     }),
 }));
-vi.mock('@/sync/storage', () => ({ useSession: () => ({ id: 's1', shared: true }) }));
+vi.mock('@/sync/storage', () => ({ useSession: () => mocks.session, useSetting: (key: string) => mocks.settings[key] }));
+vi.mock('@/components/lmc/lazyDialogs', () => ({
+    openResourceSharing: vi.fn(),
+    openSessionProjectAssign: mocks.openAssign,
+    removeSessionFromPinnedProject: mocks.removeFromProject,
+}));
 vi.mock('@/keyboard/shortcuts', () => ({
     formatShortcutChord: () => '',
     getPreferredShortcutModifier: () => 'meta',
@@ -136,5 +145,36 @@ describe('SessionActionsPopover unified workbench rows', () => {
         expect(topOf(withTools)).toBeLessThan(topOf(without));
         mocks.height = 800;
         await act(async () => { without.unmount(); withTools.unmount(); });
+    });
+
+    it('offers project actions for an own session in a pinned project, and none for shared sessions', async () => {
+        const shared = await render({});
+        expect(host(shared.root, 'session-action-project-assign')).toHaveLength(0);
+        await act(async () => shared.unmount());
+
+        mocks.session = { id: 's1', shared: false, metadata: { machineId: 'm1', path: '/srv/app/api' } };
+        mocks.settings = {
+            pinnedProjects: [{ id: 'p1', name: 'App', kind: 'host', machineId: 'm1', path: '/srv/app', createdAt: 1, updatedAt: 1 }],
+            sessionProjectOverrides: {},
+        };
+        const tree = await render({});
+        expect(host(tree.root, 'session-action-project-assign')).toHaveLength(1);
+        const remove = host(tree.root, 'session-action-project-remove');
+        expect(remove).toHaveLength(1);
+        await act(async () => { remove[0].props.onPress(); });
+        expect(mocks.onClose).toHaveBeenCalledTimes(1);
+        expect(mocks.removeFromProject).toHaveBeenCalledWith('s1');
+        await act(async () => { host(tree.root, 'session-action-project-assign')[0].props.onPress(); });
+        expect(mocks.openAssign).toHaveBeenCalledWith('s1');
+        await act(async () => tree.unmount());
+
+        // An explicit opt-out hides the remove row but keeps "move to project".
+        mocks.settings = { ...mocks.settings, sessionProjectOverrides: { s1: '__none__' } };
+        const optedOut = await render({});
+        expect(host(optedOut.root, 'session-action-project-assign')).toHaveLength(1);
+        expect(host(optedOut.root, 'session-action-project-remove')).toHaveLength(0);
+        await act(async () => optedOut.unmount());
+        mocks.session = { id: 's1', shared: true };
+        mocks.settings = {};
     });
 });

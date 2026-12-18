@@ -71,3 +71,69 @@ export function parseQueuePreview(preview: string | null | undefined): QueuePrev
     }
     return null;
 }
+
+/** Every queued entry, including a person's own typed prompt (`me`). */
+export type QueueEntryKind = 'me' | QueuePreviewKind;
+
+export interface QueueEntryDescription {
+    kind: QueueEntryKind;
+    /** The sender's role, from `【编码】title` or `[coding] title`; null when there is none. */
+    duty: string | null;
+    /** What the row says first: the task or session title, or the prompt itself for `me`. */
+    title: string;
+    /** Host and engine from the routing header, for a tooltip or accessibility label. */
+    sourceDetail: string | null;
+}
+
+const DUTY_PREFIX = /^\s*(?:【([^】]{1,24})】|\[([^\]]{1,24})\])\s*(.*)$/s;
+
+/** `【编码】Yulor` → duty `编码`, title `Yulor`. A bare title has no duty. */
+export function splitDutyTitle(from: string | null | undefined): { duty: string | null; title: string } {
+    const clean = (from ?? '').trim();
+    const match = DUTY_PREFIX.exec(clean);
+    if (!match) return { duty: null, title: clean };
+    const duty = (match[1] ?? match[2] ?? '').trim();
+    const title = (match[3] ?? '').trim();
+    return { duty: duty || null, title: title || duty };
+}
+
+const SOURCE_HEADERS: Array<[QueuePreviewKind, RegExp]> = [
+    ['workerReport', /^\[from your worker\s*·\s*([^\]\n]*)/],
+    ['hubTask', /^\[from your hub\s*·\s*([^\]\n]*)/],
+    ['agentMail', /^\[agent mail from\s+([^\]\n]*)/],
+    ['handoff', /^\[handoff from\s+([^\]\n]*)/],
+];
+
+/** Host and engine (the parts before the title) of a mail header, when the header names them. */
+function sourceDetailOf(kind: QueuePreviewKind, text: string): string | null {
+    for (const [headerKind, pattern] of SOURCE_HEADERS) {
+        if (headerKind !== kind) continue;
+        const match = pattern.exec(text.trimStart());
+        if (!match) return null;
+        const parts = match[1].replace(/…$/, '').split('·').map((part) => part.trim()).filter(Boolean);
+        return parts.length >= 3 ? parts.slice(0, 2).join(' · ') : null;
+    }
+    return null;
+}
+
+/**
+ * The structured form of a queued entry: its kind, the sender's duty, a short
+ * title without the routing header, and the host/engine for a tooltip.
+ * `copyText` (the full text) wins for routines, which the preview may hide
+ * inside another envelope; anything unrecognised is the person's own prompt.
+ */
+export function describeQueueEntry(preview: string | null | undefined, copyText?: string | null): QueueEntryDescription {
+    const full = parseQueuePreview(copyText);
+    const parsed = full?.kind === 'routine' ? full : (parseQueuePreview(preview) ?? full);
+    if (!parsed) {
+        return { kind: 'me', duty: null, title: (preview ?? copyText ?? '').trim(), sourceDetail: null };
+    }
+    const { duty, title } = splitDutyTitle(parsed.from);
+    const source = parsed.kind === 'routine' ? null : (sourceDetailOf(parsed.kind, preview ?? '') ?? sourceDetailOf(parsed.kind, copyText ?? ''));
+    return { kind: parsed.kind, duty: parsed.kind === 'routine' ? null : duty, title: parsed.kind === 'routine' ? parsed.from : title, sourceDetail: source };
+}
+
+/** Entries written by another session (mail, handoffs, orchestration), not by the person. */
+export function isInterSessionQueueKind(kind: QueueEntryKind): boolean {
+    return kind === 'workerReport' || kind === 'hubTask' || kind === 'agentMail' || kind === 'handoff';
+}

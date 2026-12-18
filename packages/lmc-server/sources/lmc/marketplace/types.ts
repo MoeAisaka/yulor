@@ -598,6 +598,10 @@ export interface MarketplaceViewResponse {
         contextActive: number;
         contextTotal: number;
         contextEstimatedTokens: number;
+        /** Total enabled pinned-context character demand before runtime truncation (may exceed `contextCharsLimit`). */
+        contextCharsTotal: number;
+        contextCharsLimit: number;
+        contextsTruncated: boolean;
         managedSecretCount: number;
     };
 }
@@ -719,5 +723,9 @@ export interface MarketplaceRuntimeBundle {
         activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
         activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
         activeContexts: Array<{ id: string; name: string; slug: string; estimatedTokens: number; locked: boolean }>;
+        contextsTruncated?: boolean;
+        /** Total pinned-context characters actually injected into this runtime bundle (`<= contextCharsLimit`). */
+        contextCharsTotal?: number;
+        contextCharsLimit?: number;
     };
 }

@@ -30,6 +30,9 @@ import { resolveSessionRowTone } from './sessionRowTone';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
+import { groupSessionsByPinnedProjects, resolveSessionListViewMode, type PinnedProjectGroup } from '@/sync/pinnedProjects';
+import { PinnedProjectGroups, SessionListViewSwitcher } from './PinnedProjectSection';
+import { openPinnedProjectModal } from './PinnedProjectModal';
 
 const accountCollapsedById = new Map<string, boolean>();
 const MEMBER_SESSIONS_FOLDER_KEY = '__lmc_member_sessions_folder__';
@@ -107,6 +110,8 @@ import {
 } from '@/utils/lmc/sessionListSort';
 
 let lastSessionStatusFilter: SessionStatusFilter = 'all';
+const EMPTY_PINNED_PROJECTS: never[] = [];
+const EMPTY_PROJECT_GROUPS: never[] = [];
 
 const TOGGLE_SIZE = 44;
 
@@ -477,6 +482,29 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     );
 });
 
+/** The second line of a row: device, engine, share tag and model. Shared by every section. */
+function buildSessionRowMeta(
+    session: Session,
+    includeEngine: boolean,
+    machineById: ReadonlyMap<string, Machine>,
+    agentDefaultOverrides: Parameters<typeof resolveSessionModelDisplay>[1],
+    shareLabelBySessionId: Record<string, SessionShareLabel>,
+): RowMeta {
+    const machine = session.metadata?.machineId ? machineById.get(session.metadata.machineId) : undefined;
+    const device = machine ? machineDisplayName(machine, session.metadata?.host ?? '') : (session.metadata?.host?.trim() || null);
+    const rawEngine = engineKeyForSession(session);
+    const engine = includeEngine ? (rawEngine === 'other' ? null : rawEngine) : undefined;
+    const { modelName, effortName, fastMode } = resolveSessionModelDisplay(session, agentDefaultOverrides, t as any, machine?.metadata);
+    const modelSummary = [modelName, effortName].filter(Boolean).join(' · ');
+    const shareTag = formatSessionShareTag(shareLabelBySessionId[session.id]);
+    return {
+        device,
+        ...(includeEngine ? { engine } : {}),
+        extras: [shareTag ?? '', modelSummary].filter(Boolean),
+        fastMode,
+    };
+}
+
 const SessionFastModeIcon = () => {
     const { theme } = useUnistyles();
     return (
@@ -755,21 +783,9 @@ const AccountSessionsSection = React.memo(({
         [groupByEngine, sessions, sortMode],
     );
 
-    const buildRowMeta = (session: Session, includeEngine: boolean): RowMeta => {
-        const machine = session.metadata?.machineId ? machineById.get(session.metadata.machineId) : undefined;
-        const device = machine ? machineDisplayName(machine, session.metadata?.host ?? '') : (session.metadata?.host?.trim() || null);
-        const rawEngine = engineKeyForSession(session);
-        const engine = includeEngine ? (rawEngine === 'other' ? null : rawEngine) : undefined;
-        const { modelName, effortName, fastMode } = resolveSessionModelDisplay(session, agentDefaultOverrides, t as any, machine?.metadata);
-        const modelSummary = [modelName, effortName].filter(Boolean).join(' · ');
-        const shareTag = formatSessionShareTag(shareLabelBySessionId[session.id]);
-        return {
-            device,
-            ...(includeEngine ? { engine } : {}),
-            extras: [shareTag ?? '', modelSummary].filter(Boolean),
-            fastMode,
-        };
-    };
+    const buildRowMeta = (session: Session, includeEngine: boolean): RowMeta => (
+        buildSessionRowMeta(session, includeEngine, machineById, agentDefaultOverrides, shareLabelBySessionId)
+    );
 
     const effectiveArchivedOpen = archivedOpen || (forceExpanded && sessions.length === 0);
 
@@ -1035,6 +1051,11 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const lockedSessionIds = useSetting('lockedSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
+    const pinnedProjects = useSetting('pinnedProjects') ?? EMPTY_PINNED_PROJECTS;
+    const sessionProjectOverrides = useSetting('sessionProjectOverrides');
+    const [rawViewMode, saveViewMode] = useSettingMutable('sessionListViewMode');
+    const viewMode = resolveSessionListViewMode(rawViewMode, pinnedProjects);
+    const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const [rawSortMode, saveSortMode] = useSettingMutable('sessionListSortMode');
     const setSortMode = React.useCallback((next: SessionListSortMode) => {
         if (Platform.OS === 'web') rowsBeforeSortRef.current = captureRowPositions(listRef.current as unknown as HTMLElement | null, viewportRef.current as unknown as HTMLElement | null);
@@ -1043,7 +1064,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     const sortMode: SessionListSortMode = isSessionListSortMode(rawSortMode)
         ? rawSortMode
         : DEFAULT_SESSION_LIST_SORT_MODE;
-    const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions, statusCounts } = React.useMemo(() => {
+    const { ownSessions, ownArchived, ownAttentionCount, multiShared, accountGroups, shareLabelBySessionId, lockedSessions, statusCounts, projectGroups } = React.useMemo(() => {
         const isArchived = listArchiveRule(machines);
         const compareSessions = (a: Session, b: Session) => compareSessionsBySortMode(a, b, sortMode);
         const lockedSet = new Set(lockedSessionIds);
@@ -1069,17 +1090,24 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             splitHubs: false,
             compareSessions,
         });
+        // In the project view the person's own live sessions are split into
+        // their pinned folders first; what is left stays in the regular list.
+        const grouping = viewMode === 'projects' && pinnedProjects.length > 0
+            ? groupSessionsByPinnedProjects(partitioned.ownRest, pinnedProjects, { overrides: sessionProjectOverrides, unreadIds: unreadSessionIds })
+            : null;
+        const ownRest = grouping ? grouping.ungroupedSessions : partitioned.ownRest;
         return {
-            ownSessions: partitioned.ownRest,
+            ownSessions: ownRest,
+            projectGroups: grouping?.groups ?? (EMPTY_PROJECT_GROUPS as Array<PinnedProjectGroup<Session>>),
             ownArchived: partitioned.ownArchived,
-            ownAttentionCount: partitioned.ownRest.filter(sessionNeedsReply).length,
+            ownAttentionCount: ownRest.filter(sessionNeedsReply).length,
             multiShared: partitioned.multiShared,
             accountGroups: partitioned.accountGroups,
             shareLabelBySessionId: partitioned.shareLabelBySessionId,
             lockedSessions: lockedList,
             statusCounts: counts,
         };
-    }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview]);
+    }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview, viewMode, pinnedProjects, sessionProjectOverrides]);
 
     const shownRef = React.useRef({ statusFilter, sortMode });
     React.useLayoutEffect(() => {
@@ -1099,6 +1127,21 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         || null;
     const showSelfSection = ownSessions.length > 0 || ownArchived.length > 0;
     const forceExpanded = Boolean(query.trim()) || statusFilter !== 'all';
+    const showProjectGroups = viewMode === 'projects' && projectGroups.length > 0
+        && (!forceExpanded || projectGroups.some((group) => group.sessions.length > 0));
+    const machineById = React.useMemo(() => new Map(machines.map((m) => [m.id, m])), [machines]);
+    const renderProjectRow = React.useCallback((session: Session) => (
+        <SessionRow
+            key={session.id}
+            session={session}
+            selected={session.id === selectedSessionId}
+            now={now}
+            onNavigate={onNavigate}
+            hasWorkingWorker={workingHubIds.has(session.id)}
+            indent={24}
+            meta={buildSessionRowMeta(session, true, machineById, agentDefaultOverrides, shareLabelBySessionId)}
+        />
+    ), [selectedSessionId, now, onNavigate, workingHubIds, machineById, agentDefaultOverrides, shareLabelBySessionId]);
     const filterCopy = getSessionStatusFilterCopy(getCurrentLanguage());
     const scrollMetricsRef = React.useRef({ scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
     const scrollFadesRef = React.useRef<SidebarScrollFadesHandle>(null);
@@ -1121,6 +1164,13 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                 sortMode={sortMode}
                 onSortChange={setSortMode}
             />
+            {isDataReady && (
+                <SessionListViewSwitcher
+                    mode={viewMode}
+                    onChange={saveViewMode}
+                    onAddProject={() => openPinnedProjectModal()}
+                />
+            )}
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
             <View ref={viewportRef} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -1170,7 +1220,15 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         ))}
                     </View>
                 )}
-                {isDataReady && !showSelfSection && !multiShared && accountGroups.length === 0 && (
+                {isDataReady && showProjectGroups && (
+                    <PinnedProjectGroups
+                        groups={projectGroups}
+                        renderRow={renderProjectRow}
+                        forceExpanded={forceExpanded}
+                        onNavigate={onNavigate}
+                    />
+                )}
+                {isDataReady && !showSelfSection && !showProjectGroups && !multiShared && accountGroups.length === 0 && (
                     <View style={{ alignItems: 'center', paddingVertical: 20, paddingHorizontal: 16, gap: 10 }}>
                         <Text style={[styles.empty, { padding: 0 }]}>
                             {statusFilter !== 'all'
@@ -1201,7 +1259,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                     <AccountSessionsSection
                         key="self"
                         sectionId={selfSectionId}
-                        title={selfTitle}
+                        title={showProjectGroups ? t('lmc.pinnedProjects.otherSessions') : selfTitle}
                         icon="person-outline"
                         avatarUrl={selfAvatarUrl}
                         isSelf

@@ -175,7 +175,10 @@ export const ProfileCard = React.memo(function ProfileCard({
                                 accessibilityState={{ selected: active, disabled }}
                                 disabled={disabled}
                                 onPress={() => onMode?.(option)}
-                                style={[styles.segment, active && { backgroundColor: theme.colors.surface }, disabled && { opacity: 0.45 }]}
+                                style={[
+                                    styles.segment,
+                                    { backgroundColor: active ? theme.colors.surface : 'transparent', opacity: disabled ? 0.45 : 1 },
+                                ]}
                             >
                                 <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>
                                     {option === 'mine' ? t('lmc.leaderboard.profileMine') : t('lmc.leaderboard.profileLeader')}

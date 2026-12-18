@@ -229,6 +229,12 @@ export interface MarketplaceSummary {
     contextActive?: number;
     contextTotal?: number;
     contextEstimatedTokens?: number;
+    /** Characters of every enabled pinned context. Older servers omit it. */
+    contextCharsTotal?: number;
+    /** The runtime cap on pinned-context characters (64K today). Older servers omit it. */
+    contextCharsLimit?: number;
+    /** Set when the runtime bundle had to cut or skip contexts to stay under the cap. */
+    contextsTruncated?: boolean;
     managedSecretCount: number;
 }
 

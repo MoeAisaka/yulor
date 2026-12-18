@@ -680,6 +680,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         }
     };
     let tempMcpConfigPath: string | null = null;
+    let tempAppendPromptPath: string | null = null;
     try {
         const includeAutoTitle = shouldAutoTitleSession(session.client.getMetadata(), {
             resumed: Boolean(session.sessionId),
@@ -692,18 +693,27 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const desktopGuidance = configuredDesktopMcp
             ? `\nFor desktop GUI interaction, use the configured \`${configuredDesktopMcp}\` MCP tools directly (already authorized on this device) instead of Anthropic built-in computer-use approval prompts unless explicitly requested.`
             : '';
-        const args = ['--append-system-prompt', basePrompt + desktopGuidance + '\n\n' + LMC_OPTIONS_SYSTEM_PROMPT];
-        if (session.marketplaceCatalogPrompt?.trim()) {
-            const rawCatalog = session.marketplaceCatalogPrompt.trim();
-            // Keep argv comfortably under Windows' 32K CreateProcess command-line limit.
-            const maxExtra = globalThis.process.platform === 'win32' ? 10_000 : 28_000;
-            const cappedCatalog = rawCatalog.length > maxExtra
-                ? `${rawCatalog.slice(0, maxExtra - 20).trimEnd()}\n…(truncated)`
+        const corePrompt = basePrompt + desktopGuidance + '\n\n' + LMC_OPTIONS_SYSTEM_PROMPT;
+        const rawCatalog = session.marketplaceCatalogPrompt?.trim() ?? '';
+        const userAppend = settings.appendSystemPrompt ? '\n' + settings.appendSystemPrompt : '';
+        const fullAppendedPrompt = corePrompt + (rawCatalog ? '\n\n' + rawCatalog : '') + userAppend;
+        const args: string[] = [];
+        const candidateAppendPath = join(tmpdir(), `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
+        try {
+            writeFileSync(candidateAppendPath, fullAppendedPrompt, { mode: 0o600, flag: 'wx' });
+            tempAppendPromptPath = candidateAppendPath;
+            args.push('--append-system-prompt-file', tempAppendPromptPath);
+        } catch {
+            try { unlinkSync(candidateAppendPath); } catch { /* best-effort cleanup of partial file */ }
+            tempAppendPromptPath = null;
+            // Fallback stays safely under Windows' 32K CreateProcess cap while preserving core + settings.appendSystemPrompt.
+            const maxCatalog = globalThis.process.platform === 'win32' ? 10_000 : 28_000;
+            const cappedCatalog = rawCatalog.length > maxCatalog
+                ? `${rawCatalog.slice(0, maxCatalog - 20).trimEnd()}\n…(truncated)`
                 : rawCatalog;
-            args[1] += '\n\n' + cappedCatalog;
+            args.push('--append-system-prompt', corePrompt + (cappedCatalog ? '\n\n' + cappedCatalog : '') + userAppend);
         }
         if (settings.customSystemPrompt) args.push('--system-prompt', settings.customSystemPrompt);
-        if (settings.appendSystemPrompt) args[1] += '\n' + settings.appendSystemPrompt;
         if (settings.fallbackModel) args.push('--fallback-model', settings.fallbackModel);
         if (settings.disallowedTools?.length) args.push('--disallowedTools', settings.disallowedTools.join(','));
         if (settings.model) args.push('--model', settings.model);
@@ -937,6 +947,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (tempMcpConfigPath) {
             try { unlinkSync(tempMcpConfigPath); } catch { /* best-effort cleanup */ }
             tempMcpConfigPath = null;
+        }
+        if (tempAppendPromptPath) {
+            try { unlinkSync(tempAppendPromptPath); } catch { /* best-effort cleanup */ }
+            tempAppendPromptPath = null;
         }
         publishEngineDiagnostic(session.client, 'nativeExit', undefined);
         progress.stop();

@@ -2,6 +2,15 @@ import * as z from 'zod';
 import { AgentDefaultOverridesSchema } from './agentDefaults';
 import { PersonalizationSchema, migrateLegacyMisansPersonalization, personalizationDefaults } from './personalization';
 import { DEFAULT_USER_MESSAGE_BUBBLE_COLOR } from '../utils/userMessageBubbleColor';
+import {
+    MAX_PINNED_PROJECTS,
+    PinnedProjectSchema,
+    SESSION_LIST_VIEW_MODES,
+    SessionProjectOverridesSchema,
+    mergeSessionProjectOverrides,
+    parsePinnedProjects,
+    parseSessionProjectOverrides,
+} from './pinnedProjects';
 
 //
 // Settings Schema
@@ -98,6 +107,9 @@ export const SettingsSchema = z.object({
     groupToolCalls: z.boolean().describe('Collapse consecutive tool calls into grouped containers in chat'),
     sessionListGroupByEngine: z.boolean().describe('Sidebar list: nest sessions under their engine within each device, or list them directly under the device with the engine as a badge'),
     sessionListGroupByAccount: z.boolean().describe('Admin sidebar list: summarize other accounts and shared sessions into collapsible per-account sections below personal sessions'),
+    pinnedProjects: z.array(PinnedProjectSchema).max(MAX_PINNED_PROJECTS).describe('Fixed-directory sidebar projects; sessions in the folder or any subfolder are listed under the project'),
+    sessionListViewMode: z.enum(SESSION_LIST_VIEW_MODES).describe('Sidebar view: auto (projects once one exists), every session, or grouped by pinned project'),
+    sessionProjectOverrides: SessionProjectOverridesSchema.describe('Manual session to pinned-project assignments (a project id, or __none__ to keep a session out of every project)'),
     sessionListSortMode: z.enum(['manual', 'recent', 'newest', 'oldest']).describe('Sidebar session list sort order: manual drag order, recently active first, newest created first, or oldest created first'),
     compactToolCalls: z.boolean().describe('Render non-interactive tool calls as compact one-line rows'),
     toolCallDisplayDefaultMigrated: z.boolean().optional().describe('Marks accounts whose tool-call collapse preference was explicitly chosen after collapsed defaults rolled out'),
@@ -213,6 +225,9 @@ export const settingsDefaults: Settings = {
     sessionListGroupByEngine: true,
     sessionListGroupByAccount: true,
     sessionListSortMode: 'manual',
+    pinnedProjects: [],
+    sessionListViewMode: 'auto',
+    sessionProjectOverrides: {},
     // Collapse non-interactive tool calls into compact rows by default so all accounts match the clean owner timeline view.
     compactToolCalls: true,
     reviewPromptAnswered: false,
@@ -367,6 +382,10 @@ export function settingsParse(settings: unknown): Settings {
                         }
                     }
                     salvaged[key] = validKeys.slice(-MAX_DISMISSED_INTERACTIVE_PANEL_KEYS);
+                } else if (key === 'pinnedProjects') {
+                    salvaged[key] = parsePinnedProjects(value);
+                } else if (key === 'sessionProjectOverrides') {
+                    salvaged[key] = parseSessionProjectOverrides(value);
                 } else if (key === 'projectAvatarOverrides') {
                     salvaged[key] = parseRecordEntries(value, ProjectAvatarOverrideEntrySchema);
                 } else if (key === 'sessionProjectOrder') {
@@ -439,6 +458,9 @@ export function applySettings(settings: Settings, delta: Partial<Settings>): Set
     }
     if (delta.projectAvatarOverrides) result.projectAvatarOverrides = { ...settings.projectAvatarOverrides, ...delta.projectAvatarOverrides };
     if (delta.sessionProjectOrder) result.sessionProjectOrder = { ...settings.sessionProjectOrder, ...delta.sessionProjectOrder };
+    if (delta.sessionProjectOverrides) {
+        result.sessionProjectOverrides = mergeSessionProjectOverrides(settings.sessionProjectOverrides, delta.sessionProjectOverrides);
+    }
     if (delta.sessionNameOverrides) {
         result.sessionNameOverrides = { ...settings.sessionNameOverrides, ...delta.sessionNameOverrides };
     }

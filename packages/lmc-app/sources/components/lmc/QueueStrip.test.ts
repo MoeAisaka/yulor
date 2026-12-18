@@ -205,7 +205,7 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         expect(renderer!.root.findByProps({ testID: 'queue-row-real-1' })).toBeTruthy();
     });
 
-    it('locks queue mode toggle while switching and reverts optimistic label on rejection', async () => {
+    it('locks the header mode switcher while switching and reverts the optimistic selection on rejection', async () => {
         let rejectMode!: (err: Error) => void;
         const onModeChange = vi.fn(() => new Promise<void>((_, reject) => { rejectMode = reject; }));
         const base = makeProps({ mode: 'batch', onModeChange });
@@ -214,22 +214,29 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
             renderer = create(React.createElement(QueueStrip, base));
         });
 
-        const modeBtn = () => renderer!.root.findByProps({ testID: 'queue-mode-toggle' });
+        const sequential = () => renderer!.root.findByProps({ testID: 'queue-mode-sequential' });
+        const batch = () => renderer!.root.findByProps({ testID: 'queue-mode-batch' });
+        // Pressing the already-selected option does nothing.
+        await act(async () => { batch().props.onPress(); });
+        expect(onModeChange).not.toHaveBeenCalled();
+
         await act(async () => {
-            modeBtn().props.onPress();
-            modeBtn().props.onPress();
+            sequential().props.onPress();
+            sequential().props.onPress();
         });
 
         expect(onModeChange).toHaveBeenCalledTimes(1);
         expect(onModeChange).toHaveBeenCalledWith('sequential');
-        expect(modeBtn().props.disabled).toBe(true);
+        expect(sequential().props.disabled).toBe(true);
+        expect(sequential().props.accessibilityState).toMatchObject({ selected: true, busy: true });
 
         await act(async () => {
             rejectMode(new Error('network'));
             await Promise.resolve();
         });
 
-        expect(modeBtn().props.disabled).toBe(false);
+        expect(sequential().props.disabled).toBe(false);
+        expect(batch().props.accessibilityState).toMatchObject({ selected: true });
     });
 
     const flat = (style: unknown): Record<string, any> =>
@@ -305,28 +312,89 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         expect(hostStyle(withdraw()).width).toBe(idleStyle.width);
     });
 
-    it('swaps only the fixed 12x12 trailing slot of the mode toggle and keeps its label', async () => {
+    it('puts the two-option mode switcher in the header with explicit transparent inactive backgrounds and a fixed 12x12 busy slot', async () => {
         let rejectMode!: (err: Error) => void;
         const onModeChange = vi.fn(() => new Promise<void>((_, reject) => { rejectMode = reject; }));
         await act(async () => {
             renderer = create(React.createElement(QueueStrip, makeProps({ mode: 'batch', onModeChange })));
         });
-        const toggle = () => renderer!.root.findByProps({ testID: 'queue-mode-toggle' });
-        const slot = () => renderer!.root.findByProps({ testID: 'queue-mode-slot' });
-        expect(toggle().findAllByType('Text')).toHaveLength(1);
-        expect(slot().findAllByType('Ionicons')).toHaveLength(1);
+        const header = () => renderer!.root.findAllByProps({ testID: 'queue-header' })[0]!;
+        expect(header().findAllByProps({ testID: 'queue-mode-toggle' }).length).toBeGreaterThan(0);
+        expect(labelOf(renderer!.root.findByProps({ testID: 'queue-mode-batch' })).props.children).toBe('lmc.queue.modeBatchShort');
+        expect(labelOf(renderer!.root.findByProps({ testID: 'queue-mode-sequential' })).props.children).toBe('lmc.queue.modeSequentialShort');
+        expect(hostStyle(renderer!.root.findByProps({ testID: 'queue-mode-sequential' })).backgroundColor).toBe('transparent');
+        expect(hostStyle(renderer!.root.findByProps({ testID: 'queue-mode-batch' })).backgroundColor).not.toBe('transparent');
+        expect(renderer!.root.findAllByProps({ testID: 'queue-mode-slot' }).length).toBe(0);
 
-        await act(async () => { toggle().props.onPress(); });
-        expect(toggle().findAllByType('Text')).toHaveLength(1);
-        expect(labelOf(toggle()).props.children).toBe('lmc.queue.modeSequential');
-        expect(flat(labelOf(toggle()).props.style).opacity).toBe(0.55);
-        expect(slot().findAllByType('ActivityIndicator')).toHaveLength(1);
-        expect(flat(slot().props.style)).toMatchObject({ width: 12, height: 12 });
-        expect(toggle().props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+        await act(async () => { renderer!.root.findByProps({ testID: 'queue-mode-sequential' }).props.onPress(); });
+        const slot = renderer!.root.findAllByProps({ testID: 'queue-mode-slot' })[0]!;
+        expect(flat(slot.props.style)).toMatchObject({ width: 12, height: 12 });
+        expect(slot.findAllByType('ActivityIndicator')).toHaveLength(1);
 
         await act(async () => { rejectMode(new Error('x')); await Promise.resolve(); });
-        expect(labelOf(toggle()).props.children).toBe('lmc.queue.modeBatch');
-        expect(slot().findAllByType('Ionicons')).toHaveLength(1);
+        expect(renderer!.root.findAllByProps({ testID: 'queue-mode-slot' }).length).toBe(0);
+        expect(hostStyle(renderer!.root.findByProps({ testID: 'queue-mode-batch' })).backgroundColor).not.toBe('transparent');
+    });
+
+    it('numbers rows, links them with a rail only in batch mode, and counts entries from other sessions in the header', async () => {
+        const items = [
+            { key: 'a', preview: 'My own prompt', copyText: 'My own prompt', createdAt: 1, awaitingAgent: false },
+            { key: 'b', preview: '[from your worker · MacMini · Claude · 【编码】Yulor] reporting', copyText: '[from your worker · MacMini · Claude · 【编码】Yulor] reporting', createdAt: 2, awaitingAgent: false },
+            { key: 'c', preview: '[agent mail from Box · Codex · 【总控】Box] hello', copyText: '[agent mail from Box · Codex · 【总控】Box] hello', createdAt: 3, awaitingAgent: false },
+        ];
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({ items, mode: 'batch' })));
+        });
+        const root = renderer!.root;
+        expect(root.findAllByProps({ testID: 'queue-seq-a' })[0]!.findAllByType('Text')[0]!.props.children).toBe(1);
+        expect(root.findAllByProps({ testID: 'queue-seq-c' })[0]!.findAllByType('Text')[0]!.props.children).toBe(3);
+        expect(root.findAllByProps({ testID: 'queue-rail-a' }).length).toBeGreaterThan(0);
+        expect(root.findAllByProps({ testID: 'queue-rail-c' })).toHaveLength(0);
+        expect(root.findAllByProps({ testID: 'queue-header-count' })[0]!.props.children).toBe('lmc.queue.headerCount · lmc.queue.headerFromOthers');
+
+        // Source treatment: worker report gets kind label, duty pill and short title, no raw header.
+        const texts = root.findAllByType('Text').map((n: any) => [].concat(n.props.children).join(''));
+        expect(texts).toContain('lmc.queue.kindWorkerReport');
+        expect(texts).toContain('编码');
+        expect(texts).toContain('Yulor');
+        expect(texts.join(' ')).not.toContain('[from your worker');
+        expect(root.findAllByProps({ testID: 'queue-duty-b' }).length).toBeGreaterThan(0);
+        const tileIcon = (key: string) => root.findAllByProps({ testID: `queue-tile-${key}` })[0]!.findAllByType('Ionicons')[0]!.props.name;
+        expect(tileIcon('a')).toBe('time-outline');
+        expect(tileIcon('b')).toBe('arrow-up');
+        expect(tileIcon('c')).toBe('mail-unread-outline');
+        // Restrained palette: neutral monochrome rows, transparent icon slot, 6px dot only for non-human rows.
+        expect(flat(root.findAllByProps({ testID: 'queue-tile-b' })[0]!.props.style)).toMatchObject({ width: 22, height: 22, backgroundColor: 'transparent' });
+        expect(flat(root.findAllByProps({ testID: 'queue-dot-b' })[0]!.props.style)).toMatchObject({ width: 6, height: 6, borderRadius: 999 });
+        expect(root.findAllByProps({ testID: 'queue-dot-a' })).toHaveLength(0);
+        expect(flat(root.findAllByProps({ testID: 'queue-row-b' })[0]!.props.style).backgroundColor).not.toContain('0,96,240');
+
+        await act(async () => {
+            renderer!.update(React.createElement(QueueStrip, makeProps({ items, mode: 'sequential' })));
+        });
+        expect(renderer!.root.findAllByProps({ testID: 'queue-rail-a' })).toHaveLength(0);
+    });
+
+    it('folds copy and edit behind a ··· button on narrow strips so actions never clip', async () => {
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({
+                onHoldEdit: vi.fn(async () => true), onSaveEdit: vi.fn(async () => true), onCancelEdit: vi.fn(async () => {}),
+            })));
+        });
+        const strip = renderer!.root.findAll((n: any) => n.type === 'View' && typeof n.props.onLayout === 'function')[0]!;
+        expect(renderer!.root.findAllByProps({ testID: 'queue-edit-button-k1' }).length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByProps({ testID: 'queue-more-button-k1' })).toHaveLength(0);
+
+        await act(async () => { strip.props.onLayout({ nativeEvent: { layout: { width: 390 } } }); });
+        expect(renderer!.root.findAllByProps({ testID: 'queue-edit-button-k1' })).toHaveLength(0);
+        expect(renderer!.root.findAllByType('MessageCopyButton')).toHaveLength(0);
+        // Steer / insert / withdraw stay in place.
+        expect(renderer!.root.findAllByProps({ testID: 'queue-steer-button-k1' }).length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByProps({ testID: 'queue-withdraw-button-k1' }).length).toBeGreaterThan(0);
+
+        await act(async () => { renderer!.root.findByProps({ testID: 'queue-more-button-k1' }).props.onPress(); });
+        expect(renderer!.root.findAllByProps({ testID: 'queue-edit-button-k1' }).length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByType('MessageCopyButton')).toHaveLength(1);
     });
 
     it('gives the optimistic row the same footprint as a real row and a neutral accent', async () => {
@@ -418,8 +486,9 @@ describe('send feedback and canvas seam (static source guards)', () => {
                 })));
             });
             const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
-            expect(texts).toContain('定时巡检 · Nightly Patrol');
-            expect(texts).toContain('定时巡检 · Legacy Check');
+            expect(texts.filter((text: string) => text === '定时巡检')).toHaveLength(2);
+            expect(texts).toContain('Nightly Patrol');
+            expect(texts).toContain('Legacy Check');
             expect(texts.join(' ')).not.toContain('Unrelated');
             expect(texts.join(' ')).not.toContain('lmc.queue.kindAgentMail');
             const alarmIcons = tree.root.findAllByType('Ionicons').filter((n: any) => n.props.name === 'alarm-outline');

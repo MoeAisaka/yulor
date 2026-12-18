@@ -48,6 +48,7 @@ import {
 import { SettingsSegmentedControl } from './settingsPrimitives';
 import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
 import { useTabPanel } from '@/hooks/useTabPanel';
+import { formatContextChars, resolveContextBudget } from '@/sync/contextBudget';
 
 type KindTab = MarketplaceKind;
 type FilterPill = 'all' | 'enabled' | 'available' | 'locked' | 'community';
@@ -331,6 +332,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const tokens = active.reduce((sum, i) => sum + (i.estimatedTokens ?? estimateContextTokens(i.context?.content)), 0);
         return { count: active.length, tokens: summary?.contextEstimatedTokens ?? tokens };
     }, [items, summary?.contextEstimatedTokens]);
+
+    const contextBudget = React.useMemo(() => resolveContextBudget(summary), [summary]);
 
     const kindSummary = React.useMemo(() => {
         const kindItems = visibleItemsAllKinds.filter((i) => i.kind === kindTab);
@@ -1597,6 +1600,47 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 </Pressable>
                             ) : null}
                         </View>
+                        {contextBudget && kindTab === 'context' && contextBudget.nearLimit && contextBudget.limit > 0 ? (
+                            <View testID="marketplace-context-budget-usage" style={{ gap: 4 }}>
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: contextBudget.truncated ? uiTones(theme).warning.fg : theme.colors.textSecondary, ...Typography.default() }}>
+                                    {t('lmc.contextBudget.usage', { used: formatContextChars(contextBudget.used), limit: formatContextChars(contextBudget.limit) })}
+                                </Text>
+                                <View
+                                    accessibilityRole="progressbar"
+                                    accessibilityValue={{ min: 0, max: contextBudget.limit, now: Math.min(contextBudget.used, contextBudget.limit) }}
+                                    style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: uiTones(theme).neutral.bg }}
+                                >
+                                    <View style={{ width: `${Math.min(100, Math.round(contextBudget.ratio * 100))}%`, height: 4, borderRadius: 2, backgroundColor: contextBudget.truncated ? uiTones(theme).warning.fg : colors.brandInk }} />
+                                </View>
+                            </View>
+                        ) : null}
+                        {contextBudget?.truncated ? (
+                            <View
+                                testID="marketplace-context-truncated-banner"
+                                accessibilityRole="alert"
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'flex-start',
+                                    gap: 8,
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 10,
+                                    borderRadius: 10,
+                                    borderWidth: 1,
+                                    borderColor: uiTones(theme).warning.border,
+                                    backgroundColor: uiTones(theme).warning.bg,
+                                }}
+                            >
+                                <YulorIcon name="gauge" size={15} color={uiTones(theme).warning.fg} />
+                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
+                                        {t('lmc.contextBudget.truncatedTitle')}
+                                    </Text>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                        {t('lmc.contextBudget.truncatedBody', { limit: formatContextChars(contextBudget.limit || 64_000) })}
+                                    </Text>
+                                </View>
+                            </View>
+                        ) : null}
                     </View>
                 </View>
 

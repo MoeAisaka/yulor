@@ -670,6 +670,13 @@ export function prepareCodexSharedAccountHome(
             tomlLines.push(`${key} = ${JSON.stringify(val)}`);
         }
     }
+    const MIN_CODEX_PROJECT_DOC_BYTES = 262144; // 256 KiB covers 64K CJK UTF-8 pinned contexts + managed rules
+    const MAX_CODEX_PROJECT_DOC_BYTES = 16 * 1024 * 1024;
+    const configuredProjectDocBytes =
+        typeof hostConfig.project_doc_max_bytes === 'number' && Number.isFinite(hostConfig.project_doc_max_bytes)
+            ? Math.min(MAX_CODEX_PROJECT_DOC_BYTES, Math.max(0, Math.floor(hostConfig.project_doc_max_bytes)))
+            : 0;
+    tomlLines.push(`project_doc_max_bytes = ${Math.max(MIN_CODEX_PROJECT_DOC_BYTES, configuredProjectDocBytes)}`);
     tomlLines.push(
         '',
         '[features]',

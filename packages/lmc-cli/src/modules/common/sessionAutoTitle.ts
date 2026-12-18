@@ -56,7 +56,7 @@ export function shouldAutoTitleSession(
 }
 
 const TITLE_STYLE_RULES =
-    'Use a concise plain-text title matching the user\'s language (about 6–18 Chinese characters or 3–6 English words, no surrounding quotes or emoji) that summarizes the core task.';
+    'Use an ultra-concise plain-text title matching the user\'s language (4–10 Chinese characters or 2–4 English words / <= 18 ASCII characters) that fits in a narrow sidebar without ellipsis (...). Omit polite filler (e.g. 帮我/请问/麻烦/关于/一下), surrounding quotes, trailing punctuation, and emoji.';
 
 export function buildAutoTitleInstruction(engine: AutoTitleEngine): string {
     if (engine === 'agy') {
@@ -103,6 +103,7 @@ export function normalizeAutoSessionTitle(raw: string): string {
             }
         }
     }
+    text = text.replace(/[。\.！!？?；;，,：:…]+$/u, '').trimEnd();
     if (text.length > MAX_AUTO_TITLE_LENGTH) {
         text = text.slice(0, MAX_AUTO_TITLE_LENGTH).trim();
     }

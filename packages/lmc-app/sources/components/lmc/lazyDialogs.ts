@@ -22,3 +22,12 @@ export const openResourceSharingList = (ownerId?: string) =>
 
 export const openLanSshGuide = (options?: Parameters<typeof import('./LanSshGuideDialog').openLanSshGuide>[0]) =>
     open(() => import('./LanSshGuideDialog').then((m) => m.openLanSshGuide(options)));
+
+export const openSessionProjectAssign = (sessionId: string) =>
+    open(() => import('./PinnedProjectSection').then((m) => m.openSessionProjectAssign(sessionId)));
+
+export const removeSessionFromPinnedProject = (sessionId: string) =>
+    open(() => Promise.all([import('./pinnedProjectActions'), import('./Toast')]).then(([actions, toast]) => {
+        actions.assignSessionToPinnedProject(sessionId, null);
+        toast.showToast(t('lmc.pinnedProjects.unassigned'), 'success');
+    }));

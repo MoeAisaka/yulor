@@ -2044,6 +2044,25 @@ export const marketplaceStore = {
         const workflowItems = items.filter((i) => i.kind === 'workflow' && countable(i));
         const contextItems = items.filter((i) => i.kind === 'context' && countable(i));
 
+        const enabledContextItems = contextItems.filter((i) => i.enabled);
+        const seenViewContextSlugs = new Set<string>();
+        let viewContextCharsTotal = 0;
+        let viewContextsTruncated = false;
+        for (const item of enabledContextItems) {
+            const slug = item.context?.slug;
+            const trimmedLen = item.context?.content?.trim().length ?? 0;
+            if (!slug || !SAFE_SLUG_RE.test(slug) || seenViewContextSlugs.has(slug) || trimmedLen === 0) continue;
+            const remaining = MAX_RUNTIME_CONTEXTS_TOTAL_CHARS - viewContextCharsTotal;
+            if (remaining <= 128) {
+                viewContextsTruncated = true;
+                viewContextCharsTotal += trimmedLen;
+                continue;
+            }
+            seenViewContextSlugs.add(slug);
+            if (trimmedLen > remaining) viewContextsTruncated = true;
+            viewContextCharsTotal += trimmedLen;
+        }
+
         const revisions = this.getRevisions(accountId, role);
 
         return {
@@ -2063,11 +2082,13 @@ export const marketplaceStore = {
                 skillTotal: skillItems.length,
                 workflowActive: workflowItems.filter((i) => i.enabled).length,
                 workflowTotal: workflowItems.length,
-                contextActive: contextItems.filter((i) => i.enabled).length,
+                contextActive: enabledContextItems.length,
                 contextTotal: contextItems.length,
-                contextEstimatedTokens: contextItems
-                    .filter((i) => i.enabled)
+                contextEstimatedTokens: enabledContextItems
                     .reduce((sum, i) => sum + (i.estimatedTokens ?? 0), 0),
+                contextCharsTotal: viewContextCharsTotal,
+                contextCharsLimit: MAX_RUNTIME_CONTEXTS_TOTAL_CHARS,
+                contextsTruncated: viewContextsTruncated,
                 managedSecretCount: managedSecrets.length,
             },
         };
@@ -3278,6 +3299,7 @@ export const marketplaceStore = {
         const seenWorkflowSlugs = new Set<string>();
         const seenContextSlugs = new Set<string>();
         let totalContextChars = 0;
+        let contextsTruncated = false;
 
         const isInstalledLocally = (entry: UnifiedCatalogEntry): boolean => {
             if (entry.kind === 'mcp' && entry.mcp?.serverName) {
@@ -3436,8 +3458,10 @@ export const marketplaceStore = {
                 });
             } else if (entry.kind === 'context' && entry.context) {
                 if (!SAFE_SLUG_RE.test(entry.context.slug) || seenContextSlugs.has(entry.context.slug)) continue;
+                const rawContent = entry.context.content.trim();
+                if (!rawContent) continue;
                 const remaining = MAX_RUNTIME_CONTEXTS_TOTAL_CHARS - totalContextChars;
-                if (remaining <= 128) continue;
+                if (remaining <= 128) { contextsTruncated = true; continue; }
                 seenContextSlugs.add(entry.context.slug);
                 if (entry.scope === 'community' && options?.skipCommunityUsage !== true) {
                     // A pinned context is injected, not called: count one active day per subscriber.
@@ -3454,10 +3478,10 @@ export const marketplaceStore = {
                         }
                     }
                 }
-                const rawContent = entry.context.content.trim();
                 const boundedContent = rawContent.length > remaining
                     ? `${rawContent.slice(0, remaining - 20).trimEnd()}\n…(truncated)`
                     : rawContent;
+                if (rawContent.length > remaining) contextsTruncated = true;
                 totalContextChars += boundedContent.length;
                 const estTokens = estimateContextTokens(boundedContent);
                 contexts.push({
@@ -3576,6 +3600,9 @@ export const marketplaceStore = {
                 activeSkills: activeSkillsSummary,
                 activeWorkflows: activeWorkflowsSummary,
                 activeContexts: activeContextsSummary,
+                contextsTruncated,
+                contextCharsTotal: totalContextChars,
+                contextCharsLimit: MAX_RUNTIME_CONTEXTS_TOTAL_CHARS,
             },
         };
     },

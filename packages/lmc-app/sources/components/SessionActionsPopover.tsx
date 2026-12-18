@@ -1,6 +1,7 @@
 import { accountMe } from '@/sync/apiAccounts';
 import { uiTones } from '@/components/ui/tokens';
-import { openResourceSharing } from '@/components/lmc/lazyDialogs';
+import { openResourceSharing, openSessionProjectAssign, removeSessionFromPinnedProject } from '@/components/lmc/lazyDialogs';
+import { matchSessionToPinnedProject, pinnedProjectDraftFromSession } from '@/sync/pinnedProjects';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ScrollView, Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
@@ -11,7 +12,7 @@ import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
 import { useSessionQuickActions, SessionActionItem } from '@/hooks/useSessionQuickActions';
-import { useSession } from '@/sync/storage';
+import { useSession, useSetting } from '@/sync/storage';
 import {
     formatShortcutChord,
     getPreferredShortcutModifier,
@@ -196,6 +197,14 @@ export function SessionActionsPopover({
         }).catch(() => {});
         return () => { active = false; };
     }, [visible, sessionId, session?.shared]);
+    const pinnedProjects = useSetting('pinnedProjects');
+    const sessionProjectOverrides = useSetting('sessionProjectOverrides');
+    // Pinned-project actions: shown once a project exists, or when this session has a folder to pin.
+    const currentProject = session && pinnedProjects?.length
+        ? matchSessionToPinnedProject(session, pinnedProjects, sessionProjectOverrides)
+        : null;
+    const projectActionsAvailable = Boolean(session && !session.shared && ((pinnedProjects?.length ?? 0) > 0 || pinnedProjectDraftFromSession(session)));
+    const projectRowCount = projectActionsAvailable ? (currentProject ? 2 : 1) : 0;
     const { actionItems: actions } = useSessionQuickActions(session!, {
         onAfterArchive,
         onAfterDelete,
@@ -218,7 +227,7 @@ export function SessionActionsPopover({
         }
 
         const toolboxCount = toolboxItems?.length ?? 0;
-        const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0) + toolboxCount) * WEB_MENU_ITEM_HEIGHT
+        const estimatedHeight = (actions.length + (session?.shared ? 0 : 1) + (sharingAvailable ? 1 : 0) + projectRowCount + toolboxCount) * WEB_MENU_ITEM_HEIGHT
             + (toolboxCount > 0 ? TOOLBOX_DIVIDER_HEIGHT : 0);
         const leftBase = effectiveAnchor.type === 'point'
             ? effectiveAnchor.x
@@ -240,7 +249,7 @@ export function SessionActionsPopover({
             openedUp,
             alignRight: effectiveAnchor.type === 'rect',
         };
-    }, [actions.length, sharingAvailable, session?.shared, toolboxItems?.length, effectiveAnchor, windowHeight, windowWidth]);
+    }, [actions.length, sharingAvailable, projectRowCount, session?.shared, toolboxItems?.length, effectiveAnchor, windowHeight, windowWidth]);
 
     const handleActionPress = React.useCallback((action: SessionActionItem) => {
         if (action.disabled) return;
@@ -367,6 +376,25 @@ export function SessionActionsPopover({
             <Text style={[styles.menuItemLabel, { color: colors.text }]}>{t('lmc.sharing.settingsTitle')}</Text>
         </Pressable>
     );
+
+    if (projectActionsAvailable) {
+        actionItems.push(
+            <Pressable key="pinned-project-assign" testID="session-action-project-assign" accessibilityRole="button" accessibilityLabel={t('lmc.pinnedProjects.assignAction')}
+                onPress={() => runWhenArmed(() => { onClose(); openSessionProjectAssign(sessionId); })}
+                style={({ pressed }) => [styles.menuItem, Platform.OS !== 'web' && pressed && styles.menuItemPressed]}>
+                <Ionicons color={colors.text} name="folder-outline" size={18} />
+                <Text numberOfLines={1} style={[styles.menuItemLabel, { color: colors.text }]}>{t('lmc.pinnedProjects.assignAction')}</Text>
+            </Pressable>
+        );
+        if (currentProject) actionItems.push(
+            <Pressable key="pinned-project-remove" testID="session-action-project-remove" accessibilityRole="button" accessibilityLabel={t('lmc.pinnedProjects.removeFromProject', { name: currentProject.name })}
+                onPress={() => runWhenArmed(() => { onClose(); removeSessionFromPinnedProject(sessionId); })}
+                style={({ pressed }) => [styles.menuItem, Platform.OS !== 'web' && pressed && styles.menuItemPressed]}>
+                <Ionicons color={colors.text} name="exit-outline" size={18} />
+                <Text numberOfLines={1} style={[styles.menuItemLabel, { color: colors.text }]}>{t('lmc.pinnedProjects.removeFromProject', { name: currentProject.name })}</Text>
+            </Pressable>
+        );
+    }
 
     const hasToolbox = Boolean(toolboxItems && toolboxItems.length > 0);
     const toolboxRows = hasToolbox

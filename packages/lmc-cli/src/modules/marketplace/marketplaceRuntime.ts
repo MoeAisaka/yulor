@@ -249,6 +249,9 @@ export interface MarketplaceSessionSummary {
     workflowCount: number;
     contextCount?: number;
     contextEstimatedTokens?: number;
+    contextsTruncated?: boolean;
+    contextCharsTotal?: number;
+    contextCharsLimit?: number;
     activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
     activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
     activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
@@ -343,7 +346,7 @@ export type MarketplaceRevisionsFetchResult =
     | { status: 'unsupported' }
     | { status: 'error' };
 
-const MAX_PINNED_CONTEXTS_CHARS = 24_000;
+const MAX_PINNED_CONTEXTS_CHARS = 72 * 1024;
 
 /**
  * Escapes HTML comment openers and system-wrapper tags inside user-authored or catalog-provided
@@ -604,7 +607,7 @@ export function renderMarketplaceSessionPromptBlocks(
 
 export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     MarketplaceRuntimeBundle,
-    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace'
+    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace' | 'summary'
 >> | null | undefined;
 
 /**
@@ -806,14 +809,24 @@ export function formatMarketplaceCatalogDeltaNotice(
         lines.push('- Skills / Workflows hot-synced on disk and ready immediately for this turn.');
     }
     if (contextsChanged) {
-        const renderedContexts = renderPinnedContextsPromptBlock(nextBundle);
+        const nextContexts = nextBundle.contexts ?? [];
+        const prevContexts = new Map((prevBundle?.contexts ?? []).map((context) => [context.slug, context.content]));
+        const nextSlugs = new Set(nextContexts.map((context) => context.slug));
+        const changedContexts = nextContexts.filter((context) => prevContexts.get(context.slug) !== context.content);
+        const removedContexts = (prevBundle?.contexts ?? []).filter((context) => !nextSlugs.has(context.slug));
+        const renderedContexts = changedContexts.length ? renderPinnedContextsPromptBlock({ ...nextBundle, contexts: changedContexts }) : '';
         if (renderedContexts) {
-            const bounded = renderedContexts.length > 6_000
-                ? `${renderedContexts.slice(0, 5_960).trimEnd()}\n…(truncated; full rules synced on disk)`
+            const bounded = renderedContexts.length > 24_000
+                ? `${renderedContexts.slice(0, 23_960).trimEnd()}\n…(truncated; full rules synced on disk)`
                 : renderedContexts;
             lines.push('- Pinned Contexts updated (effective immediately on this turn):', bounded);
-        } else {
+        }
+        if (removedContexts.length) lines.push(`- Pinned Contexts removed: ${formatBoundedDeltaList(removedContexts.map((context) => context.name))}`);
+        if (!nextContexts.length) {
             lines.push('- Pinned Contexts cleared (effective immediately on this turn).');
+        } else if (nextBundle.summary?.contextsTruncated) {
+            const limit = nextBundle.summary.contextCharsLimit ?? 65_536;
+            lines.push(`- Warning: Enabled Pinned Contexts exceeded the ${limit}-character budget and were partially truncated.`);
         }
     }
     if (aiChanged) {

@@ -75,6 +75,7 @@ import type { MultiTextInputHandle } from '@/components/MultiTextInput';
 import { Modal } from '@/modal';
 import { BoundLanWorkspacePill } from '@/components/lmc/BoundLanWorkspacePicker';
 import { setSessionBoundLanWorkspaceWhenReady } from '@/sync/boundLanWorkspace';
+import { pinnedProjectToBoundLanWorkspace } from '@/sync/pinnedProjects';
 import type { BoundLanWorkspace } from '@/sync/storageTypes';
 import type { Session } from '@/sync/storageTypes';
 import { collectSessionPlaces, collectSessionWorkspaces } from '@/sync/agentSessionPlaces';
@@ -606,7 +607,8 @@ function NewSessionScreen() {
     const safeArea = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const router = useRouter();
-    const { autoSubmit } = useLocalSearchParams<{ autoSubmit?: string }>();
+    const { autoSubmit, projectId: prefillProjectId, prefill: prefillNonce } = useLocalSearchParams<{ autoSubmit?: string; projectId?: string; prefill?: string }>();
+    const pinnedProjects = useSetting('pinnedProjects');
     const navigation = useNavigation();
     const navigateToSession = useNavigateToSession();
 
@@ -958,6 +960,32 @@ function NewSessionScreen() {
         }
         setWorktreeKey('__none__');
     }, [isSelectedSharedMachine, selectedChoice?.id, selectedDefaultWorkspaceDir, selectedHomeDir, setSelectedPath]);
+
+    // Opened from a pinned project's "+": start in that project's folder. A personal PC project
+    // links its folder; a host project picks its machine, then (after the machine's default
+    // path above has been applied) its folder. Runs once per click, keyed by the nonce.
+    const projectPrefillDoneRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!prefillProjectId) return;
+        const key = `${prefillProjectId}:${prefillNonce ?? ''}`;
+        if (projectPrefillDoneRef.current === key) return;
+        const project = (pinnedProjects ?? []).find((item) => item.id === prefillProjectId);
+        if (!project) return;
+        if (project.kind === 'lan') {
+            const bound = pinnedProjectToBoundLanWorkspace(project);
+            if (bound) setBoundLanWorkspace({ ...bound, updatedAt: Date.now() });
+            projectPrefillDoneRef.current = key;
+            return;
+        }
+        const choice = findMachineChoice(machineChoices, project.machineId);
+        if (!choice) return;
+        if (selectedChoice?.id !== choice.id) {
+            setSelectedMachineId(choice.id);
+            return;
+        }
+        setSelectedPath(project.path);
+        projectPrefillDoneRef.current = key;
+    }, [prefillProjectId, prefillNonce, pinnedProjects, machineChoices, selectedChoice?.id, setSelectedMachineId, setSelectedPath]);
 
     const resolvedSelectedPath = React.useMemo(() => {
         return normalizePathForComparison(selectedPath, selectedHomeDir);

@@ -1867,4 +1867,49 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             await app.close();
         }
     });
+
+    it('reports pinned context character budget and truncation telemetry in both getView and runtime bundle', () => {
+        const ctx1 = marketplaceStore.createPersonalItem('acct_member', {
+            kind: 'context',
+            name: 'Big Standard 1',
+            description: 'First large pinned context',
+            category: 'custom',
+            enabled: true,
+            context: { slug: 'big-standard-1', content: '甲'.repeat(30_000) },
+        }, 'member');
+        const viewUnder = marketplaceStore.getView('acct_member', 'member');
+        const bundleUnder = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(viewUnder.summary.contextCharsLimit).toBe(65_536);
+        expect(viewUnder.summary.contextCharsTotal).toBe(30_000);
+        expect(viewUnder.summary.contextsTruncated).toBe(false);
+        expect(bundleUnder.summary.contextCharsLimit).toBe(65_536);
+        expect(bundleUnder.summary.contextCharsTotal).toBe(30_000);
+        expect(bundleUnder.summary.contextsTruncated).toBe(false);
+
+        // Exceed 64K total across two more enabled contexts -> both view and runtime bundle flag truncation
+        marketplaceStore.createPersonalItem('acct_member', {
+            kind: 'context',
+            name: 'Big Standard 2',
+            description: 'Second large pinned context',
+            category: 'custom',
+            enabled: true,
+            context: { slug: 'big-standard-2', content: '乙'.repeat(30_000) },
+        }, 'member');
+        marketplaceStore.createPersonalItem('acct_member', {
+            kind: 'context',
+            name: 'Big Standard 3',
+            description: 'Overflowing pinned context',
+            category: 'custom',
+            enabled: true,
+            context: { slug: 'big-standard-3', content: '丙'.repeat(10_000) },
+        }, 'member');
+
+        const viewOver = marketplaceStore.getView('acct_member', 'member');
+        const bundleOver = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
+        expect(viewOver.summary.contextCharsTotal).toBe(70_000);
+        expect(viewOver.summary.contextsTruncated).toBe(true);
+        expect(bundleOver.summary.contextsTruncated).toBe(true);
+        expect(bundleOver.summary.contextCharsTotal).toBeLessThanOrEqual(65_536);
+        expect(ctx1.id).toBeTruthy();
+    });
 });

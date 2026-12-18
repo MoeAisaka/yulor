@@ -850,3 +850,44 @@ describe('MarketplacePane', () => {
         });
     });
 });
+
+describe('MarketplacePane pinned-context budget', () => {
+    it('shows the usage caption from 75% and the warning banner once contexts exceed the limit', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockWindowWidth.current = 1024;
+        const summary = mockMarketplaceState.data.summary as Record<string, unknown>;
+        const original = { ...summary };
+        const renderContextTab = async () => {
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(MarketplacePane, {}));
+            });
+            await act(async () => {
+                tree.root.findByProps({ testID: 'marketplace-tab-context' }).props.onPress();
+            });
+            return tree;
+        };
+        try {
+            // Older servers: no budget fields, nothing new is drawn.
+            let tree = await renderContextTab();
+            expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-usage' })).toHaveLength(0);
+            expect(tree.root.findAllByProps({ testID: 'marketplace-context-truncated-banner' })).toHaveLength(0);
+            await act(async () => tree.unmount());
+
+            Object.assign(summary, { contextCharsTotal: 50_000, contextCharsLimit: 64_000 });
+            tree = await renderContextTab();
+            expect(tree.root.findAllByProps({ testID: 'marketplace-context-budget-usage' })).toHaveLength(1);
+            expect(tree.root.findAllByProps({ testID: 'marketplace-context-truncated-banner' })).toHaveLength(0);
+            await act(async () => tree.unmount());
+
+            Object.assign(summary, { contextCharsTotal: 70_000, contextCharsLimit: 64_000 });
+            tree = await renderContextTab();
+            expect(tree.root.findAllByProps({ testID: 'marketplace-context-truncated-banner' })).toHaveLength(1);
+            expect(JSON.stringify(tree.toJSON())).toContain('lmc.contextBudget.truncatedTitle');
+            await act(async () => tree.unmount());
+        } finally {
+            for (const key of Object.keys(summary)) delete summary[key];
+            Object.assign(summary, original);
+        }
+    });
+});
