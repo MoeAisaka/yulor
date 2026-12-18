@@ -106,5 +106,5 @@ const styles = StyleSheet.create(() => ({
     leader: { fontSize: 12, lineHeight: 16, ...Typography.default() },
     foot: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 4 },
     value: { fontSize: 15, lineHeight: 20, flexShrink: 1, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    count: { fontSize: 10, lineHeight: 14, flexShrink: 0, ...Typography.default() },
+    count: { fontSize: 11, lineHeight: 15, flexShrink: 0, ...Typography.default() },
 }));

@@ -38,8 +38,9 @@ describe('LeaderboardDialog', () => {
         expect(dialog.props.title).toBe('lmc.leaderboard.tab');
         expect(dialog.props.maxWidth).toBe(uiDialog.workspaceWidth);
         expect(dialog.props.testID).toBe('leaderboard-dialog');
-        expect(tree.root.findAllByType('ScrollView')).toHaveLength(1);
-        expect(tree.root.findAllByType('LeaderboardPanel')).toHaveLength(1);
+        const panels = tree.root.findAllByType('LeaderboardPanel');
+        expect(panels).toHaveLength(1);
+        expect(panels[0].props.layout).toBe('dialog');
         dialog.props.onClose();
         expect(onClose).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());

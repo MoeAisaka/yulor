@@ -291,7 +291,7 @@ const styles = StyleSheet.create(() => ({
     barTrack: { flex: 1, height: 6, borderRadius: 3, flexDirection: 'row', overflow: 'hidden' },
     barScore: { width: 24, textAlign: 'right', fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     topBadge: { minWidth: 58, paddingHorizontal: 5, borderRadius: 5, alignItems: 'center' },
-    topBadgeText: { fontSize: 10, lineHeight: 15, ...Typography.default('semiBold') },
+    topBadgeText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
     dot: { width: 8, height: 8, borderRadius: 2 },
     inputsGrid: { flexDirection: 'row', gap: 10 },
     inputsGridNarrow: { flexDirection: 'column' },

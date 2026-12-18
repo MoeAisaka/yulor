@@ -57,14 +57,14 @@ export type LeaderboardMedalPlace = 1 | 2 | 3;
 export function leaderboardMedalColors(theme: Theme): Record<LeaderboardMedalPlace, string> {
     const dark = Boolean(theme?.dark);
     return dark
-        ? { 1: '#FACC15', 2: '#CBD5E1', 3: '#E8A66B' }
-        : { 1: '#A16207', 2: '#5B6779', 3: '#9A5B25' };
+        ? { 1: '#FACC15', 2: '#CBD5E1', 3: '#E6AE66' }
+        : { 1: '#A16C24', 2: '#64748B', 3: '#8B5A2B' };
 }
 
 /** Ring colour per tier level (1..5) for the avatar and badges. */
 export function leaderboardTierColor(theme: Theme, level: number): string {
     const dark = Boolean(theme?.dark);
-    const light = ['#64748B', '#0369A1', '#047857', '#7C3AED', '#A16207'];
+    const light = ['#64748B', '#0369A1', '#047857', '#7C3AED', '#A16C24'];
     const night = ['#94A3B8', '#7DD3FC', '#6EE7B7', '#C4B5FD', '#FACC15'];
     const list = dark ? night : light;
     return list[Math.max(0, Math.min(list.length - 1, Math.round(level) - 1))];

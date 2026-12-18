@@ -168,6 +168,14 @@ const SAMPLE_ARGS: Record<string, unknown> = {
     source: 'workstation-1',
     ssh: 1,
     gb: '15.0',
+    score: 88,
+    top: 5,
+    axis: 'Purity',
+    place: 1,
+    delta: '12 pts',
+    purity: '91%',
+    business: 19,
+    high: 15,
 };
 
 const ALL_CATALOGS = [
