@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     height: 800,
     session: { id: 's1', shared: true } as any,
     settings: {} as Record<string, unknown>,
+    account: { loaded: true, accountId: null, isAdmin: true, isCoAdmin: false } as any,
     openAssign: vi.fn(),
     removeFromProject: vi.fn(),
 }));
@@ -24,6 +25,7 @@ vi.mock('react-native', () => ({
     useWindowDimensions: () => ({ width: 390, height: mocks.height }),
 }));
 vi.mock('@/sync/apiAccounts', () => ({ accountMe: vi.fn(async () => ({ capabilities: { sessionSharing: false } })) }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => mocks.account }));
 vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharing: vi.fn() }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
@@ -174,6 +176,29 @@ describe('SessionActionsPopover unified workbench rows', () => {
         expect(host(optedOut.root, 'session-action-project-assign')).toHaveLength(1);
         expect(host(optedOut.root, 'session-action-project-remove')).toHaveLength(0);
         await act(async () => optedOut.unmount());
+        mocks.session = { id: 's1', shared: true };
+        mocks.settings = {};
+    });
+
+    it('hides project assign for regular members with no projects on host-only sessions, but allows LAN-bound sessions', async () => {
+        mocks.account = { loaded: true, accountId: 'acc_member', isAdmin: false, isCoAdmin: false };
+        mocks.settings = { pinnedProjects: [] };
+        mocks.session = { id: 's1', shared: false, metadata: { machineId: 'm1', path: '/srv/app' } };
+        const hostOnly = await render({});
+        expect(host(hostOnly.root, 'session-action-project-assign')).toHaveLength(0);
+        await act(async () => hostOnly.unmount());
+
+        mocks.session = { id: 's1', shared: false, metadata: { machineId: 'm1', path: '/srv/app', boundLanWorkspace: { alias: 'pc', path: 'D:/work' } } };
+        const lanBound = await render({});
+        expect(host(lanBound.root, 'session-action-project-assign')).toHaveLength(1);
+        await act(async () => lanBound.unmount());
+
+        mocks.account = { loaded: true, accountId: null, isAdmin: true, isCoAdmin: false };
+        mocks.session = { id: 's1', shared: false, metadata: { machineId: 'm1', path: '/srv/app' } };
+        const adminHost = await render({});
+        expect(host(adminHost.root, 'session-action-project-assign')).toHaveLength(1);
+        await act(async () => adminHost.unmount());
+
         mocks.session = { id: 's1', shared: true };
         mocks.settings = {};
     });
