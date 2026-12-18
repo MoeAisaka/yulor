@@ -2634,6 +2634,7 @@ export const zhSG: TranslationStructure = {
         },
         feedback: {
             menuTitle: "产品反馈",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} 条待处理反馈`,
             dialogTitle: "产品反馈",
             filterAll: "全部",
             filterOpen: "待处理",
@@ -2821,7 +2822,7 @@ export const zhSG: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: '会话列表视图',
-            viewAll: '全部',
+            viewAll: "会话",
             viewProjects: '项目',
             addProject: '添加项目',
             otherSessions: '常规会话',
@@ -2862,6 +2863,9 @@ export const zhSG: TranslationStructure = {
             assignAddCurrent: '将当前会话目录固定为项目',
             assigned: ({ name }: { name: string | number }) => `已归入 ${name}`,
             unassigned: '已移出项目',
+            emptyGuideTitle: "还没有项目",
+            emptyGuideBody: "按项目归类会话：绑定个人电脑目录可自动收拢其子目录下的会话，也可以建一个普通分类手动归入。",
+            emptyGuideAction: "新建项目",
             manualSubtitle: "手动分类",
             editProject: "编辑项目",
             bindingLabel: "自动归类目录（可选）",

@@ -31,7 +31,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 import { groupSessionsByPinnedProjects, resolveSessionListViewMode, type PinnedProjectGroup } from '@/sync/pinnedProjects';
-import { PinnedProjectGroups, SessionListViewSwitcher } from './PinnedProjectSection';
+import { AddProjectIconButton, PinnedProjectGroups, PinnedProjectsEmptyGuide, SessionListViewTabs } from './PinnedProjectSection';
 import { openPinnedProjectModal } from './PinnedProjectModal';
 
 const accountCollapsedById = new Map<string, boolean>();
@@ -1157,20 +1157,17 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             {!hideSearch && searchPlacement === 'top' && (
                 <SessionSearchRow query={query} onQueryChange={setQuery} onNavigate={onNavigate} />
             )}
+            {/* One toolbar row: Chats | Projects on the left; new project, filter and sort on the right.
+                An active status filter adds a removable pill underneath. */}
             <SessionStatusFilterBar
                 value={statusFilter}
                 counts={statusCounts}
                 onChange={setStatusFilter}
                 sortMode={sortMode}
                 onSortChange={setSortMode}
+                leading={isDataReady ? <SessionListViewTabs mode={viewMode} onChange={saveViewMode} /> : null}
+                extraActions={isDataReady ? <AddProjectIconButton onPress={() => openPinnedProjectModal()} /> : null}
             />
-            {isDataReady && (
-                <SessionListViewSwitcher
-                    mode={viewMode}
-                    onChange={saveViewMode}
-                    onAddProject={() => openPinnedProjectModal()}
-                />
-            )}
             {/* The bar moves to the left edge, clear of the row's ⋮ button:
                 the scroller runs RTL and the content is flipped back. */}
             <View ref={viewportRef} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -1219,6 +1216,9 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                             <View key={index} style={{ height: index % 3 === 0 ? 26 : 36, marginBottom: 6, marginHorizontal: index % 3 === 0 ? 8 : 20, borderRadius: 8, opacity: 0.5 - index * 0.05, backgroundColor: colors.subtle }} />
                         ))}
                     </View>
+                )}
+                {isDataReady && viewMode === 'projects' && pinnedProjects.length === 0 && !forceExpanded && (
+                    <PinnedProjectsEmptyGuide onAdd={() => openPinnedProjectModal()} />
                 )}
                 {isDataReady && showProjectGroups && (
                     <PinnedProjectGroups

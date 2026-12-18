@@ -2634,6 +2634,7 @@ export const es: TranslationStructure = {
         },
         feedback: {
             menuTitle: "Comentarios",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} comentarios pendientes`,
             dialogTitle: "Comentarios del producto",
             filterAll: "Todos",
             filterOpen: "Abiertos",
@@ -2821,7 +2822,7 @@ export const es: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Vista de la lista de sesiones',
-            viewAll: 'Todo',
+            viewAll: "Chats",
             viewProjects: 'Proyectos',
             addProject: 'Añadir proyecto',
             otherSessions: 'Otras sesiones',
@@ -2862,6 +2863,9 @@ export const es: TranslationStructure = {
             assignAddCurrent: 'Fijar la carpeta de esta sesión como proyecto',
             assigned: ({ name }: { name: string | number }) => `Movida a ${name}`,
             unassigned: 'Quitada del proyecto',
+            emptyGuideTitle: "Aún no hay proyectos",
+            emptyGuideBody: "Agrupa sesiones por proyecto: vincula una carpeta de un PC personal para reunir sus subcarpetas automáticamente, o crea una categoría simple y mueve sesiones a mano.",
+            emptyGuideAction: "Nuevo proyecto",
             manualSubtitle: "Grupo manual",
             editProject: "Editar proyecto",
             bindingLabel: "Carpeta de agrupación (opcional)",

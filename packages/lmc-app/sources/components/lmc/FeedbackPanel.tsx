@@ -30,6 +30,9 @@ import {
     fetchFeedbackAttachmentBlobUrl,
     fetchFeedbackList,
     formatFeedbackEnv,
+    refreshOpenFeedbackCount,
+    refreshOpenFeedbackCountIfWatched,
+    setOpenFeedbackCount,
     isFeedbackTitleValid,
     revokeFeedbackAttachmentBlobUrl,
     stripDataUrlPrefix,
@@ -116,6 +119,8 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
             .then((result) => {
                 if (cancelled) return;
                 setData(result);
+                // Keep the admin badge in step with what the board just showed.
+                setOpenFeedbackCount(result.viewer.canManage ? result.counts.open : 0);
             })
             .catch(() => {
                 if (!cancelled) setLoadFailed(true);
@@ -525,6 +530,7 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
         try {
             await deleteFeedback(item.id);
             onDeleted(item.id);
+            refreshOpenFeedbackCountIfWatched();
         } catch (error) {
             Modal.alert(t('common.error'), error instanceof Error ? error.message : t('lmc.feedback.actionFailed'));
         }
@@ -629,6 +635,7 @@ function TriageBar({ item, onUpdated }: { item: FeedbackItemView; onUpdated: (it
                 adminNote: note.trim() ? note.trim() : null,
             });
             onUpdated(result.item);
+            void refreshOpenFeedbackCount();
         } catch (error) {
             Modal.alert(t('common.error'), error instanceof Error ? error.message : t('lmc.feedback.actionFailed'));
         } finally {
@@ -786,6 +793,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                 attachments: images.map((image) => ({ mimeType: image.mimeType, base64: image.base64 })),
             });
             onCreated(result.item);
+            refreshOpenFeedbackCountIfWatched();
         } catch (error) {
             setNotice(error instanceof Error && error.message ? error.message : t('lmc.feedback.submitFailed'));
         } finally {

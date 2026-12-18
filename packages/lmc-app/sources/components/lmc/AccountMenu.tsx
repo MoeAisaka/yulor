@@ -1,6 +1,7 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
+import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -13,7 +14,7 @@ import { create } from 'zustand';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useAuth } from '@/auth/AuthContext';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
-import { uiStableGutter } from '@/components/ui/tokens';
+import { uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { openLmcSettings, type LmcSettingsSection } from './settings/LmcSettingsDialog';
 import { t } from '@/text';
 import { ExternalQuotaPanel } from './ExternalQuotaPanel';
@@ -58,6 +59,8 @@ const styles = StyleSheet.create((theme) => ({
     divider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginVertical: 8 },
     item: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 7, minHeight: 34, borderRadius: 10 },
     itemText: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
+    badge: { minWidth: 20, height: 18, paddingHorizontal: 6, borderRadius: 9, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+    badgeText: { fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
 }));
 
 const AccountMenuItem = React.memo(function AccountMenuItem({
@@ -66,14 +69,18 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
     onPress,
     destructive,
     tourAnchor,
+    badgeCount,
 }: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
     onPress: () => void;
     destructive?: boolean;
     tourAnchor?: string;
+    /** Compact right-aligned count pill (hidden at 0, capped at 99+). */
+    badgeCount?: number;
 }) {
     const { theme } = useUnistyles();
+    const badgeTone = uiTones(theme).danger;
     return (
         <Pressable
             {...(Platform.OS === 'web' && tourAnchor ? { dataSet: { lmcTourAnchor: tourAnchor } } : {})}
@@ -82,7 +89,16 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
             style={({ pressed }) => [styles.item, Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed }]}
         >
             <Ionicons name={icon} size={18} color={destructive ? theme.colors.textDestructive : theme.colors.text} />
-            <Text style={[styles.itemText, destructive && { color: theme.colors.textDestructive }]}>{label}</Text>
+            <Text style={[styles.itemText, destructive && { color: theme.colors.textDestructive }, badgeCount ? { flex: 1 } : null]}>{label}</Text>
+            {badgeCount && badgeCount > 0 ? (
+                <View
+                    testID="account-menu-feedback-badge"
+                    accessibilityLabel={t('lmc.feedback.openBadgeLabel', { count: badgeCount })}
+                    style={[styles.badge, { backgroundColor: badgeTone.bg, borderColor: badgeTone.border }]}
+                >
+                    <Text style={[styles.badgeText, { color: badgeTone.fg }]}>{formatFeedbackBadgeCount(badgeCount)}</Text>
+                </View>
+            ) : null}
         </Pressable>
     );
 });
@@ -117,6 +133,9 @@ export function AccountMenu({
     const showQuota = currentAccount.showQuota;
     const canOpenDashboard = currentAccount.role !== 'member';
     const canOpenLeaderboard = currentAccount.accountId !== null;
+    // Fail-closed while hydrating: only admins, co-admins, or single-account owners poll feedback summary.
+    const canManageFeedback = currentAccount.isAdmin === true || currentAccount.role === 'co_admin' || showQuota;
+    const openFeedbackCount = useOpenFeedbackCount(canManageFeedback);
     const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
     const avatarUrl = getAvatarUrl(profile);
     const { width: windowWidth, height } = useWindowDimensions();
@@ -220,6 +239,8 @@ export function AccountMenu({
                                 tier={tierState.loaded ? tierState.summary.tier : null}
                                 hasCompanionUpdate={tierState.loaded && tierState.summary.outdatedCompanionCount > 0}
                                 testID="account-menu-avatar"
+                                // The festive wreath belongs to the sidebar's bottom-left avatar only; the menu header stays calm.
+                                seasonalSkin={null}
                             />
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
@@ -252,7 +273,7 @@ export function AccountMenu({
                 {canOpenLeaderboard && (
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
-                <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} />
+                <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />

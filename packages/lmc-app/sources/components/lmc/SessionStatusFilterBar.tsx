@@ -70,6 +70,55 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },
+    unifiedBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingLeft: 8,
+        paddingRight: 4,
+        height: 34,
+    },
+    unifiedLeading: {
+        flexShrink: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+    },
+    pillRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingLeft: 8,
+        paddingRight: 8,
+        paddingBottom: 4,
+    },
+    pill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 26,
+        paddingLeft: 10,
+        paddingRight: 2,
+        borderRadius: 13,
+        borderWidth: 1,
+        borderColor: theme.colors.divider,
+        maxWidth: '100%',
+    },
+    pillLabelBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 24,
+        borderRadius: 12,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    pillClear: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     actions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -197,9 +246,16 @@ export interface SessionStatusFilterBarProps {
     onChange: (next: SessionStatusFilter) => void;
     sortMode?: SessionListSortMode;
     onSortChange?: (next: SessionListSortMode) => void;
+    /**
+     * Unified one-row toolbar: `leading` takes the left side (e.g. the Chats | Projects
+     * switcher) and `extraActions` sit before the funnel and sort buttons. The active
+     * filter then shows as a removable pill below the row, only while a filter is set.
+     */
+    leading?: React.ReactNode;
+    extraActions?: React.ReactNode;
 }
 
-export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sortMode, onSortChange }: SessionStatusFilterBarProps) => {
+export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sortMode, onSortChange, leading, extraActions }: SessionStatusFilterBarProps) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const windowSize = useWindowDimensions();
@@ -502,6 +558,123 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
         webPortal = createPortal(menuContent, document.body);
     }
 
+    const filterTrigger = (
+        <View ref={triggerRef} collapsable={false}>
+            <Pressable
+                testID="session-status-filter-trigger"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: filterOpen }}
+                accessibilityLabel={copy.filterTooltip}
+                tooltip={copy.filterTooltip}
+                onPress={openFilterMenu}
+                style={({ pressed }) => [
+                    styles.iconBtn,
+                    (filterOpen || isFiltered) && { backgroundColor: colors.brandSoft },
+                    pressed && { opacity: 0.7 },
+                ]}
+            >
+                <Ionicons
+                    name={isFiltered ? 'funnel' : 'funnel-outline'}
+                    size={15}
+                    color={isFiltered || filterOpen ? colors.brandInk : theme.colors.textSecondary}
+                />
+            </Pressable>
+        </View>
+    );
+    const sortTrigger = onSortChange ? (
+            <View ref={sortTriggerRef} collapsable={false}>
+                <Pressable
+                    testID="session-list-sort-trigger"
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: sortOpen }}
+                    accessibilityLabel={sortTooltipText}
+                    tooltip={sortTooltipText}
+                    onPress={openSortMenu}
+                    style={({ pressed }) => [
+                        styles.iconBtn,
+                        (sortOpen || isCustomSort) && { backgroundColor: colors.brandSoft },
+                        pressed && { opacity: 0.7 },
+                    ]}
+                >
+                    <Ionicons
+                        name={isCustomSort ? 'swap-vertical' : 'swap-vertical-outline'}
+                        size={15}
+                        color={isCustomSort || sortOpen ? colors.brandInk : theme.colors.textSecondary}
+                    />
+                </Pressable>
+            </View>
+    ) : null;
+    const menuLayer = (
+        <>
+        {Platform.OS === 'web' ? webPortal : (
+            <RNModal
+                visible={open}
+                transparent
+                animationType="fade"
+                onRequestClose={close}
+            >
+                <View style={{ flex: 1 }}>
+                    <Pressable
+                        interaction="none"
+                        accessibilityRole="button"
+                        accessibilityLabel={sortOpen ? sortCopy.closeMenu : copy.closeMenu}
+                        onPress={close}
+                        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                    />
+                    {menuContent}
+                </View>
+            </RNModal>
+        )}
+        </>
+    );
+
+    if (leading !== undefined) {
+        return (
+            <View testID="session-list-toolbar">
+                <View style={styles.unifiedBar} testID="session-status-filter-bar">
+                    <View style={styles.unifiedLeading}>{leading}</View>
+                    <View style={{ flex: 1 }} />
+                    <View style={styles.actions}>
+                        {extraActions}
+                        {filterTrigger}
+                        {sortTrigger}
+                    </View>
+                </View>
+                {isFiltered ? (
+                    <View style={styles.pillRow} testID="session-status-filter-pill">
+                        <View style={[styles.pill, { backgroundColor: colors.subtle }]}>
+                            <View ref={labelBtnRef} collapsable={false} style={{ flexShrink: 1, minWidth: 0 }}>
+                                <Pressable
+                                    testID="session-status-filter-label"
+                                    accessibilityRole="button"
+                                    accessibilityState={{ expanded: filterOpen }}
+                                    accessibilityLabel={copy.filterTooltip}
+                                    onPress={openFilterMenu}
+                                    style={({ pressed }) => [styles.pillLabelBtn, Platform.OS !== 'web' && pressed && { opacity: 0.7 }]}
+                                >
+                                    <StatusFilterIcon filter={value} size={13} activeSpin={value === 'working' && counts.working > 0} />
+                                    <Text numberOfLines={1} style={[styles.currentLabel, styles.currentLabelActive]}>{currentLabel}</Text>
+                                    <Text style={styles.currentCount}>{counts[value]}</Text>
+                                </Pressable>
+                            </View>
+                            <Pressable
+                                testID="session-status-filter-clear"
+                                accessibilityRole="button"
+                                accessibilityLabel={copy.clearFilter}
+                                tooltip={copy.clearFilter}
+                                onPress={() => onChange('all')}
+                                style={({ pressed }) => [styles.pillClear, pressed && { opacity: 0.65 }]}
+                            >
+                                <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </View>
+                    </View>
+                ) : null}
+                {menuLayer}
+            </View>
+        );
+    }
+
     return (
         <View style={styles.bar} testID="session-status-filter-bar">
             <View ref={labelBtnRef} collapsable={false} style={{ flexShrink: 1, minWidth: 0 }}>
@@ -551,71 +724,11 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
                         <Ionicons name="close-circle" size={15} color={colors.tertiary} />
                     </Pressable>
                 )}
-                <View ref={triggerRef} collapsable={false}>
-                    <Pressable
-                        testID="session-status-filter-trigger"
-                        accessibilityRole="button"
-                        accessibilityState={{ expanded: filterOpen }}
-                        accessibilityLabel={copy.filterTooltip}
-                        tooltip={copy.filterTooltip}
-                        onPress={openFilterMenu}
-                        style={({ pressed }) => [
-                            styles.iconBtn,
-                            (filterOpen || isFiltered) && { backgroundColor: colors.brandSoft },
-                            pressed && { opacity: 0.7 },
-                        ]}
-                    >
-                        <Ionicons
-                            name={isFiltered ? 'funnel' : 'funnel-outline'}
-                            size={15}
-                            color={isFiltered || filterOpen ? colors.brandInk : theme.colors.textSecondary}
-                        />
-                    </Pressable>
-                </View>
-                {onSortChange && (
-                    <View ref={sortTriggerRef} collapsable={false}>
-                        <Pressable
-                            testID="session-list-sort-trigger"
-                            accessibilityRole="button"
-                            accessibilityState={{ expanded: sortOpen }}
-                            accessibilityLabel={sortTooltipText}
-                            tooltip={sortTooltipText}
-                            onPress={openSortMenu}
-                            style={({ pressed }) => [
-                                styles.iconBtn,
-                                (sortOpen || isCustomSort) && { backgroundColor: colors.brandSoft },
-                                pressed && { opacity: 0.7 },
-                            ]}
-                        >
-                            <Ionicons
-                                name={isCustomSort ? 'swap-vertical' : 'swap-vertical-outline'}
-                                size={15}
-                                color={isCustomSort || sortOpen ? colors.brandInk : theme.colors.textSecondary}
-                            />
-                        </Pressable>
-                    </View>
-                )}
+                {filterTrigger}
+                {sortTrigger}
             </View>
 
-            {Platform.OS === 'web' ? webPortal : (
-                <RNModal
-                    visible={open}
-                    transparent
-                    animationType="fade"
-                    onRequestClose={close}
-                >
-                    <View style={{ flex: 1 }}>
-                        <Pressable
-                            interaction="none"
-                            accessibilityRole="button"
-                            accessibilityLabel={sortOpen ? sortCopy.closeMenu : copy.closeMenu}
-                            onPress={close}
-                            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
-                        />
-                        {menuContent}
-                    </View>
-                </RNModal>
-            )}
+            {menuLayer}
         </View>
     );
 });

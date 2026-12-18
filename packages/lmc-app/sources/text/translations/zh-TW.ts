@@ -2634,6 +2634,7 @@ export const zhTW: TranslationStructure = {
         },
         feedback: {
             menuTitle: "產品回饋",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} 則待處理回饋`,
             dialogTitle: "產品回饋",
             filterAll: "全部",
             filterOpen: "待處理",
@@ -2821,7 +2822,7 @@ export const zhTW: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: '對話列表檢視',
-            viewAll: '全部',
+            viewAll: "對話",
             viewProjects: '專案',
             addProject: '新增專案',
             otherSessions: '一般對話',
@@ -2862,6 +2863,9 @@ export const zhTW: TranslationStructure = {
             assignAddCurrent: '將目前對話目錄固定為專案',
             assigned: ({ name }: { name: string | number }) => `已歸入 ${name}`,
             unassigned: '已移出專案',
+            emptyGuideTitle: "尚無專案",
+            emptyGuideBody: "依專案整理對話：綁定個人電腦資料夾可自動收攏其子資料夾中的對話，也可以建立一般分類後手動歸入。",
+            emptyGuideAction: "新增專案",
             manualSubtitle: "手動分類",
             editProject: "編輯專案",
             bindingLabel: "自動歸類資料夾（選填）",

@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { accountRequest } from './apiAccounts';
 import { sync } from './sync';
 import { getServerUrl } from './serverConfig';
@@ -268,4 +269,80 @@ export function feedbackStatusTone(status: FeedbackStatus): FeedbackStatusTone {
 export function isFeedbackTitleValid(title: string): boolean {
     const length = title.trim().length;
     return length >= FEEDBACK_TITLE_MIN && length <= FEEDBACK_TITLE_MAX;
+}
+
+//
+// Open-feedback badge (admins and co-admins)
+//
+
+/** `GET /v1/lmc/feedback/summary`: regular members always get `openCount: 0`. */
+export interface FeedbackSummaryResponse {
+    openCount: number;
+    total: number;
+    canManage: boolean;
+}
+
+export const fetchFeedbackSummary = (signal?: AbortSignal) =>
+    accountRequest<FeedbackSummaryResponse>(`${FEEDBACK_BASE}/summary`, signal ? { signal } : undefined);
+
+let openFeedbackCount = 0;
+let openFeedbackInflight: Promise<number> | null = null;
+let openFeedbackWatchers = 0;
+const openFeedbackListeners = new Set<() => void>();
+
+const subscribeOpenFeedbackCount = (listener: () => void) => {
+    openFeedbackListeners.add(listener);
+    return () => { openFeedbackListeners.delete(listener); };
+};
+const getOpenFeedbackCount = () => openFeedbackCount;
+
+/** Sets the shared badge count (whole number, never negative) and notifies every badge. */
+export function setOpenFeedbackCount(count: number): void {
+    const next = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    if (next === openFeedbackCount) return;
+    openFeedbackCount = next;
+    for (const listener of Array.from(openFeedbackListeners)) listener();
+}
+
+/** Re-reads the summary once (concurrent calls share one request). Signed out: no request, 0. */
+export function refreshOpenFeedbackCount(): Promise<number> {
+    if (!sync.getCredentials()) {
+        setOpenFeedbackCount(0);
+        return Promise.resolve(0);
+    }
+    if (openFeedbackInflight) return openFeedbackInflight;
+    openFeedbackInflight = fetchFeedbackSummary()
+        .then((summary) => {
+            const next = summary?.canManage ? Number(summary.openCount) || 0 : 0;
+            setOpenFeedbackCount(next);
+            return openFeedbackCount;
+        })
+        .catch(() => openFeedbackCount)
+        .finally(() => { openFeedbackInflight = null; });
+    return openFeedbackInflight;
+}
+
+/** Refreshes only while some admin badge is on screen (used by the realtime access-changed hint). */
+export function refreshOpenFeedbackCountIfWatched(): void {
+    if (openFeedbackWatchers > 0) void refreshOpenFeedbackCount();
+}
+
+/**
+ * Live open-feedback count for admin / co-admin badges. Disabled callers always
+ * read 0 and never trigger a request; enabled callers refresh once on mount.
+ */
+export function useOpenFeedbackCount(enabled: boolean): number {
+    const count = React.useSyncExternalStore(subscribeOpenFeedbackCount, getOpenFeedbackCount, getOpenFeedbackCount);
+    React.useEffect(() => {
+        if (!enabled) return;
+        openFeedbackWatchers += 1;
+        if (sync.getCredentials()) void refreshOpenFeedbackCount();
+        return () => { openFeedbackWatchers = Math.max(0, openFeedbackWatchers - 1); };
+    }, [enabled]);
+    return enabled ? count : 0;
+}
+
+/** Compact badge text: `99+` past 99. */
+export function formatFeedbackBadgeCount(count: number): string {
+    return count > 99 ? '99+' : String(Math.max(0, Math.floor(count)));
 }

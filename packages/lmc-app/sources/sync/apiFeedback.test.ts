@@ -9,6 +9,7 @@ vi.mock('./sync', () => ({ sync: { getCredentials: () => credentials.current } }
 vi.mock('./serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 
+
 import {
     FEEDBACK_CATEGORIES,
     FEEDBACK_SORTS,
@@ -135,5 +136,37 @@ describe('apiFeedback contract', () => {
         expect(feedbackStatusTone('resolved')).toBe('success');
         expect(isFeedbackTitleValid(' a ')).toBe(false);
         expect(isFeedbackTitleValid('ok')).toBe(true);
+    });
+});
+
+describe('open-feedback badge store', () => {
+    beforeEach(() => {
+        accountRequest.mockReset();
+        credentials.current = { token: 'tok-1' };
+    });
+
+    it('fetches the summary, keeps admins only, dedupes concurrent refreshes, and caps badge text', async () => {
+        const { fetchFeedbackSummary, formatFeedbackBadgeCount, refreshOpenFeedbackCount, setOpenFeedbackCount } = await import('./apiFeedback');
+        accountRequest.mockResolvedValue({ openCount: 4, total: 9, canManage: true });
+        await fetchFeedbackSummary();
+        expect(accountRequest).toHaveBeenLastCalledWith('/v1/lmc/feedback/summary', undefined);
+        accountRequest.mockClear();
+        const [a, b] = await Promise.all([refreshOpenFeedbackCount(), refreshOpenFeedbackCount()]);
+        expect([a, b]).toEqual([4, 4]);
+        expect(accountRequest).toHaveBeenCalledTimes(1);
+
+        accountRequest.mockResolvedValue({ openCount: 7, total: 9, canManage: false });
+        await expect(refreshOpenFeedbackCount()).resolves.toBe(0);
+
+        // Signed out: never calls the server.
+        accountRequest.mockClear();
+        credentials.current = null;
+        await expect(refreshOpenFeedbackCount()).resolves.toBe(0);
+        expect(accountRequest).not.toHaveBeenCalled();
+
+        setOpenFeedbackCount(-3);
+        setOpenFeedbackCount(Number.NaN);
+        expect(formatFeedbackBadgeCount(5)).toBe('5');
+        expect(formatFeedbackBadgeCount(100)).toBe('99+');
     });
 });

@@ -3232,6 +3232,8 @@ class Sync {
         apiSocket.onMessage('lmc-access-changed', () => {
             this.machinesSync.invalidate();
             void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+            // Feedback created / triaged / deleted also arrives here for admins: refresh any visible badge.
+            void import('./apiFeedback').then((m) => m.refreshOpenFeedbackCountIfWatched()).catch(() => {});
         });
         apiSocket.onMessage('lmc-policy-blocked', (payload: { sid?: string; code?: string; error?: string }) => {
             const msg = translateLmcServerMessage(payload?.error, payload?.code) || payload?.error || t('lmc.sharing.actionFailed');

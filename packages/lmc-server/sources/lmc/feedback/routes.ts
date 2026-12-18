@@ -35,6 +35,8 @@ export interface FeedbackRouteDeps {
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccountRole: (id: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     listMembers: () => Promise<FeedbackMemberInfo[]>;
+    onCreated?: (item: FeedbackItemView) => Promise<void> | void;
+    onMutated?: () => Promise<void> | void;
     now?: () => number;
 }
 
@@ -265,6 +267,23 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             return new Map(members.map((member) => [member.id, member]));
         };
 
+        scope.get('/v1/lmc/feedback/summary', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看产品反馈板');
+            }
+            const canManage = canManageFeedback(actor.role);
+            if (!canManage) {
+                return { openCount: 0, total: 0, canManage: false };
+            }
+            const allItems = feedbackStore.list();
+            let openCount = 0;
+            for (const item of allItems) {
+                if (item.status === 'open') openCount += 1;
+            }
+            return { openCount, total: allItems.length, canManage: true };
+        });
+
         scope.get('/v1/lmc/feedback', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
@@ -374,7 +393,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                     statusUpdatedBy: null,
                 };
                 feedbackStore.add(item);
-                return reply.code(201).send({ item: toItemView(item, actor, memberMap) });
+                const view = toItemView(item, actor, memberMap);
+                void Promise.resolve().then(() => deps.onCreated?.(view)).catch(() => undefined);
+                return reply.code(201).send({ item: view });
             } catch (err) {
                 for (const filePath of writtenPaths) {
                     try { unlinkSync(filePath); } catch { /* best-effort */ }
@@ -442,8 +463,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             const item = items.find((entry) => entry.id === req.params.id);
             if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
             const nowMs = now();
-            if (body.status !== undefined && body.status !== item.status) {
-                item.status = body.status;
+            const statusChanged = body.status !== undefined && body.status !== item.status;
+            if (statusChanged) {
+                item.status = body.status!;
                 item.statusUpdatedAt = nowMs;
                 item.statusUpdatedBy = actor.id;
             }
@@ -455,6 +477,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             }
             item.updatedAt = nowMs;
             feedbackStore.save(items);
+            if (statusChanged) {
+                void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
+            }
             return { item: toItemView(item, actor, memberMap) };
         });
 
@@ -468,6 +493,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             }
             feedbackStore.save(items.filter((entry) => entry.id !== item.id));
             feedbackStore.removeAttachments(item.attachments);
+            if (item.status === 'open') {
+                void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
+            }
             return { ok: true, id: item.id };
         });
 

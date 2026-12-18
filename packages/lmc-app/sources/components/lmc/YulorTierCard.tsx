@@ -11,6 +11,8 @@ import { YULOR_TIER_ORDER, type YulorTierId, type YulorTierSummary, type YulorTi
 import { formatYulorTierStatus, getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { SettingsBadge, SettingsRowIcon, useSettingsTokens, type SettingsTone } from './settings/settingsPrimitives';
 import { openYulorTierDialog } from './YulorTierDialog';
+import { ChristmasAvatarFrame } from './ChristmasAvatarFrame';
+import { useSeasonalSkin, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
 import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
 import {
     avatarRingSurfaceStyle,
@@ -88,6 +90,7 @@ export const TierAvatar = React.memo(function TierAvatar({
     tier,
     hasCompanionUpdate = false,
     testID = 'tier-avatar',
+    seasonalSkin = 'auto',
 }: {
     size?: number;
     avatarUrl?: string | null;
@@ -96,8 +99,12 @@ export const TierAvatar = React.memo(function TierAvatar({
     tier?: YulorTierId | null;
     hasCompanionUpdate?: boolean;
     testID?: string;
+    /** `'auto'` follows the calendar (Christmas wreath Dec 24–26); pass a value to force or `null` to opt out. */
+    seasonalSkin?: SeasonalSkin | null | 'auto';
 }) {
     const { theme } = useUnistyles();
+    const autoSkin = useSeasonalSkin(seasonalSkin === 'auto');
+    const skin = seasonalSkin === 'auto' ? autoSkin : seasonalSkin;
     const ring = tierAvatarRingVisual(tier, theme.dark ? 'dark' : 'light');
     const initialFontSize = Math.max(11, Math.round(size * 0.43));
     const innerAvatar = (
@@ -123,6 +130,9 @@ export const TierAvatar = React.memo(function TierAvatar({
     );
 
     const outerSize = size + 6;
+    const seasonalFrame = skin === 'christmas'
+        ? <ChristmasAvatarFrame outerSize={outerSize} ringed={Boolean(ring)} testID={`${testID}-xmas-frame`} />
+        : null;
     if (!ring) {
         return (
             <View
@@ -135,6 +145,7 @@ export const TierAvatar = React.memo(function TierAvatar({
                     justifyContent: 'center',
                     flexShrink: 0,
                     position: 'relative',
+                    overflow: 'visible',
                 }}
             >
                 <View
@@ -147,6 +158,7 @@ export const TierAvatar = React.memo(function TierAvatar({
                 >
                     {innerAvatar}
                 </View>
+                {seasonalFrame}
             </View>
         );
     }
@@ -160,6 +172,7 @@ export const TierAvatar = React.memo(function TierAvatar({
                 borderRadius: outerSize / 2,
                 flexShrink: 0,
                 position: 'relative',
+                overflow: 'visible',
             }}
         >
             <View
@@ -190,6 +203,7 @@ export const TierAvatar = React.memo(function TierAvatar({
                     {innerAvatar}
                 </View>
             </View>
+            {seasonalFrame}
             {hasCompanionUpdate && (
                 <View
                     testID={`${testID}-update-dot`}

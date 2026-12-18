@@ -2634,6 +2634,7 @@ export const de: TranslationStructure = {
         },
         feedback: {
             menuTitle: "Feedback",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} offene Feedbacks`,
             dialogTitle: "Produkt-Feedback",
             filterAll: "Alle",
             filterOpen: "Offen",
@@ -2821,7 +2822,7 @@ export const de: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Ansicht der Sitzungsliste',
-            viewAll: 'Alle',
+            viewAll: "Chats",
             viewProjects: 'Projekte',
             addProject: 'Projekt hinzufügen',
             otherSessions: 'Weitere Sitzungen',
@@ -2862,6 +2863,9 @@ export const de: TranslationStructure = {
             assignAddCurrent: 'Ordner dieser Sitzung als Projekt anheften',
             assigned: ({ name }: { name: string | number }) => `Nach ${name} verschoben`,
             unassigned: 'Aus dem Projekt entfernt',
+            emptyGuideTitle: "Noch keine Projekte",
+            emptyGuideBody: "Sitzungen nach Projekt gruppieren: einen Ordner auf dem eigenen PC verknüpfen, um auch Unterordner automatisch zu sammeln, oder eine einfache Kategorie anlegen und Sitzungen von Hand verschieben.",
+            emptyGuideAction: "Neues Projekt",
             manualSubtitle: "Manuelle Gruppe",
             editProject: "Projekt bearbeiten",
             bindingLabel: "Ordner für automatische Gruppierung (optional)",

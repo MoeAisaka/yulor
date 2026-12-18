@@ -5,7 +5,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
@@ -17,6 +17,7 @@ const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUs
     openMembers: vi.fn(),
     openResourceSharingList: vi.fn(),
     accountMe: vi.fn(),
+    feedbackSummaryRequest: vi.fn(async (_path: string) => ({ openCount: 0, total: 0, canManage: false })),
     mockCurrentAccount: {
         current: {
             accountId: null as string | null,
@@ -126,7 +127,7 @@ vi.mock('@/sync/adminSharingOverview', () => ({
     useCurrentLmcAccount: () => mockCurrentAccount.current,
 }));
 vi.mock('@/sync/useAccountQuota', () => ({ useAccountQuota: () => ({ providers: [], loading: false, error: false, refresh: vi.fn() }) }));
-vi.mock('@/sync/apiAccounts', () => ({ accountMe, fetchPortableSshProfile }));
+vi.mock('@/sync/apiAccounts', () => ({ accountMe, fetchPortableSshProfile, accountRequest: feedbackSummaryRequest }));
 vi.mock('@/components/lmc/MembersDialog', () => ({ openMembers }));
 vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharingList }));
 vi.mock('@/text', () => ({
@@ -542,5 +543,52 @@ describe('Unified Switch component', () => {
             return /import\s*\{[^}]*\bSwitch\b[^}]*\}\s*from\s*['"]react-native['"]/.test(code);
         });
         expect(offenders).toEqual([]);
+    });
+});
+
+describe('AccountMenu feedback badge', () => {
+    it('shows a capped open-feedback count for admins and co-admins only', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const { setOpenFeedbackCount } = await import('@/sync/apiFeedback');
+        const badges = (tree: any) => tree.root.findAll((n: any) => n.props?.testID === 'account-menu-feedback-badge' && typeof n.type === 'string');
+        tierSession.token = 'tok';
+        feedbackSummaryRequest.mockClear();
+        feedbackSummaryRequest.mockImplementation(async () => ({ openCount: 120, total: 130, canManage: true }));
+
+        mockCurrentAccount.current = { accountId: 'co-1', username: 'lead', role: 'co_admin', showQuota: false, isAdmin: false };
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(feedbackSummaryRequest).toHaveBeenCalledWith('/v1/lmc/feedback/summary', undefined);
+        expect(badges(tree)).toHaveLength(1);
+        expect(badges(tree)[0].findAllByType('Text')[0].children.join('')).toBe('99+');
+        await act(async () => tree.unmount());
+
+        // Members never request the summary and never see a badge, even with a stale count.
+        feedbackSummaryRequest.mockClear();
+        mockCurrentAccount.current = { accountId: 'm-1', username: 'member', role: 'member', showQuota: false, isAdmin: false };
+        await act(async () => {
+            tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        expect(feedbackSummaryRequest).not.toHaveBeenCalled();
+        expect(badges(tree)).toHaveLength(0);
+        await act(async () => tree.unmount());
+
+        // Unloaded hydrating state also fails closed without requesting summary or rendering a badge.
+        feedbackSummaryRequest.mockClear();
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        await act(async () => {
+            tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        expect(feedbackSummaryRequest).not.toHaveBeenCalled();
+        expect(badges(tree)).toHaveLength(0);
+        await act(async () => tree.unmount());
+
+        await act(async () => setOpenFeedbackCount(0));
+        tierSession.token = null;
+        mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        vi.unstubAllGlobals();
     });
 });

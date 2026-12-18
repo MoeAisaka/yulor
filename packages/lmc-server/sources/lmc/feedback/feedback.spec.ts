@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AccountRole } from '../access/policy';
 import { registerFeedbackRoutes, resetFeedbackRateLimitsForTests } from './routes';
+import { formatFeedbackAdminNotification, notifyAdminsOfNewFeedback } from './notify';
 import { feedbackStore, SAFE_ATTACHMENT_NAME_RE } from './store';
 
 const VALID_PNG = Buffer.from([
@@ -428,6 +429,109 @@ describe('feedback board store and Fastify routes', () => {
             });
             expect(corruptWrite.statusCode).toBe(500);
             expect(corruptWrite.json().code).toBe('feedback_store_corrupt');
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('exposes /v1/lmc/feedback/summary for admins only, fires onCreated/onMutated hooks safely, and delivers triple admin notifications', async () => {
+        const createdEvents: string[] = [];
+        let mutatedCount = 0;
+        const app = Fastify();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => MEMBERS,
+            onCreated: async (item) => {
+                createdEvents.push(item.id);
+                throw new Error('simulated notification failure must not break creation');
+            },
+            onMutated: () => {
+                mutatedCount += 1;
+            },
+            now: () => clock,
+        });
+        try {
+            const createRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: { category: 'bug', title: 'Queue rail misaligned', description: 'Line sits slightly left' },
+            });
+            expect(createRes.statusCode).toBe(201);
+            const item = createRes.json().item;
+            expect(createdEvents).toEqual([item.id]);
+
+            // Admin and co-admin see openCount=1; regular member sees 0; group bot gets 403.
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer admin-web' } })).json())
+                .toEqual({ openCount: 1, total: 1, canManage: true });
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer coadmin-web' } })).json())
+                .toEqual({ openCount: 1, total: 1, canManage: true });
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer member-a-web' } })).json())
+                .toEqual({ openCount: 0, total: 0, canManage: false });
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer group-bot-session' } })).statusCode)
+                .toBe(403);
+
+            // Triaging away from open drops openCount to 0 and triggers onMutated.
+            const triageRes = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${item.id}/triage`,
+                headers: { authorization: 'Bearer admin-web' },
+                payload: { status: 'planned' },
+            });
+            expect(triageRes.statusCode).toBe(200);
+            expect(mutatedCount).toBe(1);
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer admin-web' } })).json())
+                .toEqual({ openCount: 0, total: 1, canManage: true });
+
+            // Format & triple notification helper tests.
+            const formatted = formatFeedbackAdminNotification(
+                {
+                    id: item.id,
+                    category: 'bug',
+                    title: 'Fix [bold] *line*\nbreak',
+                    description: 'Line\t1\nLine 2 with #tag',
+                    authorName: 'Alice',
+                    authorDepartment: 'Product',
+                    attachments: [{ id: 'a1', fileName: 'x.png', mimeType: 'image/png', size: 10, createdAt: clock, url: '/v1/lmc/feedback/attachments/x.png' }],
+                },
+                ORIGIN,
+            );
+            expect(formatted.pushTitle).toBe('新产品反馈 · Bug');
+            expect(formatted.pushBody).toContain('Fix [bold] *line* break');
+            expect(formatted.dingtalkMarkdown).toContain('附带 1 张截图');
+            expect(formatted.dingtalkMarkdown).toContain('\\[bold\\]');
+            expect(formatted.dingtalkMarkdown).toContain(ORIGIN);
+
+            const realtimeIds: string[][] = [];
+            const webPushes: Array<{ accountId: string; title: string }> = [];
+            const dingtalkDms: Array<{ userId: string; title: string }> = [];
+            const result = await notifyAdminsOfNewFeedback(
+                {
+                    origin: ORIGIN,
+                    listAdminRecipients: async () => [
+                        { accountId: item.authorAccountId, dingtalkUserId: 'dt-self' }, // author excluded
+                        { accountId: 'acc-admin', dingtalkUserId: 'dt-admin' },
+                        { accountId: 'acc-coadmin', dingtalkUserId: 'dt-admin' }, // duplicate DingTalk userId deduped
+                        { accountId: 'acc-coadmin-2', dingtalkUserId: null },
+                    ],
+                    notifyRealtime: (ids) => realtimeIds.push(ids),
+                    deliverWebPush: async (accountId, msg) => {
+                        webPushes.push({ accountId, title: msg.title });
+                        if (accountId === 'acc-coadmin') throw new Error('push gone');
+                    },
+                    deliverDingtalkDm: async ({ userId, title }) => {
+                        dingtalkDms.push({ userId, title });
+                        return true;
+                    },
+                },
+                item,
+            );
+            expect(result).toEqual({ recipientCount: 3, webPushAttempted: 3, dingtalkAttempted: 1 });
+            expect(realtimeIds).toEqual([['acc-admin', 'acc-coadmin', 'acc-coadmin-2']]);
+            expect(webPushes.map((p) => p.accountId)).toEqual(['acc-admin', 'acc-coadmin', 'acc-coadmin-2']);
+            expect(dingtalkDms).toEqual([{ userId: 'dt-admin', title: '新产品反馈 · Bug' }]);
         } finally {
             await app.close();
         }

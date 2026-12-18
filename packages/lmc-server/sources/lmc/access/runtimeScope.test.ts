@@ -228,11 +228,14 @@ describe('group-chat robot session isolation', () => {
     it('keeps the feedback board read-only for non-group sessions and completely blocked for group bots', async () => {
         const plain = { sessionId: 'session-one', machineId: 'machine-one' };
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/summary')).toBe(true);
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(true);
         expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/feedback')).toBe(false);
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/attachments/../secret.png')).toBe(false);
         expect(await allowsRuntimeHttp(dm, 'GET', '/v1/lmc/feedback')).toBe(true);
+        expect(await allowsRuntimeHttp(dm, 'GET', '/v1/lmc/feedback/summary')).toBe(true);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/summary')).toBe(false);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(false);
     });
 });

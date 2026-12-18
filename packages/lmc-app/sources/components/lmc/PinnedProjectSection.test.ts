@@ -44,6 +44,7 @@ vi.mock('./Toast', () => ({ showToast: h.showToast }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
 vi.mock('./SmoothCollapsible', () => ({ SmoothChevron: 'SmoothChevron', SmoothCollapsible: 'SmoothCollapsible' }));
 vi.mock('./SessionStatusRing', () => ({ SessionStatusRing: 'SessionStatusRing' }));
+vi.mock('./YulorIcon', () => ({ YulorIcon: 'YulorIcon' }));
 vi.mock('./BoundLanWorkspacePicker', () => ({
     usePersonalPcDevices: () => ({ devices: h.devices, hosts: [] }),
     openBoundLanWorkspacePicker: h.openBoundLanWorkspacePicker,
@@ -57,7 +58,7 @@ vi.mock('./pinnedProjectActions', () => ({
 }));
 
 import { PinnedProjectModal } from './PinnedProjectModal';
-import { describePinnedProjectSubtitle, openPinnedProjectActions, openSessionProjectAssign } from './PinnedProjectSection';
+import { AddProjectIconButton, PinnedProjectsEmptyGuide, SessionListViewTabs, describePinnedProjectSubtitle, openPinnedProjectActions, openSessionProjectAssign } from './PinnedProjectSection';
 import type { PinnedProject } from '@/sync/pinnedProjects';
 
 const NOW = 1_700_000_000_000;
@@ -215,5 +216,59 @@ describe('PinnedProjectSection dialogs', () => {
         expect(byTestId(tree, 'pinned-project-action-edit')[0].props.accessibilityLabel).toBe('lmc.pinnedProjects.editProject');
         expect(describePinnedProjectSubtitle(manualProject, [])).toBe('lmc.pinnedProjects.manualSubtitle');
         expect(describePinnedProjectSubtitle({ ...manualProject, kind: 'lan', alias: 'pc', path: '/w' }, [])).toBe('pc · /w');
+    });
+});
+
+describe('unified sidebar toolbar pieces', () => {
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('renders Chats | Projects tabs with explicit transparent inactive backgrounds', async () => {
+        const onChange = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(SessionListViewTabs, { mode: 'all', onChange }));
+        });
+        expect(byTestId(tree, 'session-list-view-switcher')).toHaveLength(1);
+        const all = byTestId(tree, 'session-list-view-all')[0];
+        const projects = byTestId(tree, 'session-list-view-projects')[0];
+        expect(all.props.accessibilityLabel).toBe('lmc.pinnedProjects.viewAll');
+        expect(Object.assign({}, ...all.props.style).backgroundColor).toBe('white');
+        expect(Object.assign({}, ...projects.props.style).backgroundColor).toBe('transparent');
+        await act(async () => all.props.onPress());
+        expect(onChange).not.toHaveBeenCalled();
+        await act(async () => projects.props.onPress());
+        expect(onChange).toHaveBeenCalledWith('projects');
+    });
+
+    it('keeps the add-project button an icon of fixed size in every view', async () => {
+        const onPress = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(AddProjectIconButton, { onPress }));
+        });
+        const button = byTestId(tree, 'session-list-add-project')[0];
+        expect(button.props.tooltip).toBe('lmc.pinnedProjects.addProject');
+        expect(tree.root.findAllByType('Text')).toHaveLength(0);
+        const icon = tree.root.findByType('YulorIcon');
+        expect(icon.props.name).toBe('folder-plus');
+        expect(icon.props.color).toBe('dimgray');
+        await act(async () => button.props.onPress());
+        expect(onPress).toHaveBeenCalledTimes(1);
+    });
+
+    it('guides an empty Projects view to create the first project', async () => {
+        const onAdd = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(PinnedProjectsEmptyGuide, { onAdd }));
+        });
+        expect(byTestId(tree, 'pinned-projects-empty-guide')).toHaveLength(1);
+        await act(async () => byTestId(tree, 'pinned-projects-empty-add')[0].props.onPress());
+        expect(onAdd).toHaveBeenCalledTimes(1);
     });
 });

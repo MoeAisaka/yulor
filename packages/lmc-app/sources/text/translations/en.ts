@@ -2383,6 +2383,7 @@ export const en: TranslationStructure = {
         },
         feedback: {
             menuTitle: "Feedback",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} open feedback items`,
             dialogTitle: "Product feedback",
             filterAll: "All",
             filterOpen: "Open",
@@ -2570,7 +2571,7 @@ export const en: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Session list view',
-            viewAll: 'All',
+            viewAll: "Chats",
             viewProjects: 'Projects',
             addProject: 'Add project',
             otherSessions: 'Other sessions',
@@ -2611,6 +2612,9 @@ export const en: TranslationStructure = {
             assignAddCurrent: 'Pin this session folder as a project',
             assigned: ({ name }: { name: string | number }) => `Moved to ${name}`,
             unassigned: 'Removed from project',
+            emptyGuideTitle: "No projects yet",
+            emptyGuideBody: "Group sessions by project: bind a personal PC folder to collect its subfolders automatically, or create a plain category and move sessions in by hand.",
+            emptyGuideAction: "New project",
             manualSubtitle: "Manual group",
             editProject: "Edit project",
             bindingLabel: "Auto-group folder (optional)",

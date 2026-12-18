@@ -864,14 +864,18 @@ const styles = StyleSheet.create((theme) => ({
     seqText: {
         fontSize: 11,
         lineHeight: 14,
+        textAlign: 'center',
+        fontVariant: ['tabular-nums'],
         color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
     },
     rail: {
         position: 'absolute',
-        top: '72%',
-        bottom: -10,
-        width: StyleSheet.hairlineWidth,
+        left: '50%',
+        marginLeft: -0.5,
+        top: '80%',
+        bottom: -16,
+        width: 1,
     },
     sourceDot: {
         width: 6,

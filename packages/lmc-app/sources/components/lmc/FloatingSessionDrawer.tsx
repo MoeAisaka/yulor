@@ -51,6 +51,8 @@ const styles = StyleSheet.create((theme) => ({
         paddingLeft: 4,
         paddingRight: 2,
         height: 36,
+        // Seasonal logo decorations (e.g. the Christmas Santa hat) hang past the logo box.
+        overflow: 'visible',
         marginBottom: 2,
     },
     brandIdentity: {

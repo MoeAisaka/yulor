@@ -2634,6 +2634,7 @@ export const fr: TranslationStructure = {
         },
         feedback: {
             menuTitle: "Retours",
+            openBadgeLabel: ({ count }: { count: number }) => `${count} retours en attente`,
             dialogTitle: "Retours produit",
             filterAll: "Tous",
             filterOpen: "Ouverts",
@@ -2821,7 +2822,7 @@ export const fr: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Vue de la liste des sessions',
-            viewAll: 'Tout',
+            viewAll: "Discussions",
             viewProjects: 'Projets',
             addProject: 'Ajouter un projet',
             otherSessions: 'Autres sessions',
@@ -2862,6 +2863,9 @@ export const fr: TranslationStructure = {
             assignAddCurrent: 'Épingler le dossier de cette session comme projet',
             assigned: ({ name }: { name: string | number }) => `Déplacée vers ${name}`,
             unassigned: 'Retirée du projet',
+            emptyGuideTitle: "Aucun projet pour l'instant",
+            emptyGuideBody: "Regroupez vos sessions par projet : liez un dossier de PC personnel pour y rassembler ses sous-dossiers automatiquement, ou créez une simple catégorie et déplacez-y des sessions.",
+            emptyGuideAction: "Nouveau projet",
             manualSubtitle: "Groupe manuel",
             editProject: "Modifier le projet",
             bindingLabel: "Dossier de regroupement (facultatif)",

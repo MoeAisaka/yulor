@@ -173,7 +173,7 @@ export async function allowsRuntimeHttp(
         return body?.sessionId === scope.sessionId;
     }
 
-    if (method === 'GET' && (pathname === '/v1/lmc/feedback' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname))) return true;
+    if (method === 'GET' && (pathname === '/v1/lmc/feedback' || pathname === '/v1/lmc/feedback/summary' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname))) return true;
     if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
     if (method === 'POST' && pathname === '/v1/files') {
         if (typeof body?.id !== 'string') return false;

@@ -15,6 +15,8 @@ import { machineAgentVersion } from '@/utils/lmc/deviceEngineGroups';
 import { getCurrentLanguage, t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useOpenFeedbackCount } from '@/sync/apiFeedback';
+import { uiTones } from '@/components/ui/tokens';
 import { useYulorTier } from '@/sync/useYulorTier';
 import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { QuotaRings } from './QuotaRings';
@@ -63,6 +65,8 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const showQuota = currentAccount.showQuota;
     const isAdminView = currentAccount.isAdmin === true || currentAccount.role === 'co_admin' || showQuota;
     const quota = useAccountQuota({ enabled: showQuota });
+    // Admins and co-admins get a quiet dot when product feedback is waiting for triage.
+    const openFeedbackCount = useOpenFeedbackCount(isAdminView);
     const tierState = useYulorTier();
     const tierCopy = getYulorTierCopy(getCurrentLanguage());
     const hiddenQuotaProviders = useSetting('hiddenQuotaProviders');
@@ -192,7 +196,14 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
             {showQuota && (
                 <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
             )}
-            <View pointerEvents="none" style={{ flexShrink: 0 }}>
+            <View pointerEvents="none" style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {openFeedbackCount > 0 ? (
+                    <View
+                        testID="account-row-feedback-dot"
+                        accessibilityLabel={t('lmc.feedback.openBadgeLabel', { count: openFeedbackCount })}
+                        style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: uiTones(theme).danger.fg }}
+                    />
+                ) : null}
                 <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />
             </View>
         </Pressable>

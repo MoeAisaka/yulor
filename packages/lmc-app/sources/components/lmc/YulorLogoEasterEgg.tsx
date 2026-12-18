@@ -6,6 +6,13 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from './lmcColors';
 import { YulorLogo, type YulorLogoProps } from './YulorLogo';
+import { ChristmasStarGlyph } from './christmasSkinArt';
+import {
+    CHRISTMAS_SPARK_OFFSETS,
+    christmasSkinColors,
+    christmasSparkColor,
+    useSeasonalSkin,
+} from '@/utils/lmc/seasonalSkin';
 
 const COMBO_RESET_MS = 2800;
 const CELEBRATE_TARGET = 10;
@@ -44,6 +51,9 @@ export function nextLogoEasterEggCount(prevCount: number, elapsedMs: number): nu
  * - Clicking gives a springy wiggle + floating "👍 +N" pill.
  * - Reaching 10 clicks in a burst triggers a joyful bounce, subtle accent sparkles,
  *   and a "👍 +10 · Thanks!" floating badge.
+ * - During the Christmas auto-skin (Dec 24–26) the Santa hat is mounted inside the boop
+ *   wrapper so hat, pom-pom and squircle wobble as one, and the 10th click says
+ *   "Merry Xmas!" with crimson / gold / frost sparkles instead.
  */
 export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     size = 26,
@@ -51,9 +61,15 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     accent,
     style,
     testID = 'yulor-logo-easter-egg',
+    seasonalSkin,
 }: YulorLogoProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const autoSkin = useSeasonalSkin(seasonalSkin === undefined);
+    // `undefined` follows the calendar; an explicit value (incl. `null`) wins for previews and tests.
+    const skin = seasonalSkin === undefined ? autoSkin : seasonalSkin;
+    const isChristmas = skin === 'christmas';
+    const xmas = isChristmas ? christmasSkinColors(Boolean(theme.dark)) : null;
     const [boopState, setBoopState] = React.useState<'idle' | 'a' | 'b' | 'celebrate'>('idle');
     const [bursts, setBursts] = React.useState<LogoEasterEggBurst[]>([]);
     const [sparkKey, setSparkKey] = React.useState(0);
@@ -143,7 +159,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                         : {})}
                     style={{ borderRadius }}
                 >
-                    <YulorLogo size={size} borderRadius={borderRadius} accent={accent} style={style} />
+                    <YulorLogo size={size} borderRadius={borderRadius} accent={accent} style={style} seasonalSkin={skin} />
                 </View>
             </Pressable>
 
@@ -162,7 +178,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                         zIndex: 40,
                     }}
                 >
-                    {SPARK_OFFSETS.map((sp, idx) => (
+                    {(xmas ? CHRISTMAS_SPARK_OFFSETS : SPARK_OFFSETS).map((sp, idx) => (
                         <View
                             key={idx}
                             {...({
@@ -174,7 +190,9 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                     width: 5,
                                     height: 5,
                                     borderRadius: 2.5,
-                                    backgroundColor: idx % 2 === 0 ? colors.brandInk : '#F59E0B',
+                                    backgroundColor: xmas
+                                        ? christmasSparkColor(xmas, idx)
+                                        : idx % 2 === 0 ? colors.brandInk : '#F59E0B',
                                     '--egg-tx': `${sp.x}px`,
                                     '--egg-ty': `${sp.y}px`,
                                     '--egg-sc': String(sp.scale),
@@ -216,7 +234,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: pillBorder,
+                                        borderColor: burst.isThanks && xmas ? xmas.pillBorder : pillBorder,
                                         backgroundColor: pillBg,
                                         boxShadow: theme.dark
                                             ? '0 4px 12px rgba(0, 0, 0, 0.38)'
@@ -237,22 +255,39 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                                         paddingVertical: burst.isThanks ? 3.5 : 2.5,
                                         borderRadius: 999,
                                         borderWidth: 1,
-                                        borderColor: pillBorder,
+                                        borderColor: burst.isThanks && xmas ? xmas.pillBorder : pillBorder,
                                         backgroundColor: pillBg,
                                     },
                                 })}
                         >
-                            <Text
-                                numberOfLines={1}
-                                style={{
-                                    fontSize: burst.isThanks ? 11.5 : 11,
-                                    lineHeight: 14,
-                                    color: burst.isThanks ? colors.brandInk : theme.colors.text,
-                                    ...Typography.default('semiBold'),
-                                }}
-                            >
-                                {burst.isThanks ? 'Thanks!' : `👍 +${burst.count}`}
-                            </Text>
+                            {burst.isThanks && xmas ? (
+                                <>
+                                    <ChristmasStarGlyph size={10} colors={xmas} />
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            fontSize: 12,
+                                            lineHeight: 14,
+                                            color: xmas.pillText,
+                                            ...Typography.default('semiBold'),
+                                        }}
+                                    >
+                                        Merry Xmas!
+                                    </Text>
+                                </>
+                            ) : (
+                                <Text
+                                    numberOfLines={1}
+                                    style={{
+                                        fontSize: burst.isThanks ? 11.5 : 11,
+                                        lineHeight: 14,
+                                        color: burst.isThanks ? colors.brandInk : theme.colors.text,
+                                        ...Typography.default('semiBold'),
+                                    }}
+                                >
+                                    {burst.isThanks ? 'Thanks!' : `👍 +${burst.count}`}
+                                </Text>
+                            )}
                         </View>
                     ))}
                 </View>

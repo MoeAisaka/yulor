@@ -2634,6 +2634,7 @@ export const ja: TranslationStructure = {
         },
         feedback: {
             menuTitle: "フィードバック",
+            openBadgeLabel: ({ count }: { count: number }) => `未対応のフィードバック ${count} 件`,
             dialogTitle: "製品フィードバック",
             filterAll: "すべて",
             filterOpen: "未対応",
@@ -2821,7 +2822,7 @@ export const ja: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'セッション一覧の表示',
-            viewAll: 'すべて',
+            viewAll: "チャット",
             viewProjects: 'プロジェクト',
             addProject: 'プロジェクトを追加',
             otherSessions: 'その他のセッション',
@@ -2862,6 +2863,9 @@ export const ja: TranslationStructure = {
             assignAddCurrent: 'このセッションのフォルダをプロジェクトとして固定',
             assigned: ({ name }: { name: string | number }) => `${name} に移動しました`,
             unassigned: 'プロジェクトから外しました',
+            emptyGuideTitle: "プロジェクトはまだありません",
+            emptyGuideBody: "セッションをプロジェクトごとに整理できます。個人PCのフォルダを紐付けるとサブフォルダも自動でまとめられ、通常の分類を作って手動で移すこともできます。",
+            emptyGuideAction: "新規プロジェクト",
             manualSubtitle: "手動分類",
             editProject: "プロジェクトを編集",
             bindingLabel: "自動分類フォルダ（任意）",

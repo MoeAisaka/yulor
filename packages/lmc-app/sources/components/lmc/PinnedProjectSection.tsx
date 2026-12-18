@@ -27,6 +27,7 @@ import { UtilityDialog } from './UtilityDialog';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { SessionStatusRing } from './SessionStatusRing';
 import { openPinnedProjectModal } from './PinnedProjectModal';
+import { YulorIcon } from './YulorIcon';
 import {
     assignSessionToPinnedProject,
     deletePinnedProject,
@@ -43,10 +44,10 @@ export function newSessionInProjectHref(projectId: string, nonce = Date.now()): 
 // View switcher
 //
 
-export const SessionListViewSwitcher = React.memo(function SessionListViewSwitcher({ mode, onChange, onAddProject }: {
+/** Left side of the unified sidebar toolbar: `Chats | Projects`. */
+export const SessionListViewTabs = React.memo(function SessionListViewTabs({ mode, onChange }: {
     mode: EffectiveSessionListViewMode;
     onChange: (next: EffectiveSessionListViewMode) => void;
-    onAddProject: () => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -67,24 +68,55 @@ export const SessionListViewSwitcher = React.memo(function SessionListViewSwitch
         );
     };
     return (
-        <View style={styles.switchRow} testID="session-list-view-switcher">
-            <View accessibilityRole="tablist" accessibilityLabel={t('lmc.pinnedProjects.viewSwitcherLabel')} style={[styles.switchTrack, { backgroundColor: colors.subtle }]}>
-                {tab('all', t('lmc.pinnedProjects.viewAll'))}
-                {tab('projects', t('lmc.pinnedProjects.viewProjects'))}
+        <View
+            testID="session-list-view-switcher"
+            accessibilityRole="tablist"
+            accessibilityLabel={t('lmc.pinnedProjects.viewSwitcherLabel')}
+            style={[styles.switchTrack, { backgroundColor: colors.subtle }]}
+        >
+            {tab('all', t('lmc.pinnedProjects.viewAll'))}
+            {tab('projects', t('lmc.pinnedProjects.viewProjects'))}
+        </View>
+    );
+});
+
+/** 28×28 monochrome "new project" button, the same weight as the funnel and sort buttons beside it. */
+export const AddProjectIconButton = React.memo(function AddProjectIconButton({ onPress }: { onPress: () => void }) {
+    const { theme } = useUnistyles();
+    return (
+        <Pressable
+            testID="session-list-add-project"
+            accessibilityRole="button"
+            accessibilityLabel={t('lmc.pinnedProjects.addProject')}
+            tooltip={t('lmc.pinnedProjects.addProject')}
+            onPress={onPress}
+            style={({ pressed }) => [styles.toolbarIconButton, pressed && { opacity: 0.7 }]}
+        >
+            <YulorIcon name="folder-plus" size={16} strokeWidth={1.75} color={theme.colors.textSecondary} />
+        </Pressable>
+    );
+});
+
+/** Shown at the top of the Projects view while no project exists yet, so the view never looks dead. */
+export const PinnedProjectsEmptyGuide = React.memo(function PinnedProjectsEmptyGuide({ onAdd }: { onAdd: () => void }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    return (
+        <View testID="pinned-projects-empty-guide" style={[styles.emptyGuide, { borderColor: theme.colors.divider, backgroundColor: colors.subtle }]}>
+            <View style={styles.emptyGuideHead}>
+                <YulorIcon name="folder" size={15} strokeWidth={1.75} color={theme.colors.textSecondary} />
+                <Text numberOfLines={1} style={[styles.emptyGuideTitle, { color: theme.colors.text }]}>{t('lmc.pinnedProjects.emptyGuideTitle')}</Text>
             </View>
-            <View style={{ flex: 1 }} />
+            <Text style={[styles.emptyGuideBody, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.emptyGuideBody')}</Text>
             <Pressable
-                testID="session-list-add-project"
+                testID="pinned-projects-empty-add"
                 accessibilityRole="button"
-                accessibilityLabel={t('lmc.pinnedProjects.addProject')}
-                onPress={onAddProject}
-                hitSlop={6}
-                style={({ pressed }) => [styles.addButton, { opacity: pressed ? 0.6 : 1 }]}
+                accessibilityLabel={t('lmc.pinnedProjects.emptyGuideAction')}
+                onPress={onAdd}
+                style={({ pressed }) => [styles.emptyGuideButton, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, opacity: pressed ? 0.7 : 1 }]}
             >
-                <Ionicons name="add" size={15} color={colors.brandInk} />
-                {mode === 'projects' ? (
-                    <Text numberOfLines={1} style={[styles.addText, { color: colors.brandInk }]}>{t('lmc.pinnedProjects.addProject')}</Text>
-                ) : null}
+                <YulorIcon name="folder-plus" size={14} strokeWidth={1.75} color={theme.colors.text} />
+                <Text numberOfLines={1} style={[styles.emptyGuideButtonText, { color: theme.colors.text }]}>{t('lmc.pinnedProjects.emptyGuideAction')}</Text>
             </Pressable>
         </View>
     );
@@ -367,12 +399,16 @@ export function openSessionProjectAssign(sessionId: string): string {
 }
 
 const styles = StyleSheet.create(() => ({
-    switchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 2 },
     switchTrack: { flexDirection: 'row', padding: 2, borderRadius: 8, gap: 2 },
     switchTab: { minWidth: 52, height: 24, paddingHorizontal: 10, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
     switchText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
-    addButton: { flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 28, minWidth: 28, paddingHorizontal: 6, borderRadius: 8, justifyContent: 'center' },
-    addText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
+    toolbarIconButton: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+    emptyGuide: { marginHorizontal: 8, marginTop: 4, marginBottom: 6, padding: 12, borderRadius: 12, borderWidth: 1, gap: 6 },
+    emptyGuideHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    emptyGuideTitle: { flex: 1, fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
+    emptyGuideBody: { fontSize: 12, lineHeight: 17, ...Typography.default() },
+    emptyGuideButton: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, minHeight: 30, paddingHorizontal: 10, marginTop: 2, borderRadius: 8, borderWidth: 1 },
+    emptyGuideButtonText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     groups: { paddingTop: 2 },
     projectHeader: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 4, paddingRight: 2 },
     projectToggle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2, paddingRight: 6, paddingVertical: 5, borderRadius: 10 },

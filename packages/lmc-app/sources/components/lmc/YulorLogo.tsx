@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
+import { christmasSkinColors, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
+import { CHRISTMAS_HAT_VIEWBOX, renderChristmasHat, resolveSvgFactory } from './christmasSkinArt';
 
 export type BrandLogoAccent = Personalization['accent'];
 
@@ -12,6 +14,12 @@ export interface YulorLogoProps {
     accessibilityLabel?: string;
     style?: StyleProp<ViewStyle>;
     testID?: string;
+    /**
+     * Seasonal decoration drawn over the mark (e.g. the Christmas Santa hat). Defaults to none,
+     * so settings and other logo placements stay untouched; the sidebar easter egg opts in.
+     * The layout box always stays exactly `size × size`: the decoration overflows visibly.
+     */
+    seasonalSkin?: SeasonalSkin | null;
 }
 
 const VIEWBOX_SIZE = 64;
@@ -84,6 +92,7 @@ export const YulorLogo = React.memo(function YulorLogo({
     accessibilityLabel,
     style,
     testID,
+    seasonalSkin = null,
 }: YulorLogoProps) {
     const { theme } = useUnistyles();
     const themeAccent = (theme as { personalization?: { accent?: string } } | undefined)?.personalization?.accent;
@@ -93,10 +102,40 @@ export const YulorLogo = React.memo(function YulorLogo({
     const rx = borderRadius != null && size > 0
         ? Math.min(VIEWBOX_SIZE / 2, Math.max(0, Number(((borderRadius / size) * VIEWBOX_SIZE).toFixed(2))))
         : DEFAULT_RX;
+    const skinFactory = seasonalSkin === 'christmas' ? resolveSvgFactory() : null;
+    const hatOverlay = skinFactory
+        ? skinFactory(
+            'svg',
+            {
+                viewBox: CHRISTMAS_HAT_VIEWBOX,
+                width: size * 2,
+                height: size * 2,
+                'data-yulor-seasonal-skin': seasonalSkin,
+                ...(Platform.OS === 'web'
+                    ? {
+                        'aria-hidden': true,
+                        focusable: 'false',
+                        style: {
+                            position: 'absolute',
+                            left: -size / 2,
+                            top: -size / 2,
+                            overflow: 'visible',
+                            pointerEvents: 'none',
+                            display: 'block',
+                        },
+                    }
+                    : {
+                        pointerEvents: 'none',
+                        style: { position: 'absolute', left: -size / 2, top: -size / 2 },
+                    }),
+            },
+            renderChristmasHat(skinFactory, christmasSkinColors(Boolean((theme as { dark?: boolean } | undefined)?.dark)), gradId, rx),
+        )
+        : null;
 
     if (Platform.OS === 'web') {
         const extraStyle = flattenWebStyle(style);
-        return React.createElement(
+        const mark = React.createElement(
             'svg',
             {
                 viewBox: `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`,
@@ -134,6 +173,24 @@ export const YulorLogo = React.memo(function YulorLogo({
             }),
             React.createElement('circle', { cx: 32, cy: 47, r: 3.75, fill: palette.dot }),
         );
+        if (!hatOverlay) return mark;
+        // Exact `size × size` layout box; the hat overlay hangs outside it without shifting layout.
+        return React.createElement(
+            'span',
+            {
+                'data-yulor-logo-frame': seasonalSkin,
+                style: {
+                    position: 'relative',
+                    display: 'block',
+                    width: size,
+                    height: size,
+                    flexShrink: 0,
+                    overflow: 'visible',
+                },
+            },
+            mark,
+            hatOverlay,
+        );
     }
 
     const rnSvg = getNativeSvg();
@@ -150,14 +207,14 @@ export const YulorLogo = React.memo(function YulorLogo({
     const SvgRoot = rnSvg.default ?? (rnSvg as unknown as { Svg: React.ComponentType<any> }).Svg;
     const { Defs, LinearGradient, Stop, Rect, Path, Circle } = rnSvg;
 
-    return React.createElement(
+    const nativeMark = React.createElement(
         SvgRoot,
         {
             viewBox: `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`,
             width: size,
             height: size,
             accessibilityLabel,
-            style,
+            style: hatOverlay ? undefined : style,
             testID,
         },
         React.createElement(
@@ -180,5 +237,12 @@ export const YulorLogo = React.memo(function YulorLogo({
             strokeLinejoin: 'round',
         }),
         React.createElement(Circle, { cx: 32, cy: 47, r: 3.75, fill: palette.dot }),
+    );
+    if (!hatOverlay) return nativeMark;
+    return React.createElement(
+        View,
+        { style: [{ width: size, height: size, overflow: 'visible' }, style], pointerEvents: 'box-none' },
+        nativeMark,
+        hatOverlay,
     );
 });

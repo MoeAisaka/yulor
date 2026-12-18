@@ -209,4 +209,38 @@ describe('SessionStatusFilterBar sort integration', () => {
         });
         expect(container.querySelector('[data-testid="session-list-sort-trigger"]')).toBeNull();
     });
+
+    it('renders one unified toolbar row and adds the removable filter pill only while filtered', () => {
+        const onChange = vi.fn();
+        const render = (value: 'all' | 'ready') => act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, {
+                value,
+                counts: { all: 5, ready: 3, attention: 1, working: 1 },
+                onChange,
+                sortMode: 'manual',
+                onSortChange: vi.fn(),
+                leading: React.createElement('div', { 'data-testid': 'session-list-view-switcher' }),
+                extraActions: React.createElement('button', { 'data-testid': 'session-list-add-project' }),
+            }));
+        });
+        render('all');
+        const bar = container.querySelector('[data-testid="session-status-filter-bar"]')!;
+        expect(bar.querySelector('[data-testid="session-list-view-switcher"]')).not.toBeNull();
+        const buttons = Array.from(bar.querySelectorAll('button')).map((b) => b.getAttribute('data-testid'));
+        expect(buttons).toEqual(['session-list-add-project', 'session-status-filter-trigger', 'session-list-sort-trigger']);
+        // No second row (and no "All" label) while unfiltered.
+        expect(container.querySelector('[data-testid="session-status-filter-pill"]')).toBeNull();
+        expect(container.querySelector('[data-testid="session-status-filter-label"]')).toBeNull();
+        expect(container.querySelector('[data-testid="session-status-filter-clear"]')).toBeNull();
+
+        render('ready');
+        const pill = container.querySelector('[data-testid="session-status-filter-pill"]')!;
+        expect(pill).not.toBeNull();
+        expect(pill.textContent).toContain('3');
+        act(() => { pill.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-label"]')!.click(); });
+        expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).not.toBeNull();
+        act(() => { pill.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-clear"]')!.click(); });
+        expect(onChange).toHaveBeenCalledWith('all');
+    });
 });
+

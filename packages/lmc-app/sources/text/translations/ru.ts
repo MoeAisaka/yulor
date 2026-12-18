@@ -2634,6 +2634,7 @@ export const ru: TranslationStructure = {
         },
         feedback: {
             menuTitle: "Отзывы",
+            openBadgeLabel: ({ count }: { count: number }) => `Открытых отзывов: ${count}`,
             dialogTitle: "Отзывы о продукте",
             filterAll: "Все",
             filterOpen: "Открытые",
@@ -2821,7 +2822,7 @@ export const ru: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Вид списка сессий',
-            viewAll: 'Все',
+            viewAll: "Чаты",
             viewProjects: 'Проекты',
             addProject: 'Добавить проект',
             otherSessions: 'Другие сессии',
@@ -2862,6 +2863,9 @@ export const ru: TranslationStructure = {
             assignAddCurrent: 'Закрепить папку этой сессии как проект',
             assigned: ({ name }: { name: string | number }) => `Перемещено в ${name}`,
             unassigned: 'Убрано из проекта',
+            emptyGuideTitle: "Проектов пока нет",
+            emptyGuideBody: "Группируйте сеансы по проектам: привяжите папку на личном ПК, чтобы автоматически собирать её подпапки, или создайте обычную категорию и переносите сеансы вручную.",
+            emptyGuideAction: "Новый проект",
             manualSubtitle: "Ручная группа",
             editProject: "Изменить проект",
             bindingLabel: "Папка для автогруппировки (необязательно)",

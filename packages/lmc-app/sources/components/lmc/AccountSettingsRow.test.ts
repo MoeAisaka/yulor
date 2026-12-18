@@ -26,6 +26,8 @@ const state = vi.hoisted(() => ({
         },
     } as YulorTierState,
     openAccountMenu: vi.fn(),
+    openFeedback: 0,
+    feedbackEnabled: [] as boolean[],
 }));
 
 vi.mock('react-native', () => {
@@ -131,6 +133,17 @@ vi.mock('@/sync/useAccountQuota', () => ({
     useAccountQuota: () => ({ snapshot: null, now: Date.now() }),
 }));
 
+vi.mock('@/sync/apiFeedback', () => ({
+    useOpenFeedbackCount: (enabled: boolean) => {
+        state.feedbackEnabled.push(enabled);
+        return enabled ? state.openFeedback : 0;
+    },
+}));
+
+vi.mock('@/components/ui/tokens', () => ({
+    uiTones: () => ({ danger: { fg: 'crimson', bg: 'mistyrose', border: 'pink' } }),
+}));
+
 vi.mock('@/sync/adminSharingOverview', () => ({
     useCurrentLmcAccount: () => state.account,
 }));
@@ -187,6 +200,8 @@ describe('AccountSettingsRow', () => {
         document.body.appendChild(container);
         root = createRoot(container);
         state.openAccountMenu.mockReset();
+        state.openFeedback = 0;
+        state.feedbackEnabled = [];
     });
 
     afterEach(() => {
@@ -296,5 +311,62 @@ describe('AccountSettingsRow', () => {
         expect(container.textContent).toContain('3 台设备在线');
         expect(container.querySelector('[data-testid="quota-rings"]')).not.toBeNull();
         expect(container.querySelector('[data-testid="account-row-avatar-ring"]')).not.toBeNull();
+    });
+
+    it('shows a quiet feedback dot only for admins with open feedback', () => {
+        state.account = { loaded: true, accountId: 'u-admin', username: 'admin-a', role: 'admin', isAdmin: true, showQuota: true };
+        state.openFeedback = 3;
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow));
+        });
+        const dot = container.querySelector<HTMLElement>('[data-testid="account-row-feedback-dot"]');
+        expect(dot).not.toBeNull();
+        expect(dot?.parentElement?.style.flexDirection).toBe('row');
+        expect(dot?.parentElement?.style.alignItems).toBe('center');
+        expect(dot?.style.marginRight).toBe('');
+        expect(state.feedbackEnabled.at(-1)).toBe(true);
+
+        state.openFeedback = 0;
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'zero' } as any));
+        });
+        expect(container.querySelector('[data-testid="account-row-feedback-dot"]')).toBeNull();
+
+        // Regular members never enable the badge (so no summary request is ever made).
+        state.account = { loaded: true, accountId: 'u-member', username: 'member-a', role: 'member', isAdmin: false, showQuota: false };
+        state.openFeedback = 5;
+        state.feedbackEnabled = [];
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'member' } as any));
+        });
+        expect(state.feedbackEnabled.every((enabled) => enabled === false)).toBe(true);
+        expect(container.querySelector('[data-testid="account-row-feedback-dot"]')).toBeNull();
+    });
+    it('wraps the bottom-left avatar in the Christmas holly wreath only on Dec 24–26, keeping the update dot', () => {
+        state.account = { loaded: true, accountId: 'u-member', username: 'member-a', role: 'member', isAdmin: false, showQuota: false };
+        state.tier = {
+            loaded: true,
+            summary: { tier: 'plus', boundDeviceCount: 1, companionDeviceCount: 1, outdatedCompanionCount: 1, nextTier: 'pro', primaryAction: 'upgrade_companion' },
+        };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date(2026, 11, 25, 9, 0, 0));
+            act(() => {
+                root.render(React.createElement(AccountSettingsRow, { key: 'xmas' } as any));
+            });
+            const frame = container.querySelector('[data-testid="account-row-avatar-xmas-frame"]');
+            expect(frame).not.toBeNull();
+            expect(frame?.getAttribute('viewBox')).toBe('-9 -9 54 54');
+            expect(container.querySelector('[data-yulor-xmas-wreath="ringed"]')).not.toBeNull();
+            expect(container.querySelector('[data-testid="account-row-avatar-update-dot"]')).not.toBeNull();
+
+            vi.setSystemTime(new Date(2026, 11, 27, 9, 0, 0));
+            act(() => {
+                root.render(React.createElement(AccountSettingsRow, { key: 'after' } as any));
+            });
+            expect(container.querySelector('[data-testid="account-row-avatar-xmas-frame"]')).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
