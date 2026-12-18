@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -97,10 +97,10 @@ const AGENT_VALUES = ['claude', 'codex', 'agy'] as const;
 const MAX_TRIGGERS = 50;
 const MAX_RECEIPTS = 40;
 const MAX_PROMPT_CHARS = 8000;
-const DINGTALK_MAX_SKEW_MS = 60 * 60 * 1000;
+const DINGTALK_MAX_SKEW_MS = 5 * 60 * 1000;
 const WEBHOOK_RATE_WINDOW_MS = 60_000;
 const WEBHOOK_RATE_MAX = 30;
-const WEBHOOK_REPLAY_TTL_MS = 65 * 60 * 1000;
+const WEBHOOK_REPLAY_TTL_MS = 15 * 60 * 1000;
 
 const DEFAULT_PROMPT_TEMPLATE = [
     '[外部事件触发 · {{event}}]',
@@ -667,8 +667,9 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
             if (trigger.provider === 'dingtalk') {
                 const ts = headerString(headersObj, 'timestamp');
                 const sign = headerString(headersObj, 'sign');
-                const bodyDigest = createHash('sha256').update(rawBody).digest('hex').slice(0, 16);
-                if (ts && sign) replayKey = `dt:${trigger.id}:${ts}:${sign}:${bodyDigest}`;
+                // DingTalk's HMAC covers only (timestamp, secret), not the request body, so the
+                // replay key must bind solely to (triggerId, ts, sign) to enforce strict single-use.
+                if (ts && sign) replayKey = `dt:${trigger.id}:${ts}:${sign}`;
             } else if (trigger.provider === 'github') {
                 const delivery = headerString(headersObj, 'x-github-delivery');
                 if (delivery) replayKey = `gh:${trigger.id}:${delivery}`;

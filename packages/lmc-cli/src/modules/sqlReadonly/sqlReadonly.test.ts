@@ -8,9 +8,11 @@ import {
     parseDirectSqlDsn,
     parseTableReference,
     redactDsnSecrets,
+    resolveAndPinDirectSqlHost,
     validateReadOnlySql,
 } from './sqlGuard';
 import {
+    createDirectSqlExecutor,
     normalizeSqlCellValue,
     SQL_READONLY_TOOL_NAMES,
     startDirectSqlMcpBridge,
@@ -253,5 +255,89 @@ describe('sqlReadonly guardrails and built-in MCP bridge', () => {
         } finally {
             await runtime.stop();
         }
+    });
+
+    describe('runtime DNS resolution and IP pinning for direct SQL hosts', () => {
+        const dnsTable: Record<string, Array<{ address: string; family: number }>> = {
+            'db.corp.test': [{ address: '10.0.0.5', family: 4 }],
+            'pg.corp.test': [{ address: '192.168.1.20', family: 4 }, { address: 'fd12:3456::5', family: 6 }],
+            'tailnet.corp.test': [{ address: '100.64.0.10', family: 4 }],
+            'public.example.test': [{ address: '93.184.216.34', family: 4 }],
+            'rebind.example.test': [{ address: '127.0.0.1', family: 4 }],
+            'mixed.example.test': [{ address: '10.0.0.5', family: 4 }, { address: '169.254.169.254', family: 4 }],
+            'mapped.example.test': [{ address: '::ffff:127.0.0.1', family: 6 }],
+            'aliyun-meta.example.test': [{ address: '100.100.100.200', family: 4 }],
+            'zero.example.test': [{ address: '0.0.0.0', family: 4 }],
+            'nat64-loop.example.test': [{ address: '64:ff9b::127.0.0.1', family: 6 }],
+            'nat64-meta.example.test': [{ address: '64:ff9b::169.254.169.254', family: 6 }],
+            '6to4-loop.example.test': [{ address: '2002:7f00:1::1', family: 6 }],
+            'teredo.example.test': [{ address: '2001:0:4136:e378:8000:63bf:3fff:fdd2', family: 6 }],
+            'siit.example.test': [{ address: '::ffff:0:127.0.0.1', family: 6 }],
+            'multicast.example.test': [{ address: '224.0.0.251', family: 4 }],
+            'broadcast.example.test': [{ address: '255.255.255.255', family: 4 }],
+        };
+        const lookups: string[] = [];
+        const lookup = async (host: string) => {
+            lookups.push(host);
+            const hit = dnsTable[host];
+            if (!hit) throw new Error(`ENOTFOUND ${host}`);
+            return hit;
+        };
+
+        it('pins intranet (RFC1918 / CGNAT / ULA) and public hosts to the resolved address while keeping the TLS servername', async () => {
+            expect(await resolveAndPinDirectSqlHost('db.corp.test', { lookup })).toEqual({ connectHost: '10.0.0.5', servername: 'db.corp.test' });
+            expect(await resolveAndPinDirectSqlHost('pg.corp.test', { lookup })).toEqual({ connectHost: '192.168.1.20', servername: 'pg.corp.test' });
+            expect(await resolveAndPinDirectSqlHost('tailnet.corp.test', { lookup })).toEqual({ connectHost: '100.64.0.10', servername: 'tailnet.corp.test' });
+            expect(await resolveAndPinDirectSqlHost('public.example.test', { lookup })).toEqual({ connectHost: '93.184.216.34', servername: 'public.example.test' });
+            expect(await resolveAndPinDirectSqlHost('192.168.0.10', { lookup })).toEqual({ connectHost: '192.168.0.10' });
+        });
+
+        it('rejects hostnames resolving to loopback, unspecified, IPv4-mapped loopback or cloud metadata', async () => {
+            for (const host of ['rebind.example.test', 'mixed.example.test', 'mapped.example.test', 'aliyun-meta.example.test', 'zero.example.test', '127.0.0.1', '[::1]', 'localhost']) {
+                await expect(resolveAndPinDirectSqlHost(host, { lookup }), host).rejects.toThrow(/loopback or cloud metadata/);
+            }
+            await expect(resolveAndPinDirectSqlHost('nx.example.test', { lookup })).rejects.toThrow(/could not be resolved/);
+        });
+
+        it('rejects NAT64, non-public 6to4, Teredo, IPv4-translated, multicast and broadcast answers', async () => {
+            for (const host of [
+                'nat64-loop.example.test',
+                'nat64-meta.example.test',
+                '6to4-loop.example.test',
+                'teredo.example.test',
+                'siit.example.test',
+                'multicast.example.test',
+                'broadcast.example.test',
+                '64:ff9b::127.0.0.1',
+            ]) {
+                await expect(resolveAndPinDirectSqlHost(host, { lookup }), host).rejects.toThrow(/loopback or cloud metadata/);
+            }
+        });
+
+        it('leaves admin-managed SQL hosts untouched (no DNS, no pinning)', async () => {
+            lookups.length = 0;
+            expect(await resolveAndPinDirectSqlHost('rebind.example.test', { adminManaged: true, lookup })).toEqual({
+                connectHost: 'rebind.example.test',
+                servername: 'rebind.example.test',
+            });
+            expect(lookups).toEqual([]);
+        });
+
+        it('refuses a non-admin executor whose host rebinds to loopback before any connection is opened', async () => {
+            const executor = createDirectSqlExecutor({
+                itemId: 'member-sql',
+                name: 'Member SQL',
+                serverName: 'member-sql',
+                url: 'mysql://reader:reader-secret@rebind.example.test:3306/app',
+            }, { hostLookup: lookup });
+            await expect(executor.listTables({})).rejects.toThrow(/loopback or cloud metadata/);
+            const pgExecutor = createDirectSqlExecutor({
+                itemId: 'member-pg',
+                name: 'Member PG',
+                serverName: 'member-pg',
+                url: 'postgresql://reader:reader-secret@mapped.example.test:5432/app',
+            }, { hostLookup: lookup });
+            await expect(pgExecutor.query({ sql: 'SELECT 1' })).rejects.toThrow(/loopback or cloud metadata/);
+        });
     });
 });

@@ -40,8 +40,12 @@ vi.mock('@/sync/sync', () => ({
 
 import {
     downloadSavedFileDirect,
+    hasPdfMagicHeader,
+    isSafeBrowserTabFile,
+    openSavedFileInBrowserTab,
     pickPreferredBoundSshDevice,
     resolveBoundDeviceDownloadDir,
+    resolveSafeBrowserPreviewMime,
     saveSavedFileToBoundDevice,
 } from './openSavedFileQuickActions';
 import type { LanSshDeviceEntry } from '@/sync/apiAccounts';
@@ -132,5 +136,68 @@ describe('openSavedFileQuickActions (bound personal SSH devices)', () => {
         await downloadSavedFileDirect('f2');
         expect(mocks.downloadFileAsset).toHaveBeenCalledTimes(1);
         expect(mocks.showToast).toHaveBeenCalledWith('Download started: slides.pdf', 'info');
+    });
+
+    it('blocks active document extensions (HTML/SVG/XHTML/unknown) from same-origin blob tab preview', async () => {
+        expect(isSafeBrowserTabFile('report.html')).toBe(false);
+        expect(isSafeBrowserTabFile('page.htm')).toBe(false);
+        expect(isSafeBrowserTabFile('diagram.svg')).toBe(false);
+        expect(isSafeBrowserTabFile('doc.xhtml')).toBe(false);
+        expect(isSafeBrowserTabFile('payload.xml')).toBe(false);
+        expect(isSafeBrowserTabFile('mystery.bin')).toBe(false);
+        expect(resolveSafeBrowserPreviewMime('chart.png')).toBe('image/png');
+        expect(resolveSafeBrowserPreviewMime('notes.md')).toBe('text/plain; charset=utf-8');
+        expect(resolveSafeBrowserPreviewMime('deck.pdf')).toBe('application/pdf');
+        expect(hasPdfMagicHeader(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]))).toBe(true);
+        expect(hasPdfMagicHeader(new Uint8Array([0xef, 0xbb, 0xbf, 0x0a, 0x25, 0x50, 0x44, 0x46, 0x2d]))).toBe(true);
+        expect(hasPdfMagicHeader(new Uint8Array([0x3c, 0x68, 0x74, 0x6d, 0x6c]))).toBe(false);
+
+        const closeSpy = vi.fn();
+        const replaceSpy = vi.fn();
+        const createObjectUrlSpy = vi.fn(() => 'blob:https://yulor.example/test');
+        const revokeObjectUrlSpy = vi.fn();
+        const prevWindow = (globalThis as any).window;
+        const prevCreateUrl = URL.createObjectURL;
+        const prevRevokeUrl = URL.revokeObjectURL;
+        (globalThis as any).window = {
+            open: vi.fn(() => ({ closed: false, opener: {}, close: closeSpy, location: { replace: replaceSpy } })),
+            setTimeout: vi.fn(),
+        };
+        URL.createObjectURL = createObjectUrlSpy;
+        URL.revokeObjectURL = revokeObjectUrlSpy;
+        try {
+            // HTML must close popup, skip createObjectURL, and downgrade to safe download
+            mocks.getFileAsset.mockResolvedValueOnce({
+                manifest: { id: 'f-html', name: 'dashboard.html', size: 128, mimeType: 'text/html' },
+            });
+            await openSavedFileInBrowserTab('f-html');
+            expect(closeSpy).toHaveBeenCalledTimes(1);
+            expect(createObjectUrlSpy).not.toHaveBeenCalled();
+            expect(replaceSpy).not.toHaveBeenCalled();
+            expect(mocks.downloadFileAsset).toHaveBeenCalledTimes(1);
+
+            // Spoofed PDF lacking %PDF- header must also downgrade to safe download
+            mocks.getFileAsset.mockResolvedValueOnce({
+                manifest: { id: 'f-fake-pdf', name: 'invoice.pdf', size: 32, mimeType: 'application/pdf' },
+            });
+            mocks.fileAssetBlob.mockResolvedValueOnce(new Blob(['<html><script>alert(1)</script></html>'], { type: 'text/html' }));
+            await openSavedFileInBrowserTab('f-fake-pdf');
+            expect(closeSpy).toHaveBeenCalledTimes(2);
+            expect(createObjectUrlSpy).not.toHaveBeenCalled();
+            expect(mocks.downloadFileAsset).toHaveBeenCalledTimes(2);
+
+            // Legitimate PDF with %PDF- magic bytes opens cleanly in tab
+            mocks.getFileAsset.mockResolvedValueOnce({
+                manifest: { id: 'f-real-pdf', name: 'real.pdf', size: 32, mimeType: 'application/pdf' },
+            });
+            mocks.fileAssetBlob.mockResolvedValueOnce(new Blob(['%PDF-1.7\nbody'], { type: 'application/pdf' }));
+            await openSavedFileInBrowserTab('f-real-pdf');
+            expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+            expect(replaceSpy).toHaveBeenCalledWith('blob:https://yulor.example/test');
+        } finally {
+            (globalThis as any).window = prevWindow;
+            URL.createObjectURL = prevCreateUrl;
+            URL.revokeObjectURL = prevRevokeUrl;
+        }
     });
 });

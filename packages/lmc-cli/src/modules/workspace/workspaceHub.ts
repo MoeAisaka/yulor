@@ -35,6 +35,7 @@ import {
     type ActiveBrowserHandoffMeta,
     type BrowserHandoffInputAction,
 } from './browserHandoffTools';
+import type { WorkspaceMutatingToolName } from './workspaceToolSchemas';
 
 export type WorkspaceToolResponse = { text: string; isError: boolean };
 
@@ -231,6 +232,10 @@ export function createWorkspaceSessionHub(
         machineId?: () => string | null;
         scope?: () => string;
         sharedTerminalEnv?: Record<string, string>;
+        /** DingTalk group-bot read-only sandbox: every mutating/exec workspace tool is refused. */
+        isGroupBot?: boolean;
+        /** Live engine permission mode; mutating/exec workspace tools are refused while it is 'plan' or 'read-only'. */
+        getPermissionMode?: () => string | undefined;
     } = {},
 ): WorkspaceSessionHub {
     const storageRoot = options.storageRoot ?? configuration.lmcHomeDir;
@@ -243,7 +248,7 @@ export function createWorkspaceSessionHub(
     const readMachineId = options.machineId ?? (() => client.getMetadata()?.machineId ?? null);
     const readScope = options.scope ?? (() => 'default');
     const panelHtmlMemory = new Map<string, string>();
-    const previewManager = new WorkspacePreviewManager(cwd);
+    const previewManager = new WorkspacePreviewManager(cwd, options.sharedTerminalEnv ? { extraEnv: options.sharedTerminalEnv } : {});
     const syncTerminalMeta = (meta: ActiveTerminalMeta | null) => {
         if (typeof client.updateMetadata !== 'function') return;
         void client.updateMetadata((m) => ({ ...m, activeTerminal: meta ?? undefined })).catch(() => {});
@@ -258,6 +263,18 @@ export function createWorkspaceSessionHub(
     };
     const readClientMetadata = () => (typeof client.getMetadata === 'function' ? client.getMetadata() : null);
     const isSharedRestricted = (): boolean => Boolean(readClientMetadata()?.sharedDevice || options.sharedTerminalEnv);
+    /** Fail-closed gate for mutating/exec tools, checked inside the hub so a stray registration cannot bypass it. */
+    const refuseMutating = (tool: WorkspaceMutatingToolName): WorkspaceToolResponse | null => {
+        if (options.isGroupBot === true) {
+            return { text: `Refused: ${tool} is disabled in the read-only group chat sandbox.`, isError: true };
+        }
+        let mode: string | undefined;
+        try { mode = options.getPermissionMode?.(); } catch { mode = undefined; }
+        if (mode === 'plan' || mode === 'read-only') {
+            return { text: `Refused: ${tool} is not available in ${mode} mode. Switch to an editing permission mode before starting processes or changing the workspace.`, isError: true };
+        }
+        return null;
+    };
     const sharedConfinedRoot = (() => {
         if (!isSharedRestricted()) return undefined;
         return options.sharedTerminalEnv?.LMC_SHARED_WORKSPACE_ROOT || process.env.LMC_SHARED_WORKSPACE_ROOT || cwd;
@@ -454,6 +471,8 @@ export function createWorkspaceSessionHub(
         },
 
         async manageWorktree(args) {
+            const refused = refuseMutating('manage_worktree');
+            if (refused) return refused;
             if (isSharedRestricted()) {
                 return { text: 'Refused: Git worktree management is disabled on shared device sessions.', isError: true };
             }
@@ -593,6 +612,8 @@ export function createWorkspaceSessionHub(
         },
 
         async createCheckpoint(args) {
+            const refused = refuseMutating('create_checkpoint');
+            if (refused) return refused;
             if (isSharedRestricted()) {
                 return { text: 'Refused: Workspace checkpoints are disabled on shared device sessions.', isError: true };
             }
@@ -627,6 +648,8 @@ export function createWorkspaceSessionHub(
         },
 
         async restoreCheckpoint(args) {
+            const refused = refuseMutating('restore_checkpoint');
+            if (refused) return refused;
             if (isSharedRestricted()) {
                 return { text: 'Refused: Restoring workspace checkpoints is disabled on shared device sessions.', isError: true };
             }
@@ -668,6 +691,8 @@ export function createWorkspaceSessionHub(
         },
 
         async previewStart(args) {
+            const refused = refuseMutating('preview_start');
+            if (refused) return refused;
             const res = await previewManager.start(args);
             if (!res.ok) return { text: res.error, isError: true };
             syncPreviewMeta(res.preview);
@@ -683,6 +708,8 @@ export function createWorkspaceSessionHub(
         },
 
         async previewStop(args) {
+            const refused = refuseMutating('preview_stop');
+            if (refused) return refused;
             const res = previewManager.stop(args.id);
             syncPreviewMeta(previewManager.getActive());
             return { text: JSON.stringify(res, null, 2), isError: false };
@@ -710,6 +737,8 @@ export function createWorkspaceSessionHub(
         },
 
         async requestTerminalHandoff(args) {
+            const refused = refuseMutating('request_terminal_handoff');
+            if (refused) return refused;
             const opened = terminalManager.open({
                 id: args.id,
                 title: args.title,
@@ -757,17 +786,23 @@ export function createWorkspaceSessionHub(
         },
 
         async terminalSend(args) {
+            const refused = refuseMutating('terminal_send');
+            if (refused) return refused;
             const res = terminalManager.write(args.terminal_id, args.input);
             if (!res.ok) return { text: res.error || 'Failed to write to terminal', isError: true };
             return { text: JSON.stringify(res, null, 2), isError: false };
         },
 
         async terminalClose(args) {
+            const refused = refuseMutating('terminal_close');
+            if (refused) return refused;
             const res = terminalManager.close(args.terminal_id);
             return { text: JSON.stringify(res, null, 2), isError: false };
         },
 
         async requestBrowserHandoff(args) {
+            const refused = refuseMutating('request_browser_handoff');
+            if (refused) return refused;
             const started = await browserManager.start({
                 url: args.url,
                 reason: args.reason,
@@ -814,6 +849,8 @@ export function createWorkspaceSessionHub(
         },
 
         async browserInspectDiagnostics(args) {
+            const refused = refuseMutating('browser_inspect_diagnostics');
+            if (refused) return refused;
             const report = await browserManager.inspectDiagnostics({
                 url: args.url,
                 waitMs: args.wait_ms,

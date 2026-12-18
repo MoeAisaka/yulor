@@ -9,6 +9,7 @@ import { showToast } from '@/components/lmc/Toast';
 import {
     copySavedFileLink,
     downloadSavedFileDirect,
+    isSafeBrowserTabFile,
     openSavedFileInBrowserTab,
 } from '@/utils/lmc/openSavedFileQuickActions';
 import { fileSize } from '@/utils/fileSize';
@@ -27,15 +28,13 @@ import { isChineseLanguage, t } from '@/text';
 
 export { fileSize } from '@/utils/fileSize';
 
-const BROWSER_TAB_EXTS = new Set(['html', 'htm', 'pdf', 'svg', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'json']);
-
 export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: string; size: number; onOpen?: (id: string) => void }) {
     const { theme } = useUnistyles();
     const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
     const extension = extLower ? extLower.toUpperCase() : '';
-    const canOpenBrowserTab = Platform.OS === 'web' && BROWSER_TAB_EXTS.has(extLower);
+    const canOpenBrowserTab = Platform.OS === 'web' && isSafeBrowserTabFile(name);
     const splitPillRef = React.useRef<View>(null);
     const [menuAnchor, setMenuAnchor] = React.useState<MenuAnchorRect | null>(null);
     const [busy, setBusy] = React.useState(false);

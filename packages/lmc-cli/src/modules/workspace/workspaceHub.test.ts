@@ -191,3 +191,97 @@ describe('workspaceHub', () => {
         }
     });
 });
+
+describe('workspaceHub mutating/exec tool gate', () => {
+    const MUTATING_CALLS: Array<[string, (hub: ReturnType<typeof createWorkspaceSessionHub>) => Promise<{ text: string; isError: boolean }>]> = [
+        ['preview_start', (hub) => hub.previewStart({ port: 3000, command: 'npm run dev' })],
+        ['preview_stop', (hub) => hub.previewStop({})],
+        ['request_terminal_handoff', (hub) => hub.requestTerminalHandoff({ command: 'echo hi', wait_for_handoff: false })],
+        ['terminal_send', (hub) => hub.terminalSend({ input: 'ls\n' })],
+        ['terminal_close', (hub) => hub.terminalClose({})],
+        ['manage_worktree', (hub) => hub.manageWorktree({ action: 'status' } as any)],
+        ['create_checkpoint', (hub) => hub.createCheckpoint({ label: 'x' })],
+        ['restore_checkpoint', (hub) => hub.restoreCheckpoint({ id: 'cp-1' })],
+        ['request_browser_handoff', (hub) => hub.requestBrowserHandoff({ url: 'https://example.com', wait_for_handoff: false })],
+        ['browser_inspect_diagnostics', (hub) => hub.browserInspectDiagnostics({})],
+    ];
+
+    function makeGatedHub(options: { isGroupBot?: boolean; getPermissionMode?: () => string | undefined }) {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-ws-gate-'));
+        let metadata: any = { path: dir };
+        const hub = createWorkspaceSessionHub({
+            sessionId: 'sess-gate-test',
+            getMetadata: () => metadata,
+            updateMetadata: async (updater: (m: any) => any) => { metadata = updater(metadata); },
+        }, dir, { storageRoot: dir, ...options });
+        return { hub, cleanup: () => { hub.dispose(); rmSync(dir, { recursive: true, force: true }); } };
+    }
+
+    it('fails closed on every mutating/exec tool in a group-bot sandbox, whatever the permission mode', async () => {
+        const { hub, cleanup } = makeGatedHub({ isGroupBot: true, getPermissionMode: () => 'bypassPermissions' });
+        try {
+            for (const [name, call] of MUTATING_CALLS) {
+                const res = await call(hub);
+                expect(res.isError, name).toBe(true);
+                expect(res.text, name).toContain('read-only group chat sandbox');
+            }
+            // Read-only / UI tools stay available.
+            const status = await hub.previewStatus();
+            expect(status.isError).toBe(false);
+            const listed = await hub.listCheckpoints({});
+            expect(listed.isError).toBe(false);
+        } finally {
+            cleanup();
+        }
+    });
+
+    it('refuses mutating/exec tools while the live permission mode is plan and allows them once it changes', async () => {
+        let mode: string | undefined = 'plan';
+        const { hub, cleanup } = makeGatedHub({ getPermissionMode: () => mode });
+        try {
+            for (const [name, call] of MUTATING_CALLS) {
+                const res = await call(hub);
+                expect(res.isError, name).toBe(true);
+                expect(res.text, name).toContain('plan mode');
+            }
+            mode = 'default';
+            const stopped = await hub.previewStop({});
+            expect(stopped.isError).toBe(false);
+            mode = 'bypassPermissions';
+            const closed = await hub.terminalClose({});
+            expect(closed.text).not.toContain('Refused');
+        } finally {
+            cleanup();
+        }
+    });
+
+    it('refuses mutating/exec tools while a Codex session is in read-only mode', async () => {
+        let mode: string | undefined = 'read-only';
+        const { hub, cleanup } = makeGatedHub({ getPermissionMode: () => mode });
+        try {
+            for (const [name, call] of MUTATING_CALLS) {
+                const res = await call(hub);
+                expect(res.isError, name).toBe(true);
+                expect(res.text, name).toContain('read-only mode');
+            }
+            expect((await hub.previewStatus()).isError).toBe(false);
+            mode = 'safe-yolo';
+            expect((await hub.previewStop({})).isError).toBe(false);
+        } finally {
+            cleanup();
+        }
+    });
+
+    it('leaves owner sessions without group-bot or plan flags unchanged', async () => {
+        const { hub, cleanup } = makeGatedHub({});
+        try {
+            const stopped = await hub.previewStop({});
+            expect(stopped.isError).toBe(false);
+            const refusedCmd = await hub.previewStart({ port: 3000, command: 'npm run dev; rm -rf ~' });
+            expect(refusedCmd.isError).toBe(true);
+            expect(refusedCmd.text).not.toContain('Refused:');
+        } finally {
+            cleanup();
+        }
+    });
+});

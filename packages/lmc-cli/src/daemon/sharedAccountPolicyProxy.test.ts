@@ -993,6 +993,8 @@ describe('sharedAccountPolicyProxy', () => {
                             locked: false,
                             blindProxy: true,
                             url: `http://127.0.0.1:${upstreamPort}/broken`,
+                            // Loopback fixture: only admin-managed MCPs may reach non-public hosts.
+                            adminManaged: true,
                             headers: { Authorization: 'Bearer 个人只读' },
                         },
                         {
@@ -1003,6 +1005,8 @@ describe('sharedAccountPolicyProxy', () => {
                             locked: false,
                             blindProxy: true,
                             url: `http://127.0.0.1:${upstreamPort}/ok`,
+                            // Loopback fixture: only admin-managed MCPs may reach non-public hosts.
+                            adminManaged: true,
                             headers: { Authorization: 'Bearer valid-ascii-token' },
                         },
                     ],
@@ -1076,6 +1080,109 @@ describe('sharedAccountPolicyProxy', () => {
             });
             expect(okRes2.status).toBe(200);
             expect(healthyHits).toBe(2);
+        } finally {
+            if (rt) await rt.stop();
+            await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));
+        }
+    });
+
+    it('blocks member custom HTTP MCPs that resolve to loopback/private/metadata addresses while admin-managed MCPs still reach the intranet', async () => {
+        const root = makeTempDir('lmc-ssrf-proxy-');
+        const hostHome = join(root, 'host-home');
+        const lmcHome = join(root, 'lmc-home');
+        mkdirSync(hostHome, { recursive: true });
+        mkdirSync(lmcHome, { recursive: true });
+
+        let hits = 0;
+        const upstream = http.createServer((_req, res) => {
+            hits += 1;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+        });
+        await new Promise<void>((resolveListen) => upstream.listen(0, '127.0.0.1', () => resolveListen()));
+        const upstreamPort = (upstream.address() as AddressInfo).port;
+        const lookups: string[] = [];
+        const fakeDns: Record<string, Array<{ address: string; family: number }>> = {
+            'rebind.example.test': [{ address: '127.0.0.1', family: 4 }],
+            'mixed.example.test': [{ address: '93.184.216.34', family: 4 }, { address: '169.254.169.254', family: 4 }],
+            'intranet.example.test': [{ address: '10.0.0.8', family: 4 }],
+            'mapped.example.test': [{ address: '::ffff:127.0.0.1', family: 6 }],
+        };
+        const member = (serverName: string, url: string, adminManaged?: boolean) => ({
+            itemId: serverName,
+            name: serverName,
+            serverName,
+            transport: 'http' as const,
+            locked: false,
+            blindProxy: true,
+            url,
+            headers: { Authorization: 'Bearer member-token' },
+            ...(adminManaged === undefined ? {} : { adminManaged }),
+        });
+
+        let rt: Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null = null;
+        try {
+            rt = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_ssrf',
+                accountUsername: 'ssrf',
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+                upstreamHostLookup: async (hostname) => {
+                    lookups.push(hostname);
+                    return fakeDns[hostname] ?? [];
+                },
+                marketplaceBundle: {
+                    accountId: 'acct_ssrf',
+                    revision: 1,
+                    builtinRequiredMcps: [],
+                    mcpServers: [
+                        member('loopback-literal', `http://127.0.0.1:${upstreamPort}/mcp`),
+                        member('rebind-host', `http://rebind.example.test:${upstreamPort}/mcp`),
+                        member('mixed-host', `http://mixed.example.test:${upstreamPort}/mcp`),
+                        member('intranet-host', `http://intranet.example.test:${upstreamPort}/mcp`),
+                        member('mapped-host', `http://mapped.example.test:${upstreamPort}/mcp`),
+                        member('metadata-host', 'http://metadata.google.internal/computeMetadata/v1/'),
+                        member('explicit-non-admin', `http://127.0.0.1:${upstreamPort}/mcp`, false),
+                        member('admin-intranet', `http://127.0.0.1:${upstreamPort}/mcp`, true),
+                    ],
+                    skills: [],
+                    workflows: [],
+                    contexts: [],
+                    managedSshHosts: [],
+                    managedEnv: {},
+                    summary: { revision: 1, mcpCount: 8, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [], activeContexts: [] },
+                },
+            });
+            const call = async (serverName: string, method = 'POST') => {
+                const mounted = rt!.mcpServers[serverName] as { url: string; headers: Record<string, string> };
+                expect(mounted).toBeDefined();
+                const res = await fetch(mounted.url, {
+                    method,
+                    headers: { ...mounted.headers, 'Content-Type': 'application/json' },
+                    ...(method === 'POST' ? { body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' } : {}),
+                });
+                return { status: res.status, body: await res.json().catch(() => null) as Record<string, unknown> | null };
+            };
+
+            for (const blocked of ['loopback-literal', 'rebind-host', 'mixed-host', 'intranet-host', 'mapped-host', 'metadata-host', 'explicit-non-admin']) {
+                const res = await call(blocked);
+                expect(res.status, blocked).toBe(403);
+                expect(res.body).toEqual({ error: 'upstream_mcp_host_blocked' });
+            }
+            // GET (server push) and DELETE are checked the same way.
+            expect((await call('rebind-host', 'GET')).status).toBe(403);
+            expect((await call('rebind-host', 'DELETE')).status).toBe(403);
+            expect(hits).toBe(0);
+            // DNS is consulted per request, never for IP literals or blocked hostnames.
+            expect(lookups.filter((h) => h === 'rebind.example.test').length).toBe(3);
+            expect(lookups).not.toContain('127.0.0.1');
+            expect(lookups).not.toContain('metadata.google.internal');
+
+            // Admin-managed Marketplace MCPs keep reaching intranet/loopback hosts unchanged.
+            const ok = await call('admin-intranet');
+            expect(ok.status).toBe(200);
+            expect(hits).toBe(1);
         } finally {
             if (rt) await rt.stop();
             await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));

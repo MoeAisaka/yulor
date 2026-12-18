@@ -1607,6 +1607,8 @@ export async function runCodex(opts: {
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        getPermissionMode: () => remoteModeState.currentPermissionMode,
     });
     // Taking a session over: same door as agent mail, for the same reason.
     const inherited = await consumePendingHandoff(session);

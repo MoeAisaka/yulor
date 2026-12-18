@@ -181,12 +181,29 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group';
 
         /**
-         * Marketplace governance accepts browser ('web') and host-owner Agent ('device')
-         * credentials for both full administrators ('admin') and co-admins ('co_admin') —
-         * strictly rejects shared-device 'session' tokens and regular 'member' accounts.
+         * Marketplace governance accepts browser ('web') credentials for both 'admin' and
+         * 'co_admin', and host-owner Agent ('device') credentials strictly for full 'admin'
+         * accounts (supporting trusted admin_manage_marketplace / admin_manage_members MCP tools).
+         * Co-admin device tokens, shared-device 'session' tokens, and regular 'member' accounts
+         * are strictly rejected.
          */
         const requireMarketplaceManager = async (req: FastifyRequest) => {
             const actor = await requireAuth(req, ['web', 'device']);
+            if (!canManageTeamCapabilities(actor.role)) {
+                throw new AccessError(403, 'admin_required', '需要管理员或协管员权限');
+            }
+            if (actor.tokenKind === 'device' && actor.role !== 'admin') {
+                throw new AccessError(403, 'web_required', '协管员管理操作仅允许通过 Yulor 网页端执行');
+            }
+            return actor;
+        };
+
+        /**
+         * High-sensitivity moderation and destructive bulk-wipe actions strictly require a
+         * browser-authenticated ('web') admin/co-admin session (never a permanent 'device' token).
+         */
+        const requireMarketplaceWebManager = async (req: FastifyRequest) => {
+            const actor = await requireAuth(req, ['web']);
             if (!canManageTeamCapabilities(actor.role)) {
                 throw new AccessError(403, 'admin_required', '需要管理员或协管员权限');
             }
@@ -327,7 +344,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.post('/v1/lmc/marketplace/admin/community/:id/review', { bodyLimit: 4096 }, async (req) => {
-            const actor = await requireMarketplaceManager(req);
+            const actor = await requireMarketplaceWebManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const { action, reason } = parse(CommunityReviewInputSchema, req.body);
             const result = marketplaceStore.reviewCommunityItem(actor.id, id, action, reason);
@@ -519,7 +536,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         });
 
         scope.delete('/v1/lmc/accounts/:id/marketplace-managed/all', async (req) => {
-            const actor = await requireMarketplaceManager(req);
+            const actor = await requireMarketplaceWebManager(req);
             const { id: targetId } = parse(memberParamsSchema, req.params);
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');

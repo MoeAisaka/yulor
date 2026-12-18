@@ -34,6 +34,7 @@ import { loadClusterNodes, resolveClusterAllowedEngines } from './clusterRuntime
 import { createClusterRun } from './clusterDispatch';
 import { dispatchSharedDeviceRun } from './deviceRuns';
 import { memberPolicyStore, type PolicySessionRole } from './memberPolicies';
+import { parseBearerAuthorization } from './pendingApproval';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import {
@@ -140,11 +141,18 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             return reply.code(500).send({ error: '算力集群操作未完成，请稍后重试' });
         });
 
-        /** Resolves token identity + live account; refuses disabled and pending-approval accounts. */
+        /** Resolves token identity + live account; refuses disabled, pending-approval, and group-bot session tokens. */
         const identity = async (header: string | undefined, kinds: readonly TokenKind[]) => {
-            const verified = await lmcAuth.verifyToken(header?.replace(/^Bearer\s+/i, '').trim() ?? '');
+            const parsed = parseBearerAuthorization(header);
+            const verified = parsed.token ? await lmcAuth.verifyToken(parsed.token) : null;
             if (!verified || !kinds.includes(verified.kind as TokenKind)) {
                 throw new AccessError(401, 'identity_required', '登录身份不匹配');
+            }
+            if (verified.kind === 'session') {
+                const rtScope = parseRuntimeScope(verified.extras);
+                if (!rtScope || rtScope.botMode === 'group') {
+                    throw new AccessError(403, 'session_scope_forbidden', '当前会话凭据不可访问算力集群接口');
+                }
             }
             const account = await db.account.findUnique({ where: { id: verified.userId }, select: { id: true, enabled: true, role: true } });
             if (!account?.enabled) throw new AccessError(403, 'account_disabled', '当前账号已停用');

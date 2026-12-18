@@ -19,6 +19,7 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         'member-web-token': { userId: 'acct_member', kind: 'web' },
         'member-session-token': { userId: 'acct_member', kind: 'session' },
         'admin-device-token': { userId: 'acct_admin', kind: 'device' },
+        'coadmin-device-token': { userId: 'acct_coadmin', kind: 'device' },
     };
     const ACCOUNTS: Record<string, { id: string; role: 'admin' | 'co_admin' | 'member'; enabled: boolean }> = {
         acct_admin: { id: 'acct_admin', role: 'admin', enabled: true },
@@ -845,6 +846,38 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         })).statusCode).toBe(200);
         expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member').builtinRequiredMcps).toContain('yulor-desktop');
 
+        // Admin device token cannot perform web-only destructive wipe or community review
+        expect((await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/all',
+            headers: { authorization: 'Bearer admin-device-token' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/marketplace/admin/community/comm-fake-1/review',
+            headers: { authorization: 'Bearer admin-device-token' },
+            payload: { action: 'approve' },
+        })).statusCode).toBe(403);
+
+        // Co-admin permanent device token is rejected on all manager governance routes (web session required)
+        expect((await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/marketplace/admin/members',
+            headers: { authorization: 'Bearer coadmin-device-token' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/marketplace/admin/items/ctx-mysql-ddl-spec/policy',
+            headers: { authorization: 'Bearer coadmin-device-token' },
+            payload: { policy: 'optional' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/accounts/acct_member/marketplace-managed/secrets/FOO',
+            headers: { authorization: 'Bearer coadmin-device-token' },
+            payload: { value: 'bar' },
+        })).statusCode).toBe(403);
+
         // Member web token and session token are strictly rejected on all admin governance routes
         for (const token of ['member-web-token', 'member-session-token']) {
             expect((await app.inject({
@@ -1595,6 +1628,33 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
             })).json();
             expect(runtime1.mcpRevision).toBe(revAfterMcp.mcpRevision);
             expect(runtime2.mcpRevision).toBe(revAfterMcp.mcpRevision);
+            // Team HTTP MCP emits adminManaged=true so host proxy permits admin-authorized intranet endpoints;
+            // member personal HTTP MCP emits adminManaged=false so host proxy enforces public-IP DNS pinning.
+            expect(runtime1.mcpServers.find((s: any) => s.itemId === 'signed-team-mcp')?.adminManaged).toBe(true);
+            await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'member-public-mcp',
+                    kind: 'mcp',
+                    name: 'Member Public MCP',
+                    description: 'Member custom remote HTTP MCP',
+                    mcp: {
+                        serverName: 'member-public-mcp',
+                        transport: 'http',
+                        url: 'https://public.example.test/mcp',
+                        fields: [],
+                    },
+                },
+            });
+            const memberRuntime = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', {
+                accountId: 'acct_member',
+                username: 'alice',
+                displayName: 'Alice',
+            });
+            expect(memberRuntime.mcpServers.find((s) => s.itemId === 'signed-team-mcp')?.adminManaged).toBe(true);
+            expect(memberRuntime.mcpServers.find((s) => s.itemId === 'member-public-mcp')?.adminManaged).toBe(false);
 
             // Gate A preflight flags enabled MCP missing required config
             const brokenRes = await app.inject({

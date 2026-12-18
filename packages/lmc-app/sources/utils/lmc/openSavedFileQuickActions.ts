@@ -72,17 +72,51 @@ function blobToBase64(blob: Blob): Promise<string> {
     });
 }
 
-function resolveBrowserPreviewMime(name: string, mimeType: string): string {
+const SAFE_BROWSER_TAB_MIME_BY_EXT: Readonly<Record<string, string>> = {
+    pdf: 'application/pdf',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    txt: 'text/plain; charset=utf-8',
+    md: 'text/plain; charset=utf-8',
+    csv: 'text/plain; charset=utf-8',
+    tsv: 'text/plain; charset=utf-8',
+    json: 'text/plain; charset=utf-8',
+};
+
+/**
+ * Passive allowlist for opening a decrypted file in a same-origin `blob:` tab.
+ * Active document types (HTML, SVG, XHTML, XML, unknown MIME) must NEVER open
+ * as a same-origin `blob:` document because scripts in that tab share the app
+ * origin and could reach same-origin session endpoints.
+ */
+export function resolveSafeBrowserPreviewMime(name: string): string | null {
     const ext = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
-    if (ext === 'html' || ext === 'htm') return 'text/html; charset=utf-8';
-    if (ext === 'pdf') return 'application/pdf';
-    if (ext === 'svg') return 'image/svg+xml';
-    if (ext === 'png') return 'image/png';
-    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
-    if (ext === 'webp') return 'image/webp';
-    if (ext === 'gif') return 'image/gif';
-    if (ext === 'txt' || ext === 'md' || ext === 'csv' || ext === 'json') return 'text/plain; charset=utf-8';
-    return mimeType || 'application/octet-stream';
+    return ext ? (SAFE_BROWSER_TAB_MIME_BY_EXT[ext] ?? null) : null;
+}
+
+export function isSafeBrowserTabFile(name: string): boolean {
+    return resolveSafeBrowserPreviewMime(name) !== null;
+}
+
+const PDF_MAGIC_SCAN_BYTES = 1024;
+
+export function hasPdfMagicHeader(bytes: Uint8Array): boolean {
+    const limit = Math.min(bytes.length, PDF_MAGIC_SCAN_BYTES);
+    for (let i = 0; i <= limit - 5; i++) {
+        if (
+            bytes[i] === 0x25 // %
+            && bytes[i + 1] === 0x50 // P
+            && bytes[i + 2] === 0x44 // D
+            && bytes[i + 3] === 0x46 // F
+            && bytes[i + 4] === 0x2d // -
+        ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 export async function openSavedFileInBrowserTab(fileId: string): Promise<void> {
@@ -101,6 +135,18 @@ export async function openSavedFileInBrowserTab(fileId: string): Promise<void> {
     }
     try {
         const file = await getFileAsset(fileId);
+        const safeMime = resolveSafeBrowserPreviewMime(file.manifest.name);
+        if (!safeMime) {
+            if (popup && !popup.closed) popup.close();
+            showToast(
+                zh
+                    ? '出于安全隔离，HTML/SVG 请点击卡片应用内预览，已为你改为安全下载'
+                    : 'For security, HTML/SVG files preview in-app; starting safe download instead.',
+                'info',
+            );
+            await downloadFileAsset(file);
+            return;
+        }
         if (file.manifest.size > MAX_LOCAL_OPEN_BYTES) {
             if (popup && !popup.closed) popup.close();
             showToast(zh ? '文件超过 48 MB，正在改用浏览器直接下载…' : 'File exceeds 48 MB; starting browser download…', 'info');
@@ -108,8 +154,21 @@ export async function openSavedFileInBrowserTab(fileId: string): Promise<void> {
             return;
         }
         const rawBlob = await fileAssetBlob(file, MAX_LOCAL_OPEN_BYTES);
-        const mime = resolveBrowserPreviewMime(file.manifest.name, file.manifest.mimeType);
-        const typedBlob = new Blob([rawBlob], { type: mime });
+        if (safeMime === 'application/pdf') {
+            const head = new Uint8Array(await rawBlob.slice(0, PDF_MAGIC_SCAN_BYTES).arrayBuffer());
+            if (!hasPdfMagicHeader(head)) {
+                if (popup && !popup.closed) popup.close();
+                showToast(
+                    zh
+                        ? '文件内容与 PDF 格式不符，已改为安全下载'
+                        : 'File header does not match PDF; starting safe download instead.',
+                    'info',
+                );
+                await downloadFileAsset(file);
+                return;
+            }
+        }
+        const typedBlob = new Blob([rawBlob], { type: safeMime });
         const objectUrl = URL.createObjectURL(typedBlob);
         if (popup && !popup.closed) {
             popup.location.replace(objectUrl);

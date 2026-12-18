@@ -1456,11 +1456,14 @@ function resolveRuntimeMcpServer(
         }
 
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
+        // Emit `adminManaged` with the exact same URL-provenance rule as `sql` so host policy proxies allow
+        // admin-authorized intranet team MCPs while enforcing strict public-IP DNS pinning on member/community URLs.
         return {
             itemId: entry.id,
             name: entry.name,
             serverName: spec.serverName,
             transport: spec.transport,
+            adminManaged: urlFromAdmin || role === 'admin',
             locked: isLocked,
             blindProxy: blindProxy || Object.keys(headers).length > 0,
             url: resolvedUrl,

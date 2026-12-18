@@ -38,7 +38,7 @@ describe('botTriggerRoutes', () => {
             provider: 'dingtalk',
             secret,
             rawBody: '{}',
-            headers: { timestamp: String(now - 2 * 60 * 60 * 1000), sign: dtSign },
+            headers: { timestamp: String(now - 6 * 60 * 1000), sign: dtSign },
             nowMs: now,
         }).ok).toBe(false);
 
@@ -178,6 +178,20 @@ describe('botTriggerRoutes', () => {
             },
         });
         expect(replayHook.statusCode).toBe(409);
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+        // Replaying the same DingTalk (timestamp, sign) with a modified body must also be rejected (single-use key)
+        const modifiedBodyReplay = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${createdBody.trigger.id}`,
+            headers: { timestamp: ts, sign },
+            payload: {
+                conversationTitle: 'Core Engineering',
+                senderNick: 'Attacker',
+                text: { content: 'Injected alternate prompt body' },
+            },
+        });
+        expect(modifiedBodyReplay.statusCode).toBe(409);
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
         // GitHub raw-body HMAC verification works even with pretty-printed / non-canonical JSON spacing

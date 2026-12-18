@@ -1372,7 +1372,6 @@ export async function startDaemon(): Promise<void> {
     // Start control server
     const { port: controlPort, controlToken, stop: stopControlServer } = await startDaemonControlServer({
       prepareSessionRefresh,
-      canAuthorizeLegacyRefresh: canVerifyDetachedRefreshOwner,
       getChildren: getCurrentChildren,
       stopSession,
       spawnSession,

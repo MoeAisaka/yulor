@@ -69,6 +69,7 @@ import {
     type NmemSharedLookup,
 } from './nmemReadOnlyFirewall';
 import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
+import { createPinnedLookup, isStrictlyPublicIp, resolveAndPinHost, type HostLookup } from '@/modules/security/networkSsrfGuard';
 
 export {
     listSharedAccountProjects,
@@ -299,6 +300,8 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     hostHomeDir?: string;
     hostClaudeConfigDir?: string;
     codexHomeDir?: string;
+    /** DNS resolver for member-supplied upstream MCP hosts (tests inject one; defaults to dns.lookup). */
+    upstreamHostLookup?: HostLookup;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -1184,6 +1187,33 @@ interface ResolvedUpstreamMcpTarget {
     readOnlyNmemSpace?: string;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
     memberNmemSpaces?: NmemMemberSpaces;
+    /**
+     * Host policy routes (incl. nowledge-mem) and Marketplace servers an admin manages may reach the
+     * intranet. Anything else (member custom / community HTTP/SSE MCPs) must resolve to public
+     * addresses only, checked and pinned before every upstream request.
+     */
+    adminManaged?: boolean;
+    /** Resolver used for the public-address check; defaults to dns.lookup. */
+    hostLookup?: HostLookup;
+}
+
+/** The validated address an upstream request is pinned to; null when the target is admin-managed. */
+type UpstreamPin = { address: string; family: 4 | 6 } | null;
+
+/**
+ * Resolves a non-admin target once, refuses it unless EVERY address is strictly public, and returns
+ * the address to pin the socket to (so a rebinding second DNS answer can never be used).
+ */
+async function pinUpstreamMcpTarget(target: ResolvedUpstreamMcpTarget): Promise<{ ok: true; pin: UpstreamPin } | { ok: false; detail: string }> {
+    if (target.adminManaged === true) return { ok: true, pin: null };
+    const resolved = await resolveAndPinHost(target.url.hostname, { isAllowed: isStrictlyPublicIp, lookup: target.hostLookup });
+    if (!resolved.ok) return { ok: false, detail: resolved.detail };
+    return { ok: true, pin: { address: resolved.address, family: resolved.family } };
+}
+
+function sendUpstreamHostBlocked(res: ServerResponse, detail: string): void {
+    logger.debug(`[sharedAccountPolicyProxy] Refusing upstream MCP host: ${detail}`);
+    sendJson(res, 403, { error: 'upstream_mcp_host_blocked' });
 }
 
 interface ResolvedCaptureTarget {
@@ -1299,7 +1329,7 @@ async function proxyGuardedNmemRequest(
     if (method === 'DELETE' || (method === 'GET' && route.allowServerPush)) {
         // Ends or listens to the client's own MCP session; carries no message, so any body is discarded.
         req.resume();
-        forwardMcpRequest(req, res, target, engine, { body: Buffer.alloc(0), spaceId: route.spaceId, filterToolsList: false });
+        await forwardMcpRequest(req, res, target, engine, { body: Buffer.alloc(0), spaceId: route.spaceId, filterToolsList: false });
         return;
     }
     if (method !== 'POST') {
@@ -1320,7 +1350,7 @@ async function proxyGuardedNmemRequest(
     } else if (verdict.sharedLookup) {
         await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookup);
     } else {
-        forwardMcpRequest(req, res, target, engine, verdict);
+        await forwardMcpRequest(req, res, target, engine, verdict);
     }
 }
 
@@ -1348,7 +1378,10 @@ function proxyMcpRequest(
             }
             : null;
     if (!route) {
-        forwardMcpRequest(req, res, target, engine, undefined, onCommunityMcpInvoke);
+        void forwardMcpRequest(req, res, target, engine, undefined, onCommunityMcpInvoke).catch((error) => {
+            logger.debug('[sharedAccountPolicyProxy] Upstream MCP route failure:', error);
+            sendJson(res, 500, { error: 'proxy_internal_error' });
+        });
         return;
     }
     void proxyGuardedNmemRequest(req, res, target, engine, route).catch((error) => {
@@ -1402,7 +1435,8 @@ function buildUpstreamMcpHeaders(
     return upstreamHeaders;
 }
 
-function upstreamMcpRequestOptions(target: ResolvedUpstreamMcpTarget, method: string, headers: Record<string, string>): https.RequestOptions {
+function upstreamMcpRequestOptions(target: ResolvedUpstreamMcpTarget, method: string, headers: Record<string, string>, pin: UpstreamPin): https.RequestOptions {
+    const bareHost = target.url.hostname.replace(/^\[|\]$/g, '');
     return {
         protocol: target.url.protocol,
         hostname: target.url.hostname,
@@ -1412,6 +1446,11 @@ function upstreamMcpRequestOptions(target: ResolvedUpstreamMcpTarget, method: st
         headers,
         // Direct connection: ignore ambient HTTP_PROXY/HTTPS_PROXY environment variables.
         agent: false,
+        ...(pin ? {
+            // Connect to the validated address only; TLS still verifies the original hostname.
+            lookup: createPinnedLookup(pin.address, pin.family) as unknown as https.RequestOptions['lookup'],
+            ...(target.url.protocol === 'https:' && net.isIP(bareHost) === 0 ? { servername: bareHost } : {}),
+        } : {}),
     };
 }
 
@@ -1436,12 +1475,14 @@ async function fetchMcpReply(
     headers: Record<string, string>,
     body: Buffer,
     signal: AbortSignal,
+    pin: UpstreamPin,
 ): Promise<BufferedMcpReply> {
+    if (target.adminManaged !== true && !pin) throw new Error('Upstream MCP host was not validated');
     const invalidHeaderName = findInvalidHttpHeaderName(headers);
     if (invalidHeaderName) throw new Error(`Invalid upstream HTTP header: ${invalidHeaderName}`);
     const transport = target.url.protocol === 'https:' ? https : http;
     const upstreamRes = await new Promise<IncomingMessage>((resolveReply, rejectReply) => {
-        const upstreamReq = transport.request({ ...upstreamMcpRequestOptions(target, 'POST', headers), signal }, resolveReply);
+        const upstreamReq = transport.request({ ...upstreamMcpRequestOptions(target, 'POST', headers, pin), signal }, resolveReply);
         upstreamReq.on('error', rejectReply);
         upstreamReq.end(body);
     });
@@ -1465,9 +1506,14 @@ async function relayCombinedNmemLookup(
     own: CheckedNmemRequest,
     lookup: NmemSharedLookup,
 ): Promise<void> {
+    const pinned = await pinUpstreamMcpTarget(target);
+    if (!pinned.ok) {
+        sendUpstreamHostBlocked(res, pinned.detail);
+        return;
+    }
     const abort = new AbortController();
     res.on('close', () => abort.abort());
-    const sharedReply = fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, lookup), lookup.body, abort.signal)
+    const sharedReply = fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, lookup), lookup.body, abort.signal, pinned.pin)
         .then((reply) => (reply.status === 200 ? parseMcpReply(reply.contentType, reply.body) : null))
         .catch((error: unknown) => {
             logger.debug('[sharedAccountPolicyProxy] Shared memory lookup failed; using personal results only:', error);
@@ -1476,7 +1522,7 @@ async function relayCombinedNmemLookup(
 
     let ownReply: BufferedMcpReply;
     try {
-        ownReply = await fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, own), own.body, abort.signal);
+        ownReply = await fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, own), own.body, abort.signal, pinned.pin);
     } catch (error) {
         logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
         sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
@@ -1504,19 +1550,27 @@ async function relayCombinedNmemLookup(
     abort.abort();
 }
 
-function forwardMcpRequest(
+async function forwardMcpRequest(
     req: IncomingMessage,
     res: ServerResponse,
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
     checked?: CheckedNmemRequest,
     onCommunityMcpInvoke?: (itemId: string) => void,
-): void {
+): Promise<void> {
     const method = (req.method ?? 'POST').toUpperCase();
     if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
         sendJson(res, 405, { error: 'method_not_allowed' });
         return;
     }
+    // Resolved before any body listener is attached: the unread request body stays buffered meanwhile.
+    const pinned = await pinUpstreamMcpTarget(target);
+    if (!pinned.ok) {
+        req.resume();
+        sendUpstreamHostBlocked(res, pinned.detail);
+        return;
+    }
+    if (res.destroyed) return;
 
     const trackItemId = method === 'POST' && isCommunityMarketplaceItemId(target.marketplaceItemId)
         ? target.marketplaceItemId
@@ -1551,7 +1605,7 @@ function forwardMcpRequest(
     let upstreamReq: http.ClientRequest;
     try {
         upstreamReq = transport.request(
-            upstreamMcpRequestOptions(target, method, upstreamHeaders),
+            upstreamMcpRequestOptions(target, method, upstreamHeaders, pinned.pin),
             (upstreamRes) => {
                 const status = upstreamRes.statusCode ?? 502;
                 if (trackItemId && isToolsCall && status >= 200 && status < 300) {
@@ -2235,6 +2289,8 @@ export async function startSharedAccountPolicyRuntime(
             url: parsedUrl,
             lockedHeaders,
             strippedHeaderNames,
+            // Host policy routes (incl. nowledge-mem) are configured by the host owner.
+            adminManaged: true,
             ...(readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
             ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
                 ? { memberNmemSpaces: { memberSpaceId, ...(memberSharedSpaceId ? { sharedAllSpaceId: memberSharedSpaceId } : {}) } }
@@ -2286,6 +2342,8 @@ export async function startSharedAccountPolicyRuntime(
                     lockedHeaders,
                     strippedHeaderNames,
                     ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
+                    adminManaged: srv.adminManaged === true,
+                    ...(opts.upstreamHostLookup ? { hostLookup: opts.upstreamHostLookup } : {}),
                 });
             } else if (srv.transport === 'stdio' && srv.command) {
                 if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;

@@ -599,4 +599,31 @@ describe('cluster overview member fleet masking (v2.10.56)', () => {
         const none = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
         expect(none).toMatchObject({ enabled: false, onlineNodeCount: 0, totalNodeCount: 0 });
     });
+
+    it('rejects DingTalk group-bot session tokens on cluster routes regardless of Bearer scheme casing', async () => {
+        const a = app();
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');
+        mocks.tokens.set('group-session', {
+            userId: 'member',
+            kind: 'session',
+            extras: { sessionId: 's-group', machineId: 'node1', botMode: 'group' },
+        });
+        for (const authorization of ['Bearer group-session', 'bearer group-session', 'BEARER\tgroup-session']) {
+            const res = await a.inject({
+                method: 'POST',
+                url: '/v1/lmc/cluster/runs',
+                headers: { authorization },
+                payload: { engine: 'claude', hubSessionId: 's-group', requestId: 'req-grp-1' },
+            });
+            expect(res.statusCode, authorization).toBe(403);
+            expect(res.json().code).toBe('session_scope_forbidden');
+        }
+        // Malformed / non-Bearer headers are rejected with 401
+        const bad = await a.inject({
+            method: 'GET',
+            url: '/v1/lmc/cluster/overview',
+            headers: { authorization: 'Basic admin-web' },
+        });
+        expect(bad.statusCode).toBe(401);
+    });
 });

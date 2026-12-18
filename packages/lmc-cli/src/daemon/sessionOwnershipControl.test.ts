@@ -54,48 +54,47 @@ describe('session ownership at the daemon boundary', () => {
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ children: [] }))));
         await expect(assertSessionReconnectAvailable('existing')).resolves.toBeUndefined();
     });
-    it('allows persisted pre-v237 sessions to call /prepare-session-refresh via canAuthorizeLegacyRefresh when getChildren is empty after daemon restart', async () => {
+    it('requires the controlToken on /prepare-session-refresh even for a tracked session pid (no tokenless legacy bridge)', async () => {
         const prepareSessionRefresh = vi.fn(async () => ({}));
         const server = await startDaemonControlServer({
-            getChildren: () => [],
+            getChildren: () => [{ happySessionId: 'tracked-sess', pid: 26061 } as any],
             stopSession: () => false,
             spawnSession: async () => ({ type: 'error', errorMessage: 'fixture' }),
             requestShutdown: () => {},
             onHappySessionWebhook: () => {},
             prepareSessionRefresh,
-            canAuthorizeLegacyRefresh: async (sessionId, pid) => sessionId === 'persisted-sess' && pid === 26061,
         });
         try {
-            // Genuine persisted pre-v237 session succeeds without Bearer token
-            const ok = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+            // A tracked session id + pid alone is no longer enough
+            const tokenless = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+                body: JSON.stringify({ sessionId: 'tracked-sess', pid: 26061, options: {} }),
             });
-            expect(ok.status).toBe(200);
-            expect(prepareSessionRefresh).toHaveBeenCalledTimes(1);
+            expect(tokenless.status).toBe(401);
 
-            // Unknown PID still gets 401
-            const wrongPid = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 99999, options: {} }),
-            });
-            expect(wrongPid.status).toBe(401);
-
-            // Forged Bearer token still gets 401 even for matching PID
+            // Forged Bearer token gets 401 even for the tracked pid
             const badAuth = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong-token' },
-                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+                body: JSON.stringify({ sessionId: 'tracked-sess', pid: 26061, options: {} }),
             });
             expect(badAuth.status).toBe(401);
+
+            // Wrong token via the alternate header also gets 401
+            const badAlt = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-lmc-control-token': 'x'.repeat(64) },
+                body: JSON.stringify({ sessionId: 'tracked-sess', pid: 26061, options: {} }),
+            });
+            expect(badAlt.status).toBe(401);
+            expect(prepareSessionRefresh).not.toHaveBeenCalled();
 
             // Browser Origin still gets 403
             const badOrigin = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
-                body: JSON.stringify({ sessionId: 'persisted-sess', pid: 26061, options: {} }),
+                headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example', Authorization: `Bearer ${server.controlToken}` },
+                body: JSON.stringify({ sessionId: 'tracked-sess', pid: 26061, options: {} }),
             });
             expect(badOrigin.status).toBe(403);
 
@@ -110,11 +109,20 @@ describe('session ownership at the daemon boundary', () => {
                 }),
             });
             expect(autoRes.status).toBe(200);
+            expect(prepareSessionRefresh).toHaveBeenCalledTimes(1);
             expect(prepareSessionRefresh).toHaveBeenLastCalledWith('auto-sess', 26061, {
                 receiveSeq: 12,
                 autoReload: true,
                 expectedMcpRevision: 'mcprev0000000002',
             });
+
+            // x-lmc-control-token header is accepted as an alternative to Bearer
+            const altOk = await fetch(`http://127.0.0.1:${server.port}/prepare-session-refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-lmc-control-token': server.controlToken },
+                body: JSON.stringify({ sessionId: 'tracked-sess', pid: 26061, options: {} }),
+            });
+            expect(altOk.status).toBe(200);
         } finally {
             await server.stop();
         }

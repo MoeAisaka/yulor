@@ -1,15 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import mysql from 'mysql2';
 import type { Connection as MysqlPromiseConnection } from 'mysql2/promise';
 import { Client as PgClient } from 'pg';
 import { logger } from '@/ui/logger';
+import type { HostLookup } from '@/modules/security/networkSsrfGuard';
 import {
     parseDirectSqlDsn,
     parseTableReference,
+    resolveAndPinDirectSqlHost,
     redactDsnSecrets,
     validateReadOnlySql,
     validateSqlIdentifier,
@@ -142,18 +144,35 @@ async function withTimeout<T>(
     }
 }
 
+/** How a direct SQL executor reaches its host: admin-managed servers keep their host, others are resolved and pinned. */
+interface DirectSqlHostAccess {
+    adminManaged: boolean;
+    lookup?: HostLookup;
+}
+
 async function withMysqlReadOnlyConnection<T>(
     dsn: ParsedDirectSqlDsn,
+    access: DirectSqlHostAccess,
     timeoutMs: number,
     fn: (conn: MysqlPromiseConnection) => Promise<T>,
 ): Promise<T> {
+    const pinned = await resolveAndPinDirectSqlHost(dsn.host, access);
     const rawConn = mysql.createConnection({
+        // host stays the configured name so mysql2 derives TLS SNI/identity from it; the socket
+        // itself is dialed to the validated address below.
         host: dsn.host,
         port: dsn.port,
         user: dsn.username || undefined,
         password: dsn.password || undefined,
         database: dsn.database || undefined,
         ssl: dsn.ssl ? (typeof dsn.ssl === 'object' ? dsn.ssl : { rejectUnauthorized: false }) : undefined,
+        ...(access.adminManaged ? {} : {
+            stream: () => {
+                const socket = net.connect(dsn.port, pinned.connectHost);
+                socket.setNoDelay(true);
+                return socket;
+            },
+        }),
         multipleStatements: false,
         dateStrings: true,
         connectTimeout: Math.min(CONNECT_TIMEOUT_MS, timeoutMs),
@@ -201,16 +220,22 @@ async function withMysqlReadOnlyConnection<T>(
 
 async function withPgReadOnlyConnection<T>(
     dsn: ParsedDirectSqlDsn,
+    access: DirectSqlHostAccess,
     timeoutMs: number,
     fn: (client: PgClient) => Promise<T>,
 ): Promise<T> {
+    const pinned = await resolveAndPinDirectSqlHost(dsn.host, access);
+    // pg dials `host`; pin it to the validated address and keep TLS verifying the original name.
+    const pgSsl = dsn.ssl && typeof dsn.ssl === 'object' && pinned.servername && pinned.connectHost !== dsn.host
+        ? { ...dsn.ssl, servername: pinned.servername }
+        : dsn.ssl;
     const client = new PgClient({
-        host: dsn.host,
+        host: pinned.connectHost,
         port: dsn.port,
         user: dsn.username || undefined,
         password: dsn.password || undefined,
         database: dsn.database || undefined,
-        ssl: dsn.ssl || undefined,
+        ssl: pgSsl || undefined,
         connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, timeoutMs),
         statement_timeout: Math.floor(timeoutMs),
         query_timeout: Math.floor(timeoutMs),
@@ -248,8 +273,12 @@ export interface DirectSqlExecutor {
     explain(args: { sql: string; timeout_ms?: number }): Promise<Record<string, unknown>>;
 }
 
-export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExecutor {
+export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostLookup?: HostLookup } = {}): DirectSqlExecutor {
     const dsn = parseDirectSqlDsn(spec.url, { allowRestrictedHost: Boolean(spec.adminManaged) });
+    const hostAccess: DirectSqlHostAccess = {
+        adminManaged: spec.adminManaged === true,
+        ...(opts.hostLookup ? { lookup: opts.hostLookup } : {}),
+    };
 
     const wrapError = (error: unknown): Error => {
         const msg = error instanceof Error ? error.message : String(error);
@@ -270,7 +299,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
 
             try {
                 if (dsn.dialect === 'mysql') {
-                    return await withMysqlReadOnlyConnection(dsn, DEFAULT_SQL_TIMEOUT_MS, async (conn) => {
+                    return await withMysqlReadOnlyConnection(dsn, hostAccess, DEFAULT_SQL_TIMEOUT_MS, async (conn) => {
                         const params: unknown[] = [];
                         let sql = `
                             SELECT
@@ -307,7 +336,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
                     });
                 }
 
-                return await withPgReadOnlyConnection(dsn, DEFAULT_SQL_TIMEOUT_MS, async (client) => {
+                return await withPgReadOnlyConnection(dsn, hostAccess, DEFAULT_SQL_TIMEOUT_MS, async (client) => {
                     const params: unknown[] = [schema ?? null];
                     let wherePattern = '';
                     if (pattern) {
@@ -356,7 +385,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
 
             try {
                 if (dsn.dialect === 'mysql') {
-                    return await withMysqlReadOnlyConnection(dsn, DEFAULT_SQL_TIMEOUT_MS, async (conn) => {
+                    return await withMysqlReadOnlyConnection(dsn, hostAccess, DEFAULT_SQL_TIMEOUT_MS, async (conn) => {
                         const targetSchema = ref.schema ?? (dsn.database || undefined);
                         const [colRows] = await conn.query(
                             `SELECT
@@ -422,7 +451,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
                     });
                 }
 
-                return await withPgReadOnlyConnection(dsn, DEFAULT_SQL_TIMEOUT_MS, async (client) => {
+                return await withPgReadOnlyConnection(dsn, hostAccess, DEFAULT_SQL_TIMEOUT_MS, async (client) => {
                     const colRes = await client.query(
                         `SELECT
                             c.column_name,
@@ -472,7 +501,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
 
             try {
                 if (dsn.dialect === 'mysql') {
-                    return await withMysqlReadOnlyConnection(dsn, timeoutMs, async (conn) => {
+                    return await withMysqlReadOnlyConnection(dsn, hostAccess, timeoutMs, async (conn) => {
                         if (validated.statementKind === 'SELECT' || validated.statementKind === 'WITH') {
                             try {
                                 await conn.query(`SET SESSION sql_select_limit = ${limit + 1}`);
@@ -505,7 +534,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec): DirectSqlExe
                     throw new Error('PostgreSQL does not support DESCRIBE; use the sql_describe_table tool instead');
                 }
 
-                return await withPgReadOnlyConnection(dsn, timeoutMs, async (client) => {
+                return await withPgReadOnlyConnection(dsn, hostAccess, timeoutMs, async (client) => {
                     let rawRows: Record<string, unknown>[];
                     if (validated.statementKind === 'SELECT' || validated.statementKind === 'WITH') {
                         await client.query(`DECLARE _yulor_ro_cur NO SCROLL CURSOR FOR ${validated.normalizedSql}`);

@@ -145,6 +145,141 @@ function isBlockedPreviewHost(hostname: string): boolean {
     return false;
 }
 
+/** Dev-server executables preview_start may launch. Anything else (or a shell) is refused. */
+const PREVIEW_EXECUTABLE_ALLOWLIST: ReadonlySet<string> = new Set([
+    'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'deno',
+    'vite', 'next', 'nuxt', 'astro', 'expo',
+    'python', 'python3', 'uv', 'uvicorn', 'gunicorn', 'flask',
+    'ruby', 'bundle', 'go', 'cargo', 'php', 'java', 'dotnet',
+    'http-server', 'serve', 'caddy', 'nginx', 'live-server', 'esbuild', 'tsx', 'ts-node',
+]);
+/** Shell control syntax that never belongs in a dev-server command line. */
+const PREVIEW_SHELL_METACHAR_RE = /;|&|\||`|\$\(|>|<|\r|\n|\0/;
+/**
+ * cmd.exe additionally expands or groups on these (env/delayed expansion, escapes, quote breaking,
+ * block grouping), so Windows refuses them anywhere in the line, quoted or not.
+ */
+const PREVIEW_WIN_METACHAR_RE = /[%^"\\()!]/;
+const PREVIEW_LOCAL_BIN_RE = /^\.\/node_modules\/\.bin\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PREVIEW_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/s;
+/** Leading KEY=VALUE assignments that could inject code into the launched runtime. */
+const PREVIEW_ENV_KEY_DENY_RE = new RegExp([
+    '^(?:',
+    'NODE_OPTIONS|NODE_PATH|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|PYTHONSTARTUP|PYTHONPATH|RUBYOPT|PERL5OPT|BASH_ENV|ENV|PATH',
+    // Host shell / profile locations the launcher or runtime trusts.
+    '|COMSPEC|PATHEXT|SYSTEMROOT|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|NPM_CONFIG_SCRIPT_SHELL',
+    // Host-locked isolation (shared workspace / memory) and SSH agent/command overrides.
+    '|LMC_[A-Z0-9_]*|NMEM_[A-Z0-9_]*|GIT_SSH_COMMAND|SSH_[A-Z0-9_]*',
+    ')$',
+].join(''), 'i');
+/** Host variables kept for the dev server; everything else (tokens, keys, agent credentials) is dropped. */
+const PREVIEW_ENV_KEEP: ReadonlySet<string> = new Set([
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'NODE_ENV', 'PORT', 'HOST', 'LANG', 'TMPDIR', 'TEMP', 'TMP',
+    'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TERM', 'COLORTERM',
+]);
+
+export type PreviewCommandParse =
+    | { ok: true; file: string; args: string[]; env: Record<string, string> }
+    | { ok: false; error: string };
+
+function tokenizePreviewCommand(cmd: string): string[] | null {
+    const tokens: string[] = [];
+    let current = '';
+    let inToken = false;
+    let quote: '"' | "'" | null = null;
+    for (const ch of cmd) {
+        if (quote) {
+            if (ch === quote) quote = null;
+            else current += ch;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            inToken = true;
+            continue;
+        }
+        if (/\s/.test(ch)) {
+            if (inToken) tokens.push(current);
+            current = '';
+            inToken = false;
+            continue;
+        }
+        if (ch === '\\') return null;
+        current += ch;
+        inToken = true;
+    }
+    if (quote) return null;
+    if (inToken) tokens.push(current);
+    return tokens;
+}
+
+/**
+ * Turns a preview command into an argv for spawn without a shell. Shell control syntax is refused
+ * outright, leading KEY=VALUE pairs become env entries, and the executable must be a known dev
+ * server (or a project-local ./node_modules/.bin/<name>).
+ */
+export function parsePreviewCommand(command: string, platform: NodeJS.Platform = process.platform): PreviewCommandParse {
+    const cmd = command.trim();
+    if (!cmd) return { ok: false, error: 'Preview command is empty.' };
+    if (cmd.length > 1000) return { ok: false, error: 'Preview command is too long.' };
+    if (PREVIEW_SHELL_METACHAR_RE.test(cmd)) {
+        return { ok: false, error: 'Preview command must be a single dev-server invocation without shell operators (; & | ` $( > < or newlines).' };
+    }
+    if (platform === 'win32' && PREVIEW_WIN_METACHAR_RE.test(cmd)) {
+        return { ok: false, error: 'Preview command must not contain %, ^ or double quotes on Windows.' };
+    }
+    const tokens = tokenizePreviewCommand(cmd);
+    if (!tokens || tokens.length === 0) return { ok: false, error: 'Preview command could not be parsed (unbalanced quotes or backslash escapes).' };
+    const env: Record<string, string> = {};
+    let index = 0;
+    for (; index < tokens.length; index++) {
+        const match = PREVIEW_ENV_ASSIGN_RE.exec(tokens[index]);
+        if (!match) break;
+        if (PREVIEW_ENV_KEY_DENY_RE.test(match[1])) {
+            return { ok: false, error: `Preview command may not set ${match[1]}.` };
+        }
+        env[match[1]] = match[2];
+    }
+    const file = tokens[index];
+    if (!file) return { ok: false, error: 'Preview command has no executable.' };
+    const bare = platform === 'win32' ? file.toLowerCase().replace(/\.(cmd|exe|bat)$/, '') : file;
+    if (!PREVIEW_EXECUTABLE_ALLOWLIST.has(bare) && !PREVIEW_LOCAL_BIN_RE.test(file)) {
+        return { ok: false, error: `Preview executable "${file}" is not an allowed dev server (e.g. npm, pnpm, yarn, npx, vite, next, python3, ./node_modules/.bin/<name>).` };
+    }
+    return { ok: true, file, args: tokens.slice(index + 1), env };
+}
+
+/**
+ * Keeps only non-secret host variables, then layers the command's assignments, then the session's
+ * host-locked env (`sharedTerminalEnv`) last, so a command can never override shared isolation.
+ * On Windows env names are case-insensitive, so a later layer replaces any differently-cased key.
+ */
+export function buildPreviewEnv(
+    base: NodeJS.ProcessEnv,
+    extra: Record<string, string> | undefined,
+    assigned: Record<string, string>,
+    platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+    const env: Record<string, string> = {};
+    const put = (key: string, value: string): void => {
+        if (platform === 'win32') {
+            const upper = key.toUpperCase();
+            for (const existing of Object.keys(env)) {
+                if (existing !== key && existing.toUpperCase() === upper) delete env[existing];
+            }
+        }
+        env[key] = value;
+    };
+    for (const [key, value] of Object.entries(base)) {
+        if (typeof value !== 'string') continue;
+        const upper = key.toUpperCase();
+        if (PREVIEW_ENV_KEEP.has(upper) || upper.startsWith('LC_')) put(key, value);
+    }
+    for (const [key, value] of Object.entries(assigned)) put(key, value);
+    for (const [key, value] of Object.entries(extra ?? {})) put(key, value);
+    return env;
+}
+
 function confinePreviewCwd(defaultCwd: string, requestedCwd?: string): string | null {
     const baseCanonical = (() => {
         try { return realpathSync(defaultCwd); } catch { return resolve(defaultCwd); }
@@ -488,7 +623,7 @@ export class WorkspacePreviewManager {
 
     constructor(
         private readonly defaultCwd: string,
-        private readonly options: { disableCdp?: boolean } = {},
+        private readonly options: { disableCdp?: boolean; extraEnv?: Record<string, string> } = {},
     ) {}
 
     async start(args: {
@@ -518,12 +653,25 @@ export class WorkspacePreviewManager {
         let proc: ChildProcess | null = null;
 
         if (args.command?.trim()) {
-            const cmd = args.command.trim();
-            proc = spawn(cmd, {
+            const parsed = parsePreviewCommand(args.command);
+            if (!parsed.ok) return parsed;
+            const env = buildPreviewEnv(process.env, this.options.extraEnv, parsed.env);
+            // Windows cannot spawn .cmd shims without cmd.exe; the argv was already stripped of every
+            // character cmd.exe would interpret, so it is passed as one /c line.
+            const [file, argv] = process.platform === 'win32'
+                // cmd.exe always comes from the host env, never from the child env a command can shape.
+                ? [process.env.ComSpec || process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${[parsed.file, ...parsed.args].map((a) => /\s/.test(a) ? `"${a}"` : a).join(' ')}"`]]
+                : [parsed.file, parsed.args];
+            proc = spawn(file, argv, {
                 cwd: targetCwd,
-                shell: true,
+                shell: false,
                 stdio: ['ignore', 'pipe', 'pipe'],
-                env: process.env,
+                env,
+                ...(process.platform === 'win32' ? { windowsVerbatimArguments: true } : {}),
+            });
+            proc.on('error', (error) => {
+                logs.push(`[preview process failed to start: ${error.message}]`);
+                if (logs.length > MAX_LOG_LINES) logs.shift();
             });
             const pushLog = (chunk: Buffer | string) => {
                 const text = String(chunk);

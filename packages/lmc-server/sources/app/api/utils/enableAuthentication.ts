@@ -3,7 +3,7 @@ import { debug } from "@/utils/log";
 import { auth } from "@/app/auth/auth";
 import { parseRuntimeScope, allowsRuntimeHttp } from '@/lmc/access/runtimeScope';
 import { db } from '@/storage/db';
-import { PENDING_APPROVAL_BODY, extractAuthorizationToken, shouldRefusePendingRequest, type PendingGuardDeps } from '@/lmc/access/pendingApproval';
+import { PENDING_APPROVAL_BODY, extractAuthorizationToken, parseBearerAuthorization, shouldRefusePendingRequest, type PendingGuardDeps } from '@/lmc/access/pendingApproval';
 
 const pendingGuardDeps: PendingGuardDeps = {
     verifyToken: (token: string) => auth.verifyToken(token),
@@ -15,11 +15,11 @@ export function enableAuthentication(app: Fastify) {
     // as well as app.authenticate.
     app.addHook('preHandler', async (request: any, reply: any) => {
         const header = request.headers.authorization;
-        const hasBearerPrefix = typeof header === 'string' && header.startsWith('Bearer ');
-        const rawToken = extractAuthorizationToken(header);
+        const parsedBearer = parseBearerAuthorization(header);
+        const rawToken = parsedBearer.isBearer ? parsedBearer.token : extractAuthorizationToken(header);
         const hasAuthHeader = rawToken !== null;
         const verified = hasAuthHeader ? await auth.verifyToken(rawToken) : null;
-        if (hasBearerPrefix) request.verifiedAuth = verified;
+        if (parsedBearer.isBearer) request.verifiedAuth = verified;
         // Self-onboarded accounts waiting for an administrator: fail closed outside the allowlist.
         if (await shouldRefusePendingRequest({
             method: request.method,
@@ -40,13 +40,13 @@ export function enableAuthentication(app: Fastify) {
             const authHeader = request.headers.authorization;
             const route = request.routeOptions?.url || '<unmatched>';
             debug({ module: 'auth' }, `auth:check route=${route} hasHeader=${!!authHeader}`);
-            if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            const parsedBearer = parseBearerAuthorization(authHeader);
+            if (!parsedBearer.isBearer || !parsedBearer.token) {
                 debug({ module: 'auth' }, 'auth:failed reason=missing-or-invalid-header');
                 return reply.code(401).send({ error: 'Missing authorization header' });
             }
 
-            const token = authHeader.substring(7);
-            const verified = request.verifiedAuth ?? await auth.verifyToken(token);
+            const verified = request.verifiedAuth ?? await auth.verifyToken(parsedBearer.token);
             if (!verified) {
                 debug({ module: 'auth' }, 'auth:failed reason=invalid-token');
                 return reply.code(401).send({ error: 'Invalid token' });

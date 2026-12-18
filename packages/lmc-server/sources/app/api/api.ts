@@ -44,6 +44,7 @@ import { externalQuotaRoutes } from "./routes/externalQuotaRoutes";
 import { pushRoutes } from "./routes/pushRoutes";
 import { webPushRoutes } from "./routes/webPushRoutes";
 import { isLocalStorage, getLocalFilesDir, readLocalFile } from "@/storage/files";
+import { buildResponseCsp } from "./csp";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -77,10 +78,8 @@ export async function startApi(opts: StartApiOptions = {}) {
     // — @fastify/static had already begun writing by the time the hook's
     // microtask resolved, and fastify then threw ERR_HTTP_HEADERS_SENT out of
     // the request, killing the process.
-    app.addHook('onRequest', async (_request, reply) => {
-        const origin = new URL(process.env.LMC_PUBLIC_ORIGIN || 'http://127.0.0.1:4193');
-        const websocket = origin.origin.replace(/^http/, 'ws');
-        reply.header('Content-Security-Policy', `connect-src 'self' blob: data: ${websocket}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`);
+    app.addHook('onRequest', async (request, reply) => {
+        reply.header('Content-Security-Policy', buildResponseCsp(request.raw.url, process.env.LMC_PUBLIC_ORIGIN));
         reply.header('X-Content-Type-Options', 'nosniff');
         reply.header('X-Frame-Options', 'DENY');
         reply.header('Referrer-Policy', 'same-origin');

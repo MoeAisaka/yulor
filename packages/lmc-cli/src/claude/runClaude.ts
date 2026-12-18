@@ -64,6 +64,7 @@ import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailu
 import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { createTaskMeter } from '@/modules/orchestration/meter';
 import { hubDisallowedTools } from '@/modules/orchestration/hubGuard';
+import { isWorkspaceMutatingTool } from '@/modules/workspace/workspaceToolSchemas';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { poeClaudeEnvironment, readPoeSettings } from '@/runtime/poe';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
@@ -867,6 +868,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        getPermissionMode: () => currentPermissionMode,
     });
     let hadUserInteraction = Boolean(
         reconnectSessionId
@@ -1500,7 +1503,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         startingMode: options.startingMode,
         messageQueue,
         api,
-        allowedTools: happyServer.toolNames.map(toolName => `mcp__happy__${toolName}`),
+        // Mutating/exec workspace tools are never pre-approved: bypass/yolo still auto-approves
+        // them through the SDK and permission handler, other modes ask the user first.
+        allowedTools: happyServer.toolNames
+            .filter(toolName => !isWorkspaceMutatingTool(toolName))
+            .map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             currentRunMode = newMode;
             remoteScanner.setPaused?.(newMode !== 'remote');

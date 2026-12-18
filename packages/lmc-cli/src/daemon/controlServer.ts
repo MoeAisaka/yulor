@@ -31,7 +31,6 @@ export function startDaemonControlServer({
   requestShutdown,
   onHappySessionWebhook,
   prepareSessionRefresh,
-  canAuthorizeLegacyRefresh,
   onSessionActivity,
   controlToken: providedControlToken,
 }: {
@@ -39,7 +38,6 @@ export function startDaemonControlServer({
    * track this session at this pid; the daemon decides engine and account from its own records. */
   onSessionActivity?: (report: SessionActivityReport) => boolean;
   prepareSessionRefresh?: (sessionId: string, pid: number, options: SessionRefreshOptions) => Promise<{ error?: string }>;
-  canAuthorizeLegacyRefresh?: (sessionId: string, pid: number) => Promise<boolean> | boolean;
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -81,12 +79,8 @@ export function startDaemonControlServer({
       if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host)) {
         return reply.code(403).send({ error: 'Forbidden host' });
       }
-      const urlPath = (request.url || '').split('?')[0];
-      if (urlPath === '/prepare-session-refresh') {
-        // Verified inside preHandler so pre-v237 tracked children can complete a one-time
-        // in-place refresh while unauthorized callers still get rejected.
-        return;
-      }
+      // Every endpoint, /prepare-session-refresh included, requires the controlToken: a local
+      // process that merely knows a session id and pid must not be able to drive a refresh.
       if (!isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token'])) {
         return reply.code(401).send({ error: 'Unauthorized daemon control request' });
       }
@@ -107,24 +101,7 @@ export function startDaemonControlServer({
         autoReload: z.boolean().optional(),
         expectedMcpRevision: z.string().trim().min(1).max(64).optional(),
       }),
-    }) } }, async (request, reply) => {
-      const authed = isAuthorizedToken(request.headers.authorization, request.headers['x-lmc-control-token']);
-      if (!authed) {
-        // Narrow rolling-upgrade bridge ONLY for an already-running pre-v237 session PID refreshing itself
-        // (covers both in-memory tracked children and detached sessions persisted across daemon restarts).
-        let isTrackedSelf = false;
-        if (!request.headers.authorization) {
-          isTrackedSelf = getChildren().some(
-            (child) => child.happySessionId === request.body.sessionId && child.pid === request.body.pid,
-          );
-          if (!isTrackedSelf && canAuthorizeLegacyRefresh) {
-            isTrackedSelf = await canAuthorizeLegacyRefresh(request.body.sessionId, request.body.pid);
-          }
-        }
-        if (!isTrackedSelf) {
-          return reply.code(401).send({ error: 'Unauthorized daemon control request' });
-        }
-      }
+    }) } }, async (request) => {
       return prepareSessionRefresh
         ? prepareSessionRefresh(request.body.sessionId, request.body.pid, request.body.options)
         : { error: 'Daemon does not support session refresh' };

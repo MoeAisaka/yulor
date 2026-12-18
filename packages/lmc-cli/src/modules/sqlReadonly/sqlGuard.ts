@@ -1,4 +1,6 @@
+import net from 'node:net';
 import { URL } from 'node:url';
+import { isRestrictedInternalIp, resolveAndPinHost, type HostLookup } from '@/modules/security/networkSsrfGuard';
 
 export type DirectSqlDialect = 'mysql' | 'postgresql';
 
@@ -166,6 +168,41 @@ export function isRestrictedSqlHost(rawHost: string): boolean {
         return true;
     }
     return false;
+}
+
+/** Where a direct SQL connection actually goes: the address to dial, and the name TLS must verify. */
+export interface PinnedDirectSqlHost {
+    /** Address (or, for admin-managed servers, the configured host) to open the TCP connection to. */
+    connectHost: string;
+    /** Original hostname for TLS SNI / identity checks; undefined when the DSN host is an IP literal. */
+    servername?: string;
+}
+
+/**
+ * Resolves the DSN host once (all addresses, verbatim) and refuses it when ANY address is loopback,
+ * unspecified, link-local, cloud metadata, IPv4-mapped to one of those, or in reserved/translation
+ * space (NAT64, non-public 6to4, Teredo, IPv4-translated, multicast, broadcast). Intranet ranges (RFC1918,
+ * CGNAT/overlay, IPv6 ULA) stay allowed so company databases keep working. The caller connects to
+ * the returned address, so a rebinding second DNS answer is never used. Admin-managed servers keep
+ * their configured host untouched.
+ */
+export async function resolveAndPinDirectSqlHost(
+    host: string,
+    opts: { adminManaged?: boolean; lookup?: HostLookup } = {},
+): Promise<PinnedDirectSqlHost> {
+    const bare = host.trim().replace(/^\[|\]$/g, '');
+    const servername = net.isIP(bare) === 0 ? bare : undefined;
+    if (opts.adminManaged === true) return { connectHost: bare, ...(servername ? { servername } : {}) };
+    const resolved = await resolveAndPinHost(bare, {
+        isAllowed: (address) => !isRestrictedSqlHost(address) && !isRestrictedInternalIp(address),
+        ...(opts.lookup ? { lookup: opts.lookup } : {}),
+    });
+    if (!resolved.ok) {
+        throw new Error(resolved.reason === 'dns_failed'
+            ? 'Database host could not be resolved'
+            : 'Direct SQL connection to loopback or cloud metadata address is not allowed');
+    }
+    return { connectHost: resolved.address, ...(servername ? { servername } : {}) };
 }
 
 export function parseDirectSqlDsn(

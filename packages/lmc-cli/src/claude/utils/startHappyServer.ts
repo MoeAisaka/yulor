@@ -44,7 +44,7 @@ import {
     YULOR_PLATFORM_TOOL_NAMES,
     type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
-import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
+import { WORKSPACE_MUTATING_TOOL_NAMES, WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/workspace/workspaceHub';
 import { registerDirectSqlToolsOnMcpServer } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import type { DirectSqlServerSpec } from '@/modules/sqlReadonly/sqlGuard';
@@ -88,6 +88,31 @@ export const HAPPY_MCP_TOOL_NAMES = [
     ...WORKSPACE_TOOL_NAMES,
 ] as const;
 
+/**
+ * Tools a DingTalk group-bot session never gets: anything that spawns processes, writes the
+ * workspace, schedules work, reaches other sessions/workers or touches LAN devices. The group
+ * chat is a public read-only sandbox with nobody to answer a permission prompt.
+ */
+export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+    ...WORKSPACE_MUTATING_TOOL_NAMES,
+    'manage_routines',
+    'send_to_session',
+    'spawn_worker',
+    'assign_task',
+    'configure_worker',
+    'manage_lan_ssh',
+    'lan_companion',
+    // Admin governance, extension management, outbound notification/sharing and review-queue writes:
+    // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
+    'admin_manage_marketplace',
+    'admin_manage_members',
+    'manage_extensions',
+    'send_notification',
+    'share_file',
+    'post_review_item',
+    'resolve_review_item',
+]);
+
 function safeBearerTokenMatch(authHeader: string | string[] | undefined, expectedToken: string): boolean {
     if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return false;
     const provided = authHeader.slice(7);
@@ -116,13 +141,16 @@ export function createMcpServer(
         includeAdmin?: boolean;
         excludeAccountTools?: boolean;
         directSqlServers?: DirectSqlServerSpec[];
+        isGroupBot?: boolean;
     },
 ): McpServer {
     const mcp = new McpServer({
         name: "Happy MCP",
         version: "1.0.0",
     });
-    if (shareFile) mcp.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
+    const groupBot = actorOptions?.isGroupBot === true;
+    const offered = (name: string): boolean => !groupBot || !GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name);
+    if (shareFile && offered('share_file')) mcp.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
         try { return { content: [{ type: 'text' as const, text: JSON.stringify(await shareFile(args)) }] }; }
         catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'File sharing failed' }] }; }
     });
@@ -288,7 +316,7 @@ export function createMcpServer(
             return { content: [{ type: 'text', text: lines.join('\n') }], isError: false };
         });
 
-        mcp.registerTool('send_to_session', {
+        if (offered('send_to_session')) mcp.registerTool('send_to_session', {
             description: `Write to another agent session on this account. The recipient sees it as agent mail, not as its user speaking. A message may be relayed at most ${AGENT_MAIL_MAX_HOPS} times, so do not use this to hold a long conversation.`,
             title: 'Write To Another Session',
             inputSchema: {
@@ -318,18 +346,18 @@ export function createMcpServer(
                 try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
                 catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
             };
-            mcp.registerTool('spawn_worker', ORCHESTRATION_TOOL_DEFS.spawn_worker, (args) => wrap(() => spawnWorker(orchestration, args as any))());
-            mcp.registerTool('assign_task', ORCHESTRATION_TOOL_DEFS.assign_task, (args) => wrap(() => assignTask(orchestration, args as any))());
+            if (offered('spawn_worker')) mcp.registerTool('spawn_worker', ORCHESTRATION_TOOL_DEFS.spawn_worker, (args) => wrap(() => spawnWorker(orchestration, args as any))());
+            if (offered('assign_task')) mcp.registerTool('assign_task', ORCHESTRATION_TOOL_DEFS.assign_task, (args) => wrap(() => assignTask(orchestration, args as any))());
             mcp.registerTool('await_report', ORCHESTRATION_TOOL_DEFS.await_report, (args) => wrap(() => awaitReport(orchestration, args as any))());
             mcp.registerTool('report_task', ORCHESTRATION_TOOL_DEFS.report_task, (args) => wrap(() => reportTask(orchestration, args as any))());
             mcp.registerTool('review_report', ORCHESTRATION_TOOL_DEFS.review_report, (args) => wrap(() => reviewReport(orchestration, args as any))());
-            mcp.registerTool('configure_worker', ORCHESTRATION_TOOL_DEFS.configure_worker, (args) => wrap(() => configureWorker(orchestration, args as any))());
+            if (offered('configure_worker')) mcp.registerTool('configure_worker', ORCHESTRATION_TOOL_DEFS.configure_worker, (args) => wrap(() => configureWorker(orchestration, args as any))());
         }
     }
 
     if (yulor) {
         const effectiveRole: YulorActorRole = actorOptions?.role ?? yulor.actorRole ?? (yulor.isSharedRuntime ? 'member' : 'admin');
-        const includeAdmin = effectiveRole === 'admin' && (actorOptions?.includeAdmin ?? true);
+        const includeAdmin = !groupBot && effectiveRole === 'admin' && (actorOptions?.includeAdmin ?? true);
         const excludeAccountTools = Boolean(actorOptions?.excludeAccountTools);
         const wrapYulor = (run: () => Promise<YulorToolResponse>) => async () => {
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
@@ -337,18 +365,18 @@ export function createMcpServer(
         };
         mcp.registerTool('get_quota_status', YULOR_PLATFORM_TOOL_DEFS.get_quota_status, (args) => wrapYulor(() => runGetQuotaStatus(yulor, args as any))());
         mcp.registerTool('list_machines', YULOR_PLATFORM_TOOL_DEFS.list_machines, (args) => wrapYulor(() => runListMachines(yulor, args as any))());
-        mcp.registerTool('send_notification', YULOR_PLATFORM_TOOL_DEFS.send_notification, (args) => wrapYulor(() => runSendNotification(yulor, args as any))());
+        if (offered('send_notification')) mcp.registerTool('send_notification', YULOR_PLATFORM_TOOL_DEFS.send_notification, (args) => wrapYulor(() => runSendNotification(yulor, args as any))());
         mcp.registerTool('get_workspace_recap', YULOR_PLATFORM_TOOL_DEFS.get_workspace_recap, (args) => wrapYulor(() => runGetWorkspaceRecap(yulor, args as any))());
         mcp.registerTool('get_reflect_recap', YULOR_PLATFORM_TOOL_DEFS.get_reflect_recap, (args) => wrapYulor(() => runGetReflectRecap(yulor, args as any))());
         mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, (args) => wrapYulor(() => runSearchSessions(yulor, args as any))());
         mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
-        mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
+        if (offered('manage_routines')) mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
         if (!excludeAccountTools) {
             mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
-            mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
+            if (offered('manage_extensions')) mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
             mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
-            mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
-            mcp.registerTool('lan_companion', YULOR_PLATFORM_TOOL_DEFS.lan_companion, (args) => wrapYulor(() => runLanCompanion(yulor, args as any))());
+            if (offered('manage_lan_ssh')) mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
+            if (offered('lan_companion')) mcp.registerTool('lan_companion', YULOR_PLATFORM_TOOL_DEFS.lan_companion, (args) => wrapYulor(() => runLanCompanion(yulor, args as any))());
         }
         if (includeAdmin) {
             mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());
@@ -363,26 +391,26 @@ export function createMcpServer(
         };
         mcp.registerTool('present_interactive_panel', WORKSPACE_TOOL_DEFS.present_interactive_panel, (args) => wrapWs(() => workspace.presentInteractivePanel(args as any))());
         mcp.registerTool('await_ui_action', WORKSPACE_TOOL_DEFS.await_ui_action, (args) => wrapWs(() => workspace.awaitUiAction(args as any))());
-        mcp.registerTool('manage_worktree', WORKSPACE_TOOL_DEFS.manage_worktree, (args) => wrapWs(() => workspace.manageWorktree(args as any))());
+        if (offered('manage_worktree')) mcp.registerTool('manage_worktree', WORKSPACE_TOOL_DEFS.manage_worktree, (args) => wrapWs(() => workspace.manageWorktree(args as any))());
         mcp.registerTool('submit_plan', WORKSPACE_TOOL_DEFS.submit_plan, (args) => wrapWs(() => workspace.submitPlan(args as any))());
         mcp.registerTool('await_plan_review', WORKSPACE_TOOL_DEFS.await_plan_review, (args) => wrapWs(() => workspace.awaitPlanReview(args as any))());
-        mcp.registerTool('create_checkpoint', WORKSPACE_TOOL_DEFS.create_checkpoint, (args) => wrapWs(() => workspace.createCheckpoint(args as any))());
+        if (offered('create_checkpoint')) mcp.registerTool('create_checkpoint', WORKSPACE_TOOL_DEFS.create_checkpoint, (args) => wrapWs(() => workspace.createCheckpoint(args as any))());
         mcp.registerTool('list_checkpoints', WORKSPACE_TOOL_DEFS.list_checkpoints, (args) => wrapWs(() => workspace.listCheckpoints(args as any))());
         mcp.registerTool('diff_checkpoint', WORKSPACE_TOOL_DEFS.diff_checkpoint, (args) => wrapWs(() => workspace.diffCheckpoint(args as any))());
-        mcp.registerTool('restore_checkpoint', WORKSPACE_TOOL_DEFS.restore_checkpoint, (args) => wrapWs(() => workspace.restoreCheckpoint(args as any))());
-        mcp.registerTool('post_review_item', WORKSPACE_TOOL_DEFS.post_review_item, (args) => wrapWs(() => workspace.postReviewItem(args as any))());
+        if (offered('restore_checkpoint')) mcp.registerTool('restore_checkpoint', WORKSPACE_TOOL_DEFS.restore_checkpoint, (args) => wrapWs(() => workspace.restoreCheckpoint(args as any))());
+        if (offered('post_review_item')) mcp.registerTool('post_review_item', WORKSPACE_TOOL_DEFS.post_review_item, (args) => wrapWs(() => workspace.postReviewItem(args as any))());
         mcp.registerTool('list_review_items', WORKSPACE_TOOL_DEFS.list_review_items, (args) => wrapWs(() => workspace.listReviewItems(args as any))());
-        mcp.registerTool('resolve_review_item', WORKSPACE_TOOL_DEFS.resolve_review_item, (args) => wrapWs(() => workspace.resolveReviewItem(args as any))());
-        mcp.registerTool('preview_start', WORKSPACE_TOOL_DEFS.preview_start, (args) => wrapWs(() => workspace.previewStart(args as any))());
-        mcp.registerTool('preview_stop', WORKSPACE_TOOL_DEFS.preview_stop, (args) => wrapWs(() => workspace.previewStop(args as any))());
+        if (offered('resolve_review_item')) mcp.registerTool('resolve_review_item', WORKSPACE_TOOL_DEFS.resolve_review_item, (args) => wrapWs(() => workspace.resolveReviewItem(args as any))());
+        if (offered('preview_start')) mcp.registerTool('preview_start', WORKSPACE_TOOL_DEFS.preview_start, (args) => wrapWs(() => workspace.previewStart(args as any))());
+        if (offered('preview_stop')) mcp.registerTool('preview_stop', WORKSPACE_TOOL_DEFS.preview_stop, (args) => wrapWs(() => workspace.previewStop(args as any))());
         mcp.registerTool('preview_status', WORKSPACE_TOOL_DEFS.preview_status, () => wrapWs(() => workspace.previewStatus())());
         mcp.registerTool('preview_inspect', WORKSPACE_TOOL_DEFS.preview_inspect, (args) => wrapWs(() => workspace.previewInspect(args as any))());
-        mcp.registerTool('request_terminal_handoff', WORKSPACE_TOOL_DEFS.request_terminal_handoff, (args) => wrapWs(() => workspace.requestTerminalHandoff(args as any))());
+        if (offered('request_terminal_handoff')) mcp.registerTool('request_terminal_handoff', WORKSPACE_TOOL_DEFS.request_terminal_handoff, (args) => wrapWs(() => workspace.requestTerminalHandoff(args as any))());
         mcp.registerTool('terminal_read', WORKSPACE_TOOL_DEFS.terminal_read, (args) => wrapWs(() => workspace.terminalRead(args as any))());
-        mcp.registerTool('terminal_send', WORKSPACE_TOOL_DEFS.terminal_send, (args) => wrapWs(() => workspace.terminalSend(args as any))());
-        mcp.registerTool('terminal_close', WORKSPACE_TOOL_DEFS.terminal_close, (args) => wrapWs(() => workspace.terminalClose(args as any))());
-        mcp.registerTool('request_browser_handoff', WORKSPACE_TOOL_DEFS.request_browser_handoff, (args) => wrapWs(() => workspace.requestBrowserHandoff(args as any))());
-        mcp.registerTool('browser_inspect_diagnostics', WORKSPACE_TOOL_DEFS.browser_inspect_diagnostics, (args) => wrapWs(() => workspace.browserInspectDiagnostics(args as any))());
+        if (offered('terminal_send')) mcp.registerTool('terminal_send', WORKSPACE_TOOL_DEFS.terminal_send, (args) => wrapWs(() => workspace.terminalSend(args as any))());
+        if (offered('terminal_close')) mcp.registerTool('terminal_close', WORKSPACE_TOOL_DEFS.terminal_close, (args) => wrapWs(() => workspace.terminalClose(args as any))());
+        if (offered('request_browser_handoff')) mcp.registerTool('request_browser_handoff', WORKSPACE_TOOL_DEFS.request_browser_handoff, (args) => wrapWs(() => workspace.requestBrowserHandoff(args as any))());
+        if (offered('browser_inspect_diagnostics')) mcp.registerTool('browser_inspect_diagnostics', WORKSPACE_TOOL_DEFS.browser_inspect_diagnostics, (args) => wrapWs(() => workspace.browserInspectDiagnostics(args as any))());
     }
 
     if (actorOptions?.directSqlServers && actorOptions.directSqlServers.length > 0) {
@@ -404,6 +432,10 @@ export interface OrchestrationHost {
     actorRole?: YulorActorRole;
     sharedProject?: string;
     directSqlServers?: DirectSqlServerSpec[];
+    /** DingTalk group-bot read-only sandbox (the center attested `groupSafeOnly`). */
+    isGroupBot?: boolean;
+    /** Live permission mode of the engine, read when a mutating workspace tool runs. */
+    getPermissionMode?: () => string | undefined;
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
@@ -422,7 +454,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
         return m?.summary?.text?.trim() || m?.name?.trim() || '';
     };
-    const includeAdminTools = actorRole === 'admin';
+    // A group-bot session never gets admin governance tools, even when hosted under an admin account.
+    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true;
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
@@ -706,6 +739,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 return host?.machineId ?? m?.machineId ?? null;
             },
             sharedTerminalEnv: host?.sharedTerminalEnv,
+            isGroupBot: host?.isGroupBot === true,
+            ...(host?.getPermissionMode ? { getPermissionMode: host.getPermissionMode } : {}),
         },
     );
 
@@ -732,6 +767,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 includeAdmin: includeAdminTools,
                 excludeAccountTools: isLegacyOverrideMember,
                 directSqlServers: host?.directSqlServers,
+                isGroupBot: host?.isGroupBot === true,
             },
         );
         try {
@@ -774,6 +810,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         includeAdminTools,
         excludeAccountTools: isLegacyOverrideMember,
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
+            if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (name === 'submit_handoff') return !!handoff;
             if (name === 'list_sessions' || name === 'send_to_session') return !!mail;
             if ((ORCHESTRATION_TOOL_NAMES as readonly string[]).includes(name)) return !!orchestration;

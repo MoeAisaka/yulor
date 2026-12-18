@@ -148,7 +148,7 @@ describe('HTTP guard (enableAuthentication preHandler)', () => {
         for (const path of ['/v1/sessions', '/v1/machines', '/v1/kv', '/v1/lmc/marketplace', '/v1/lmc/shared-machines', '/v1/lmc/accounts/me', '/v1/lmc/dingtalk/me', '/v1/account/profile', '/v1/lmc/session', '/v1/lmc/identity', '/index.html']) {
             app.get(path, ok);
         }
-        for (const path of ['/v1/lmc/terminal', '/v1/lmc/logout', '/v1/lmc/accounts/x/approve', '/v1/auth/response']) app.post(path, ok);
+        for (const path of ['/v1/lmc/terminal', '/v1/lmc/logout', '/v1/lmc/accounts/x/approve', '/v1/auth/response', '/v1/lmc/cluster/runs']) app.post(path, ok);
         await app.ready();
         return app;
     }
@@ -247,6 +247,35 @@ describe('HTTP guard (enableAuthentication preHandler)', () => {
         expect((await app.inject({ method: 'GET', url: '/v1/machines', headers: bearer(PENDING) })).statusCode).toBe(403);
         memberPolicyStore.setApprovalPending(PENDING, false, ADMIN);
         expect((await app.inject({ method: 'GET', url: '/v1/machines', headers: bearer(PENDING) })).statusCode).toBe(200);
+    });
+
+    it('enforces pending-approval and group-bot runtimeScope gates even with lowercase or tab-separated Bearer headers', async () => {
+        const app = await buildApp();
+
+        // Pending account cannot bypass via lowercase "bearer" or tab separator
+        for (const header of [`bearer ${tokenFor(PENDING)}`, `BEARER\t${tokenFor(PENDING)}`]) {
+            const res = await app.inject({ method: 'GET', url: '/v1/sessions', headers: { authorization: header } });
+            expect(res.statusCode, header).toBe(403);
+            expect(res.json()).toEqual({ error: '账号待管理员分配权限，暂不可用', code: PENDING_APPROVAL_CODE });
+        }
+
+        // Group-bot session token cannot bypass global runtimeScope via lowercase "bearer" or tab separator
+        const groupTok = 'group_session_token_'.padEnd(43, 'g');
+        mock.verify.mockImplementation(async (token: string) => {
+            if (token === groupTok) {
+                return { userId: MEMBER, kind: 'session', extras: { sessionId: 's-grp', machineId: 'm-1', botMode: 'group' } };
+            }
+            return TOKENS.has(token) ? { userId: TOKENS.get(token)!, kind: 'web' } : null;
+        });
+        for (const header of [`Bearer ${groupTok}`, `bearer ${groupTok}`, `BEARER\t${groupTok}`]) {
+            const res = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/cluster/runs',
+                headers: { authorization: header },
+                payload: { engine: 'claude', hubSessionId: 's-grp' },
+            });
+            expect(res.statusCode, header).toBe(403);
+        }
     });
 });
 

@@ -31,6 +31,30 @@ export const WORKSPACE_TOOL_NAMES = [
 
 export type WorkspaceToolName = typeof WORKSPACE_TOOL_NAMES[number];
 
+/**
+ * Workspace tools that spawn processes, write the workspace, drive a terminal or a browser.
+ * They are never registered for a group-bot read-only sandbox, never pre-approved outside
+ * bypass/yolo, and refused in plan mode. Everything else in WORKSPACE_TOOL_NAMES is read-only or UI.
+ */
+export const WORKSPACE_MUTATING_TOOL_NAMES = [
+    'preview_start',
+    'preview_stop',
+    'request_terminal_handoff',
+    'terminal_send',
+    'terminal_close',
+    'manage_worktree',
+    'create_checkpoint',
+    'restore_checkpoint',
+    'request_browser_handoff',
+    'browser_inspect_diagnostics',
+] as const satisfies readonly WorkspaceToolName[];
+
+export type WorkspaceMutatingToolName = typeof WORKSPACE_MUTATING_TOOL_NAMES[number];
+
+export function isWorkspaceMutatingTool(name: string): name is WorkspaceMutatingToolName {
+    return (WORKSPACE_MUTATING_TOOL_NAMES as readonly string[]).includes(name);
+}
+
 export const presentInteractivePanelSchema = {
     id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/).optional()
         .describe('Stable panel identifier (default: "panel-main"). Reuse the same id to update the pinned panel in place without spamming the chat timeline.'),

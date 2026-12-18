@@ -73,10 +73,30 @@ export function isApiPath(pathname: string): boolean {
     return /^\/v\d+\//.test(pathname);
 }
 
+const BEARER_AUTH_RE = /^Bearer[ \t]+(\S+)$/i;
+
+/**
+ * Single shared RFC 6750 Bearer parser used by both global authentication hooks
+ * and route-local auth guards so scheme case or whitespace differences can never
+ * bypass global runtimeScope / group-bot / pending-approval checks.
+ */
+export function parseBearerAuthorization(header: unknown): { isBearer: boolean; token: string | null } {
+    if (typeof header !== 'string') return { isBearer: false, token: null };
+    const trimmed = header.trim();
+    if (!trimmed) return { isBearer: false, token: null };
+    const match = BEARER_AUTH_RE.exec(trimmed);
+    if (match) return { isBearer: true, token: match[1] };
+    return { isBearer: false, token: null };
+}
+
 export function extractAuthorizationToken(header: unknown): string | null {
     if (typeof header !== 'string') return null;
-    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : header.trim();
-    return token.length > 0 ? token : null;
+    const trimmed = header.trim();
+    if (!trimmed) return null;
+    const parsed = parseBearerAuthorization(trimmed);
+    if (parsed.isBearer) return parsed.token;
+    // Preserve bare-token routes only when there is no scheme whitespace.
+    return /\s/.test(trimmed) ? null : trimmed;
 }
 
 export type PendingGuardDeps = {

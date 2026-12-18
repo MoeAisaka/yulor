@@ -1055,6 +1055,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     actorRole: policyAccountId ? 'member' : 'admin',
     sharedProject: sharedRuntime?.project,
     ...(ownerDirectSqlServers.length > 0 ? { directSqlServers: ownerDirectSqlServers } : {}),
+    isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+    getPermissionMode: () => permissionMode,
   });
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;

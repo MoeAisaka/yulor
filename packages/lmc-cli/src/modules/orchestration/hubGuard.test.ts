@@ -1,4 +1,5 @@
-import { createMcpServer, startHappyServer, HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
+import { createMcpServer, startHappyServer, GROUP_BOT_EXCLUDED_TOOL_NAMES, HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
+import { isWorkspaceMutatingTool, WORKSPACE_MUTATING_TOOL_NAMES, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { describe, expect, it, vi } from 'vitest';
 import { hubCodexPermissionMode, hubDisallowedTools, hubCodexApprovalDenied, HUB_CODEX_DENIAL, hubCodexMcpTools } from './hubGuard';
@@ -122,5 +123,85 @@ it('hides admin governance tools from member sessions while keeping common + man
         running?.stop();
         register.mockRestore();
         await memberServer?.close();
+    }
+});
+
+it('never registers or lists mutating/exec, scheduling, cross-session or LAN tools for a DingTalk group-bot session', async () => {
+    const register = vi.spyOn(McpServer.prototype, 'registerTool');
+    let server: McpServer | undefined;
+    let running: Awaited<ReturnType<typeof startHappyServer>> | undefined;
+    const mail = {} as any;
+    const handoff = { isPending: () => false, submit: () => false };
+    try {
+        server = createMcpServer(async () => ({ success: true }), mail, handoff,
+            async () => ({ entries: [], hasMore: false }), () => null, null,
+            {} as any, null, async () => ({ state: 'ready' }), async () => ({ shares: [] }), {} as any, {} as any,
+            { role: 'admin', isGroupBot: true });
+        running = await startHappyServer({ sessionId: 'group-bot-test' } as any, mail, handoff,
+            { cwd: '/tmp', machineId: 'test', isGroupBot: true, getPermissionMode: () => 'bypassPermissions' });
+        const registered = register.mock.calls.map(call => call[0] as string).sort();
+        expect(running.toolNames.sort()).toEqual(registered);
+        for (const forbidden of [...GROUP_BOT_EXCLUDED_TOOL_NAMES]) {
+            expect(registered, forbidden).not.toContain(forbidden);
+            expect(running.toolNames, forbidden).not.toContain(forbidden);
+        }
+        for (const kept of ['preview_status', 'preview_inspect', 'list_checkpoints', 'present_interactive_panel', 'report_task', 'publish_file', 'list_sessions']) {
+            expect(registered, kept).toContain(kept);
+        }
+    } finally {
+        running?.stop();
+        register.mockRestore();
+        await server?.close();
+    }
+});
+
+it('partitions workspace tools into mutating/exec vs read-only/UI', () => {
+    expect([...WORKSPACE_MUTATING_TOOL_NAMES].sort()).toEqual([
+        'browser_inspect_diagnostics', 'create_checkpoint', 'manage_worktree', 'preview_start', 'preview_stop',
+        'request_browser_handoff', 'request_terminal_handoff', 'restore_checkpoint', 'terminal_close', 'terminal_send',
+    ]);
+    expect(WORKSPACE_TOOL_NAMES.filter((name) => !isWorkspaceMutatingTool(name)).sort()).toEqual([
+        'await_plan_review', 'await_ui_action', 'diff_checkpoint', 'list_checkpoints', 'list_review_items', 'post_review_item',
+        'present_interactive_panel', 'preview_inspect', 'preview_status', 'resolve_review_item', 'submit_plan', 'terminal_read',
+    ]);
+    // Claude pre-approves only the read-only/UI subset; bypass/yolo still auto-approves the rest at the SDK.
+    const allowed = HAPPY_MCP_TOOL_NAMES.filter((name) => !isWorkspaceMutatingTool(name));
+    for (const name of WORKSPACE_MUTATING_TOOL_NAMES) expect(allowed).not.toContain(name);
+    expect(allowed).toContain('change_title');
+});
+
+it('excludes admin governance, extension, notification, sharing and review-queue writes from an admin-hosted group-bot session', async () => {
+    const register = vi.spyOn(McpServer.prototype, 'registerTool');
+    let server: McpServer | undefined;
+    let running: Awaited<ReturnType<typeof startHappyServer>> | undefined;
+    const mail = {} as any;
+    const handoff = { isPending: () => false, submit: () => false };
+    const lockedOut = [
+        'admin_manage_marketplace', 'admin_manage_members', 'manage_extensions', 'send_notification',
+        'share_file', 'post_review_item', 'resolve_review_item',
+    ];
+    try {
+        server = createMcpServer(async () => ({ success: true }), mail, handoff,
+            async () => ({ entries: [], hasMore: false }), () => null, null,
+            {} as any, null, async () => ({ state: 'ready' }), async () => ({ shares: [] }),
+            { actorRole: 'admin', isSharedRuntime: false, sessionTitle: () => 'Group' } as any, {} as any,
+            { role: 'admin', includeAdmin: true, isGroupBot: true });
+        running = await startHappyServer({ sessionId: 'admin-group-bot-test' } as any, mail, handoff,
+            { cwd: '/tmp', machineId: 'test', actorRole: 'admin', isGroupBot: true });
+        const registered = register.mock.calls.map(call => call[0] as string);
+        expect(running.actorRole).toBe('admin');
+        expect(running.includeAdminTools).toBe(false);
+        for (const name of lockedOut) {
+            expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name), name).toBe(true);
+            expect(registered, name).not.toContain(name);
+            expect(running.toolNames, name).not.toContain(name);
+        }
+        // Read-only review queue and file publishing remain.
+        expect(registered).toContain('list_review_items');
+        expect(registered).toContain('publish_file');
+    } finally {
+        running?.stop();
+        register.mockRestore();
+        await server?.close();
     }
 });
