@@ -17,7 +17,9 @@ import { registerAccountRoutes } from './access/routes';
 import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
 import { registerCommandRoutes } from './access/commandRoutes';
-import { createAndDispatchSharedWorkerRun, registerDeviceRunRoutes, resumeSharedWorkerRun } from './access/deviceRuns';
+import { buildMemberCloudNodeLabelMap, createAndDispatchSharedWorkerRun, filterListableSharedMachineIds, registerDeviceRunRoutes, resolveClusterMachineEngines, resumeSharedWorkerRun } from './access/deviceRuns';
+import { clusterStore } from './access/clusterStore';
+import { resolveAccountClusterPoolId } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
@@ -526,28 +528,75 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 if (resolvedOwn) return resolvedOwn;
             }
 
-            // 2. Shared machines where actor has live execution permission
+            // 2. Shared machines (explicit grants + authorized cluster pool machines) where actor has live execution permission
             if (multiAccountEnabled()) {
-                const grants = await db.lmcResourceGrant.findMany({
-                    where: { accountId: actorId, policy: { kind: 'machine' } },
-                    include: { policy: true },
-                });
-                const candidateIds = Array.from(new Set(
-                    grants
-                        .filter((g) => {
-                            const actions = Array.isArray(g.actions) ? g.actions.filter((a): a is string => typeof a === 'string') : [];
-                            return canExecuteMachine(actions) && canExecuteMachineEngine(actions, agent);
-                        })
-                        .map((g) => g.policy.resourceId),
-                ));
+                const [actorAccount, grants] = await Promise.all([
+                    db.account.findUnique({ where: { id: actorId }, select: { id: true, enabled: true, role: true } }),
+                    db.lmcResourceGrant.findMany({
+                        where: { accountId: actorId, policy: { kind: 'machine' } },
+                        include: { policy: true },
+                    }),
+                ]);
+                const isRegularMember = actorAccount?.role === 'member';
+                const grantOwnerByMachineId = new Map<string, string>();
+                const clusterReadableIds = new Set<string>();
+                const executableIds = new Set<string>();
+                for (const g of grants) {
+                    const actions = Array.isArray(g.actions) ? g.actions.filter((a): a is string => typeof a === 'string') : [];
+                    if (actions.includes('read')) grantOwnerByMachineId.set(g.policy.resourceId, g.policy.ownerAccountId);
+                    if (canExecuteMachine(actions) && canExecuteMachineEngine(actions, agent)) {
+                        executableIds.add(g.policy.resourceId);
+                    }
+                }
+                if (actorAccount?.enabled) {
+                    const clusterIds = clusterStore.listClusterMachineIds();
+                    if (clusterIds.length > 0) {
+                        const clusterMachines = await db.machine.findMany({
+                            where: { id: { in: clusterIds }, accountId: { not: actorId } },
+                            select: { id: true, accountId: true, dataEncryptionKey: true },
+                        });
+                        const actorPool = await resolveAccountClusterPoolId(actorAccount.id, actorAccount.role)
+                            .then((poolId) => ({ poolId }), () => null);
+                        for (const cm of actorPool ? clusterMachines : []) {
+                            if (!cm.dataEncryptionKey) continue;
+                            const engines = await db.$transaction((tx) => resolveClusterMachineEngines(tx, actorAccount, cm, actorPool!)).catch(() => null);
+                            if (engines && engines.length > 0) {
+                                clusterReadableIds.add(cm.id);
+                                if (engines.includes(agent)) executableIds.add(cm.id);
+                            }
+                        }
+                    }
+                }
+                const candidateIds = Array.from(executableIds);
                 if (candidateIds.length > 0) {
+                    let memberLabelById: Map<string, string> | null = null;
+                    if (isRegularMember) {
+                        const allCandidateReadableIds = Array.from(new Set([
+                            ...grantOwnerByMachineId.keys(),
+                            ...clusterReadableIds,
+                        ]));
+                        const readableRows = allCandidateReadableIds.length > 0
+                            ? await db.machine.findMany({
+                                where: { id: { in: allCandidateReadableIds } },
+                                select: { id: true, accountId: true, dataEncryptionKey: true },
+                            })
+                            : [];
+                        const listableIds = filterListableSharedMachineIds({
+                            grantOwnerByMachineId,
+                            clusterReadableIds,
+                            machines: readableRows,
+                        });
+                        memberLabelById = buildMemberCloudNodeLabelMap(listableIds);
+                    }
                     const sharedMachines = await db.machine.findMany({
                         where: { id: { in: candidateIds }, active: true },
                         select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
                     });
                     const exact = sharedMachines.find((m) => m.id === wanted);
                     if (exact) {
-                        const label = await decryptMachineLabel(exact.accountId, exact.dataEncryptionKey, exact.metadata);
+                        const label = isRegularMember
+                            ? { displayName: memberLabelById?.get(exact.id) ?? '云端节点', host: '' }
+                            : await decryptMachineLabel(exact.accountId, exact.dataEncryptionKey, exact.metadata);
                         return {
                             kind: 'shared',
                             machineId: exact.id,
@@ -558,6 +607,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     }
                     const namedMatches: ResolvedTargetMachine[] = [];
                     for (const m of sharedMachines) {
+                        if (isRegularMember) {
+                            const opaqueLabel = memberLabelById?.get(m.id) ?? '';
+                            if (opaqueLabel && opaqueLabel.toLowerCase() === wantedLower) {
+                                namedMatches.push({
+                                    kind: 'shared',
+                                    machineId: m.id,
+                                    machineName: opaqueLabel,
+                                    ownerId: m.accountId,
+                                    hasEncryptionKey: Boolean(m.dataEncryptionKey),
+                                });
+                            }
+                            continue;
+                        }
                         const label = await decryptMachineLabel(m.accountId, m.dataEncryptionKey, m.metadata);
                         if (
                             (label.displayName && label.displayName.toLowerCase() === wantedLower)

@@ -387,7 +387,7 @@ describe('rule 2: group chats are served only when allowlisted', () => {
         expect(w.posted).toHaveLength(0);
         expect(w.created).toHaveLength(0);
         expect(w.replies()).toHaveLength(1);
-        expect(w.replies()[0]).toContain('白名单');
+        expect(w.replies()[0]).toContain('暂未启用 Yulor 机器人');
         const status = w.bridge.status();
         expect(status.recentBlockedGroups).toEqual([{ conversationId: 'cidGROUP0001', title: 'Product Team', lastSeenAt: new Date(w.now()).toISOString(), lastSenderName: 'Bob', hitCount: 2 }]);
         w.advance(5 * 60_000 + 1);
@@ -582,7 +582,7 @@ describe('rule 4: source framing and model routing', () => {
         w.member('staff001');
         await w.turn(dm('hello'));
         expect(w.created).toHaveLength(0);
-        expect(w.replies().pop()).toContain('算力引擎');
+        expect(w.replies().pop()).toContain('暂无可用对话模型');
     });
 });
 
@@ -891,7 +891,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         await w.turn(dm('单聊不行'));
         expect(w.posted).toHaveLength(1);
         expect(w.created).toHaveLength(1);
-        expect(w.replies().pop()).toBe('你的账号尚未开通公司钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。');
+        expect(w.replies().pop()).toBe('当前账号暂未启用公司钉钉机器人服务，如需使用请联系团队支持协助开启。');
         // A pending (not yet approved) bound member is a current employee too: group yes, single chat no.
         w.member('staff-pending', { approvalPending: true });
         await w.turn(from('staff-pending', 'Carol', '我还在待审批'));
@@ -1249,7 +1249,7 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         w.member('staff001');
         const command = async (text: string) => { w.advance(1_001); await w.turn(dm(text)); return w.replies().pop() ?? ''; };
         expect(await command('/effort')).toContain('medium');
-        expect(await command('/effort high')).toContain('不能');
+        expect(await command('/effort high')).toContain('暂不支持');
         await w.turn(dm('q1'));
         expect(w.posted[0].record.meta.effort).toBe('medium');
         expect(await command('/EFFORT low')).toContain('low');
@@ -1771,7 +1771,7 @@ describe('single chat: continuing a native session (v2.10.53)', () => {
         w.advance(6_000);
         await w.turn(dm('/use 0'));
         await w.turn(dm('新问题'));
-        expect(w.last()).toContain('算力引擎');
+        expect(w.last()).toContain('暂无可用对话模型');
     });
 
     it('goes straight to the landing session when there is nothing else to continue or the list cannot be read', async () => {
@@ -2101,13 +2101,13 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         w.catalog.models = { agy: [AGY[0]] };
         expect(await w.ask('/model')).not.toContain('carbon');
         const refused = await w.ask('/model gemini-4-carbon');
-        expect(refused).toContain('没有切换');
-        expect(refused).toContain('仅限执行节点');
-        expect(await w.ask('/model gemini-9-unknown')).toContain('无权使用模型');
-        expect(await w.ask('/model claude-sonnet-5-5')).toContain('不能切换到 Claude 的模型');
+        expect(refused).toContain('暂未切换');
+        expect(refused).toContain('系统会按需自动协同处理');
+        expect(await w.ask('/model gemini-9-unknown')).toContain('暂不支持切换到');
+        expect(await w.ask('/model claude-sonnet-5-5')).toContain('暂不支持切换到 Claude 的模型');
         // Even a list that says too much does not get past the policy.
         w.catalog.models = { agy: AGY };
-        expect(await w.ask('/model carbon')).toContain('仅限执行节点');
+        expect(await w.ask('/model carbon')).toContain('系统会按需自动协同处理');
         await w.turn(dm('问题'));
         expect(w.meta().model).toBe('gemini-4-neon');
     });
@@ -2170,15 +2170,15 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         const held = chat({ policy: policyOf({ modelPolicy: { modelEffortLevels: { agy: { 'gemini-4-carbon': ['low', 'medium'] } } } }) });
         await held.ask('/model carbon');
         const refused = await held.ask('/effort xhigh');
-        expect(refused).toContain('不能在当前模型上使用 xhigh');
-        expect(refused).toContain('允许档位：low / medium');
+        expect(refused).toContain('当前模型暂不支持 xhigh 思考深度');
+        expect(refused).toContain('支持以下思考深度：low / medium');
         await held.turn(dm('问题'));
         expect(held.meta().effort).toBe('medium');
 
         // A picked session is judged on the model it really runs.
         const picked = chat({ policy: policyOf({ modelPolicy: { modelEffortLevels: { claude: { 'claude-opus-5-5': ['low'] } } } }) });
         await picked.attachNative();
-        expect(await picked.ask('/effort high')).toContain('不能在当前模型上使用 high');
+        expect(await picked.ask('/effort high')).toContain('当前模型暂不支持 high 思考深度');
         expect(await picked.ask('/effort low')).toContain('已调整为 low');
     });
 
@@ -2200,7 +2200,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         expect(await w.ask('切到 carbon')).toContain('模型已切换为 gemini-4-carbon');
         expect(await w.ask('切换思考层级为 超高')).toContain('xhigh');
         expect(await w.ask('切换模型')).toContain('你可以使用的模型');
-        expect(await w.ask('切到 claude-sonnet-5-5')).toContain('不能切换到 Claude 的模型');
+        expect(await w.ask('切到 claude-sonnet-5-5')).toContain('暂不支持切换到 Claude 的模型');
         expect(w.posted).toHaveLength(0);
         // A branch, not a model: it goes to the agent.
         await w.turn(dm('切到 main'));

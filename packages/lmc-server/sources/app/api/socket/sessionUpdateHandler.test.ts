@@ -64,7 +64,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                     ...storedInteractive,
                     modelMode: 'claude-fable-5-2',
                 },
-            })).toThrow(/仅限执行节点/);
+            })).toThrow(/系统会按需自动协同处理/);
 
             // Also reject smuggling a worker-only model through sharedLaunch.modelMode.
             expect(() => validateUserScopedSessionMetadataUpdate({
@@ -76,7 +76,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                     ...storedInteractive,
                     sharedLaunch: { modelMode: 'claude-fable-5-2' },
                 },
-            })).toThrow(/仅限执行节点/);
+            })).toThrow(/系统会按需自动协同处理/);
 
             // Effort-only sharedLaunch edit with omitted or 'default' model must still fail closed on interactive sessions.
             for (const omittedOrDefault of [undefined, 'default'] as const) {
@@ -91,7 +91,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                             ? { modelMode: omittedOrDefault, effortLevel: 'high' }
                             : { effortLevel: 'high' },
                     },
-                })).toThrow(/仅执行节点/);
+                })).toThrow(/明确选择一个可直接使用的模型/);
             }
 
             // Effort-only sharedLaunch edit with an explicit interactive-allowed model succeeds.
@@ -149,7 +149,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
             trustedFlavor: 'claude',
             storedMeta: { ...storedWorker, modelMode: 'claude-sonnet-5-5' },
             nextMeta: { ...storedWorker, modelMode: 'claude-fable-5-2' },
-        })).toThrow(/仅限执行节点/);
+        })).toThrow(/系统会按需自动协同处理/);
     });
 
     it('never restricts admin metadata updates', () => {
@@ -232,7 +232,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
             trustedFlavor: 'claude',
             storedMeta: { ...staleInteractive, modelMode: 'claude-sonnet-5-5', effortLevel: 'medium', fastMode: false },
             nextMeta: { ...staleInteractive, modelMode: 'claude-opus-5-5', effortLevel: 'medium', fastMode: false },
-        })).toThrow(/仅限执行节点/);
+        })).toThrow(/系统会按需自动协同处理/);
 
         // 5. P1-1 regression: deleting top-level modelMode so effective launch falls back to stale worker-only sharedLaunch.modelMode MUST fail closed.
         expect(() => validateUserScopedSessionMetadataUpdate({
@@ -250,7 +250,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                 effortLevel: 'medium',
                 sharedLaunch: { modelMode: 'claude-opus-5-5' },
             },
-        })).toThrow(/仅限执行节点/);
+        })).toThrow(/系统会按需自动协同处理/);
 
         // 6. P1-1 Bypass B regression: setting explicit modelMode: null while sharedLaunch.modelMode stays sonnet
         // resolves to engine default (empty) at claim time and MUST fail closed on engines with workerOnlyModels.
@@ -270,7 +270,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                 effortLevel: 'medium',
                 sharedLaunch: { modelMode: 'claude-sonnet-5-5' },
             },
-        })).toThrow(/仅执行节点/);
+        })).toThrow(/明确选择一个可直接使用的模型/);
 
         // 6b. P1-1 Bypass A regression: replacing modelMode with currentModelCode while stale worker-only
         // sharedLaunch.modelMode remains MUST NOT disguise the fallback to opus.
@@ -290,7 +290,7 @@ describe('validateUserScopedSessionMetadataUpdate (anti-forgery & workerOnly)', 
                 effortLevel: 'medium',
                 sharedLaunch: { modelMode: 'claude-opus-5-5' },
             },
-        })).toThrow(/仅限执行节点/);
+        })).toThrow(/系统会按需自动协同处理/);
 
         // 7. P1-2 regression: smuggling sharedLaunch.fastMode = true when allowFastMode = false MUST fail closed.
         expect(() => validateUserScopedSessionMetadataUpdate({

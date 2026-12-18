@@ -562,3 +562,41 @@ describe('department-isolated compute pools (v2.10.50)', () => {
         expect(mocks.loadCalls).toContainEqual({ poolId: null });
     });
 });
+
+describe('cluster overview member fleet masking (v2.10.56)', () => {
+    it('never reveals exact node counts to a member while admin and co_admin keep exact counts', async () => {
+        const a = app();
+        mocks.accounts.set('co', { id: 'co', enabled: true, role: 'co_admin' });
+        mocks.tokens.set('co-web', { userId: 'co', kind: 'web' });
+        const base = mocks.nodes[0] as Record<string, unknown>;
+        mocks.nodes = [
+            base,
+            { ...base, machineId: 'node2' },
+            { ...base, machineId: 'node3' },
+            { ...base, machineId: 'node4', active: false },
+        ];
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');
+
+        const member = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
+        expect(member).toMatchObject({ role: 'member', enabled: true, allowedEngines: ['claude'], onlineNodeCount: 1, totalNodeCount: 1, availableEngines: ['claude'] });
+        expect(member.pool).toBeDefined();
+        expect(member.modelCatalogs).toBeDefined();
+        expect(member.nodes).toBeUndefined();
+
+        for (const token of ['admin-web', 'co-web']) {
+            const view = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth(token) })).json();
+            expect(view, token).toMatchObject({ role: 'admin', onlineNodeCount: 3, totalNodeCount: 4 });
+            expect(view.nodes, token).toHaveLength(4);
+        }
+
+        // All nodes offline: the member learns "exists but offline" (0 / 1) only.
+        mocks.nodes = (mocks.nodes as Array<Record<string, unknown>>).map((n) => ({ ...n, active: false }));
+        const offline = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
+        expect(offline).toMatchObject({ onlineNodeCount: 0, totalNodeCount: 1, availableEngines: [] });
+
+        // Without cluster engines nothing is revealed at all.
+        memberPolicyStore.set('member', { clusterAccess: { enabled: false, engines: [] } }, 'admin');
+        const none = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
+        expect(none).toMatchObject({ enabled: false, onlineNodeCount: 0, totalNodeCount: 0 });
+    });
+});

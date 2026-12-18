@@ -97,6 +97,75 @@ export interface YulorAdminHardware extends YulorHardwareHeadroom {
     load1m?: number | null;
 }
 
+export interface MemberWorkerDispatchCapabilities {
+    modelsByEngine?: Partial<Record<'claude' | 'codex' | 'agy', string[]>>;
+    effortLevels?: string[];
+    effortLevelsByModel?: Partial<Record<'claude' | 'codex' | 'agy', Record<string, string[]>>>;
+}
+
+export function buildMemberDispatchCapabilities(
+    policy: YulorAccountModelPolicy | null | undefined,
+): MemberWorkerDispatchCapabilities | null {
+    if (!policy) return null;
+    const engines = ['claude', 'codex', 'agy'] as const;
+    const modelsByEngine: Partial<Record<'claude' | 'codex' | 'agy', string[]>> = {};
+    for (const eng of engines) {
+        const interactive = Array.isArray(policy.allowedModels?.[eng]) ? policy.allowedModels![eng]! : [];
+        const workerExtra = Array.isArray(policy.workerOnlyModels?.[eng]) ? policy.workerOnlyModels![eng]! : [];
+        if (interactive.length > 0) {
+            modelsByEngine[eng] = Array.from(new Set([...interactive, ...workerExtra].filter(Boolean)));
+        }
+    }
+    const effortLevels = Array.isArray(policy.allowedEffortLevels) && policy.allowedEffortLevels.length > 0
+        ? Array.from(new Set(policy.allowedEffortLevels.filter(Boolean)))
+        : undefined;
+    const effortLevelsByModel = policy.modelEffortLevels && Object.keys(policy.modelEffortLevels).length > 0
+        ? policy.modelEffortLevels
+        : undefined;
+    const hasModels = Object.keys(modelsByEngine).length > 0;
+    if (!hasModels && !effortLevels && !effortLevelsByModel) return null;
+    return {
+        ...(hasModels ? { modelsByEngine } : {}),
+        ...(effortLevels ? { effortLevels } : {}),
+        ...(effortLevelsByModel ? { effortLevelsByModel } : {}),
+    };
+}
+
+export function sanitizeQuotaHeadroomForMember(
+    headroom: Record<string, YulorEngineQuotaHeadroom> | undefined,
+): Record<string, { status: YulorEngineQuotaHeadroom['status'] }> | undefined {
+    if (!headroom) return undefined;
+    const out: Record<string, { status: YulorEngineQuotaHeadroom['status'] }> = {};
+    for (const [eng, val] of Object.entries(headroom)) {
+        if (val && typeof val.status === 'string') {
+            out[eng] = { status: val.status };
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function sanitizeHardwareHeadroomForMember(
+    headroom: YulorHardwareHeadroom | undefined,
+): { status: YulorHardwareHeadroom['status'] } | undefined {
+    if (!headroom || typeof headroom.status !== 'string') return undefined;
+    return { status: headroom.status };
+}
+
+function foldEgressIntoCliAvailability(
+    cliAvailability: Record<string, unknown> | object | undefined,
+    egressStatus: Record<string, string> | undefined,
+): Record<string, unknown> | undefined {
+    if (!cliAvailability) return undefined;
+    const base = { ...(cliAvailability as Record<string, unknown>) };
+    if (!egressStatus) return base;
+    for (const [eng, st] of Object.entries(egressStatus)) {
+        if (st === 'unreachable' || st === 'region_restricted') {
+            base[eng] = false;
+        }
+    }
+    return base;
+}
+
 export interface YulorMachineSummary {
     id: string;
     active: boolean;
@@ -107,7 +176,8 @@ export interface YulorMachineSummary {
     canExecute?: boolean;
     allowedEngines?: string[];
     agentVersion?: string;
-    concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+    concurrencyLimits?: { accountLimit: number; machineTotalLimit?: number };
+    currentAccountActive?: number;
     cliAvailability?: Record<string, unknown>;
     modelCatalogs?: Record<string, unknown>;
     egressStatus?: Record<string, string>;
@@ -182,6 +252,8 @@ export interface YulorToolPort {
     fetchMachines(): Promise<YulorMachineSummary[]>;
     /** Effective model/worker-only policy captured from `/v1/lmc/shared-machines` for non-admin sessions. */
     readAccountModelPolicy?: () => YulorAccountModelPolicy | null;
+    /** Opaque self-machine label captured from `/v1/lmc/shared-machines` for non-admin sessions. */
+    readSelfOpaqueMachineName?: () => string | null;
     queryUsage(params: { startTime: number; endTime: number; groupBy: 'hour' | 'day' }): Promise<unknown>;
     sendPushEvent(sessionId: string, payload: { kind: 'done' | 'permission' | 'question'; title: string; body: string; data?: Record<string, unknown> }): Promise<unknown>;
     listFiles(limit: number): Promise<unknown>;
@@ -213,6 +285,7 @@ export function createHttpYulorPort(opts: {
     const authHeaders = { Authorization: `Bearer ${opts.token}`, 'Content-Type': 'application/json' };
     const kv = createHttpKvClient(opts.token, base);
     let latestAccountModelPolicy: YulorAccountModelPolicy | null = null;
+    let latestSelfOpaqueMachineName: string | null = null;
 
     return {
         sessionId: opts.sessionId,
@@ -283,7 +356,8 @@ export function createHttpYulorPort(opts: {
                         canExecute?: boolean;
                         allowedEngines?: string[];
                         agentVersion?: string;
-                        concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+                        concurrencyLimits?: { accountLimit: number; machineTotalLimit?: number };
+                        currentAccountActive?: number;
                         cliAvailability?: Record<string, unknown>;
                         modelCatalogs?: Record<string, unknown>;
                         egressStatus?: Record<string, string>;
@@ -297,6 +371,11 @@ export function createHttpYulorPort(opts: {
                 );
                 latestAccountModelPolicy = res.data?.modelPolicy ?? null;
                 const list = Array.isArray(res.data?.machines) ? res.data.machines : [];
+                const selfId = opts.machineId();
+                const selfEntry = selfId ? list.find((m) => m.id === selfId) : undefined;
+                if (selfEntry && typeof selfEntry.name === 'string' && selfEntry.name.trim()) {
+                    latestSelfOpaqueMachineName = selfEntry.name.trim();
+                }
                 return list.map((m) => ({
                     id: m.id,
                     name: m.name,
@@ -308,6 +387,9 @@ export function createHttpYulorPort(opts: {
                     allowedEngines: m.allowedEngines,
                     agentVersion: m.agentVersion,
                     concurrencyLimits: m.concurrencyLimits,
+                    ...(typeof m.currentAccountActive === 'number' && Number.isFinite(m.currentAccountActive) && m.currentAccountActive >= 0
+                        ? { currentAccountActive: Math.floor(m.currentAccountActive) }
+                        : {}),
                     ...(m.cliAvailability ? { cliAvailability: m.cliAvailability } : {}),
                     ...(m.modelCatalogs ? { modelCatalogs: m.modelCatalogs } : {}),
                     ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
@@ -344,6 +426,9 @@ export function createHttpYulorPort(opts: {
         },
         readAccountModelPolicy() {
             return latestAccountModelPolicy;
+        },
+        readSelfOpaqueMachineName() {
+            return latestSelfOpaqueMachineName;
         },
         async queryUsage(params) {
             const res = await axios.post(
@@ -660,7 +745,8 @@ function buildAccountAndMachineConcurrency(params: {
     machines?: Array<{
         id: string;
         name?: string;
-        concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
+        concurrencyLimits?: { accountLimit: number; machineTotalLimit?: number };
+        currentAccountActive?: number;
     }>;
 }): {
     perMachine: Record<string, MachineConcurrencyView>;
@@ -724,12 +810,22 @@ function buildAccountAndMachineConcurrency(params: {
 
     const perMachine: Record<string, MachineConcurrencyView> = {};
     const activeByMachine: CurrentAccountConcurrencySummary['activeByMachine'] = {};
+    const hasServerPerMachineCounts = isNonAdmin
+        && machines.some((m) => typeof m.currentAccountActive === 'number' && Number.isFinite(m.currentAccountActive));
 
     for (const mId of allMachineIds) {
         const info = machineInfoById.get(mId);
         const cap = capabilitiesByMachine[mId];
-        const hostname = cap?.hostname ?? info?.name ?? (mId === selfMachineId ? selfHost : mId);
-        const currentAccountActive = accountCountByMachineId.get(mId) ?? 0;
+        const machineLabel = isNonAdmin
+            ? (info?.name || '云端节点')
+            : (cap?.hostname ?? info?.name ?? (mId === selfMachineId ? selfHost : mId));
+        const dirActive = accountCountByMachineId.get(mId) ?? 0;
+        const serverActive = isNonAdmin && typeof info?.currentAccountActive === 'number' && Number.isFinite(info.currentAccountActive)
+            ? Math.max(0, Math.floor(info.currentAccountActive))
+            : undefined;
+        const currentAccountActive = serverActive !== undefined
+            ? (mId === selfMachineId ? Math.max(serverActive, dirActive, 1) : serverActive)
+            : dirActive;
 
         let hostSnapshot: MachineConcurrencySnapshot | undefined = !isNonAdmin ? cap?.concurrency : undefined;
         if (!hostSnapshot && !isNonAdmin && mId === selfMachineId && localLimits) {
@@ -750,31 +846,41 @@ function buildAccountAndMachineConcurrency(params: {
             };
             perMachine[mId] = view;
             if (currentAccountActive > 0) {
-                activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+                activeByMachine[machineLabel] = (activeByMachine[machineLabel] ?? 0) + currentAccountActive;
             }
         } else if (info?.concurrencyLimits) {
             const accountLimit = info.concurrencyLimits.accountLimit;
-            const machineTotalLimit = info.concurrencyLimits.machineTotalLimit;
+            const machineTotalLimit = isNonAdmin ? undefined : info.concurrencyLimits.machineTotalLimit;
             const accountRemaining = accountLimit === 0 ? null : Math.max(0, accountLimit - currentAccountActive);
-            const unlimited = accountLimit === 0 && machineTotalLimit === 0;
+            const unlimited = accountLimit === 0 && (machineTotalLimit === undefined || machineTotalLimit === 0);
             perMachine[mId] = {
                 currentAccountActive,
                 accountLimit,
                 accountRemaining,
-                machineTotalLimit,
+                ...(machineTotalLimit !== undefined ? { machineTotalLimit } : {}),
                 unlimited,
             };
             if (currentAccountActive > 0) {
-                activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+                activeByMachine[machineLabel] = (activeByMachine[machineLabel] ?? 0) + currentAccountActive;
             }
         } else if (currentAccountActive > 0) {
-            activeByMachine[hostname] = (activeByMachine[hostname] ?? 0) + currentAccountActive;
+            activeByMachine[machineLabel] = (activeByMachine[machineLabel] ?? 0) + currentAccountActive;
         }
     }
 
-    for (const [name, count] of unmatchedMachineCounts.entries()) {
-        if (count > 0) {
-            activeByMachine[name] = (activeByMachine[name] ?? 0) + count;
+    const dirTotal = visibleSessions.length + (selfSeenInDirectory ? 0 : 1);
+    const summedPerMachineActive = Object.values(activeByMachine).reduce((sum, n) => sum + n, 0);
+    if (hasServerPerMachineCounts) {
+        const unaccounted = Math.max(0, dirTotal - summedPerMachineActive);
+        if (unaccounted > 0) {
+            activeByMachine['云端节点'] = (activeByMachine['云端节点'] ?? 0) + unaccounted;
+        }
+    } else {
+        for (const [name, count] of unmatchedMachineCounts.entries()) {
+            if (count > 0) {
+                const key = isNonAdmin ? '云端节点' : name;
+                activeByMachine[key] = (activeByMachine[key] ?? 0) + count;
+            }
         }
     }
 
@@ -794,7 +900,9 @@ function buildAccountAndMachineConcurrency(params: {
         }
     }
 
-    const totalActiveSessions = visibleSessions.length + (selfSeenInDirectory ? 0 : 1);
+    const totalActiveSessions = hasServerPerMachineCounts
+        ? Math.max(dirTotal, summedPerMachineActive)
+        : dirTotal;
     return {
         perMachine,
         currentAccountConcurrency: {
@@ -975,47 +1083,49 @@ export async function runGetQuotaStatus(
             active: boolean;
             allowedEngines?: string[];
             egressStatus?: Record<string, string>;
-            quotaHeadroom: Record<string, YulorEngineQuotaHeadroom>;
-            hardwareHeadroom?: YulorHardwareHeadroom;
+            quotaHeadroom: Record<string, { status: YulorEngineQuotaHeadroom['status'] } | YulorEngineQuotaHeadroom>;
+            hardwareHeadroom?: { status: YulorHardwareHeadroom['status'] } | YulorHardwareHeadroom;
         }> = {};
-        const hardwareByMachine: Record<string, YulorAdminHardware | YulorHardwareHeadroom> = {};
-        for (const m of fetchedMachines) {
+        const hardwareByMachine: Record<string, YulorAdminHardware | { status: YulorHardwareHeadroom['status'] }> = {};
+        fetchedMachines.forEach((m, index) => {
             const cap = capabilitiesByMachine[m.id];
-            const label = m.name || cap?.hostname || m.id;
+            const label = isNonAdmin ? (m.name || `云端节点 ${index + 1}`) : (m.name || cap?.hostname || m.id);
             if (isNonAdmin) {
-                if (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0) {
+                const sanitizedQuota = sanitizeQuotaHeadroomForMember(m.quotaHeadroom);
+                const sanitizedHw = sanitizeHardwareHeadroomForMember(m.hardwareHeadroom);
+                if (sanitizedQuota) {
                     quotaHeadroomByMachine[label] = {
                         id: m.id,
                         active: m.active,
                         ...(Array.isArray(m.allowedEngines) ? { allowedEngines: m.allowedEngines } : {}),
-                        ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
-                        quotaHeadroom: m.quotaHeadroom,
-                        ...(m.hardwareHeadroom ? { hardwareHeadroom: m.hardwareHeadroom } : {}),
+                        quotaHeadroom: sanitizedQuota,
+                        ...(sanitizedHw ? { hardwareHeadroom: sanitizedHw } : {}),
                     };
                 }
-                if (m.hardwareHeadroom) {
-                    hardwareByMachine[label] = m.hardwareHeadroom;
+                if (sanitizedHw) {
+                    hardwareByMachine[label] = sanitizedHw;
                 }
             } else if (m.hardware) {
                 hardwareByMachine[label] = m.hardware;
             }
-        }
+        });
         const hasSharedHeadroom = Object.keys(quotaHeadroomByMachine).length > 0;
         const hasHardwareSummary = Object.keys(hardwareByMachine).length > 0;
-        const accountModelPolicy = isNonAdmin ? (port.readAccountModelPolicy?.() ?? null) : null;
+        const rawAccountModelPolicy = isNonAdmin ? (port.readAccountModelPolicy?.() ?? null) : null;
+        const workerDispatchCapabilities = isNonAdmin ? buildMemberDispatchCapabilities(rawAccountModelPolicy) : null;
 
         return {
             isError: false,
             text: compactJson({
                 capturedAt: new Date(now).toISOString(),
-                quotaSource: isNonAdmin && hasSharedHeadroom ? 'shared-machines' : quotaResult.quotaSource,
+                quotaSource: isNonAdmin && hasSharedHeadroom ? 'managed-nodes' : quotaResult.quotaSource,
                 providerQuota: quotaResult.providerQuota,
                 ...(hasSharedHeadroom ? { quotaHeadroomByMachine } : {}),
                 ...(hasHardwareSummary ? { hardwareByMachine } : {}),
-                ...(accountModelPolicy ? { accountModelPolicy } : {}),
+                ...(workerDispatchCapabilities ? { workerDispatchCapabilities } : {}),
                 poeBalance,
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
-                cliCapabilitiesByMachine: buildCompactCliCapabilitiesByMachine(capabilitiesByMachine, concurrency.perMachine),
+                ...(!isNonAdmin ? { cliCapabilitiesByMachine: buildCompactCliCapabilitiesByMachine(capabilitiesByMachine, concurrency.perMachine) } : {}),
                 usageSummary: { hours, data: usage },
             }),
         };
@@ -1046,51 +1156,76 @@ export async function runListMachines(
             capabilitiesByMachine,
             machines,
         });
+        const selfMachineId = port.machineId();
+        const selfHost = os.hostname();
+        const filtered = includeOffline ? machines : machines.filter(m => m.active);
+        const machineLabelById = new Map<string, string>();
+        filtered.forEach((m, index) => {
+            machineLabelById.set(m.id, isNonAdmin ? (m.name || `云端节点 ${index + 1}`) : (m.name || m.id));
+        });
         const sessionsByMachine = new Map<string, Array<{ sessionId: string; engine: string; title: string; path?: string }>>();
         for (const entry of directory) {
-            const key = entry.descriptor.machine || 'unknown';
+            const rawMachine = entry.descriptor.machine || 'unknown';
+            const key = isNonAdmin
+                ? (machineLabelById.get(rawMachine) ?? (rawMachine === selfHost && selfMachineId ? machineLabelById.get(selfMachineId) : undefined) ?? '云端节点')
+                : rawMachine;
             const list = sessionsByMachine.get(key) ?? [];
             list.push({
                 sessionId: entry.sessionId,
                 engine: entry.descriptor.engine,
                 title: entry.descriptor.title,
-                ...(entry.descriptor.path ? { path: entry.descriptor.path } : {}),
+                ...(!isNonAdmin && entry.descriptor.path ? { path: entry.descriptor.path } : {}),
             });
             sessionsByMachine.set(key, list);
         }
 
-        const selfMachineId = port.machineId();
-        const selfHost = os.hostname();
-        const filtered = includeOffline ? machines : machines.filter(m => m.active);
-        const accountModelPolicy = port.readAccountModelPolicy?.() ?? null;
+        const rawAccountModelPolicy = port.readAccountModelPolicy?.() ?? null;
+        const workerDispatchCapabilities = isNonAdmin ? buildMemberDispatchCapabilities(rawAccountModelPolicy) : null;
         const adminQuotaSummary = buildConciseQuotaSummary(quotaResult.quotaSource, quotaResult.providerQuota, poeBalance);
-        const sharedQuotaHeadroomByMachine: Record<string, Record<string, YulorEngineQuotaHeadroom>> = {};
+        const sharedQuotaHeadroomByMachine: Record<string, Record<string, { status: YulorEngineQuotaHeadroom['status'] }>> = {};
         if (isNonAdmin) {
-            for (const m of filtered) {
-                if (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0) {
-                    sharedQuotaHeadroomByMachine[m.name || m.id] = m.quotaHeadroom;
+            filtered.forEach((m, index) => {
+                const sanitized = sanitizeQuotaHeadroomForMember(m.quotaHeadroom);
+                if (sanitized) {
+                    sharedQuotaHeadroomByMachine[m.name || `云端节点 ${index + 1}`] = sanitized;
                 }
-            }
+            });
         }
         const effectiveQuotaSummary = isNonAdmin && Object.keys(sharedQuotaHeadroomByMachine).length > 0
-            ? { source: 'shared-machines', byMachine: sharedQuotaHeadroomByMachine }
+            ? { source: 'managed-nodes', byMachine: sharedQuotaHeadroomByMachine }
             : adminQuotaSummary;
+        const selfOpaqueName = (selfMachineId && machineLabelById.get(selfMachineId)) || '云端节点';
 
         return {
             isError: false,
             text: compactJson({
-                currentMachine: { id: selfMachineId, hostname: selfHost },
-                machines: filtered.map(m => {
+                currentMachine: isNonAdmin
+                    ? { id: selfMachineId, name: selfOpaqueName }
+                    : { id: selfMachineId, hostname: selfHost },
+                machines: filtered.map((m, index) => {
                     const cap = capabilitiesByMachine[m.id];
                     const machineConcurrency = concurrency.perMachine[m.id];
-                    const hostname = cap?.hostname ?? (m.id === selfMachineId ? selfHost : undefined);
-                    const platform = m.platform ?? cap?.platform;
-                    const agentVersion = m.agentVersion ?? cap?.agentVersion;
-                    const mergedCliAvailability = m.cliAvailability ?? cap?.cliAvailability;
+                    const hostname = isNonAdmin ? undefined : (cap?.hostname ?? (m.id === selfMachineId ? selfHost : undefined));
+                    const platform = isNonAdmin ? undefined : (m.platform ?? cap?.platform);
+                    const agentVersion = isNonAdmin ? undefined : (m.agentVersion ?? cap?.agentVersion);
+                    const rawCliAvailability = m.cliAvailability ?? cap?.cliAvailability;
+                    const mergedCliAvailability = isNonAdmin
+                        ? foldEgressIntoCliAvailability(rawCliAvailability, m.egressStatus)
+                        : rawCliAvailability;
                     const mergedModelCatalogs = m.modelCatalogs ?? cap?.modelCatalogs;
+                    const memberName = isNonAdmin ? (m.name || `云端节点 ${index + 1}`) : m.name;
+                    const memberConcurrencyLimits = m.concurrencyLimits
+                        ? (isNonAdmin ? { accountLimit: m.concurrencyLimits.accountLimit } : m.concurrencyLimits)
+                        : undefined;
+                    const memberQuotaHeadroom = isNonAdmin
+                        ? sanitizeQuotaHeadroomForMember(m.quotaHeadroom)
+                        : (m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0 ? m.quotaHeadroom : undefined);
+                    const memberHardwareHeadroom = isNonAdmin
+                        ? sanitizeHardwareHeadroomForMember(m.hardwareHeadroom)
+                        : undefined;
                     return {
                         id: m.id,
-                        ...(m.name ? { name: m.name } : {}),
+                        ...(memberName ? { name: memberName } : {}),
                         ...(hostname ? { hostname } : {}),
                         ...(platform ? { platform } : {}),
                         isCurrentMachine: m.id === selfMachineId,
@@ -1099,20 +1234,21 @@ export async function runListMachines(
                         ...(typeof m.canExecute === 'boolean' ? { canExecute: m.canExecute } : {}),
                         ...(Array.isArray(m.allowedEngines) ? { allowedEngines: m.allowedEngines } : {}),
                         ...(agentVersion ? { agentVersion } : {}),
-                        ...(m.concurrencyLimits ? { concurrencyLimits: m.concurrencyLimits } : {}),
+                        ...(memberConcurrencyLimits ? { concurrencyLimits: memberConcurrencyLimits } : {}),
                         ...(machineConcurrency ? { concurrency: machineConcurrency } : {}),
-                        ...(m.egressStatus ? { egressStatus: m.egressStatus } : {}),
-                        ...(m.quotaHeadroom && Object.keys(m.quotaHeadroom).length > 0 ? { quotaHeadroom: m.quotaHeadroom } : {}),
+                        ...(!isNonAdmin && m.egressStatus ? { egressStatus: m.egressStatus } : {}),
+                        ...(memberQuotaHeadroom ? { quotaHeadroom: memberQuotaHeadroom } : {}),
                         ...(!isNonAdmin && m.hardware ? { hardware: m.hardware } : {}),
-                        ...(isNonAdmin && m.hardwareHeadroom ? { hardwareHeadroom: m.hardwareHeadroom } : {}),
+                        ...(memberHardwareHeadroom ? { hardwareHeadroom: memberHardwareHeadroom } : {}),
                         ...(mergedCliAvailability ? { cliAvailability: mergedCliAvailability } : {}),
-                        ...(cap?.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
-                        ...(cap?.claudeProvider ? { claudeProvider: cap.claudeProvider } : {}),
+                        ...(!isNonAdmin && cap?.cliAccounts ? { cliAccounts: cap.cliAccounts } : {}),
+                        ...(!isNonAdmin && cap?.claudeProvider ? { claudeProvider: cap.claudeProvider } : {}),
                         ...(mergedModelCatalogs ? { modelCatalogs: mergedModelCatalogs } : {}),
-                        ...(cap ? { capabilitiesUpdatedAt: new Date(cap.updatedAt).toISOString() } : {}),
+                        ...(!isNonAdmin && cap ? { capabilitiesUpdatedAt: new Date(cap.updatedAt).toISOString() } : {}),
                     };
                 }),
-                ...(accountModelPolicy ? { accountModelPolicy } : {}),
+                ...(!isNonAdmin && rawAccountModelPolicy ? { accountModelPolicy: rawAccountModelPolicy } : {}),
+                ...(workerDispatchCapabilities ? { workerDispatchCapabilities } : {}),
                 currentAccountConcurrency: concurrency.currentAccountConcurrency,
                 quotaSummary: effectiveQuotaSummary,
                 liveSessionsByMachineName: Object.fromEntries(sessionsByMachine.entries()),

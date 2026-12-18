@@ -339,6 +339,8 @@ export type SharedMachineSummary = {
     lastActiveAt?: number;
     canExecute: boolean;
     allowedEngines?: SharedMachineEngine[];
+    /** Per-account cap; the whole-machine cap is sent to administrators only. */
+    concurrencyLimits?: { accountLimit: number; machineTotalLimit?: number };
     agentVersion?: string;
     cliAvailability?: {
         agy?: boolean;

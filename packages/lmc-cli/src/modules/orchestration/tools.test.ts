@@ -937,4 +937,44 @@ describe('await_report and queued report cleanup', () => {
         const orch = pLegacy.metadata()?.orchestration;
         expect(orch?.role === 'hub' && orch.spawnRequests?.length).toBe(1);
     });
+
+    it('treats opaque self cloud-node alias as local in spawnWorker and reuses standing local workers', async () => {
+        const spawnLocal = vi.fn(async () => ({ success: true, sessionId: 'W-local-opaque' }));
+        const spawnRemote = vi.fn(async () => ({ success: true, sessionId: 'W-unexpected-remote' }));
+        let peers: Array<{ sessionId: string; title: string }> = [];
+        const p = port({} as unknown as Metadata, {
+            localMachineAliases: () => ['云端节点 1'],
+            spawnLocal,
+            spawnRemote,
+            listPeers: async () => peers,
+        });
+
+        const first = await spawnWorker(p, {
+            duty: '后端实现',
+            machine: '云端节点 1',
+            directory: '/tmp/proj',
+            agent: 'codex',
+            model: 'gpt-6-luna',
+            effort: 'high',
+        });
+        expect(first.isError).toBe(false);
+        expect(first.text).toContain('W-local-opaque');
+        expect(spawnLocal).toHaveBeenCalledTimes(1);
+        expect(spawnRemote).not.toHaveBeenCalled();
+
+        peers = [{ sessionId: 'W-local-opaque', title: '【后端实现】w' }];
+        const second = await spawnWorker(p, {
+            duty: '后端实现',
+            machine: '云端节点 1',
+            directory: '/tmp/proj',
+            agent: 'codex',
+            model: 'gpt-6-luna',
+            effort: 'high',
+        });
+        expect(second.isError).toBe(false);
+        expect(second.text).toContain('Reusing live');
+        expect(second.text).toContain('W-local-opaque');
+        expect(spawnLocal).toHaveBeenCalledTimes(1);
+        expect(spawnRemote).not.toHaveBeenCalled();
+    });
 });

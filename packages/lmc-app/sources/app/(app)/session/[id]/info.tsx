@@ -37,6 +37,9 @@ import { LmcError } from '@/utils/errors';
 import { MobileGlassSurface } from '@/components/MobileGlass';
 import { getRigIdentity, isRigMetadata } from '@/sync/rig';
 import { MOBILE_GLASS_HEADER_HEIGHT } from '@/components/navigation/headerMetrics';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { canViewFullTechnicalDetails } from '@/utils/lmc/technicalViewer';
+import { formatMemberWorkspaceLabel, sessionMetadataRows } from '@/utils/lmc/memberSessionInfo';
 
 // Animated status dot component
 function StatusDot({ color, isPulsing, size = 8 }: { color: string; isPulsing?: boolean; size?: number }) {
@@ -182,6 +185,11 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
     const changedFilesSubtitle = changedFileCount > 0
         ? t('files.changedFiles', { count: changedFileCount })
         : t('sessionInfo.viewChangesSubtitle');
+
+    // Members see product-level details only; administrators keep every technical row.
+    const currentAccount = useCurrentLmcAccount();
+    const metadataRows = sessionMetadataRows(canViewFullTechnicalDetails(currentAccount));
+    const showRow = (row: Parameters<typeof metadataRows.has>[0]) => metadataRows.has(row);
 
     // Check if CLI version is outdated
     const isCliOutdated = session.metadata?.version && !isVersionSupported(session.metadata.version, MINIMUM_CLI_VERSION);
@@ -342,7 +350,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                 )}
 
                 {/* CLI Version Warning */}
-                {isCliOutdated && (
+                {isCliOutdated && showRow('cliOutdatedBanner') && (
                     <ItemGroup>
                         <Item
                             title={t('sessionInfo.cliVersionOutdated')}
@@ -547,13 +555,13 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                 {/* Metadata */}
                 {session.metadata && (
                     <ItemGroup title={t('sessionInfo.metadata')}>
-                        <Item
+                        {showRow('host') && <Item
                             title={t('sessionInfo.host')}
                             subtitle={session.metadata.host}
                             icon={<Ionicons name="desktop-outline" size={29} color="#5856D6" />}
                             showChevron={false}
-                        />
-                        {session.metadata.migratedFrom && (
+                        />}
+                        {showRow('migratedFrom') && session.metadata.migratedFrom && (
                             <Item
                                 title={t('sessionInfo.migratedFrom')}
                                 subtitle={`${session.metadata.migratedFrom.host}${session.metadata.migratedFrom.path ? ` · ${session.metadata.migratedFrom.path}` : ''}`}
@@ -561,13 +569,19 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        <Item
+                        {showRow('path') && <Item
                             title={t('sessionInfo.path')}
                             subtitle={formatPathRelativeToHome(session.metadata.path, session.metadata.homeDir)}
                             icon={<Ionicons name="folder-outline" size={29} color="#5856D6" />}
                             showChevron={false}
-                        />
-                        {session.metadata.version && (
+                        />}
+                        {showRow('workspace') && <Item
+                            title={t('lmc.sessionInfo.workspace')}
+                            subtitle={formatMemberWorkspaceLabel(session.metadata.path, session.metadata.homeDir, t('lmc.sessionInfo.cloudWorkspace'))}
+                            icon={<Ionicons name="folder-outline" size={29} color="#5856D6" />}
+                            showChevron={false}
+                        />}
+                        {showRow('cliVersion') && session.metadata.version && (
                             <Item
                                 title={t('sessionInfo.cliVersion')}
                                 subtitle={session.metadata.version}
@@ -576,9 +590,9 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        {session.metadata.engineRuntime && <Item title={t('lmc.sessionInfo.actualEngine')} subtitle={`${session.metadata.engineRuntime.engine} ${session.metadata.engineRuntime.version} · ${session.metadata.engineRuntime.source === 'lmc-managed' ? t('lmc.sessionInfo.managedVersion') : session.metadata.engineRuntime.source === 'sdk-bundled' ? t('lmc.sessionInfo.sdkVersion') : t('lmc.sessionInfo.systemVersion')}`} showChevron={false}/>}
-                        {session.metadata.agentBuild && <Item title={t('lmc.sessionInfo.agentBuild')} subtitle={session.metadata.agentBuild.slice(0,12)} showChevron={false}/>}
-                        {session.metadata.os && (
+                        {showRow('actualEngine') && session.metadata.engineRuntime && <Item title={t('lmc.sessionInfo.actualEngine')} subtitle={`${session.metadata.engineRuntime.engine} ${session.metadata.engineRuntime.version} · ${session.metadata.engineRuntime.source === 'lmc-managed' ? t('lmc.sessionInfo.managedVersion') : session.metadata.engineRuntime.source === 'sdk-bundled' ? t('lmc.sessionInfo.sdkVersion') : t('lmc.sessionInfo.systemVersion')}`} showChevron={false}/>}
+                        {showRow('agentBuild') && session.metadata.agentBuild && <Item title={t('lmc.sessionInfo.agentBuild')} subtitle={session.metadata.agentBuild.slice(0,12)} showChevron={false}/>}
+                        {showRow('operatingSystem') && session.metadata.os && (
                             <Item
                                 title={t('sessionInfo.operatingSystem')}
                                 subtitle={formatOSPlatform(session.metadata.os)}
@@ -586,7 +600,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        {isRigMetadata(session.metadata) && (
+                        {showRow('client') && isRigMetadata(session.metadata) && (
                             <Item
                                 title="Client"
                                 subtitle={`${session.metadata.client?.name ?? 'Rig'}${session.metadata.client?.version ? ` ${session.metadata.client.version}` : ''}`}
@@ -610,7 +624,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             icon={<Ionicons name="sparkles-outline" size={29} color="#5856D6" />}
                             showChevron={false}
                         />
-                        {getRigIdentity(session.metadata)?.modelName && (
+                        {showRow('model') && getRigIdentity(session.metadata)?.modelName && (
                             <Item
                                 title="Model"
                                 subtitle={getRigIdentity(session.metadata)!.modelName!}
@@ -618,13 +632,13 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        {!isRigMetadata(session.metadata) && <Item
+                        {showRow('sandbox') && !isRigMetadata(session.metadata) && <Item
                             title="Sandbox"
                             subtitle={formatSandboxMetadata(session.metadata.sandbox, session.metadata.homeDir)}
                             icon={<Ionicons name="shield-outline" size={29} color="#5856D6" />}
                             showChevron={false}
                         />}
-                        {!isRigMetadata(session.metadata) && <Item
+                        {showRow('skipPermissions') && !isRigMetadata(session.metadata) && <Item
                             title="Dangerously Skip Permissions"
                             subtitle={formatDangerouslySkipPermissionsMetadata(
                                 session.metadata.dangerouslySkipPermissions,
@@ -635,7 +649,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                             icon={<Ionicons name="warning-outline" size={29} color="#5856D6" />}
                             showChevron={false}
                         />}
-                        {session.metadata.hostPid && (
+                        {showRow('processId') && session.metadata.hostPid && (
                             <Item
                                 title={t('sessionInfo.processId')}
                                 subtitle={session.metadata.hostPid.toString()}
@@ -643,7 +657,7 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        {session.metadata.happyHomeDir && (
+                        {showRow('happyHome') && session.metadata.happyHomeDir && (
                             <Item
                                 title={t('sessionInfo.happyHome')}
                                 subtitle={formatPathRelativeToHome(session.metadata.happyHomeDir, session.metadata.homeDir)}
@@ -651,16 +665,16 @@ export function SessionInfoContent({ session, onClose }: { session: Session; onC
                                 showChevron={false}
                             />
                         )}
-                        <Item
+                        {showRow('copyMetadata') && <Item
                             title={t('sessionInfo.copyMetadata')}
                             icon={<Ionicons name="copy-outline" size={29} color="#0060F0" />}
                             onPress={handleCopyMetadata}
-                        />
-                        <Item
+                        />}
+                        {showRow('copyMetadataAndLogs') && <Item
                             title={t('sessionInfo.copyMetadata') + '\n& Client Logs'}
                             icon={<Ionicons name="document-text-outline" size={29} color="#0060F0" />}
                             onPress={handleCopyMetadataAndLogs}
-                        />
+                        />}
                     </ItemGroup>
                 )}
 

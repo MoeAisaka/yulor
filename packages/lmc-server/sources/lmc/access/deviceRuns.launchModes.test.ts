@@ -3,9 +3,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+    buildMemberCloudNodeLabelMap,
+    buildMemberQuotaHeadroom,
     buildSharedSwitchMetadataPatch,
+    filterListableSharedMachineIds,
+    maskMemberClusterNodeCounts,
     resolveSharedRuntimeLaunchModes,
     sanitizeInteractiveSessionPolicyFields,
+    sanitizeSharedMachineForMember,
+    sanitizeSharedMachineListForMember,
+    type SharedMachineListEntry,
 } from './deviceRuns';
 import { memberPolicyStore } from './memberPolicies';
 
@@ -270,5 +277,148 @@ describe('sanitizeInteractiveSessionPolicyFields', () => {
             { permissionMode: 'bypassPermissions' },
         );
         expect(resolved.permissionMode).toBe('auto');
+    });
+});
+
+
+describe('shared-machine member sanitization (v2.10.56)', () => {
+    const fullEntry = (id: string, overrides: Partial<SharedMachineListEntry> = {}): SharedMachineListEntry => ({
+        id,
+        name: `owner-studio-${id}`,
+        host: `owner-studio-${id}.lan`,
+        displayName: `Owner Studio ${id}`,
+        platform: 'darwin',
+        deviceRole: 'shared',
+        active: true,
+        lastActiveAt: 1_700_000_000_000,
+        canExecute: true,
+        allowedEngines: ['claude', 'codex', 'agy'],
+        agentVersion: '1.2.297',
+        cliAvailability: { claude: true, codex: true, agy: true, detectedAt: 123 },
+        modelCatalogs: { claude: { models: ['claude-opus-5-5'] } },
+        concurrencyLimits: { accountLimit: 3, machineTotalLimit: 12 },
+        resources: { sampledAt: 1, memory: { totalBytes: 64 * 1024 ** 3, availableBytes: 20 * 1024 ** 3 }, sessions: {} },
+        egressStatus: { claude: 'region_restricted', codex: 'unreachable', agy: 'degraded' },
+        quotaHeadroom: {
+            claude: { fiveHourRemainingPct: 84, sevenDayRemainingPct: 62, status: 'ok' },
+            codex: { fiveHourRemainingPct: 18, sevenDayRemainingPct: 75, status: 'low' },
+            agy: { status: 'exhausted' },
+        },
+        hardwareHeadroom: { status: 'busy', memoryAvailablePct: 31, cpuIdlePct: 47 },
+        clusterMode: 'cluster',
+        accessSource: 'cluster',
+        ...overrides,
+    });
+
+    it('keeps routing fields, hides host identity and raw telemetry, and folds blocked egress into cliAvailability', () => {
+        const out = sanitizeSharedMachineForMember(fullEntry('m-1'), '云端节点 2');
+        expect(out).toEqual({
+            id: 'm-1',
+            name: '云端节点 2',
+            displayName: '云端节点 2',
+            platform: '',
+            deviceRole: 'shared',
+            active: true,
+            lastActiveAt: 1_700_000_000_000,
+            canExecute: true,
+            allowedEngines: ['claude', 'codex', 'agy'],
+            cliAvailability: { claude: false, codex: false, agy: true, detectedAt: 123 },
+            modelCatalogs: { claude: { models: ['claude-opus-5-5'] } },
+            concurrencyLimits: { accountLimit: 3 },
+            quotaHeadroom: { claude: { status: 'ok' }, codex: { status: 'low' }, agy: { status: 'exhausted' } },
+            hardwareHeadroom: { status: 'busy' },
+            clusterMode: 'cluster',
+            accessSource: 'cluster',
+        });
+        const body = JSON.stringify(out);
+        for (const leaked of ['owner-studio', 'darwin', '1.2.297', 'region_restricted', 'unreachable', 'egressStatus', 'machineTotalLimit', 'RemainingPct', 'memoryAvailablePct', 'cpuIdlePct', 'totalBytes', 'resources', 'host']) {
+            expect(body, leaked).not.toContain(leaked);
+        }
+    });
+
+    it('does not mutate the admin-shaped entry and leaves healthy engines available', () => {
+        const entry = fullEntry('m-1', { egressStatus: { claude: 'ok', codex: 'unknown', agy: 'degraded' } });
+        const snapshot = JSON.parse(JSON.stringify(entry));
+        const out = sanitizeSharedMachineForMember(entry, '云端节点 1');
+        expect(out.cliAvailability).toEqual({ claude: true, codex: true, agy: true, detectedAt: 123 });
+        expect(entry).toEqual(snapshot);
+    });
+
+    it('omits optional blocks that were absent instead of inventing them', () => {
+        const out = sanitizeSharedMachineForMember(fullEntry('m-1', {
+            cliAvailability: undefined,
+            modelCatalogs: undefined,
+            concurrencyLimits: undefined,
+            quotaHeadroom: undefined,
+            hardwareHeadroom: undefined,
+            clusterMode: undefined,
+            accessSource: undefined,
+        }), '云端节点 1');
+        for (const key of ['cliAvailability', 'modelCatalogs', 'concurrencyLimits', 'quotaHeadroom', 'hardwareHeadroom', 'clusterMode', 'accessSource']) {
+            expect(Object.prototype.hasOwnProperty.call(out, key), key).toBe(false);
+        }
+        expect(out.platform).toBe('');
+    });
+
+    it('assigns deterministic 1-based labels by machine id regardless of list order', () => {
+        const forward = sanitizeSharedMachineListForMember([fullEntry('c'), fullEntry('a'), fullEntry('b')]);
+        expect(forward.map((m) => [m.id, m.name, m.displayName])).toEqual([
+            ['c', '云端节点 3', '云端节点 3'],
+            ['a', '云端节点 1', '云端节点 1'],
+            ['b', '云端节点 2', '云端节点 2'],
+        ]);
+        const reversed = sanitizeSharedMachineListForMember([fullEntry('b'), fullEntry('a'), fullEntry('c')]);
+        expect(Object.fromEntries(reversed.map((m) => [m.id, m.name]))).toEqual(Object.fromEntries(forward.map((m) => [m.id, m.name])));
+        expect(sanitizeSharedMachineListForMember([])).toEqual([]);
+    });
+
+    it('reduces quota headroom to status only', () => {
+        expect(buildMemberQuotaHeadroom(undefined)).toBeUndefined();
+        expect(buildMemberQuotaHeadroom({})).toBeUndefined();
+        expect(buildMemberQuotaHeadroom({ codex: { fiveHourRemainingPct: 3, sevenDayRemainingPct: 40, status: 'exhausted' } }))
+            .toEqual({ codex: { status: 'exhausted' } });
+    });
+
+    it('masks cluster fleet size to 0/1 presence flags', () => {
+        const cluster = { enabled: true, allowedEngines: ['claude'], onlineNodeCount: 7, totalNodeCount: 9, availableEngines: ['claude'] };
+        expect(maskMemberClusterNodeCounts(cluster)).toEqual({ ...cluster, onlineNodeCount: 1, totalNodeCount: 1 });
+        expect(maskMemberClusterNodeCounts({ ...cluster, onlineNodeCount: 0 })).toMatchObject({ onlineNodeCount: 0, totalNodeCount: 1 });
+        expect(maskMemberClusterNodeCounts({ ...cluster, allowedEngines: [] })).toMatchObject({ onlineNodeCount: 0, totalNodeCount: 0 });
+    });
+
+    it('preserves server-authoritative currentAccountActive in member sanitization', () => {
+        const out = sanitizeSharedMachineForMember(fullEntry('m-1', { currentAccountActive: 4 }), '云端节点 1');
+        expect(out.currentAccountActive).toBe(4);
+    });
+
+    it('filters stale/deleted/keyless/owner-mismatched grants so cloud-node labels never drift', () => {
+        const grantOwnerByMachineId = new Map<string, string>([
+            ['m-a-deleted', 'owner-1'],
+            ['m-b-nokey', 'owner-1'],
+            ['m-c-wrong-owner', 'owner-1'],
+            ['m-d-valid-grant', 'owner-1'],
+            ['m-e-cluster-override', 'stale-owner'],
+        ]);
+        const clusterReadableIds = new Set<string>(['m-e-cluster-override']);
+        const machines = [
+            // m-a-deleted absent from DB
+            { id: 'm-b-nokey', accountId: 'owner-1', dataEncryptionKey: null },
+            { id: 'm-c-wrong-owner', accountId: 'owner-2', dataEncryptionKey: Buffer.from('k') },
+            { id: 'm-d-valid-grant', accountId: 'owner-1', dataEncryptionKey: Buffer.from('k') },
+            { id: 'm-e-cluster-override', accountId: 'owner-admin', dataEncryptionKey: Buffer.from('k') },
+        ];
+        const listableIds = filterListableSharedMachineIds({
+            grantOwnerByMachineId,
+            clusterReadableIds,
+            machines,
+        });
+        expect(listableIds).toEqual(['m-d-valid-grant', 'm-e-cluster-override']);
+        const labelMap = buildMemberCloudNodeLabelMap(listableIds);
+        const listLabels = new Map(
+            sanitizeSharedMachineListForMember([fullEntry('m-d-valid-grant'), fullEntry('m-e-cluster-override')]).map((e) => [e.id, e.name]),
+        );
+        expect(Object.fromEntries(labelMap.entries())).toEqual(Object.fromEntries(listLabels.entries()));
+        expect(labelMap.get('m-d-valid-grant')).toBe('云端节点 1');
+        expect(labelMap.get('m-e-cluster-override')).toBe('云端节点 2');
     });
 });

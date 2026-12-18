@@ -277,7 +277,16 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsText).toContain('publish_file');
         expect(agentsText).toContain('dingtalk-dm');
         expect(agentsText).toContain('dingtalk-group');
-        expect(agentsText).toContain('shared-all');
+        expect(agentsText).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
+        expect(agentsText).not.toContain('workerOnlyModels');
+        expect(agentsText).not.toContain('workerOnlyEngines');
+        expect(agentsText).not.toContain('accountModelPolicy');
+        expect(agentsText).not.toContain('127.0.0.1');
+        expect(agentsText).not.toContain('PrintWindow');
+        expect(agentsText).not.toContain('Nginx');
+        expect(agentsText).not.toContain('policy.lock');
+        expect(agentsText).not.toContain('LMC_SHARED_WORKSPACE_ROOT');
+        expect(agentsText).not.toContain('This shared host serves multiple team members');
         expect(agentsText).toContain(SHARED_LAN_DEVICES_BEGIN);
         expect(agentsText).toContain('member-alice');
         expect(agentsText).toContain('`alice-pc`');
@@ -587,6 +596,6 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         });
         const agentsMd = readFileSync(join(tmpRoot, 'AGENTS.md'), 'utf8');
         expect(agentsMd).toContain('Default project dirs: `D:\\workspace\\app`');
-        expect(agentsMd).toContain('Allowed local HTTP ports (`local_http_request`): `127.0.0.1:3000`, `127.0.0.1:8080`');
+        expect(agentsMd).toContain('Allowed local HTTP ports (`local_http_request`): `localhost:3000`, `localhost:8080`');
     });
 }, 20_000);

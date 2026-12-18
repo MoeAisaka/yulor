@@ -1647,6 +1647,8 @@ export const en = {
         },
         sessionInfo: {
             agentBuild: 'Session agent build',
+            workspace: 'Workspace',
+            cloudWorkspace: 'Cloud Workspace',
             actualEngine: 'Engine actually used',
             managedVersion: 'Yulor-managed version',
             sdkVersion: 'Bundled SDK version',

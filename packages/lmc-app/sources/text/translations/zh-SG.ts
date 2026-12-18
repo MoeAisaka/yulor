@@ -1880,6 +1880,8 @@ export const zhSG: TranslationStructure = {
         },
         sessionInfo: {
             agentBuild: "会话 Agent 构建",
+            workspace: '工作区',
+            cloudWorkspace: '云端工作区',
             actualEngine: "会话实际引擎",
             managedVersion: "Yulor 管理版本",
             sdkVersion: "SDK 内置版本",

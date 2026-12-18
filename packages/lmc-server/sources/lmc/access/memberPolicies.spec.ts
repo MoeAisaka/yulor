@@ -78,7 +78,7 @@ describe('memberPolicies', () => {
             role: 'member',
             engine: 'claude',
             effortLevel: 'xhigh',
-        })).toThrow(/思考层级/);
+        })).toThrow(/思考深度/);
 
         expect(() => assertModelSelectionAllowed({
             policy: effective,
@@ -118,7 +118,7 @@ describe('memberPolicies', () => {
             engine: 'agy',
             modelMode: 'gemini-4-neon-xhigh',
             effortLevel: null,
-        })).toThrow(/思考层级/);
+        })).toThrow(/思考深度/);
 
         // Forbidden base model + permitted suffixed effort
         expect(() => assertModelSelectionAllowed({
@@ -142,7 +142,7 @@ describe('memberPolicies', () => {
             engine: 'agy',
             modelMode: 'gemini-4-neon-xhigh',
             effortLevel: null,
-        })).toThrow(/思考层级/);
+        })).toThrow(/思考深度/);
     });
 
     it('persists, normalizes, clears, and preserves adminNote across governance policy updates', () => {
@@ -205,7 +205,7 @@ describe('memberPolicies', () => {
             engine: 'agy',
             modelMode: 'gemini-4-neon',
             effortLevel: 'xhigh',
-        })).toThrow(/gemini-4-neon.*xhigh/);
+        })).toThrow(/模型「gemini-4-neon」当前支持以下思考深度/);
 
         expect(() => assertModelSelectionAllowed({
             policy: effective,
@@ -213,7 +213,7 @@ describe('memberPolicies', () => {
             engine: 'agy',
             modelMode: 'gemini-4-neon-xhigh',
             effortLevel: null,
-        })).toThrow(/gemini-4-neon.*xhigh/);
+        })).toThrow(/模型「gemini-4-neon」当前支持以下思考深度/);
 
         // gemini-4-hydrogen allows xhigh (both explicit and suffixed)
         expect(() => assertModelSelectionAllowed({
@@ -274,7 +274,7 @@ describe('memberPolicies', () => {
             engine: 'agy',
             modelMode: 'gemini-4-neon',
             effortLevel: 'xhigh',
-        })).toThrow(/思考层级/);
+        })).toThrow(/思考深度/);
 
         // Per-model exception allows xhigh on gemini-4-hydrogen
         expect(() => assertModelSelectionAllowed({
@@ -292,7 +292,7 @@ describe('memberPolicies', () => {
             engine: 'codex',
             modelMode: 'gpt-6-astra',
             effortLevel: 'high',
-        })).toThrow(/gpt-6-astra.*high/);
+        })).toThrow(/模型「gpt-6-astra」当前支持以下思考深度：low \/ medium$/);
 
         expect(() => assertModelSelectionAllowed({
             policy: effective,
@@ -343,7 +343,7 @@ describe('memberPolicies', () => {
                 engine: 'codex',
                 modelMode: null,
                 sessionRole: 'interactive',
-            })).toThrow(/仅限执行节点/);
+            })).toThrow(/系统会按需自动协同处理/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,
@@ -351,7 +351,7 @@ describe('memberPolicies', () => {
                 engine: 'claude',
                 modelMode: 'claude-fable-5-2',
                 sessionRole: 'interactive',
-            })).toThrow(/仅限执行节点/);
+            })).toThrow(/系统会按需自动协同处理/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,
@@ -359,7 +359,7 @@ describe('memberPolicies', () => {
                 engine: 'agy',
                 modelMode: 'gemini-4-neon-high',
                 sessionRole: 'interactive',
-            })).toThrow(/仅限执行节点/);
+            })).toThrow(/系统会按需自动协同处理/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,
@@ -367,7 +367,7 @@ describe('memberPolicies', () => {
                 engine: 'agy',
                 modelMode: 'default',
                 sessionRole: 'interactive',
-            })).toThrow(/仅执行节点/);
+            })).toThrow(/明确选择一个可直接使用的模型/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,
@@ -399,7 +399,7 @@ describe('memberPolicies', () => {
                 engine: 'claude',
                 modelMode: 'claude-haiku-4-5',
                 sessionRole: 'worker',
-            })).toThrow(/无权使用模型/);
+            })).toThrow(/暂不支持切换到/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,
@@ -407,7 +407,7 @@ describe('memberPolicies', () => {
                 engine: 'agy',
                 modelMode: 'gemini-4-neon-xhigh',
                 sessionRole: 'worker',
-            })).toThrow(/思考层级/);
+            })).toThrow(/思考深度/);
 
             expect(() => assertModelSelectionAllowed({
                 policy,

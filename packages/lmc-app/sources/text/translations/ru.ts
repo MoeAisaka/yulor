@@ -1880,6 +1880,8 @@ export const ru: TranslationStructure = {
         },
         sessionInfo: {
             agentBuild: "Сборка Agent сессии",
+            workspace: 'Рабочее пространство',
+            cloudWorkspace: 'Облачное рабочее пространство',
             actualEngine: "Фактический движок",
             managedVersion: "Версия под управлением Yulor",
             sdkVersion: "Встроенная версия SDK",

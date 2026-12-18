@@ -1880,6 +1880,8 @@ export const zhTW: TranslationStructure = {
         },
         sessionInfo: {
             agentBuild: "工作階段 Agent 構建",
+            workspace: '工作區',
+            cloudWorkspace: '雲端工作區',
             actualEngine: "工作階段實際引擎",
             managedVersion: "Yulor 管理版本",
             sdkVersion: "SDK 內置版本",

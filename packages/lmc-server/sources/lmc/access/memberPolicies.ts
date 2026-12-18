@@ -492,7 +492,7 @@ export function assertModelSelectionAllowed(input: {
         throw new AccessError(
             403,
             'engine_worker_only',
-            `当前账号的「${eng}」仅限执行节点使用，无法直接新建或切换到该 CLI；可由中枢会话按需派发执行单元`,
+            `当前对话暂不直接提供「${eng}」选项，继续提问时系统会按需自动协同处理`,
         );
     }
 
@@ -515,7 +515,7 @@ export function assertModelSelectionAllowed(input: {
                 throw new AccessError(
                     403,
                     'model_worker_only',
-                    '当前账号已将部分模型限定为仅执行节点使用，请明确选择允许直接对话的模型',
+                    '当前对话需先明确选择一个可直接使用的模型，继续提问时系统会按需自动协同处理',
                 );
             }
         } else if (
@@ -525,7 +525,7 @@ export function assertModelSelectionAllowed(input: {
             throw new AccessError(
                 403,
                 'model_worker_only',
-                `当前账号的模型「${input.modelMode}」仅限执行节点使用，无法在对话中直接选用；可由中枢会话按需派发执行单元`,
+                `当前对话暂不直接切换到「${input.modelMode}」，继续提问时系统会按需自动协同处理`,
             );
         }
     }
@@ -560,7 +560,7 @@ export function assertModelSelectionAllowed(input: {
             if (baseModel && suffixEffort && normalizedAllow!.has(baseModel)) {
                 impliedEffort = suffixEffort;
             } else {
-                throw new AccessError(403, 'model_forbidden', `当前账号无权使用模型「${input.modelMode}」，请联系管理员调整模型权限`);
+                throw new AccessError(403, 'model_forbidden', `当前工作空间暂不支持切换到「${input.modelMode}」，可改选其他可用模型`);
             }
         } else if (!exactMatch && suffixEffort && (eng === 'agy' || (perModelRule && baseModel && perModelRule.key.toLowerCase() === baseModel))) {
             impliedEffort = suffixEffort;
@@ -584,7 +584,7 @@ export function assertModelSelectionAllowed(input: {
                     throw new AccessError(
                         403,
                         'effort_forbidden',
-                        `当前账号在模型「${perModelRule.key}」上无权使用思考层级「${effort}」，允许档位：${perModelRule.levels.join(' / ')}`,
+                        `模型「${perModelRule.key}」当前支持以下思考深度：${perModelRule.levels.join(' / ')}`,
                     );
                 }
             }
@@ -596,7 +596,7 @@ export function assertModelSelectionAllowed(input: {
                         throw new AccessError(
                             403,
                             'effort_forbidden',
-                            `当前账号无权使用思考层级「${effort}」，允许档位：${mp.allowedEffortLevels.join(' / ')}`,
+                            `当前支持以下思考深度：${mp.allowedEffortLevels.join(' / ')}`,
                         );
                     }
                 }
@@ -612,7 +612,7 @@ export function assertModelSelectionAllowed(input: {
                             throw new AccessError(
                                 403,
                                 'effort_forbidden',
-                                `当前账号已按模型限定思考层级，使用「${effort}」前请先明确选择允许该档位的模型`,
+                                `使用「${effort}」思考深度前，请先明确选择支持该档位的模型`,
                             );
                         }
                     }

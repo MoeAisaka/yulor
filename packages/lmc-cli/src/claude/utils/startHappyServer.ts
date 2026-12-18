@@ -640,6 +640,12 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         ...(memberConfinedRoot ? { confinedRoot: memberConfinedRoot } : {}),
         machineId: host.machineId,
         machineName: () => { const m = client.getMetadata(); return m?.name || m?.host || host.machineId; },
+        ...(isSharedRuntime ? {
+            localMachineAliases: () => {
+                const alias = yulor.readSelfOpaqueMachineName?.();
+                return alias ? [alias] : [];
+            },
+        } : {}),
         spawnLocal: isSharedRuntime
             ? spawnSharedWorker
             : isLegacyOverrideMember

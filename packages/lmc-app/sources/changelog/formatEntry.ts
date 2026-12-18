@@ -31,7 +31,7 @@ export type InlineTextSegment =
     | { type: 'code'; text: string }
     | { type: 'bold'; text: string };
 
-const VERSION_TITLE_RE = /^(?:Yulor|LMC)\s+v?(\d+\.\d+(?:\.\d+)*)\s*[—–-]\s*(.+)$/i;
+const VERSION_TITLE_RE = /^(?:Yulor|LMC)\s+v?(\d+\.\d+(?:\.\d+)*)(?:\s*\/\s*Agent\s+v?\d+(?:\.\d+)*)?\s*[—–-]\s*(.+)$/i;
 const SUMMARY_DATE_RE = /^(\d{4}-\d{2}-\d{2})\s*[·•]\s*(.*)$/s;
 const RICH_SUMMARY_RE = /!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)/;
 const BOLD_HEADING_RE = /^\*\*(.+?)\*\*\s*(?:[：:]\s*)?(.*)$/;

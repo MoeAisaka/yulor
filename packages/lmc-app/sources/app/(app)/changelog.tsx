@@ -21,7 +21,10 @@ import {
     type ParsedChangelogEntry,
 } from '@/changelog/formatEntry';
 import { Typography } from '@/constants/Typography';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+import { formatChangelogEntryForMember } from '@/changelog/memberView';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { canViewOperationalDetails } from '@/utils/lmc/technicalViewer';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 
 // Changelog images must be bundled, so each path used in CHANGELOG.md needs an entry here
@@ -358,9 +361,15 @@ export default function ChangelogScreen() {
     const inset = usePaneInset();
     const indicatorTopInset = safeArea.top + MOBILE_GLASS_HEADER_HEIGHT;
 
+    const currentAccount = useCurrentLmcAccount();
+    // Administrators and co-administrators read the full engineering notes; members get product-level highlights.
+    const isTechnicalViewer = canViewOperationalDetails(currentAccount);
     const parsedEntries = useMemo(
-        () => rawEntries.map((raw) => ({ raw, parsed: parseChangelogEntry(raw) })),
-        [rawEntries],
+        () => rawEntries.map((raw) => {
+            const parsed = parseChangelogEntry(raw);
+            return { raw, parsed: isTechnicalViewer ? parsed : formatChangelogEntryForMember(parsed, getCurrentLanguage()) };
+        }),
+        [rawEntries, isTechnicalViewer],
     );
 
     const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>(() => (

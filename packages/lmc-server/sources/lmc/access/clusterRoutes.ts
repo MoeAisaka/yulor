@@ -212,8 +212,9 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 role: 'member' as const,
                 enabled: allowedEngines.length > 0,
                 allowedEngines,
-                onlineNodeCount: allowedEngines.length > 0 ? online.length : 0,
-                totalNodeCount: allowedEngines.length > 0 ? nodes.length : 0,
+                // v2.10.56: members only learn whether a node exists / is online, never the fleet size.
+                onlineNodeCount: allowedEngines.length > 0 && online.length > 0 ? 1 : 0,
+                totalNodeCount: allowedEngines.length > 0 && nodes.length > 0 ? 1 : 0,
                 availableEngines: allowedEngines.length > 0 ? availableEngines.filter((e) => allowedEngines.includes(e)) : [],
                 ...(allowedEngines.length > 0 ? { modelCatalogs } : {}),
                 pool: {

@@ -166,6 +166,135 @@ export function filterSharedMachineResources(
     };
 }
 
+export type SharedMachineEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
+export type SharedMachineConcurrencyLimits = { accountLimit: number; machineTotalLimit?: number };
+export type MemberQuotaHeadroom = Pick<SharedMachineEngineQuotaHeadroom, 'status'>;
+export type MemberHardwareHeadroom = Pick<SanitizedHardwareHeadroom, 'status'>;
+
+/** One row of `GET /v1/lmc/shared-machines`. */
+export interface SharedMachineListEntry {
+    id: string;
+    name: string;
+    host?: string;
+    displayName?: string;
+    platform: string;
+    deviceRole: MachineDeviceRole;
+    active: boolean;
+    lastActiveAt: number;
+    canExecute: boolean;
+    allowedEngines: SharedMachineEngine[];
+    agentVersion?: string;
+    cliAvailability?: SharedMachineCliAvailability;
+    modelCatalogs?: unknown;
+    concurrencyLimits?: SharedMachineConcurrencyLimits;
+    currentAccountActive?: number;
+    resources?: SharedMachineResources;
+    egressStatus?: Partial<Record<SharedMachineEngine, SharedMachineEgressStatus>>;
+    quotaHeadroom?: Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom | MemberQuotaHeadroom>>;
+    hardwareHeadroom?: SanitizedHardwareHeadroom | MemberHardwareHeadroom;
+    clusterMode?: 'pinned' | 'cluster';
+    accessSource?: 'grant' | 'cluster' | 'both';
+}
+
+export const MEMBER_CLOUD_NODE_LABEL_PREFIX = '云端节点 ';
+
+/** Strips exact remaining percentages, keeping only the discrete per-engine status. */
+export function buildMemberQuotaHeadroom(
+    quotaHeadroom: SharedMachineListEntry['quotaHeadroom'],
+): Partial<Record<SharedMachineEngine, MemberQuotaHeadroom>> | undefined {
+    if (!quotaHeadroom) return undefined;
+    const out: Partial<Record<SharedMachineEngine, MemberQuotaHeadroom>> = {};
+    for (const eng of SHARED_MACHINE_ENGINES) {
+        const entry = quotaHeadroom[eng];
+        if (entry) out[eng] = { status: entry.status };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Member view of one shared machine (always owned by someone else): an opaque label, no host,
+ * platform, agent version, raw resources, egress detail or machine-wide limit. Engines whose
+ * egress is unreachable / region_restricted are folded into `cliAvailability[eng] = false`
+ * so routing still avoids them without exposing why.
+ */
+export function sanitizeSharedMachineForMember(entry: SharedMachineListEntry, label: string): SharedMachineListEntry {
+    let cliAvailability = entry.cliAvailability;
+    if (cliAvailability && entry.egressStatus) {
+        const folded: SharedMachineCliAvailability = { ...cliAvailability };
+        for (const eng of SHARED_MACHINE_ENGINES) {
+            const st = entry.egressStatus[eng];
+            if (st === 'unreachable' || st === 'region_restricted') folded[eng] = false;
+        }
+        cliAvailability = folded;
+    }
+    const quotaHeadroom = buildMemberQuotaHeadroom(entry.quotaHeadroom);
+    return {
+        id: entry.id,
+        name: label,
+        displayName: label,
+        platform: '',
+        deviceRole: entry.deviceRole,
+        active: entry.active,
+        lastActiveAt: entry.lastActiveAt,
+        canExecute: entry.canExecute,
+        allowedEngines: entry.allowedEngines,
+        ...(cliAvailability !== undefined ? { cliAvailability } : {}),
+        ...(entry.modelCatalogs !== undefined ? { modelCatalogs: entry.modelCatalogs } : {}),
+        ...(entry.concurrencyLimits ? { concurrencyLimits: { accountLimit: entry.concurrencyLimits.accountLimit } } : {}),
+        ...(typeof entry.currentAccountActive === 'number' ? { currentAccountActive: entry.currentAccountActive } : {}),
+        ...(quotaHeadroom ? { quotaHeadroom } : {}),
+        ...(entry.hardwareHeadroom ? { hardwareHeadroom: { status: entry.hardwareHeadroom.status } } : {}),
+        ...(entry.clusterMode ? { clusterMode: entry.clusterMode } : {}),
+        ...(entry.accessSource ? { accessSource: entry.accessSource } : {}),
+    };
+}
+
+/**
+ * Filters candidate readable shared machine rows with the exact same eligibility rules
+ * used by GET /v1/lmc/shared-machines so opaque `云端节点 N` labels never drift when a
+ * machine is deleted, loses its encryption key, or changes owner.
+ */
+export function filterListableSharedMachineIds(params: {
+    grantOwnerByMachineId: ReadonlyMap<string, string>;
+    clusterReadableIds: ReadonlySet<string>;
+    machines: ReadonlyArray<{ id: string; accountId: string; dataEncryptionKey: unknown }>;
+}): string[] {
+    const listable: string[] = [];
+    for (const machine of params.machines) {
+        if (!machine.dataEncryptionKey) continue;
+        if (params.clusterReadableIds.has(machine.id)) {
+            listable.push(machine.id);
+            continue;
+        }
+        const grantOwner = params.grantOwnerByMachineId.get(machine.id);
+        if (grantOwner !== undefined && machine.accountId === grantOwner) {
+            listable.push(machine.id);
+        }
+    }
+    return listable;
+}
+
+/** Labels are 1-based and assigned by ascending machine id, so they stay stable across reorders. */
+export function buildMemberCloudNodeLabelMap(machineIds: readonly string[]): Map<string, string> {
+    const sorted = Array.from(new Set(machineIds)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return new Map(sorted.map((id, idx) => [id, `${MEMBER_CLOUD_NODE_LABEL_PREFIX}${idx + 1}`] as const));
+}
+
+export function sanitizeSharedMachineListForMember(entries: readonly SharedMachineListEntry[]): SharedMachineListEntry[] {
+    const labelMap = buildMemberCloudNodeLabelMap(entries.map((e) => e.id));
+    return entries.map((e) => sanitizeSharedMachineForMember(e, labelMap.get(e.id) ?? `${MEMBER_CLOUD_NODE_LABEL_PREFIX}1`));
+}
+
+/** Members learn only whether a cluster node exists / is online (0 or 1), never the fleet size. */
+export function maskMemberClusterNodeCounts<T extends { allowedEngines: readonly unknown[]; onlineNodeCount: number; totalNodeCount: number }>(cluster: T): T {
+    const hasEngines = cluster.allowedEngines.length > 0;
+    return {
+        ...cluster,
+        onlineNodeCount: hasEngines && cluster.onlineNodeCount > 0 ? 1 : 0,
+        totalNodeCount: hasEngines && cluster.totalNodeCount > 0 ? 1 : 0,
+    };
+}
+
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
 const sharedPermissionModeSchema = z.enum(SHARED_PERMISSION_MODES);
 export type SharedMachineEngineQuotaHeadroom = {
@@ -1476,29 +1605,18 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 db.session.findMany({ where: { accountId: actor.userId, active: true }, select: { id: true } }),
             ]);
             const actorSessionIds = new Set(actorActiveSessions.map((s) => s.id));
+            const actorActiveCountByMachineId = new Map<string, number>();
+            if (actorSessionIds.size > 0) {
+                const activeRuns = await db.lmcDeviceRun.findMany({
+                    where: { accountId: actor.userId, sessionId: { in: Array.from(actorSessionIds) } },
+                    select: { machineId: true },
+                });
+                for (const run of activeRuns) {
+                    actorActiveCountByMachineId.set(run.machineId, (actorActiveCountByMachineId.get(run.machineId) ?? 0) + 1);
+                }
+            }
             const liveActorMemory = getAccountLiveSessionMemoryMap(actor.userId);
-            const result: Array<{
-                id: string;
-                name: string;
-                host?: string;
-                displayName?: string;
-                platform: string;
-                deviceRole: MachineDeviceRole;
-                active: boolean;
-                lastActiveAt: number;
-                canExecute: boolean;
-                allowedEngines: SharedMachineEngine[];
-                agentVersion?: string;
-                cliAvailability?: SharedMachineCliAvailability;
-                modelCatalogs?: unknown;
-                concurrencyLimits?: { accountLimit: number; machineTotalLimit: number };
-                resources?: SharedMachineResources;
-                egressStatus?: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>>;
-                quotaHeadroom?: Partial<Record<SharedMachineEngine, SharedMachineEngineQuotaHeadroom>>;
-                hardwareHeadroom?: SanitizedHardwareHeadroom;
-                clusterMode?: 'pinned' | 'cluster';
-                accessSource?: 'grant' | 'cluster' | 'both';
-            }> = [];
+            const result: SharedMachineListEntry[] = [];
             // v2.9.0: merge explicit pinned grants with admin-owned cluster machines for cluster-enabled actors.
             const actorAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { id: true, enabled: true, role: true } });
             const clusterEntries = new Map<string, string[]>();
@@ -1589,7 +1707,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     : null;
                 const isValidLimit = (value: unknown): value is number =>
                     typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 200;
-                const concurrencyLimits = rawConcurrency
+                const concurrencyLimits: SharedMachineConcurrencyLimits | undefined = rawConcurrency
                     && isValidLimit(rawConcurrency.sharedAccount)
                     && isValidLimit(rawConcurrency.machineTotal)
                     ? { accountLimit: rawConcurrency.sharedAccount, machineTotalLimit: rawConcurrency.machineTotal }
@@ -1606,7 +1724,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         cliAvailability: filteredCliAvailability,
                     })
                     : null;
-                const egressStatus: Partial<Record<SharedMachineEngine, 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown'>> = {};
+                const egressStatus: Partial<Record<SharedMachineEngine, SharedMachineEgressStatus>> = {};
                 if (nodeEgress) {
                     for (const eng of allowedEngines) {
                         const st = nodeEgress.engines[eng]?.status;
@@ -1648,6 +1766,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     ...(filteredCliAvailability !== undefined ? { cliAvailability: filteredCliAvailability } : {}),
                     ...(filteredModelCatalogs !== undefined ? { modelCatalogs: filteredModelCatalogs } : {}),
                     ...(concurrencyLimits ? { concurrencyLimits } : {}),
+                    currentAccountActive: actorActiveCountByMachineId.get(machine.id) ?? 0,
                     ...(resources ? { resources } : {}),
                     ...(Object.keys(egressStatus).length > 0 ? { egressStatus } : {}),
                     ...(Object.keys(quotaHeadroom).length > 0 ? { quotaHeadroom } : {}),
@@ -1691,9 +1810,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const callerModelPolicy = actorAccount?.enabled && actorAccount.role !== 'admin'
                 ? resolveEffectiveMemberPolicy(actorAccount.id, actorAccount.role as AccountRole).modelPolicy
                 : undefined;
+            // v2.10.56: regular members get opaque cloud-node labels and status-only telemetry;
+            // admin / co_admin keep the full payload unchanged.
+            const isRegularMember = actorAccount?.role === 'member';
+            const machines = isRegularMember ? sanitizeSharedMachineListForMember(result) : result;
+            const clusterView = cluster && isRegularMember ? maskMemberClusterNodeCounts(cluster) : cluster;
             return {
-                machines: result,
-                ...(cluster ? { cluster } : {}),
+                machines,
+                ...(clusterView ? { cluster: clusterView } : {}),
                 ...(callerModelPolicy ? { modelPolicy: callerModelPolicy } : {}),
             };
         });

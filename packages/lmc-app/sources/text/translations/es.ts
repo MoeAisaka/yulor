@@ -1880,6 +1880,8 @@ export const es: TranslationStructure = {
         },
         sessionInfo: {
             agentBuild: "Compilación del agente de sesión",
+            workspace: 'Espacio de trabajo',
+            cloudWorkspace: 'Espacio de trabajo en la nube',
             actualEngine: "Motor usado realmente",
             managedVersion: "Versión gestionada por Yulor",
             sdkVersion: "Versión del SDK incluido",

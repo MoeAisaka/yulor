@@ -329,7 +329,9 @@ describe.skipIf(!enabled)('multi-account isolated database integration', () => {
         await db.machine.create({ data: { id: machineId, accountId: a.id, metadata: encryptResourceJson(machineKey, { host: 'Shared computer', platform: 'darwin', homeDir: '/private/owner' }), dataEncryptionKey: new Uint8Array(ownerKey), active: true } });
         await resourcesService.set(a.id, 'machine', machineId, { version: 0, adminManaged: false, grants: [{ accountId: b.id, actions: ['read', 'execute'] }] });
         const directory = await app.inject({ url: '/v1/lmc/shared-machines', headers: headers(b) });
-        expect(directory.json().machines).toContainEqual({ id: machineId, name: 'Shared computer', platform: 'darwin', active: true, canExecute: true });
+        // v2.10.56: a member sees an opaque cloud-node label, never the owner's host name or platform.
+        expect(directory.json().machines.find((m: any) => m.id === machineId)).toMatchObject({ id: machineId, name: '云端节点 1', displayName: '云端节点 1', platform: '', active: true, canExecute: true });
+        expect(directory.body).not.toContain('Shared computer'); expect(directory.body).not.toContain('darwin');
         expect(directory.body).not.toContain('homeDir'); expect(directory.body).not.toContain('dataEncryptionKey');
         const deviceToken = await lmcAuth.createToken(a.id);
         const host = await connect({ ...a, token: deviceToken }, { clientType: 'machine-scoped', machineId, collaborationProtocol: 1 });

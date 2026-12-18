@@ -11,10 +11,16 @@ import { resolveClusterSessionStatus } from '@/utils/lmc/clusterNewSession';
 import { useReportTopNotice } from '@/components/lmc/topNoticeReport';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { canViewOperationalDetails } from '@/utils/lmc/technicalViewer';
 
-/** Names the cluster node a session runs on, with a quiet note after a recent move. */
+/**
+ * Names the cluster node a session runs on, with a quiet note after a recent move.
+ * Only administrators and co-administrators see it; for members scheduling stays invisible.
+ */
 export function ClusterSessionPill({ metadata }: { metadata: Metadata | null | undefined }) {
     const { theme } = useUnistyles();
+    const canSeeScheduling = canViewOperationalDetails(useCurrentLmcAccount());
     const machines = useAllMachines({ includeOffline: true });
     const sharedMachines = useSharedMachines({ includeOffline: true });
 
@@ -29,8 +35,8 @@ export function ClusterSessionPill({ metadata }: { metadata: Metadata | null | u
         { current: metadata?.machineId ? nameOf(metadata.machineId) : null, previous: nameOf },
         Date.now(),
     );
-    useReportTopNotice(Boolean(status));
-    if (!status) return null;
+    useReportTopNotice(canSeeScheduling && Boolean(status));
+    if (!canSeeScheduling || !status) return null;
 
     const copy = getV290Copy(getCurrentLanguage()).session;
     const hint = status.from ? copy.rebalancedFrom(status.from) : status.rebalanced ? copy.rebalanced : null;

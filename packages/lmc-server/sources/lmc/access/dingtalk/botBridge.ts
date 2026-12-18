@@ -59,13 +59,13 @@ export const BOT_GROUP_HOST_UNAVAILABLE_TEXT = '群机器人暂时不可用，�
 /** Live directory answers for employees without a bound account are reused for this long. */
 export const BOT_EMPLOYEE_CACHE_TTL_MS = 15 * 60_000;
 export const BOT_EMPLOYEE_CACHE_MAX = 500;
-export const BOT_COMPANY_ACCESS_DENIED_TEXT = '你的账号尚未开通公司钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。';
-export const BOT_PERSONAL_ACCESS_DENIED_TEXT = '你的账号尚未开通个人钉钉机器人权限，请联系管理员在「成员与权限」中为你开启。';
+export const BOT_COMPANY_ACCESS_DENIED_TEXT = '当前账号暂未启用公司钉钉机器人服务，如需使用请联系团队支持协助开启。';
+export const BOT_PERSONAL_ACCESS_DENIED_TEXT = '当前账号暂未启用个人专属机器人功能，如需使用请联系团队支持协助开启。';
 export const BOT_PERSONAL_NOT_OWNER_TEXT = '这是一位成员的个人专属机器人，仅限绑定者本人使用。';
-export const BOT_PERSONAL_GROUP_BLOCKED_TEXT = '这个群还没有开通这个个人机器人，请联系管理员在 Yulor 后台将本群加入该机器人的群白名单。';
+export const BOT_PERSONAL_GROUP_BLOCKED_TEXT = '本群暂未启用该机器人，如需在群内使用请联系团队支持协助开启。';
 export const BOT_GROUP_MEDIA_TEXT = '群聊中暂不接收图片和文件，请在与机器人的单聊中发送。';
 export const BOT_DM_ONLY_COMMAND_TEXT = '这个命令只能在与机器人的单聊中使用。';
-const BOT_NO_ENGINE_TEXT = '你的账号还没有可在这里使用的算力引擎，请联系管理员开通。';
+const BOT_NO_ENGINE_TEXT = '当前工作空间暂无可用对话模型，请稍后再试或联系团队支持。';
 const BOT_SESSIONS_UNREADABLE_TEXT = '暂时无法读取会话列表，请稍后再试。';
 /** Models shown in one answer. */
 const BOT_MODEL_LIST_MAX = 20;
@@ -2024,7 +2024,7 @@ export function createDingtalkBotBridge(deps: {
         const models = await loadAllowedModels(sender, route.engine, owner);
         if (!models || models.length === 0) {
             if (tentative) return false;
-            await say(inbound, `当前引擎：${ENGINE_LABELS[route.engine]}\n\n当前模型：${describeModel(owner, route, key)}\n\n${models ? '没有你可以切换的模型。' : '暂时读不到可用模型列表，请稍后再试。'}`);
+            await say(inbound, `当前引擎：${ENGINE_LABELS[route.engine]}\n\n当前模型：${describeModel(owner, route, key)}\n\n${models ? '当前暂无可切换的模型。' : '暂时读不到可用模型列表，请稍后再试。'}`);
             return true;
         }
         if (!query) {
@@ -2038,17 +2038,17 @@ export function createDingtalkBotBridge(deps: {
             await say(inbound, `「${plain(query)}」匹配到多个模型，请写得更具体一些：\n\n${modelLines(matches)}`);
             return true;
         }
-        let refusal = matches.length === 0 ? '当前会话没有你可以使用的这个模型' : null;
+        let refusal = matches.length === 0 ? '当前会话暂不支持这个模型' : null;
         try {
             assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: route.engine, modelMode: matches[0]?.id ?? query, effortLevel: null, fastMode: null, sessionRole: 'interactive' });
         } catch (error) {
-            refusal = error instanceof AccessError ? error.message : '你的账号不能使用这个模型';
+            refusal = error instanceof AccessError ? error.message : '当前暂不支持这个模型';
         }
         if (matches.length === 0 && family && family !== route.engine) {
-            refusal = `当前会话使用 ${ENGINE_LABELS[route.engine]} 引擎，不能切换到 ${ENGINE_LABELS[family]} 的模型；可发送 \`/sessions\` 换一个会话`;
+            refusal = `当前会话使用 ${ENGINE_LABELS[route.engine]} 引擎，暂不支持切换到 ${ENGINE_LABELS[family]} 的模型；可发送 \`/sessions\` 换一个会话`;
         }
         if (refusal) {
-            await say(inbound, `没有切换到「${plain(query)}」：${refusal}。\n\n**你可以使用的模型**\n\n${modelLines(models)}`);
+            await say(inbound, `暂未切换到「${plain(query)}」：${refusal}。\n\n**可选模型**\n\n${modelLines(models)}`);
             return true;
         }
         const model = matches[0].id;
@@ -2096,7 +2096,7 @@ export function createDingtalkBotBridge(deps: {
         try {
             assertModelSelectionAllowed({ role: sender.role, policy: access.policy, engine: base.engine, modelMode: model, effortLevel: argument, fastMode: null, sessionRole: 'interactive' });
         } catch (error) {
-            await say(inbound, `你的账号不能在当前模型上使用 ${argument} 思考深度，已保持原设置。${error instanceof AccessError ? `\n\n${error.message}` : ''}`);
+            await say(inbound, `当前模型暂不支持 ${argument} 思考深度，已保持原设置。${error instanceof AccessError ? `\n\n${error.message}` : ''}`);
             return;
         }
         // The policy allows it; the model itself may not have that level.
@@ -2338,7 +2338,7 @@ export function createDingtalkBotBridge(deps: {
             await notice(
                 inbound,
                 `group-blocked:${inbound.conversationId}`,
-                personal ? BOT_PERSONAL_GROUP_BLOCKED_TEXT : '这个群还没有开通 Yulor 机器人，请联系管理员在 Yulor 后台将本群加入白名单。',
+                personal ? BOT_PERSONAL_GROUP_BLOCKED_TEXT : '本群暂未启用 Yulor 机器人，如需在群内使用请联系团队支持协助开启。',
                 BOT_GROUP_REJECTION_COOLDOWN_MS,
             );
             return;

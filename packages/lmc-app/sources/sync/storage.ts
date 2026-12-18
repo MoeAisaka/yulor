@@ -302,7 +302,8 @@ interface StorageState {
         modelCatalogs?: unknown;
         concurrencyLimits?: {
             accountLimit: number;
-            machineTotalLimit: number;
+            /** Whole-machine cap; only administrators receive it. */
+            machineTotalLimit?: number;
         };
         resources?: {
             sampledAt: number;

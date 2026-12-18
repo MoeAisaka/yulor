@@ -1880,6 +1880,8 @@ export const ja: TranslationStructure = {
         },
         sessionInfo: {
             agentBuild: "セッション Agent ビルド",
+            workspace: 'ワークスペース',
+            cloudWorkspace: 'クラウドワークスペース',
             actualEngine: "実際に使用中のエンジン",
             managedVersion: "Yulor 管理バージョン",
             sdkVersion: "同梱 SDK バージョン",

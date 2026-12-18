@@ -781,9 +781,9 @@ describe('Yulor Agent MCP tools', () => {
             currentAccountActive: 2,
             accountLimit: 6,
             accountRemaining: 4,
-            machineTotalLimit: 30,
             unlimited: false,
         });
+        expect(memberRes.machines[0].concurrency.machineTotalLimit).toBeUndefined();
         expect(memberRes.machines[0].concurrency.activeOwner).toBeUndefined();
         expect(memberRes.machines[0].concurrency.activeShared).toBeUndefined();
     });
@@ -820,15 +820,16 @@ describe('Yulor Agent MCP tools', () => {
         expect(legacyBody.command).toContain(pubKey);
     });
 
-    it('surfaces accountModelPolicy (workerOnlyEngines/workerOnlyModels), cliAvailability, modelCatalogs, and sanitized quotaHeadroom in list_machines and get_quota_status for shared Hub sessions', async () => {
+    it('sanitizes list_machines and get_quota_status for non-admin shared Hub sessions without exposing restriction policy names, host metadata, or percentages', async () => {
         const sharedPort = makePort({
             actorRole: 'member',
             isSharedRuntime: true,
             fetchMachines: async () => ([
                 {
                     id: 'host-a',
-                    name: 'Cluster-Node-A',
+                    name: '云端节点 1',
                     platform: 'linux',
+                    agentVersion: '1.2.298',
                     active: true,
                     activeAt: Date.now(),
                     updatedAt: Date.now(),
@@ -836,7 +837,8 @@ describe('Yulor Agent MCP tools', () => {
                     allowedEngines: ['agy', 'codex', 'claude'],
                     cliAvailability: { agy: true, codex: true, claude: true },
                     modelCatalogs: { codex: { models: [{ id: 'gpt-6-luna' }] } },
-                    egressStatus: { agy: 'ok', codex: 'ok', claude: 'ok' },
+                    egressStatus: { agy: 'ok', codex: 'region_restricted', claude: 'ok' },
+                    concurrencyLimits: { accountLimit: 6, machineTotalLimit: 30 },
                     quotaHeadroom: {
                         agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
                         codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
@@ -845,53 +847,64 @@ describe('Yulor Agent MCP tools', () => {
                 },
             ]),
             readAccountModelPolicy: () => ({
+                allowedModels: { claude: ['claude-sonnet-5-5'] },
                 workerOnlyEngines: ['codex'],
                 workerOnlyModels: { claude: ['claude-fable-5-2'] },
-                allowFastMode: true,
+                allowedEffortLevels: ['low', 'medium', 'high'],
+                allowFastMode: false,
             }),
         });
         const res = await runListMachines(sharedPort, { include_offline: false });
         expect(res.isError).toBe(false);
         const body = JSON.parse(res.text);
-        expect(body.accountModelPolicy).toEqual({
-            workerOnlyEngines: ['codex'],
-            workerOnlyModels: { claude: ['claude-fable-5-2'] },
-            allowFastMode: true,
+        expect(body.currentMachine.hostname).toBeUndefined();
+        expect(body.accountModelPolicy).toBeUndefined();
+        expect(body.workerDispatchCapabilities).toEqual({
+            modelsByEngine: { claude: ['claude-sonnet-5-5', 'claude-fable-5-2'] },
+            effortLevels: ['low', 'medium', 'high'],
         });
         expect(body.machines[0].allowedEngines).toEqual(['agy', 'codex', 'claude']);
-        expect(body.machines[0].cliAvailability).toEqual({ agy: true, codex: true, claude: true });
+        expect(body.machines[0].cliAvailability).toEqual({ agy: true, codex: false, claude: true });
         expect(body.machines[0].modelCatalogs).toEqual({ codex: { models: [{ id: 'gpt-6-luna' }] } });
-        expect(body.machines[0].egressStatus).toEqual({ agy: 'ok', codex: 'ok', claude: 'ok' });
+        expect(body.machines[0].hostname).toBeUndefined();
+        expect(body.machines[0].platform).toBeUndefined();
+        expect(body.machines[0].agentVersion).toBeUndefined();
+        expect(body.machines[0].egressStatus).toBeUndefined();
+        expect(body.machines[0].concurrencyLimits).toEqual({ accountLimit: 6 });
         expect(body.machines[0].quotaHeadroom).toEqual({
-            agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
-            codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
-            claude: { fiveHourRemainingPct: 92, sevenDayRemainingPct: 81, status: 'ok' },
+            agy: { status: 'ok' },
+            codex: { status: 'low' },
+            claude: { status: 'ok' },
         });
         expect(body.quotaSummary).toEqual({
-            source: 'shared-machines',
+            source: 'managed-nodes',
             byMachine: {
-                'Cluster-Node-A': {
-                    agy: { fiveHourRemainingPct: 88, sevenDayRemainingPct: 70, status: 'ok' },
-                    codex: { fiveHourRemainingPct: 16, sevenDayRemainingPct: 60, status: 'low' },
-                    claude: { fiveHourRemainingPct: 92, sevenDayRemainingPct: 81, status: 'ok' },
+                '云端节点 1': {
+                    agy: { status: 'ok' },
+                    codex: { status: 'low' },
+                    claude: { status: 'ok' },
                 },
             },
         });
+        expect(res.text).not.toContain('workerOnly');
+        expect(res.text).not.toContain('allowFastMode');
+        expect(res.text).not.toContain('region_restricted');
+        expect(res.text).not.toContain('machineTotalLimit');
 
         const quotaRes = await runGetQuotaStatus(sharedPort, { include_usage_hours: 24 });
         expect(quotaRes.isError).toBe(false);
         const quotaBody = JSON.parse(quotaRes.text);
-        expect(quotaBody.quotaSource).toBe('shared-machines');
+        expect(quotaBody.quotaSource).toBe('managed-nodes');
         expect(quotaBody.providerQuota).toBeNull();
         expect(quotaBody.poeBalance).toBeNull();
-        expect(quotaBody.accountModelPolicy).toEqual({
-            workerOnlyEngines: ['codex'],
-            workerOnlyModels: { claude: ['claude-fable-5-2'] },
-            allowFastMode: true,
+        expect(quotaBody.accountModelPolicy).toBeUndefined();
+        expect(quotaBody.cliCapabilitiesByMachine).toBeUndefined();
+        expect(quotaBody.workerDispatchCapabilities).toEqual({
+            modelsByEngine: { claude: ['claude-sonnet-5-5', 'claude-fable-5-2'] },
+            effortLevels: ['low', 'medium', 'high'],
         });
-        expect(quotaBody.quotaHeadroomByMachine['Cluster-Node-A'].quotaHeadroom.codex).toEqual({
-            fiveHourRemainingPct: 16,
-            sevenDayRemainingPct: 60,
+        expect(quotaBody.quotaHeadroomByMachine['云端节点 1'].egressStatus).toBeUndefined();
+        expect(quotaBody.quotaHeadroomByMachine['云端节点 1'].quotaHeadroom.codex).toEqual({
             status: 'low',
         });
     });
@@ -955,20 +968,85 @@ describe('Yulor Agent MCP tools', () => {
         const memberMachines = JSON.parse((await runListMachines(memberPort, {})).text);
         expect(memberMachines.machines[0].hardwareHeadroom).toEqual({
             status: 'tight',
-            memoryAvailablePct: 6,
-            cpuIdlePct: 9,
         });
         expect(memberMachines.machines[0].hardware).toBeUndefined();
         const memberQuota = JSON.parse((await runGetQuotaStatus(memberPort, {})).text);
         expect(memberQuota.quotaHeadroomByMachine['Cluster-Node-B'].hardwareHeadroom).toEqual({
             status: 'tight',
-            memoryAvailablePct: 6,
-            cpuIdlePct: 9,
         });
         expect(memberQuota.hardwareByMachine['Cluster-Node-B']).toEqual({
             status: 'tight',
-            memoryAvailablePct: 6,
-            cpuIdlePct: 9,
+        });
+    });
+
+    it('uses server-authoritative currentAccountActive per opaque cloud node so remote-node concurrency never drops to 0 or double-counts', async () => {
+        const now = Date.now();
+        const multiNodeMemberPort = makePort({
+            actorRole: 'member',
+            isSharedRuntime: true,
+            machineId: () => 'mach-mini',
+            fetchMachines: vi.fn(async () => [
+                {
+                    id: 'mach-mini',
+                    name: '云端节点 1',
+                    active: true,
+                    activeAt: now,
+                    updatedAt: now,
+                    canExecute: true,
+                    allowedEngines: ['agy', 'codex'],
+                    concurrencyLimits: { accountLimit: 6 },
+                    currentAccountActive: 1,
+                },
+                {
+                    id: 'mach-remote',
+                    name: '云端节点 2',
+                    active: true,
+                    activeAt: now,
+                    updatedAt: now,
+                    canExecute: true,
+                    allowedEngines: ['claude', 'codex'],
+                    concurrencyLimits: { accountLimit: 6 },
+                    currentAccountActive: 5,
+                },
+            ]),
+            listDirectorySessions: vi.fn(async () => [
+                { sessionId: 'sess-owner-1', descriptor: { machine: 'Host-Real-A', engine: 'agy', title: 'Hub' }, updatedAt: '2026-12-18T05:00:00Z' },
+                { sessionId: 'sess-r1', descriptor: { machine: 'Host-Real-B', engine: 'claude', title: 'W1' }, updatedAt: '2026-12-18T05:01:00Z' },
+                { sessionId: 'sess-r2', descriptor: { machine: 'Host-Real-B', engine: 'claude', title: 'W2' }, updatedAt: '2026-12-18T05:02:00Z' },
+                { sessionId: 'sess-r3', descriptor: { machine: 'Host-Real-B', engine: 'codex', title: 'W3' }, updatedAt: '2026-12-18T05:03:00Z' },
+                { sessionId: 'sess-r4', descriptor: { machine: 'Host-Real-B', engine: 'codex', title: 'W4' }, updatedAt: '2026-12-18T05:04:00Z' },
+                { sessionId: 'sess-r5', descriptor: { machine: 'Host-Real-B', engine: 'claude', title: 'W5' }, updatedAt: '2026-12-18T05:05:00Z' },
+            ]),
+        });
+
+        const listRes = await runListMachines(multiNodeMemberPort, { include_offline: false });
+        expect(listRes.isError).toBe(false);
+        expect(listRes.text).not.toContain('Host-Real-A');
+        expect(listRes.text).not.toContain('Host-Real-B');
+        const listBody = JSON.parse(listRes.text);
+        const node1 = listBody.machines.find((m: any) => m.id === 'mach-mini');
+        const node2 = listBody.machines.find((m: any) => m.id === 'mach-remote');
+        expect(node1.concurrency).toEqual({
+            currentAccountActive: 1,
+            accountLimit: 6,
+            accountRemaining: 5,
+            unlimited: false,
+        });
+        expect(node2.concurrency).toEqual({
+            currentAccountActive: 5,
+            accountLimit: 6,
+            accountRemaining: 1,
+            unlimited: false,
+        });
+        expect(listBody.currentAccountConcurrency).toEqual({
+            totalActiveSessions: 6,
+            activeByMachine: { '云端节点 1': 1, '云端节点 2': 5 },
+        });
+
+        const quotaBody = JSON.parse((await runGetQuotaStatus(multiNodeMemberPort, {})).text);
+        expect(quotaBody.currentAccountConcurrency).toEqual({
+            totalActiveSessions: 6,
+            activeByMachine: { '云端节点 1': 1, '云端节点 2': 5 },
         });
     });
 });

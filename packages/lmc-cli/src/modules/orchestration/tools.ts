@@ -85,6 +85,8 @@ export interface OrchestrationPort {
     machineId: string;
     /** How this machine is named in list_sessions, so `machine` can match either. */
     machineName: () => string;
+    /** Optional extra local machine aliases (such as opaque cloud labels for member sessions). */
+    localMachineAliases?: () => string[];
     spawnLocal: (options: SpawnLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
     /** Optional same-machine resume hook to wake an auto-archived bound worker with its native context intact. */
     resumeLocal?: (options: ResumeLocalOptions) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
@@ -162,9 +164,14 @@ function bindingMatchesMachine(
     if (!bindingMachine) return isLocal;
     if (isLocal) {
         const localName = port.machineName().toLowerCase();
+        const localAliases = (port.localMachineAliases?.() ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
         return bindingMachine === port.machineId
             || bindingMachine.toLowerCase() === localName
-            || (!!bindingMachineName && bindingMachineName.toLowerCase() === localName);
+            || localAliases.includes(bindingMachine.toLowerCase())
+            || (!!bindingMachineName && (
+                bindingMachineName.toLowerCase() === localName
+                || localAliases.includes(bindingMachineName.toLowerCase())
+            ));
     }
     if (!requestedMachine) return false;
     const reqLower = requestedMachine.toLowerCase();
@@ -193,7 +200,11 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
     const agent = args.agent ?? 'claude';
     const title = workerTitle(args.duty, args.name, directory);
     const machine = args.machine?.trim();
-    const isLocal = !machine || machine === port.machineId || machine.toLowerCase() === port.machineName().toLowerCase();
+    const localAliases = (port.localMachineAliases?.() ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
+    const isLocal = !machine
+        || machine === port.machineId
+        || machine.toLowerCase() === port.machineName().toLowerCase()
+        || localAliases.includes(machine.toLowerCase());
     // Becoming a hub by hiring: every user session is implicitly a hub by default.
     const becomeHub = (m: Metadata): Metadata => m.orchestration?.role === 'hub' ? m : { ...m, orchestration: { role: 'hub', workers: [] } };
 

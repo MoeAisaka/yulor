@@ -21,7 +21,8 @@ export interface ParsedConcurrencyLimitError {
 export interface SharedMachineConcurrencyInput {
     concurrencyLimits?: {
         accountLimit: number;
-        machineTotalLimit: number;
+        /** Whole-machine cap; only administrators receive it. */
+        machineTotalLimit?: number;
     };
 }
 
