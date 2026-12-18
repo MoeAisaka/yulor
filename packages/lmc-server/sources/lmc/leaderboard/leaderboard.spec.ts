@@ -8,6 +8,7 @@ import { marketplaceStore } from '../marketplace/store';
 import { communityItemIdFor } from '../marketplace/communityShare';
 import { buildLeaderboardBoard, presentLeaderboard, resolveLeaderboardWindow, type LeaderboardUsageEvent } from './board';
 import { knowledgeSnapshotStore } from './knowledgeStore';
+import { externalUsageStore } from './externalUsageStore';
 import { registerLeaderboardRoutes, resetLeaderboardCacheForTests } from './routes';
 import {
     computeActivity,
@@ -135,6 +136,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         usageEvents = [];
         usageLoads = 0;
         resetLeaderboardCacheForTests();
+        externalUsageStore.resetCacheForTests();
         invocationStore.resetMemoForTests();
     });
 
@@ -353,5 +355,109 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         // Sending the same snapshot again changes nothing.
         expect((await put('admin-web', snapshot)).statusCode).toBe(200);
         expect((await get(app, '/v1/lmc/leaderboard', 'bob-web')).json().me.knowledgePoints).toBe(160);
+    });
+
+    it('merges admin-pushed external usage buckets seamlessly across windows without double-counting overlapping time or days', async () => {
+        const app = buildApp();
+        const putExt = (token: string, payload: unknown) => app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/leaderboard/external-usage',
+            headers: { authorization: `Bearer ${token}` },
+            payload: payload as object,
+        });
+        const delExt = (token: string, sourceKey: string) => app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/leaderboard/external-usage/${sourceKey}`,
+            headers: { authorization: `Bearer ${token}` },
+        });
+
+        // Only full administrators via web/device tokens may write or delete external usage.
+        const sampleBody = {
+            sourceKey: 'ext-node-a',
+            buckets: [{ accountId: 'acct_admin', startMs: nowMs - 2 * HOUR, endMs: nowMs - 2 * HOUR + 90_000, requests: 12, tokens: 500_000, channel: 'yulor_web' }],
+        };
+        expect((await putExt('alice-web', sampleBody)).statusCode).toBe(403);
+        expect((await putExt('coadmin-web', sampleBody)).statusCode).toBe(403);
+        expect((await putExt('alice-session', sampleBody)).statusCode).toBe(403);
+        expect((await putExt('admin-web', { sourceKey: 'bad key!', buckets: [] })).statusCode).toBe(400);
+        expect((await putExt('admin-web', { sourceKey: 'ext-node-a', buckets: [{ accountId: 'acct_admin', startMs: 2000, endMs: 1000, requests: 1, tokens: 0 }] })).statusCode).toBe(400);
+        expect((await putExt('admin-web', { sourceKey: 'ext-node-a', buckets: [{ accountId: 'acct_admin', startMs: 1000, endMs: 1000 + 25 * HOUR, requests: 1, tokens: 0 }] })).statusCode).toBe(400);
+
+        // Long buckets (> 5 min) and midnight-crossing buckets preserve full active hours and active days.
+        const sixtyMinStart = Date.UTC(2026, 5, 14, 23, 30);
+        const sameDayStart = Date.UTC(2026, 5, 15, 10, 0);
+        const longBoard = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs: Date.UTC(2026, 5, 15, 12),
+            members: MEMBERS,
+            usageEvents: [
+                { accountId: 'acct_bob', timestampMs: sixtyMinStart, endTimestampMs: sixtyMinStart + HOUR, requests: 10, tokens: 100_000, channel: 'yulor_web' },
+                { accountId: 'acct_alice', timestampMs: sameDayStart, endTimestampMs: sameDayStart + HOUR, requests: 8, tokens: 100_000, channel: 'yulor_web' },
+            ],
+            communityItems: [],
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        expect(longBoard.entries.find((e) => e.accountId === 'acct_bob')!.inputs.usage).toMatchObject({ activeDays: 2, netActiveHours: 1, requests: 10 });
+        expect(longBoard.entries.find((e) => e.accountId === 'acct_alice')!.inputs.usage).toMatchObject({ activeDays: 1, netActiveHours: 1, requests: 8 });
+
+        // Local event overlaps the same 5-minute window and same day as the external bucket.
+        const base = nowMs - 2 * HOUR;
+        usageEvents = [
+            { accountId: 'acct_admin', timestampMs: base + 3 * MIN, tokens: 200_000, channel: 'dingtalk_dm' },
+        ];
+
+        const pushRes = await putExt('admin-device', {
+            sourceKey: 'ext-node-a',
+            buckets: [
+                { accountId: 'acct_admin', startMs: base, endMs: base + 90_000, requests: 12, tokens: 500_000, channel: 'yulor_web' },
+                { accountId: 'acct_admin', startMs: nowMs - 20 * DAY, endMs: nowMs - 20 * DAY + 60_000, requests: 5, tokens: 300_000, channel: 'yulor_web' },
+            ],
+        });
+        expect(pushRes.statusCode).toBe(200);
+        expect(pushRes.json()).toEqual({ success: true, sourceKey: 'ext-node-a', buckets: 2, updatedAt: nowMs });
+        expect(statSync(join(tempDir, 'lmc-leaderboard-external-usage.json')).mode & 0o777).toBe(0o600);
+
+        // Week view merges overlapping local + external events into 1 day, 1 segment of exactly 3 min (0.05 h), 13 requests, 700k tokens, 2 channels.
+        const week = (await get(app, '/v1/lmc/leaderboard?period=week', 'admin-web')).json();
+        expect(week.me.inputs.usage).toEqual({
+            activeDays: 1,
+            netActiveHours: 0.05,
+            requests: 13,
+            totalTokens: 700_000,
+            activeChannels: 2,
+        });
+
+        // Month view includes the 20-day-old external bucket as well (2 days, 18 requests, 1M tokens).
+        const month = (await get(app, '/v1/lmc/leaderboard?period=month', 'admin-web')).json();
+        expect(month.me.inputs.usage).toMatchObject({
+            activeDays: 2,
+            requests: 18,
+            totalTokens: 1_000_000,
+            activeChannels: 2,
+        });
+
+        // Incremental upsert (replace: false) overwrites matching slot without duplicating requests/tokens.
+        const upsertRes = await putExt('admin-device', {
+            sourceKey: 'ext-node-a',
+            replace: false,
+            buckets: [
+                { accountId: 'acct_admin', startMs: base, endMs: base + 100_000, requests: 15, tokens: 600_000, channel: 'yulor_web' },
+            ],
+        });
+        expect(upsertRes.statusCode).toBe(200);
+        expect(upsertRes.json().buckets).toBe(2);
+        const weekAfterUpsert = (await get(app, '/v1/lmc/leaderboard?period=week', 'admin-web')).json();
+        expect(weekAfterUpsert.me.inputs.usage.requests).toBe(16);
+        expect(weekAfterUpsert.me.inputs.usage.totalTokens).toBe(800_000);
+
+        // Deleting the source reverts immediately back to local-only usage.
+        expect((await delExt('alice-web', 'ext-node-a')).statusCode).toBe(403);
+        const delRes = await delExt('admin-device', 'ext-node-a');
+        expect(delRes.statusCode).toBe(200);
+        expect(delRes.json()).toMatchObject({ success: true, sourceKey: 'ext-node-a', removed: true });
+        const weekAfterDelete = (await get(app, '/v1/lmc/leaderboard?period=week', 'admin-web')).json();
+        expect(weekAfterDelete.me.inputs.usage).toMatchObject({ activeDays: 1, requests: 1, totalTokens: 200_000, activeChannels: 1 });
     });
 });

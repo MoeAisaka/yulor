@@ -15,6 +15,11 @@ import {
     type LeaderboardWindow,
 } from './board';
 import { KnowledgeSnapshotInputSchema, knowledgeSnapshotStore } from './knowledgeStore';
+import {
+    ExternalUsagePushInputSchema,
+    SAFE_EXTERNAL_SOURCE_KEY_RE,
+    externalUsageStore,
+} from './externalUsageStore';
 
 export interface LeaderboardRouteDeps {
     origin: string;
@@ -91,7 +96,11 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             if (cached && nowMs - cached.at < LEADERBOARD_CACHE_TTL_MS) return cached.board;
             const board = (async () => {
                 const window = resolveLeaderboardWindow(period, nowMs, tzOffsetMinutes);
-                const [members, usageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(window)]);
+                const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(window)]);
+                const externalUsageEvents = externalUsageStore.listEvents(window);
+                const usageEvents = externalUsageEvents.length > 0
+                    ? [...localUsageEvents, ...externalUsageEvents]
+                    : localUsageEvents;
                 return buildLeaderboardBoard({
                     period,
                     tzOffsetMinutes,
@@ -139,6 +148,29 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
             const input = KnowledgeSnapshotInputSchema.parse(req.body ?? {});
             const result = knowledgeSnapshotStore.put(actor.id, input, now());
+            boardCache.clear();
+            return { success: true, ...result };
+        });
+
+        /** Replaces (or merges into) pre-bucketed external usage for multi-instance federation. Full administrators only. */
+        scope.put('/v1/lmc/leaderboard/external-usage', { bodyLimit: 10 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const input = ExternalUsagePushInputSchema.parse(req.body ?? {});
+            const result = externalUsageStore.put(actor.id, input, now());
+            boardCache.clear();
+            return { success: true, ...result };
+        });
+
+        /** Removes a previously pushed external usage source. Full administrators only. */
+        scope.delete<{ Params: { sourceKey: string } }>('/v1/lmc/leaderboard/external-usage/:sourceKey', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const sourceKey = String(req.params?.sourceKey ?? '').trim();
+            if (!SAFE_EXTERNAL_SOURCE_KEY_RE.test(sourceKey)) {
+                throw new AccessError(400, 'invalid_source_key', '外部来源标识无效');
+            }
+            const result = externalUsageStore.deleteSource(sourceKey, now());
             boardCache.clear();
             return { success: true, ...result };
         });

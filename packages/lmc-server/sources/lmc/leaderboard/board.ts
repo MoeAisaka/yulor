@@ -1,6 +1,7 @@
 import type { ItemInvocationSummary } from '../marketplace/invocations';
 import type { StoredKnowledgeSnapshot } from './knowledgeStore';
 import {
+    ACTIVITY_MERGE_GAP_MS,
     computeActivity,
     LEADERBOARD_TIERS,
     scoreMember,
@@ -29,6 +30,10 @@ export interface LeaderboardMember {
 export interface LeaderboardUsageEvent {
     accountId: string;
     timestampMs: number;
+    /** Optional end timestamp for a pre-bucketed interval; preserves exact activity span when merged. */
+    endTimestampMs?: number;
+    /** Optional request count for a pre-bucketed interval (defaults to 1). */
+    requests?: number;
     tokens: number;
     channel: string;
 }
@@ -111,11 +116,42 @@ export function buildLeaderboardBoard(input: {
         typeof ts === 'number' && (window.sinceMs === null || ts >= window.sinceMs) && ts < window.untilMs;
     const memberIds = new Set(input.members.map((m) => m.id));
 
-    const usageByAccount = new Map<string, { stamps: number[]; tokens: number; channels: Set<string> }>();
+    const usageByAccount = new Map<string, { stamps: number[]; requests: number; tokens: number; channels: Set<string> }>();
     for (const event of input.usageEvents) {
-        if (!memberIds.has(event.accountId) || !inWindow(event.timestampMs)) continue;
-        const bucket = usageByAccount.get(event.accountId) ?? { stamps: [], tokens: 0, channels: new Set<string>() };
-        bucket.stamps.push(event.timestampMs);
+        if (!memberIds.has(event.accountId)) continue;
+        const startIn = inWindow(event.timestampMs);
+        const hasEnd = typeof event.endTimestampMs === 'number' && event.endTimestampMs > event.timestampMs;
+        const endIn = hasEnd && inWindow(event.endTimestampMs);
+        if (!startIn && !endIn) continue;
+        const bucket = usageByAccount.get(event.accountId) ?? { stamps: [], requests: 0, tokens: 0, channels: new Set<string>() };
+        const clampedStart = startIn ? event.timestampMs : (window.sinceMs ?? event.timestampMs);
+        bucket.stamps.push(clampedStart);
+        if (hasEnd) {
+            const clampedEnd = Math.min(clampedStart + DAY_MS, endIn ? event.endTimestampMs! : (window.untilMs - 1));
+            if (clampedEnd > clampedStart) {
+                const shiftMs = input.tzOffsetMinutes * 60_000;
+                const pushWithDayEdge = (prev: number, next: number) => {
+                    const prevDay = Math.floor((prev - shiftMs) / DAY_MS);
+                    const nextDay = Math.floor((next - shiftMs) / DAY_MS);
+                    if (nextDay > prevDay) {
+                        const midnight = nextDay * DAY_MS + shiftMs;
+                        if (midnight - 1 > prev) bucket.stamps.push(midnight - 1);
+                        if (midnight < next) bucket.stamps.push(midnight);
+                    }
+                    bucket.stamps.push(next);
+                };
+                let prev = clampedStart;
+                for (let t = clampedStart + ACTIVITY_MERGE_GAP_MS; t < clampedEnd; t += ACTIVITY_MERGE_GAP_MS) {
+                    pushWithDayEdge(prev, t);
+                    prev = t;
+                }
+                pushWithDayEdge(prev, clampedEnd);
+            }
+        }
+        const count = typeof event.requests === 'number' && Number.isFinite(event.requests) && event.requests > 0
+            ? Math.floor(event.requests)
+            : 1;
+        bucket.requests += count;
         bucket.tokens += Number.isFinite(event.tokens) && event.tokens > 0 ? event.tokens : 0;
         bucket.channels.add(event.channel);
         usageByAccount.set(event.accountId, bucket);
@@ -154,7 +190,7 @@ export function buildLeaderboardBoard(input: {
         const usage: UsageScoreInput = {
             activeDays: activity.activeDays,
             netActiveHours: activity.netActiveHours,
-            requests: usageRaw?.stamps.length ?? 0,
+            requests: usageRaw?.requests ?? 0,
             totalTokens: usageRaw?.tokens ?? 0,
             activeChannels: usageRaw?.channels.size ?? 0,
         };

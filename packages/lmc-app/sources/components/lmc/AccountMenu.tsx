@@ -1,4 +1,5 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
+import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -114,6 +115,7 @@ export function AccountMenu({
     const tierState = useYulorTier({ enabled: !currentAccount.showQuota });
     const showQuota = currentAccount.showQuota;
     const canOpenDashboard = currentAccount.role !== 'member';
+    const canOpenLeaderboard = currentAccount.accountId !== null;
     const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
     const avatarUrl = getAvatarUrl(profile);
     const { width: windowWidth, height } = useWindowDimensions();
@@ -245,6 +247,9 @@ export function AccountMenu({
                 )}
                 {currentAccount.isAdmin === true && (
                     <AccountMenuItem icon="people-outline" label={t('lmc.account.members')} onPress={open('members')} />
+                )}
+                {canOpenLeaderboard && (
+                    <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />

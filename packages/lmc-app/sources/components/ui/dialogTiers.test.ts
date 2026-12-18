@@ -16,7 +16,7 @@ describe('secondary window widths', () => {
 
     it.each([
         'SavedFileDialog', 'SavedFilesDialog', 'lmc/SessionToolOverlay', 'lmc/SessionChangesDialog', 'lmc/UsageDialog',
-        'lmc/ScheduledRoutinesDialog', 'lmc/ReflectDialog', 'lmc/SessionInfoDialog', 'lmc/MembersDialog',
+        'lmc/LeaderboardDialog', 'lmc/ScheduledRoutinesDialog', 'lmc/ReflectDialog', 'lmc/SessionInfoDialog', 'lmc/MembersDialog',
     ])('%s is a workspace', (file) => {
         expect(read(file)).toContain('uiDialog.workspaceWidth');
         expect(read(file)).not.toMatch(/<UtilityDialog[^>]*maxWidth=\{\d/);

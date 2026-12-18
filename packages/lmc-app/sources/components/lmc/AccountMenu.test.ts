@@ -5,12 +5,13 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
+    openLeaderboard: vi.fn(),
     openChangelog: vi.fn(),
     openMembers: vi.fn(),
     openResourceSharingList: vi.fn(),
@@ -113,6 +114,7 @@ vi.mock('@/hooks/useConnectTerminal', () => ({ useConnectTerminal: () => ({ conn
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
+vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings }));
@@ -132,6 +134,7 @@ vi.mock('@/text', () => ({
         typeof language === 'string' && /^zh(?:[-_]|$)/i.test(language.trim()),
     t: (key: string) => ({
         'lmc.menu.usage': '仪表盘',
+        'lmc.leaderboard.tab': '天梯榜',
         'lmc.menu.settings': '设置',
         'lmc.menu.devices': '设备与 Agent 升级',
         'lmc.menu.profile': '个人资料',
@@ -212,8 +215,15 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(resourceCards[0].props.onOpenUsage).toBeUndefined();
         const memberLabels = memberMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(memberLabels).not.toContain('仪表盘');
+        expect(memberLabels).toContain('天梯榜');
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
+        openLeaderboard.mockClear();
+        const lbBtn = memberMenuTree.root.findAllByType('Pressable').find((b: any) =>
+            b.findAllByType('Text').some((n: any) => n.children.join('') === '天梯榜'),
+        );
+        await act(async () => lbBtn.props.onPress());
+        expect(openLeaderboard).toHaveBeenCalledTimes(1);
         await act(async () => memberMenuTree.unmount());
 
         // Co-admin retains access to full Dashboard
@@ -233,8 +243,18 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(typeof coAdminCards[0].props.onOpenUsage).toBe('function');
         const coAdminLabels = coAdminMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(coAdminLabels).toContain('仪表盘');
+        expect(coAdminLabels).toContain('天梯榜');
         await act(async () => coAdminMenuTree.unmount());
+
+        // Single-account self-hosted mode (accountId: null) hides the multi-member Leaderboard item.
         mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+        let singleMenuTree: any;
+        await act(async () => {
+            singleMenuTree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+        });
+        const singleLabels = singleMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
+        expect(singleLabels).not.toContain('天梯榜');
+        await act(async () => singleMenuTree.unmount());
         vi.unstubAllGlobals();
     });
 
