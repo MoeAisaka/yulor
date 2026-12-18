@@ -682,6 +682,11 @@ describe('department usage accounting (v2.10.50)', () => {
         enabled: true,
         totals: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, requests: over.requests ?? (tokens > 0 ? 2 : 0), sessions: tokens > 0 ? 1 : 0 },
         engines: tokens > 0 ? { [over.engine ?? 'claude']: { tokens, requests: over.requests ?? 2 } } : {},
+        channels: {
+            yulor_web: { tokens, requests: over.requests ?? (tokens > 0 ? 2 : 0) },
+            dingtalk_dm: { tokens: 0, requests: 0 },
+            dingtalk_group: { tokens: 0, requests: 0 },
+        },
         models: tokens > 0 ? [{ model: 'model-a', engine: over.engine ?? 'claude', tokens, requests: over.requests ?? 2 }] : [],
         hourlyActivity: [],
         frequency: { requestsPerHour: 0, peakRequestsPerHour: 0, requestsLastHour: 0 },
