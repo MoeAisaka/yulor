@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { invocationStore } from '../marketplace/invocations';
@@ -12,11 +12,15 @@ import { externalUsageStore } from './externalUsageStore';
 import { registerLeaderboardRoutes, resetLeaderboardCacheForTests } from './routes';
 import {
     computeActivity,
+    computeCrystalPurity,
     computeEcosystemPoints,
     computeKnowledgePoints,
     computeUsagePoints,
+    LEADERBOARD_AXES,
+    MEDAL_MIN_PURITY_SAMPLE,
     resolveLeaderboardTier,
     scoreMember,
+    softCapVolume,
 } from './scoring';
 
 const MIN = 60_000;
@@ -56,13 +60,33 @@ describe('leaderboard scoring', () => {
         expect(computeUsagePoints({ activeDays: 1, netActiveHours: 0, requests: 0, totalTokens: 100_000, activeChannels: 1 }).parts.tokens).toBe(5);
         expect(computeUsagePoints({ activeDays: 1, netActiveHours: 0, requests: 0, totalTokens: 100_000_000, activeChannels: 1 }).parts.tokens).toBe(54);
 
+        // 10 memories with purityRatio 0.8 (inferred T=12.5), S=2: CP=0.792, 4*10=40, round(80*0.792)=63, 2*40=80.
         expect(computeKnowledgePoints({ businessMemories: 10, purityRatio: 0.8, sharedAllContributions: 2 })).toEqual({
-            points: 80 + 32 + 80,
-            parts: { businessMemories: 80, purityBonus: 32, sharedAll: 80 },
+            points: 40 + 63 + 80,
+            parts: { businessMemories: 40, purityBonus: 63, sharedAll: 80 },
+            crystalPurity: 0.792,
         });
-        expect(computeKnowledgePoints({ businessMemories: 2, purityRatio: 1, sharedAllContributions: 0 }).parts.purityBonus).toBe(0);
-        expect(computeKnowledgePoints({ businessMemories: 10, purityRatio: 0.69, sharedAllContributions: 0 }).parts.purityBonus).toBe(0);
-        expect(computeKnowledgePoints({ businessMemories: 3, purityRatio: 0.7, sharedAllContributions: 0 }).parts.purityBonus).toBe(8);
+        expect(computeKnowledgePoints({ businessMemories: 0, totalMemories: 0, purityRatio: 0, sharedAllContributions: 0 })).toEqual({
+            points: 0,
+            parts: { businessMemories: 0, purityBonus: 0, sharedAll: 0 },
+            crystalPurity: 0,
+        });
+        // Worked A2 examples for Crystal Purity & 4V + 8V*CP + 40S:
+        expect(computeKnowledgePoints({ businessMemories: 19, totalMemories: 20, purityRatio: 0.95, sharedAllContributions: 0 })).toEqual({
+            points: 214,
+            parts: { businessMemories: 76, purityBonus: 138, sharedAll: 0 },
+            crystalPurity: 0.9091,
+        });
+        expect(computeKnowledgePoints({ businessMemories: 19, totalMemories: 20, purityRatio: 0.95, highImportanceMemories: 15, sharedAllContributions: 0 }).points).toBe(222);
+        expect(computeKnowledgePoints({ businessMemories: 19, totalMemories: 20, purityRatio: 0.95, sharedAllContributions: 1 }).points).toBe(257);
+        expect(computeKnowledgePoints({ businessMemories: 12, totalMemories: 41, purityRatio: 12 / 41, sharedAllContributions: 0 }).points).toBe(77);
+        expect(computeKnowledgePoints({ businessMemories: 1, totalMemories: 1, purityRatio: 1, sharedAllContributions: 0 }).points).toBe(9);
+        expect(computeKnowledgePoints({ businessMemories: 20, totalMemories: 28, purityRatio: 20 / 28, sharedAllContributions: 0 }).points).toBe(192);
+        expect(computeKnowledgePoints({ businessMemories: 20, totalMemories: 29, purityRatio: 20 / 29, sharedAllContributions: 0 }).points).toBe(188);
+        expect(computeKnowledgePoints({ businessMemories: 41, totalMemories: 140, purityRatio: 41 / 140, sharedAllContributions: 0 }).points).toBe(244);
+        expect(computeKnowledgePoints({ businessMemories: 30, totalMemories: 31, purityRatio: 30 / 31, sharedAllContributions: 0 }).points).toBe(345);
+        expect(softCapVolume(30)).toBe(30);
+        expect(softCapVolume(45)).toBeCloseTo(30 + 15 * Math.log(2), 10);
 
         expect(computeEcosystemPoints({ publishedSharedCount: 20, promotedCount: 2, uniqueSubscribers: 4, effectiveInvocations: 9, receivedLikes: 3 })).toEqual({
             points: 300 + 100 + 60 + 36 + 36,
@@ -89,8 +113,31 @@ describe('leaderboard scoring', () => {
             knowledge: { businessMemories: 10, purityRatio: 0.8, sharedAllContributions: 2 },
             ecosystem: { publishedSharedCount: 20, promotedCount: 2, uniqueSubscribers: 4, effectiveInvocations: 9, receivedLikes: 3 },
         });
-        expect(scored).toMatchObject({ usagePoints: 401, knowledgePoints: 192, ecosystemPoints: 532, totalPoints: 1125 });
+        expect(scored).toMatchObject({ usagePoints: 401, knowledgePoints: 183, ecosystemPoints: 532, totalPoints: 1116 });
         expect(scored.tier.key).toBe('architect');
+    });
+
+    it('keeps knowledge scoring monotonic without cliffs across purity bands', () => {
+        // Adding a business memory (with constant noise count) never decreases K; adding noise strictly decreases K.
+        for (let b = 1; b <= 50; b += 1) {
+            const base = computeKnowledgePoints({ businessMemories: b, totalMemories: b + 5, purityRatio: b / (b + 5), sharedAllContributions: 0 });
+            const plusBiz = computeKnowledgePoints({ businessMemories: b + 1, totalMemories: b + 6, purityRatio: (b + 1) / (b + 6), sharedAllContributions: 0 });
+            const plusNoise = computeKnowledgePoints({ businessMemories: b, totalMemories: b + 10, purityRatio: b / (b + 10), sharedAllContributions: 0 });
+            expect(plusBiz.points).toBeGreaterThanOrEqual(base.points);
+            expect(plusNoise.points).toBeLessThan(base.points);
+        }
+        // Cliff scan: B=20, P from 0.60 to 0.80 step 0.01 -> adjacent |ΔK| <= 6.
+        let prevPoints: number | null = null;
+        for (let step = 60; step <= 80; step += 1) {
+            const p = step / 100;
+            const cur = computeKnowledgePoints({ businessMemories: 20, purityRatio: p, sharedAllContributions: 0 }).points;
+            if (prevPoints !== null) {
+                expect(Math.abs(cur - prevPoints)).toBeLessThanOrEqual(6);
+            }
+            prevPoints = cur;
+        }
+        // Zero business memories always yields CP = 0 regardless of other inputs.
+        expect(computeCrystalPurity({ businessMemories: 0, totalMemories: 10, purityRatio: 0, sharedAllContributions: 2 })).toBe(0);
     });
 });
 
@@ -203,21 +250,21 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
                 ['community-a', { total: 9, effective: 3, uniqueCallers: 1 }],
                 ['community-c', { total: 50, effective: 50, uniqueCallers: 9 }],
             ]),
-            knowledge: { updatedAt: 123, accounts: { acct_bob: { businessMemories: 4, totalMemories: 5, purityRatio: 0.8, sharedAllContributions: 1, updatedAt: 123 } } },
+            knowledge: { updatedAt: 123, accounts: { acct_bob: { businessMemories: 4, totalMemories: 5, purityRatio: 0.8, sharedAllContributions: 1, highImportanceMemories: null, updatedAt: 123 } } },
         });
 
         const alice = board.entries.find((e) => e.accountId === 'acct_alice')!;
         expect(alice.inputs).toEqual({
             usage: { activeDays: 2, netActiveHours: 0.08, requests: 3, totalTokens: 100_000, activeChannels: 2 },
-            knowledge: { businessMemories: 0, purityRatio: 0, sharedAllContributions: 0 },
+            knowledge: { businessMemories: 0, purityRatio: 0, sharedAllContributions: 0, totalMemories: 0, highImportanceMemories: null, crystalPurity: 0 },
             ecosystem: { publishedSharedCount: 1, promotedCount: 1, uniqueSubscribers: 1, effectiveInvocations: 3, receivedLikes: 1 },
         });
         // usage: 24 + round(0.075*10)=1 + round(3*0.15)=0 + round(log10(2)*18)=5 + 15; ecosystem: 20 + 50 + 15 + 12 + 12
         expect(alice).toMatchObject({ usagePoints: 45, knowledgePoints: 0, ecosystemPoints: 109, totalPoints: 154, rank: 1 });
         expect(alice.tier).toEqual({ level: 2, key: 'practitioner', minPoints: 100, nextMinPoints: 300 });
         const bob = board.entries.find((e) => e.accountId === 'acct_bob')!;
-        // knowledge: 4*8 + round(4*0.8*4)=13 + 40
-        expect(bob).toMatchObject({ usagePoints: 0, knowledgePoints: 85, ecosystemPoints: 0, totalPoints: 85, rank: 2 });
+        // knowledge score uses smoothed purity and the volume cap
+        expect(bob).toMatchObject({ usagePoints: 0, knowledgePoints: 79, ecosystemPoints: 0, totalPoints: 79, rank: 2 });
         // Members without any activity are still on the board and share the last rank.
         expect(board.entries.slice(2).map((e) => [e.displayName, e.totalPoints, e.rank])).toEqual([['Lead', 0, 3], ['Owner', 0, 3]]);
         expect(board.knowledgeSnapshotAt).toBe(123);
@@ -246,14 +293,54 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(statSync(file).mode & 0o777).toBe(0o600);
         expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ schemaVersion: 1, updatedAt: 1000, updatedBy: 'acct_admin' });
         expect(knowledgeSnapshotStore.read().accounts).toEqual({
-            acct_alice: { businessMemories: 8, totalMemories: 10, purityRatio: 0.8, sharedAllContributions: 2, updatedAt: 1000 },
-            acct_bob: { businessMemories: 3, totalMemories: 3, purityRatio: 1, sharedAllContributions: 0, updatedAt: 1000 },
+            acct_alice: { businessMemories: 8, totalMemories: 10, purityRatio: 0.8, sharedAllContributions: 2, highImportanceMemories: null, updatedAt: 1000 },
+            acct_bob: { businessMemories: 3, totalMemories: 3, purityRatio: 1, sharedAllContributions: 0, highImportanceMemories: null, updatedAt: 1000 },
         });
-        knowledgeSnapshotStore.put('acct_admin', { replace: false, snapshots: [{ accountId: 'acct_bob', businessMemories: 5, purityRatio: 0.5 }] }, 2000);
+        knowledgeSnapshotStore.put('acct_admin', {
+            replace: false,
+            collectorVersion: 'v2.1',
+            snapshots: [{ accountId: 'acct_bob', businessMemories: 5, purityRatio: 0.5, highImportanceMemories: 9 }],
+        }, 2000);
         expect(Object.keys(knowledgeSnapshotStore.read().accounts)).toEqual(['acct_alice', 'acct_bob']);
-        expect(knowledgeSnapshotStore.read().accounts.acct_bob).toMatchObject({ businessMemories: 5, purityRatio: 0.5, updatedAt: 2000 });
+        // highImportanceMemories is clamped to <= businessMemories, and ratio-only push infers totalMemories = round(B / ratio).
+        expect(knowledgeSnapshotStore.read().accounts.acct_bob).toMatchObject({
+            businessMemories: 5,
+            totalMemories: 10,
+            purityRatio: 0.5,
+            highImportanceMemories: 5,
+            updatedAt: 2000,
+        });
+        expect(JSON.parse(readFileSync(file, 'utf8')).collectorVersion).toBe('v2.1');
+        // Legacy snapshot files without highImportanceMemories or collectorVersion (including ratio-only T==B rows) load cleanly without inflating purity.
+        writeFileSync(file, JSON.stringify({
+            schemaVersion: 1,
+            updatedAt: 500,
+            updatedBy: 'acct_admin',
+            accounts: {
+                acct_legacy: { businessMemories: 6, totalMemories: 4, purityRatio: 0.9, sharedAllContributions: 1, updatedAt: 500 },
+                acct_ratio_only: { businessMemories: 10, totalMemories: 10, purityRatio: 0.5, sharedAllContributions: 0, updatedAt: 500 },
+            },
+        }), { mode: 0o600 });
+        expect(knowledgeSnapshotStore.read().accounts.acct_legacy).toEqual({
+            businessMemories: 6,
+            totalMemories: 7,
+            purityRatio: 0.9,
+            sharedAllContributions: 1,
+            highImportanceMemories: null,
+            updatedAt: 500,
+        });
+        expect(knowledgeSnapshotStore.read().accounts.acct_ratio_only).toEqual({
+            businessMemories: 10,
+            totalMemories: 20,
+            purityRatio: 0.5,
+            sharedAllContributions: 0,
+            highImportanceMemories: null,
+            updatedAt: 500,
+        });
+        // Full replace without collectorVersion clears stale collectorVersion.
         knowledgeSnapshotStore.put('acct_admin', { snapshots: [{ accountId: 'acct_bob', businessMemories: 1 }] }, 3000);
         expect(Object.keys(knowledgeSnapshotStore.read().accounts)).toEqual(['acct_bob']);
+        expect(JSON.parse(readFileSync(file, 'utf8')).collectorVersion).toBeNull();
     });
 
     it('serves the board to every enabled account, hides other members\' raw numbers from members, and caches for 30 seconds', async () => {
@@ -288,7 +375,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(res.headers['cache-control']).toBe('no-store');
         const body = res.json();
         expect(Object.keys(body).sort()).toEqual([
-            'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'window',
+            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'window',
         ]);
         expect(body).toMatchObject({ period: 'week', tzOffsetMinutes: 0, topDeptId: null, totalMembers: 4, knowledgeSnapshotAt: null, generatedAt: nowMs });
         expect(body.tiers).toEqual([
@@ -300,7 +387,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         ]);
         const alice = body.entries[0];
         expect(Object.keys(alice).sort()).toEqual([
-            'accountId', 'department', 'displayName', 'ecosystemPoints', 'inputs', 'isMe', 'knowledgePoints', 'parts', 'rank', 'tier', 'totalPoints', 'usagePoints',
+            'accountId', 'axes', 'department', 'displayName', 'ecosystemPoints', 'inputs', 'isMe', 'knowledgePoints', 'medals', 'parts', 'rank', 'tier', 'totalPoints', 'usagePoints',
         ]);
         // usage: 12 + 0 + 0 + 5 + 0; ecosystem: 20 published + 15 subscriber + 3 effective invocations*4 + 12 like
         expect(alice).toMatchObject({ accountId: 'acct_alice', displayName: 'Alice', isMe: true, rank: 1, usagePoints: 17, ecosystemPoints: 59, totalPoints: 76 });
@@ -347,14 +434,109 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         const ok = await put('admin-device', snapshot);
         expect(ok.statusCode).toBe(200);
         expect(ok.json()).toEqual({ success: true, accounts: 1, updatedAt: nowMs });
-        // The cache is dropped on write: 80 + round(10*1*4) + 40.
+        // The cache is dropped on write: 4*10 + round(8*10*0.9333) + 40 = 40 + 75 + 40 = 155.
         const after = (await get(app, '/v1/lmc/leaderboard', 'bob-web')).json();
-        expect(after.me).toMatchObject({ knowledgePoints: 160, totalPoints: 160, rank: 1 });
+        expect(after.me).toMatchObject({ knowledgePoints: 155, totalPoints: 155, rank: 1 });
         expect(after.me.tier.key).toBe('practitioner');
         expect(after.knowledgeSnapshotAt).toBe(nowMs);
         // Sending the same snapshot again changes nothing.
         expect((await put('admin-web', snapshot)).statusCode).toBe(200);
-        expect((await get(app, '/v1/lmc/leaderboard', 'bob-web')).json().me.knowledgePoints).toBe(160);
+        expect((await get(app, '/v1/lmc/leaderboard', 'bob-web')).json().me.knowledgePoints).toBe(155);
+        // Optional highImportanceMemories & collectorVersion are accepted and applied.
+        const richRes = await put('admin-web', {
+            collectorVersion: 'v2.1',
+            snapshots: [{ accountId: 'acct_bob', businessMemories: 10, totalMemories: 10, highImportanceMemories: 10, sharedAllContributions: 1 }],
+        });
+        expect(richRes.statusCode).toBe(200);
+        const afterRich = (await get(app, '/v1/lmc/leaderboard', 'bob-web')).json();
+        expect(afterRich.me.inputs.knowledge.highImportanceMemories).toBe(10);
+        expect(afterRich.me.inputs.knowledge.crystalPurity).toBeGreaterThan(after.me.inputs.knowledge.crystalPurity);
+        // Ratio-only push (omitted totalMemories, purityRatio=0.5) must infer T=20 and never inflate CP to 11/12.
+        const ratioRes = await put('admin-web', {
+            snapshots: [{ accountId: 'acct_bob', businessMemories: 10, purityRatio: 0.5 }],
+        });
+        expect(ratioRes.statusCode).toBe(200);
+        const afterRatio = (await get(app, '/v1/lmc/leaderboard', 'bob-web')).json();
+        expect(afterRatio.me.inputs.knowledge).toMatchObject({ businessMemories: 10, totalMemories: 20, purityRatio: 0.5, crystalPurity: 0.5 });
+        expect(afterRatio.me.knowledgePoints).toBe(80);
+    });
+
+    it('computes whole-team 6-axis normalization, unique top-3 medals, purity sample guard, and department invariance', () => {
+        const day = Date.UTC(2026, 5, 15, 9);
+        const fiveMembers = [
+            ...MEMBERS,
+            { id: 'acct_charlie', displayName: 'Charlie', department: { topDeptId: 'dept-ops', topDeptName: 'Operations' } },
+        ];
+        const board = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs,
+            members: fiveMembers,
+            usageEvents: [
+                // Owner & Lead tie on focus/throughput raw; Owner has extra knowledge totalPoints to break tie cleanly.
+                { accountId: 'acct_admin', timestampMs: day, tokens: 100_000, channel: 'yulor_web' },
+                { accountId: 'acct_coadmin', timestampMs: day, tokens: 100_000, channel: 'yulor_web' },
+                { accountId: 'acct_alice', timestampMs: day, tokens: 100_000, channel: 'yulor_web' },
+                { accountId: 'acct_alice', timestampMs: day + 2 * MIN, tokens: 100_000, channel: 'dingtalk_dm' },
+                { accountId: 'acct_alice', timestampMs: day + 3 * MIN, tokens: 100_000, channel: 'dingtalk_group' },
+            ],
+            communityItems: [],
+            invocations: new Map(),
+            knowledge: {
+                updatedAt: nowMs,
+                accounts: {
+                    // Charlie has 1/1 (B < 5): counts in axisCounts.purity (raw > 0) but MUST NOT qualify for purity medal.
+                    acct_charlie: { businessMemories: 1, totalMemories: 1, purityRatio: 1, sharedAllContributions: 0, highImportanceMemories: 1, updatedAt: nowMs },
+                    // Owner, Lead, Alice, Bob all have B >= 5 with distinct purity scores.
+                    acct_admin: { businessMemories: 20, totalMemories: 20, purityRatio: 1, sharedAllContributions: 1, highImportanceMemories: 20, updatedAt: nowMs },
+                    acct_coadmin: { businessMemories: 10, totalMemories: 12, purityRatio: 10 / 12, sharedAllContributions: 0, highImportanceMemories: 5, updatedAt: nowMs },
+                    acct_alice: { businessMemories: 10, totalMemories: 15, purityRatio: 10 / 15, sharedAllContributions: 0, highImportanceMemories: 5, updatedAt: nowMs },
+                    acct_bob: { businessMemories: 5, totalMemories: 20, purityRatio: 0.25, sharedAllContributions: 0, highImportanceMemories: 0, updatedAt: nowMs },
+                },
+            },
+        });
+
+        const charlie = board.entries.find((e) => e.accountId === 'acct_charlie')!;
+        expect(MEDAL_MIN_PURITY_SAMPLE).toBe(5);
+        expect(charlie.axes.purity.raw).toBeGreaterThan(0);
+        expect(charlie.axes.purity.qualified).toBe(false);
+        expect(charlie.axes.purity.topPercent).toBeNull();
+        expect(charlie.medals.some((m) => m.axis === 'purity')).toBe(false);
+
+        // Unique 1/2/3 medal places on every axis, and purity top-3 excludes 1/1 Charlie.
+        for (const axis of LEADERBOARD_AXES) {
+            const winners = board.entries
+                .flatMap((e) => e.medals.filter((m) => m.axis === axis).map((m) => ({ id: e.accountId, place: m.place })))
+                .sort((a, b) => a.place - b.place);
+            expect(winners.map((w) => w.place)).toEqual(winners.map((_, idx) => idx + 1));
+            expect(winners.length).toBeLessThanOrEqual(3);
+        }
+        // Focus tiebreak: Alice (3ch/extra active time? actually 1d + 3min=1 -> 12+1=13) vs Owner (12, higher totalPoints) vs Lead (12, lower totalPoints).
+        const focusWinners = board.entries
+            .flatMap((e) => e.medals.filter((m) => m.axis === 'focus').map((m) => ({ id: e.accountId, place: m.place })))
+            .sort((a, b) => a.place - b.place);
+        expect(focusWinners).toEqual([
+            { id: 'acct_alice', place: 1 },
+            { id: 'acct_admin', place: 2 },
+            { id: 'acct_coadmin', place: 3 },
+        ]);
+        // Purity leader matches gold medalist; axisCounts.purity includes Charlie (raw > 0) = 5.
+        expect(board.axisCounts.purity).toBe(5);
+        expect(board.axisLeaders.purity?.accountId).toBe('acct_admin');
+        // Reach absolute scale: 3 channels -> 100.
+        const alice = board.entries.find((e) => e.accountId === 'acct_alice')!;
+        expect(alice.axes.reach).toMatchObject({ raw: 3, score: 100, qualified: true });
+
+        // Filtering by topDeptId MUST keep axes, medals, axisCounts, and axisLeaders identical to the whole-team board.
+        const wholeView = presentLeaderboard(board, { accountId: 'acct_alice', canSeeAllInputs: false }, null);
+        const deptView = presentLeaderboard(board, { accountId: 'acct_alice', canSeeAllInputs: false }, 'dept-eng');
+        expect(deptView.axisCounts).toEqual(wholeView.axisCounts);
+        expect(deptView.axisLeaders).toEqual(wholeView.axisLeaders);
+        for (const entry of deptView.entries) {
+            const wholeEntry = wholeView.entries.find((e) => e.accountId === entry.accountId)!;
+            expect(entry.axes).toEqual(wholeEntry.axes);
+            expect(entry.medals).toEqual(wholeEntry.medals);
+        }
     });
 
     it('merges admin-pushed external usage buckets seamlessly across windows without double-counting overlapping time or days', async () => {

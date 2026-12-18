@@ -4,7 +4,16 @@ const accountRequest = vi.hoisted(() => vi.fn());
 vi.mock('./apiAccounts', () => ({ accountRequest }));
 
 import {
+    axisMetric,
     boardPoints,
+    chaseGap,
+    computeCrystalPurity,
+    deriveAchievements,
+    deriveArchetype,
+    entryMedals,
+    LEADERBOARD_AXES,
+    LEADERBOARD_BOARDS,
+    resolveAxes,
     buildLeaderboardQuery,
     fetchLeaderboard,
     formatLeaderboardNumber,
@@ -12,8 +21,19 @@ import {
     scoreBarSegments,
     tierProgress,
     UNASSIGNED_TOP_DEPT_ID,
+    type LeaderboardAxesMap,
+    type LeaderboardAxisKey,
     type LeaderboardEntryView,
 } from './apiLeaderboard';
+
+function axes(scores: Partial<Record<LeaderboardAxisKey, number>>, raws: Partial<Record<LeaderboardAxisKey, number>> = {}): LeaderboardAxesMap {
+    const map = {} as LeaderboardAxesMap;
+    for (const axis of LEADERBOARD_AXES) {
+        const raw = raws[axis] ?? scores[axis] ?? 0;
+        map[axis] = { raw, score: scores[axis] ?? 0, topPercent: raw > 0 ? 10 : null, qualified: raw > 0 };
+    }
+    return map;
+}
 
 function entry(id: string, usage: number, knowledge: number, ecosystem: number, rank: number): LeaderboardEntryView {
     return {
@@ -64,25 +84,183 @@ describe('leaderboard query', () => {
 describe('leaderboard sub-boards', () => {
     const entries = [entry('a', 50, 10, 0, 1), entry('b', 20, 30, 0, 2), entry('c', 20, 0, 30, 2), entry('d', 0, 0, 0, 4)];
 
+    it('lists the overall board and the six axes', () => {
+        expect(LEADERBOARD_BOARDS).toEqual(['total', 'focus', 'throughput', 'reach', 'crystals', 'purity', 'influence']);
+    });
+
     it('keeps the server order and ranks on the overall board', () => {
         expect(rankLeaderboardEntries(entries, 'total').map((r) => [r.entry.accountId, r.rank, r.points]))
             .toEqual([['a', 1, 60], ['b', 2, 50], ['c', 2, 50], ['d', 4, 0]]);
     });
 
-    it('re-sorts by one dimension and shares a rank between equal points', () => {
-        expect(rankLeaderboardEntries(entries, 'usage').map((r) => [r.entry.accountId, r.rank]))
-            .toEqual([['a', 1], ['b', 2], ['c', 2], ['d', 4]]);
-        expect(rankLeaderboardEntries(entries, 'knowledge').map((r) => [r.entry.accountId, r.rank]))
-            .toEqual([['b', 1], ['a', 2], ['c', 3], ['d', 3]]);
-        expect(rankLeaderboardEntries(entries, 'ecosystem').map((r) => [r.entry.accountId, r.rank]))
+    it('re-sorts by the axis raw value and shares a rank between equal values', () => {
+        const withAxes = entries.map((e, i) => ({ ...e, axes: axes({ focus: [80, 40, 40, 0][i] }, { focus: [12, 6, 6, 0][i] }) }));
+        expect(rankLeaderboardEntries(withAxes, 'focus').map((r) => [r.entry.accountId, r.rank, r.points]))
+            .toEqual([['a', 1, 12], ['b', 2, 6], ['c', 2, 6], ['d', 4, 0]]);
+    });
+
+    it('falls back to ecosystem points for influence when axes are missing', () => {
+        expect(rankLeaderboardEntries(entries, 'influence').map((r) => [r.entry.accountId, r.rank]))
             .toEqual([['c', 1], ['a', 2], ['b', 2], ['d', 2]]);
+        expect(boardPoints(entries[2], 'influence')).toBe(30);
+    });
+
+    it('puts qualified members first on purity so a 1/1 sample never outranks them', () => {
+        const tiny = { ...entry('tiny', 0, 9, 0, 3), axes: axes({ purity: 67 }, { purity: 0.6667 }) };
+        tiny.axes.purity.qualified = false;
+        const solid = { ...entry('solid', 0, 214, 0, 1), axes: axes({ purity: 60 }, { purity: 0.6 }) };
+        const none = { ...entry('none', 10, 0, 0, 2), axes: axes({}) };
+        const ranked = rankLeaderboardEntries([tiny, none, solid], 'purity');
+        expect(ranked.map((r) => [r.entry.accountId, r.rank, r.qualified])).toEqual([
+            ['solid', 1, true], ['tiny', 2, false], ['none', 3, false],
+        ]);
     });
 
     it('does not reorder the input', () => {
         const copy = [...entries];
-        rankLeaderboardEntries(entries, 'ecosystem');
+        rankLeaderboardEntries(entries, 'influence');
         expect(entries).toEqual(copy);
-        expect(boardPoints(entries[1], 'knowledge')).toBe(30);
+    });
+});
+
+describe('leaderboard axes and crystal purity', () => {
+    it('matches the spec examples for crystal purity', () => {
+        expect(computeCrystalPurity({ businessMemories: 19, totalMemories: 20 })).toBeCloseTo(0.9091, 3);
+        expect(computeCrystalPurity({ businessMemories: 19, totalMemories: 20, highImportanceMemories: 15 })).toBeCloseTo(0.9617, 3);
+        expect(computeCrystalPurity({ businessMemories: 1, totalMemories: 1 })).toBeCloseTo(0.6667, 3);
+        expect(computeCrystalPurity({ businessMemories: 0, totalMemories: 10 })).toBe(0);
+        expect(computeCrystalPurity({ businessMemories: 30, totalMemories: 31, highImportanceMemories: 30, sharedAllContributions: 9 })).toBe(1);
+    });
+
+    it('uses the server axes when present and well formed', () => {
+        const e = { ...entry('a', 1, 1, 1, 1), axes: axes({ focus: 70 }, { focus: 9 }) };
+        expect(axisMetric(e, 'focus')).toEqual({ raw: 9, score: 70, topPercent: 10, qualified: true });
+    });
+
+    it('derives axes from parts and inputs when an older server omits them', () => {
+        const e = entry('a', 30, 50, 12, 1);
+        e.parts.usage = { activeDays: 10, activeHours: 6, requests: 5, tokens: 4, channels: 5 };
+        e.parts.knowledge = { businessMemories: 40, purityBonus: 10, sharedAll: 0 };
+        e.inputs = {
+            usage: { activeDays: 5, netActiveHours: 6, requests: 50, totalTokens: 1000, activeChannels: 2 },
+            knowledge: { businessMemories: 10, purityRatio: 0.8, sharedAllContributions: 0 },
+            ecosystem: { publishedSharedCount: 0, promotedCount: 0, uniqueSubscribers: 0, effectiveInvocations: 0, receivedLikes: 0 },
+        };
+        expect(axisMetric(e, 'focus').raw).toBe(16);
+        expect(axisMetric(e, 'throughput').raw).toBe(9);
+        expect(axisMetric(e, 'reach')).toMatchObject({ raw: 2, score: 67, qualified: true });
+        expect(axisMetric(e, 'crystals').raw).toBe(40);
+        expect(axisMetric(e, 'purity').raw).toBeCloseTo(computeCrystalPurity({ businessMemories: 10, totalMemories: 13 }), 4);
+        expect(axisMetric(e, 'purity').qualified).toBe(true);
+        expect(axisMetric(e, 'influence').raw).toBe(12);
+        expect(axisMetric(e, 'focus').score).toBe(0);
+        expect(axisMetric(e, 'focus', 64).score).toBe(50);
+    });
+
+    it('resolves whole-list scores and top-N% when axes are missing', () => {
+        const a = entry('a', 0, 0, 40, 1);
+        const b = entry('b', 0, 0, 10, 2);
+        const c = entry('c', 0, 0, 0, 3);
+        const resolved = resolveAxes([a, b, c]);
+        expect(resolved.get('a')?.influence).toMatchObject({ score: 100, topPercent: 34 });
+        expect(resolved.get('b')?.influence).toMatchObject({ score: 50, topPercent: 67 });
+        expect(resolved.get('c')?.influence).toMatchObject({ score: 0, topPercent: null, qualified: false });
+    });
+
+    it('never crashes on partial or malformed data', () => {
+        const broken = { ...entry('x', 0, 0, 0, 1), parts: undefined, medals: [{ axis: 'nope', place: 1 }, null] } as unknown as LeaderboardEntryView;
+        for (const axis of LEADERBOARD_AXES) expect(axisMetric(broken, axis).raw).toBe(0);
+        expect(entryMedals(broken)).toEqual([]);
+        expect(deriveAchievements(broken, 'week')).toEqual([]);
+        expect(deriveArchetype(undefined)).toBe('locked');
+    });
+
+    it('sorts medals gold first', () => {
+        const e = { ...entry('m', 0, 0, 0, 1), medals: [{ axis: 'reach' as const, place: 3 as const }, { axis: 'purity' as const, place: 1 as const }] };
+        expect(entryMedals(e)).toEqual([{ axis: 'purity', place: 1 }, { axis: 'reach', place: 3 }]);
+    });
+});
+
+describe('leaderboard archetypes', () => {
+    it('applies the precedence rules in order', () => {
+        expect(deriveArchetype(axes({}))).toBe('locked');
+        expect(deriveArchetype(axes({ focus: 40, reach: 30 }))).toBe('risingStar');
+        expect(deriveArchetype(axes({ focus: 70, throughput: 60, reach: 67, crystals: 55, purity: 80, influence: 50 }))).toBe('hexagonAce');
+        expect(deriveArchetype(axes({ focus: 50, throughput: 40, reach: 33, crystals: 20, purity: 90, influence: 10 }))).toBe('purityAlchemist');
+        expect(deriveArchetype(axes({ focus: 20, throughput: 10, reach: 33, crystals: 80, purity: 70, influence: 0 }))).toBe('purityAlchemist');
+        expect(deriveArchetype(axes({ focus: 20, throughput: 10, reach: 33, crystals: 80, purity: 0, influence: 30 }))).toBe('knowledgeArchitect');
+        expect(deriveArchetype(axes({ focus: 70, throughput: 90, reach: 33, crystals: 0, purity: 0, influence: 0 }))).toBe('perpetualEngine');
+        expect(deriveArchetype(axes({ focus: 90, throughput: 60, reach: 33, crystals: 0, purity: 0, influence: 0 }))).toBe('perpetualEngine');
+        expect(deriveArchetype(axes({ focus: 90, throughput: 10, reach: 33, crystals: 0, purity: 0, influence: 0 }))).toBe('deepCraftsman');
+        expect(deriveArchetype(axes({ focus: 10, throughput: 10, reach: 33, crystals: 0, purity: 0, influence: 95 }))).toBe('ecosystemEvangelist');
+        expect(deriveArchetype(axes({ focus: 10, throughput: 10, reach: 100, crystals: 0, purity: 0, influence: 20 }))).toBe('omniVoyager');
+    });
+
+    it('lets the second axis decide when purity leads below 85 without crystals', () => {
+        expect(deriveArchetype(axes({ focus: 70, throughput: 10, reach: 33, crystals: 0, purity: 80, influence: 0 }))).toBe('deepCraftsman');
+    });
+
+    it('breaks equal top scores by axis order', () => {
+        expect(deriveArchetype(axes({ focus: 80, throughput: 0, reach: 0, crystals: 0, purity: 0, influence: 80 }))).toBe('deepCraftsman');
+    });
+});
+
+describe('leaderboard chase bar', () => {
+    const ranked = rankLeaderboardEntries([entry('a', 100, 0, 0, 1), entry('b', 80, 0, 0, 2), entry('c', 80, 0, 0, 2), entry('d', 50, 0, 0, 4)], 'total');
+
+    it('reports the leader lead', () => {
+        expect(chaseGap(ranked, 'a', 'total')).toEqual({ state: 'leading', behind: { displayName: 'b', delta: 20 } });
+    });
+
+    it('reports the gap above and the lead below, skipping tied members', () => {
+        expect(chaseGap(ranked, 'b', 'total')).toEqual({
+            state: 'chasing', ahead: { displayName: 'a', delta: 20 }, behind: { displayName: 'd', delta: 30 },
+        });
+        expect(chaseGap(ranked, 'c', 'total').ahead).toEqual({ displayName: 'a', delta: 20 });
+        expect(chaseGap(ranked, 'd', 'total')).toEqual({ state: 'chasing', ahead: { displayName: 'c', delta: 30 } });
+    });
+
+    it('handles a single member and an absent member', () => {
+        expect(chaseGap(ranked.slice(0, 1), 'a', 'total')).toEqual({ state: 'solo' });
+        expect(chaseGap(ranked, 'zz', 'total')).toEqual({ state: 'absent' });
+    });
+});
+
+describe('leaderboard achievements', () => {
+    function withInputs(overrides: { days?: number; channels?: number; memories?: number; total?: number; promoted?: number; subscribers?: number }) {
+        const e = entry('a', 0, 0, 0, 1);
+        e.inputs = {
+            usage: { activeDays: overrides.days ?? 0, netActiveHours: 0, requests: 0, totalTokens: 0, activeChannels: overrides.channels ?? 0 },
+            knowledge: {
+                businessMemories: overrides.memories ?? 0,
+                purityRatio: 1,
+                totalMemories: overrides.total ?? overrides.memories ?? 0,
+                sharedAllContributions: 0,
+            },
+            ecosystem: {
+                publishedSharedCount: 0, promotedCount: overrides.promoted ?? 0, uniqueSubscribers: overrides.subscribers ?? 0, effectiveInvocations: 0, receivedLikes: 0,
+            },
+        };
+        return e;
+    }
+
+    it('returns nothing without inputs', () => {
+        expect(deriveAchievements(entry('a', 1, 1, 1, 1), 'week')).toEqual([]);
+    });
+
+    it('earns full attendance per period', () => {
+        expect(deriveAchievements(withInputs({ days: 7 }), 'week')).toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 7 }), 'month')).not.toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 30 }), 'month')).toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 300 }), 'all')).not.toContain('fullAttendance');
+    });
+
+    it('earns the other badges at their thresholds', () => {
+        expect(deriveAchievements(withInputs({ channels: 3, promoted: 1, subscribers: 5 }), 'all'))
+            .toEqual(['triChannel', 'firstPromoted', 'breakout']);
+        expect(deriveAchievements(withInputs({ memories: 10, total: 10 }), 'all')).toEqual(['highPurity']);
+        expect(deriveAchievements(withInputs({ memories: 9, total: 9 }), 'all')).toEqual([]);
+        expect(deriveAchievements(withInputs({ memories: 100, total: 300 }), 'all')).toEqual(['hundredCrystals']);
     });
 });
 

@@ -1,0 +1,113 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
+import { Ionicons } from '@expo/vector-icons';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { lmcColors } from '@/components/lmc/lmcColors';
+import { t } from '@/text';
+import { entryMedals, type LeaderboardBoardKey, type RankedLeaderboardEntry } from '@/sync/apiLeaderboard';
+import { AxisMedal } from './AxisMedal';
+import { InitialAvatar, TierBadge } from './ChaseBar';
+import { formatBoardValue, leaderboardBoardLabel, leaderboardMedalColors } from './leaderboardTheme';
+
+/**
+ * Top three. Wide: 2-1-3 with the winner raised 12px under a crown; narrow: a compact row of
+ * three. Cards fade and rise in 60ms apart; the parent remounts this (keyed by board, period
+ * and department) so the entrance only plays when those change. Off under reduced motion.
+ */
+export const Podium = React.memo(function Podium({ top, board, narrow, selectedId, onSelect }: {
+    top: RankedLeaderboardEntry[];
+    board: LeaderboardBoardKey;
+    narrow: boolean;
+    selectedId: string | null;
+    onSelect: (accountId: string) => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const medalColors = leaderboardMedalColors(theme);
+    const reducedMotion = useReducedMotion();
+    if (top.length === 0) return null;
+    const order = narrow || top.length < 3 ? top : [top[1], top[0], top[2]];
+    return (
+        <View testID="leaderboard-podium" style={[styles.podium, !narrow && styles.podiumWide]}>
+            {order.map((row) => {
+                const { entry, rank, points } = row;
+                const place = Math.min(3, Math.max(1, top.indexOf(row) + 1)) as 1 | 2 | 3;
+                const first = place === 1;
+                const selected = selectedId === entry.accountId;
+                const medals = entryMedals(entry);
+                return (
+                    <Animated.View
+                        key={entry.accountId}
+                        entering={reducedMotion ? undefined : FadeInDown.duration(240).delay((place - 1) * 60).withInitialValues({ opacity: 0, transform: [{ translateY: 8 }] })}
+                        style={[styles.slot, !narrow && first && styles.slotFirst]}
+                    >
+                        <Pressable
+                            testID={`leaderboard-podium-${entry.accountId}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.leaderboard.toggleDetails', { name: entry.displayName })}
+                            onPress={() => onSelect(entry.accountId)}
+                            style={[
+                                styles.card,
+                                narrow && styles.cardNarrow,
+                                {
+                                    backgroundColor: theme.colors.surface,
+                                    borderColor: selected || entry.isMe ? colors.brandBorder : theme.colors.divider,
+                                    borderTopColor: medalColors[place],
+                                },
+                            ]}
+                        >
+                            {first && !narrow ? (
+                                <View style={styles.crown}><Ionicons name="trophy" size={16} color={medalColors[1]} /></View>
+                            ) : null}
+                            <View style={styles.head}>
+                                <Text style={[styles.rank, { color: medalColors[place] }]}>{String(rank).padStart(2, '0')}</Text>
+                                {!narrow ? <TierBadge entry={entry} compact /> : null}
+                            </View>
+                            {!narrow ? <InitialAvatar name={entry.displayName} level={entry.tier.level} size={36} /> : null}
+                            <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>{entry.displayName}</Text>
+                            {!narrow ? (
+                                <Text numberOfLines={1} style={[styles.dept, { color: theme.colors.textSecondary }]}>
+                                    {entry.department?.topDeptName ?? t('lmc.leaderboard.unassigned')}
+                                </Text>
+                            ) : null}
+                            <View style={styles.pointsRow}>
+                                <Text style={[styles.points, narrow && styles.pointsNarrow, { color: theme.colors.text }]}>{formatBoardValue(board, points)}</Text>
+                                {!narrow ? (
+                                    <Text numberOfLines={1} style={[styles.unit, { color: theme.colors.textSecondary }]}>
+                                        {board === 'total' ? t('lmc.leaderboard.pointsUnit') : leaderboardBoardLabel(board)}
+                                    </Text>
+                                ) : null}
+                            </View>
+                            {!narrow && medals.length > 0 ? (
+                                <View style={styles.medals}>{medals.slice(0, 6).map((medal) => <AxisMedal key={medal.axis} medal={medal} />)}</View>
+                            ) : null}
+                        </Pressable>
+                    </Animated.View>
+                );
+            })}
+        </View>
+    );
+});
+
+const styles = StyleSheet.create(() => ({
+    podium: { flexDirection: 'row', gap: 8 },
+    podiumWide: { gap: 12, alignItems: 'flex-end', paddingTop: 12 },
+    slot: { flex: 1, minWidth: 0 },
+    slotFirst: { marginBottom: 12 },
+    card: { borderWidth: 1, borderTopWidth: 3, borderRadius: 14, padding: 14, gap: 6, alignItems: 'flex-start' },
+    cardNarrow: { padding: 10, gap: 3 },
+    crown: { position: 'absolute', top: -12, alignSelf: 'center', left: '50%', marginLeft: -8 },
+    head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, alignSelf: 'stretch' },
+    rank: { fontSize: 20, lineHeight: 24, letterSpacing: -0.4, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    name: { fontSize: 14, lineHeight: 19, alignSelf: 'stretch', ...Typography.default('semiBold') },
+    dept: { fontSize: 12, lineHeight: 16, alignSelf: 'stretch', ...Typography.default() },
+    pointsRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' },
+    points: { fontSize: 20, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    pointsNarrow: { fontSize: 15, lineHeight: 20 },
+    unit: { fontSize: 12, lineHeight: 16, ...Typography.default() },
+    medals: { flexDirection: 'row', gap: 4, flexWrap: 'wrap' },
+}));

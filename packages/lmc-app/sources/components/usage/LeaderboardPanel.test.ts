@@ -8,7 +8,13 @@ const mocks = vi.hoisted(() => ({ accountRequest: vi.fn(), modalShow: vi.fn() })
 vi.mock('react-native', () => {
     const ReactLib = require('react');
     const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
-    return { Platform: { OS: 'web' }, View: el('View'), ScrollView: el('ScrollView'), ActivityIndicator: el('ActivityIndicator') };
+    return {
+        Platform: { OS: 'web' },
+        View: el('View'),
+        ScrollView: el('ScrollView'),
+        ActivityIndicator: el('ActivityIndicator'),
+        useWindowDimensions: () => ({ width: 1000, height: 800 }),
+    };
 });
 vi.mock('react-native-unistyles', () => ({
     StyleSheet: { create: (styles: any) => (typeof styles === 'function' ? styles({ colors: {} }, {}) : styles), hairlineWidth: 1 },
@@ -36,9 +42,29 @@ vi.mock('@/text', () => ({
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${Object.values(params).join(',')}` : key),
 }));
 vi.mock('@/components/lmc/lmcColors', () => ({
+    withAlpha: (color: string) => color,
     lmcColors: () => ({ brand: '#111', onBrand: '#fff', brandInk: '#2563eb', brandSoft: '#eef', brandBorder: '#99f', subtle: '#f3f3f3', tertiary: '#999' }),
 }));
-vi.mock('@/components/ui/tokens', () => ({ uiTones: () => ({ success: { fg: '#0a0' }, warning: { fg: '#a60' } }) }));
+vi.mock('@/components/ui/tokens', () => ({ uiStableGutter: {}, uiTones: () => ({ success: { fg: '#0a0' }, warning: { fg: '#a60' } }) }));
+vi.mock('react-native-reanimated', () => {
+    const ReactLib = require('react');
+    const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
+    const builder: any = { duration: () => builder, delay: () => builder, withInitialValues: () => builder };
+    return {
+        default: { View: el('AnimatedView'), createAnimatedComponent: (C: any) => C },
+        Easing: { bezier: () => (x: number) => x },
+        FadeInDown: builder,
+        useReducedMotion: () => true,
+        useSharedValue: (v: any) => ({ value: v }),
+        useAnimatedProps: (fn: () => any) => fn(),
+        withTiming: (v: any) => v,
+    };
+});
+vi.mock('react-native-svg', () => {
+    const ReactLib = require('react');
+    const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
+    return { default: el('Svg'), Circle: el('Circle'), G: el('G'), Line: el('Line'), Polygon: el('Polygon'), Text: el('SvgText') };
+});
 vi.mock('@/components/lmc/UtilityDialog', () => {
     const ReactLib = require('react');
     return { UtilityDialog: ({ children, ...props }: any) => ReactLib.createElement('UtilityDialog', props, children) };
@@ -115,13 +141,15 @@ describe('LeaderboardPanel', () => {
         const inputs = textOf(tree.root.findAllByProps({ testID: 'leaderboard-inputs-a' })[0]);
         expect(inputs).toContain('lmc.leaderboard.inActiveDays');
         expect(inputs).toContain('250.0K');
-        expect(inputs).toContain('80%');
+        // Crystal purity of 2 work memories out of ~3: (2+1)/(3+2) + 0.05 * 1/3 ≈ 62%.
+        expect(inputs).toContain('62%');
+        expect(textOf(tree.root.findByProps({ testID: 'leaderboard-profile' }))).toContain('Ada');
         expect(inputs).toContain('lmc.leaderboard.inLikes');
     });
 
     it('re-sorts on a sub-board without another request', async () => {
         const tree = await render();
-        await act(async () => tree.root.findByProps({ testID: 'leaderboard-board-ecosystem' }).props.onPress());
+        await act(async () => tree.root.findByProps({ testID: 'leaderboard-board-influence' }).props.onPress());
         const rows = tree.root.findAll((node: any) => typeof node.props.testID === 'string' && node.type === 'Pressable' && node.props.testID.startsWith('leaderboard-row-'));
         expect(rows.map((row: any) => row.props.testID)).toEqual(['leaderboard-row-c', 'leaderboard-row-b', 'leaderboard-row-a', 'leaderboard-row-d']);
         expect(mocks.accountRequest).toHaveBeenCalledTimes(1);
@@ -142,5 +170,41 @@ describe('LeaderboardPanel', () => {
         await act(async () => tree.root.findByProps({ testID: 'leaderboard-formula-button' }).props.onPress());
         expect(mocks.modalShow).toHaveBeenCalledTimes(1);
         expect(mocks.modalShow.mock.calls[0][0].props.tiers).toHaveLength(3);
+    });
+
+    it('updates ChaseBar unit label on axis sub-boards and scopes DimensionCards leaders to the active department filter', async () => {
+        const tree = await render();
+        // Switching to the Influence sub-board replaces totalPoints label with the axis label.
+        await act(async () => tree.root.findByProps({ testID: 'leaderboard-board-influence' }).props.onPress());
+        const summary = textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }));
+        expect(summary).toContain('lmc.leaderboard.axisInfluence');
+        expect(summary).not.toContain('lmc.leaderboard.totalPoints');
+
+        // Filtering to a department where viewer (Ben, acct b) is absent keeps Ben's own influence value (10)
+        // and updates axis dimension cards to reflect the department's own leader/count rather than whole-team totals.
+        const baseBoard = board();
+        const deptEntries = baseBoard.entries.filter((e) => e.accountId === 'c');
+        mocks.accountRequest.mockResolvedValueOnce({
+            ...baseBoard,
+            topDeptId: 'd1',
+            entries: deptEntries,
+            axisLeaders: {
+                focus: { accountId: 'a', displayName: 'Ada', raw: 200, score: 100 },
+                throughput: { accountId: 'a', displayName: 'Ada', raw: 100, score: 100 },
+                reach: { accountId: 'a', displayName: 'Ada', raw: 2, score: 67 },
+                crystals: { accountId: 'a', displayName: 'Ada', raw: 40, score: 100 },
+                purity: { accountId: 'a', displayName: 'Ada', raw: 0.9, score: 90 },
+                influence: { accountId: 'a', displayName: 'Ada', raw: 500, score: 100 },
+            },
+            axisCounts: { focus: 4, throughput: 4, reach: 4, crystals: 4, purity: 4, influence: 4 },
+        });
+        const chips = tree.root.findByProps({ testID: 'leaderboard-departments' }).findAll((node: any) => node.type === 'Pressable');
+        await act(async () => { chips[1].props.onPress(); await flush(); });
+        const summaryOutsideDept = textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }));
+        expect(summaryOutsideDept).toContain('10');
+        const influenceCard = textOf(tree.root.findByProps({ testID: 'leaderboard-board-influence' }));
+        expect(influenceCard).toContain('Cy');
+        expect(influenceCard).not.toContain('Ada');
+        expect(influenceCard).toContain('lmc.leaderboard.axisCount:1');
     });
 });

@@ -1,9 +1,8 @@
 import React from 'react';
-import { Platform, ScrollView } from 'react-native';
 import { Modal } from '@/modal';
 import { LeaderboardPanel } from '@/components/usage/LeaderboardPanel';
 import { UtilityDialog } from './UtilityDialog';
-import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
+import { uiDialog } from '@/components/ui/tokens';
 import { t } from '@/text';
 
 let activeLeaderboardModalId: string | null = null;
@@ -25,13 +24,8 @@ export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
             maxWidth={uiDialog.workspaceWidth}
             testID="leaderboard-dialog"
         >
-            <ScrollView
-                style={[{ flex: 1, minHeight: 0 }, Platform.OS === 'web' && (uiStableGutter as any)]}
-                contentContainerStyle={{ padding: 20, paddingBottom: 28 }}
-                showsVerticalScrollIndicator
-            >
-                <LeaderboardPanel />
-            </ScrollView>
+            {/* The panel owns its scrolling: one pane when narrow, list and profile side by side when wide. */}
+            <LeaderboardPanel layout="dialog" />
         </UtilityDialog>
     );
 }

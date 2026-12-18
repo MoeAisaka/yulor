@@ -7,9 +7,8 @@
  *                 + round(min(requests, activeDays*200)*0.15)
  *                 + (totalTokens > 0 ? round(log10(1 + totalTokens/100_000)*18) : 0)
  *                 + max(0, activeChannels - 1)*15
- * knowledgePoints = businessMemories*8
- *                 + (businessMemories >= 3 && purityRatio >= 0.7 ? round(businessMemories*purityRatio*4) : 0)
- *                 + sharedAllContributions*40
+ * knowledgePoints = round(4*softCap(B)) + round(8*softCap(B)*crystalPurity) + sharedAllContributions*40
+ * softCap(B) = B<=30 ? B : 30 + 15*ln(1+(B-30)/15); crystalPurity uses smoothed purity, importance, and sharedAll credit.
  * ecosystemPoints = min(publishedSharedCount, 15)*20 + promotedCount*50 + uniqueSubscribers*15
  *                 + effectiveInvocations*4 + receivedLikes*12
  *
@@ -17,6 +16,10 @@
  * scale, active time merges bursts and is capped at 8 hours a day, published items are capped at
  * 15, and an invocation counts at most 3 times per caller per item per day (never the author's own).
  */
+
+export const LEADERBOARD_AXES = ['focus', 'throughput', 'reach', 'crystals', 'purity', 'influence'] as const;
+export type LeaderboardAxisKey = (typeof LEADERBOARD_AXES)[number];
+export const MEDAL_MIN_PURITY_SAMPLE = 5;
 
 export const ACTIVITY_MERGE_GAP_MS = 5 * 60_000;
 export const ACTIVITY_MIN_SEGMENT_MS = 30_000;
@@ -136,6 +139,9 @@ export interface KnowledgeScoreInput {
     purityRatio: number;
     /** Entries of the member's that made it into the team-wide shared knowledge space. */
     sharedAllContributions: number;
+    totalMemories?: number;
+    highImportanceMemories?: number | null;
+    crystalPurity?: number;
 }
 
 export interface KnowledgeScoreParts {
@@ -144,15 +150,36 @@ export interface KnowledgeScoreParts {
     sharedAll: number;
 }
 
-export function computeKnowledgePoints(input: KnowledgeScoreInput): { points: number; parts: KnowledgeScoreParts } {
-    const businessMemories = nonNegativeInt(input.businessMemories);
-    const purityRatio = Math.min(1, nonNegative(input.purityRatio));
+export function softCapVolume(businessMemories: number): number {
+    const B = nonNegativeInt(businessMemories);
+    return B <= 30 ? B : 30 + 15 * Math.log(1 + (B - 30) / 15);
+}
+
+export function computeCrystalPurity(input: KnowledgeScoreInput): number {
+    const B = nonNegativeInt(input.businessMemories);
+    if (B === 0) return 0;
+    const T = typeof input.totalMemories === 'number' && Number.isFinite(input.totalMemories)
+        ? Math.max(nonNegativeInt(input.totalMemories), B)
+        : (() => { const p = Math.min(1, nonNegative(input.purityRatio)); return p > 0 ? Math.max(B, B / p) : B; })();
+    const pSmooth = (B + 1) / (T + 2);
+    const Q = typeof input.highImportanceMemories === 'number' && Number.isFinite(input.highImportanceMemories)
+        ? Math.min(B, nonNegativeInt(input.highImportanceMemories)) / B : 0.5;
+    const f = 0.9 + 0.2 * Q;
+    const R = Math.min(1, nonNegativeInt(input.sharedAllContributions) / 3);
+    return Math.round(Math.min(1, Math.max(0, pSmooth * f + 0.05 * R)) * 10_000) / 10_000;
+}
+
+export function computeKnowledgePoints(input: KnowledgeScoreInput): { points: number; parts: KnowledgeScoreParts; crystalPurity: number } {
+    const B = nonNegativeInt(input.businessMemories);
+    const S = nonNegativeInt(input.sharedAllContributions);
+    const cp = computeCrystalPurity(input);
+    const V = softCapVolume(B);
     const parts: KnowledgeScoreParts = {
-        businessMemories: businessMemories * 8,
-        purityBonus: businessMemories >= 3 && purityRatio >= 0.7 ? Math.round(businessMemories * purityRatio * 4) : 0,
-        sharedAll: nonNegativeInt(input.sharedAllContributions) * 40,
+        businessMemories: Math.round(4 * V),
+        purityBonus: Math.round(8 * V * cp),
+        sharedAll: S * 40,
     };
-    return { points: parts.businessMemories + parts.purityBonus + parts.sharedAll, parts };
+    return { points: parts.businessMemories + parts.purityBonus + parts.sharedAll, parts, crystalPurity: cp };
 }
 
 export interface EcosystemScoreInput {

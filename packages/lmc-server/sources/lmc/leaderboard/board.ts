@@ -4,6 +4,10 @@ import {
     ACTIVITY_MERGE_GAP_MS,
     computeActivity,
     LEADERBOARD_TIERS,
+    LEADERBOARD_AXES,
+    MEDAL_MIN_PURITY_SAMPLE,
+    computeCrystalPurity,
+    type LeaderboardAxisKey,
     scoreMember,
     type EcosystemScoreInput,
     type KnowledgeScoreInput,
@@ -74,7 +78,14 @@ export interface LeaderboardInputs {
     ecosystem: EcosystemScoreInput;
 }
 
+export interface LeaderboardAxisMetric { raw: number; score: number; topPercent: number | null; qualified: boolean; }
+export type LeaderboardAxesMap = Record<LeaderboardAxisKey, LeaderboardAxisMetric>;
+export interface LeaderboardMedal { axis: LeaderboardAxisKey; place: 1 | 2 | 3; }
+export interface LeaderboardAxisLeader { accountId: string; displayName: string; raw: number; score: number; }
+
 export interface LeaderboardBoardEntry extends MemberScore {
+    axes: LeaderboardAxesMap;
+    medals: LeaderboardMedal[];
     accountId: string;
     displayName: string;
     department: { topDeptId: string; topDeptName: string } | null;
@@ -90,6 +101,8 @@ export interface LeaderboardBoard {
     window: LeaderboardWindow;
     knowledgeSnapshotAt: number | null;
     entries: LeaderboardBoardEntry[];
+    axisCounts: Record<LeaderboardAxisKey, number>;
+    axisLeaders: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
 }
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
@@ -199,6 +212,8 @@ export function buildLeaderboardBoard(input: {
             businessMemories: snapshot?.businessMemories ?? 0,
             purityRatio: snapshot?.purityRatio ?? 0,
             sharedAllContributions: snapshot?.sharedAllContributions ?? 0,
+            totalMemories: snapshot?.totalMemories ?? 0,
+            highImportanceMemories: snapshot?.highImportanceMemories ?? null,
         };
         const eco = ecosystemByAuthor.get(member.id);
         const ecosystem: EcosystemScoreInput = {
@@ -210,19 +225,82 @@ export function buildLeaderboardBoard(input: {
         };
         // Points come from the exact values; only the displayed hours and ratio are rounded.
         const score = scoreMember({ usage, knowledge, ecosystem });
+        const crystalPurity = computeCrystalPurity(knowledge);
         return {
             ...score,
             accountId: member.id,
             displayName: member.displayName,
             department: member.department,
             rank: 0,
+            axes: {} as LeaderboardAxesMap,
+            medals: [],
             inputs: {
                 usage: { ...usage, netActiveHours: round2(usage.netActiveHours) },
-                knowledge: { ...knowledge, purityRatio: round2(knowledge.purityRatio) },
+                knowledge: { ...knowledge, purityRatio: round2(knowledge.purityRatio), crystalPurity },
                 ecosystem,
             },
         };
     });
+    const rawFor = (e: LeaderboardBoardEntry, axis: LeaderboardAxisKey): number => ({
+        focus: e.parts.usage.activeDays + e.parts.usage.activeHours,
+        throughput: e.parts.usage.requests + e.parts.usage.tokens,
+        reach: e.inputs.usage.activeChannels,
+        crystals: e.parts.knowledge.businessMemories + e.parts.knowledge.sharedAll,
+        purity: e.inputs.knowledge.crystalPurity ?? 0,
+        influence: e.ecosystemPoints,
+    })[axis];
+    const maxima = Object.fromEntries(
+        LEADERBOARD_AXES.map((axis) => [axis, Math.max(0, ...entries.map((e) => rawFor(e, axis)))]),
+    ) as Record<LeaderboardAxisKey, number>;
+    for (const entry of entries) {
+        const axes = {} as LeaderboardAxesMap;
+        for (const axis of LEADERBOARD_AXES) {
+            const raw = rawFor(entry, axis);
+            const relative = axis === 'focus' || axis === 'throughput' || axis === 'crystals' || axis === 'influence';
+            const score = raw <= 0
+                ? 0
+                : relative
+                    ? (maxima[axis] > 0 ? Math.round(100 * Math.sqrt(raw / maxima[axis])) : 0)
+                    : axis === 'reach'
+                        ? Math.round(Math.min(1, raw / 3) * 100)
+                        : Math.round(raw * 100);
+            const qualified = raw > 0 && (axis !== 'purity' || entry.inputs.knowledge.businessMemories >= MEDAL_MIN_PURITY_SAMPLE);
+            const pool = axis === 'purity'
+                ? entries.filter((other) => other.inputs.knowledge.businessMemories >= MEDAL_MIN_PURITY_SAMPLE && rawFor(other, axis) > 0)
+                : entries;
+            const strictlyBetter = !qualified ? 0 : pool.filter((other) => rawFor(other, axis) > raw).length;
+            axes[axis] = {
+                raw,
+                score,
+                topPercent: !qualified || pool.length === 0
+                    ? null
+                    : Math.max(1, Math.min(100, Math.ceil(((strictlyBetter + 1) / pool.length) * 100))),
+                qualified,
+            };
+        }
+        entry.axes = axes;
+        entry.medals = [];
+    }
+    const axisCounts = {} as Record<LeaderboardAxisKey, number>;
+    const axisLeaders = {} as Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
+    for (const axis of LEADERBOARD_AXES) {
+        const eligible = [...entries]
+            .filter((e) => e.axes[axis].qualified)
+            .sort((a, b) => b.axes[axis].raw - a.axes[axis].raw
+                || b.totalPoints - a.totalPoints
+                || a.displayName.localeCompare(b.displayName)
+                || a.accountId.localeCompare(b.accountId));
+        axisCounts[axis] = entries.filter((e) => e.axes[axis].raw > 0).length;
+        axisLeaders[axis] = eligible[0]
+            ? {
+                accountId: eligible[0].accountId,
+                displayName: eligible[0].displayName,
+                raw: eligible[0].axes[axis].raw,
+                score: eligible[0].axes[axis].score,
+            }
+            : null;
+        eligible.slice(0, 3).forEach((e, i) => e.medals.push({ axis, place: (i + 1) as 1 | 2 | 3 }));
+    }
     entries.sort((a, b) => b.totalPoints - a.totalPoints
         || b.usagePoints - a.usagePoints
         || a.displayName.localeCompare(b.displayName)
@@ -236,10 +314,14 @@ export function buildLeaderboardBoard(input: {
         window,
         knowledgeSnapshotAt: input.knowledge.updatedAt,
         entries,
+        axisCounts,
+        axisLeaders,
     };
 }
 
 export interface LeaderboardEntryView extends MemberScore {
+    axes: LeaderboardAxesMap;
+    medals: LeaderboardMedal[];
     /** Position in the returned list (the whole team, or the chosen department). */
     rank: number;
     accountId: string;
@@ -262,6 +344,8 @@ export interface LeaderboardResponse {
     /** Every top-level department on the board, for the filter. */
     departments: Array<{ topDeptId: string; topDeptName: string | null; memberCount: number }>;
     totalMembers: number;
+    axisCounts: Record<LeaderboardAxisKey, number>;
+    axisLeaders: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
     entries: LeaderboardEntryView[];
     /** The viewer's own entry with their whole-team rank, whatever the filter. Null when the viewer is not on the board. */
     me: LeaderboardEntryView | null;
@@ -303,6 +387,8 @@ export function presentLeaderboard(
         tiers: LEADERBOARD_TIERS.map((tier) => ({ ...tier })),
         departments: [...departments.values()].sort((a, b) => b.memberCount - a.memberCount || a.topDeptId.localeCompare(b.topDeptId)),
         totalMembers: board.entries.length,
+        axisCounts: board.axisCounts,
+        axisLeaders: board.axisLeaders,
         entries: ranked.map(({ entry, rank }) => toView(entry, rank)),
         me: mine ? toView(mine, mine.rank) : null,
     };

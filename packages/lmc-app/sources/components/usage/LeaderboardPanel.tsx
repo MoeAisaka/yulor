@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -8,25 +8,43 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { getDateLocale, t } from '@/text';
 import { lmcColors } from '@/components/lmc/lmcColors';
-import { uiTones } from '@/components/ui/tokens';
+import { uiStableGutter } from '@/components/ui/tokens';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
 import {
+    entryMedals,
     fetchLeaderboard,
     formatLeaderboardNumber,
-    LEADERBOARD_BOARDS,
     LEADERBOARD_PERIODS,
     rankLeaderboardEntries,
+    resolveAxes,
     scoreBarSegments,
-    tierProgress,
     UNASSIGNED_TOP_DEPT_ID,
+    type LeaderboardAxesMap,
     type LeaderboardBoardKey,
     type LeaderboardEntryView,
     type LeaderboardPeriod,
     type LeaderboardResponse,
     type RankedLeaderboardEntry,
 } from '@/sync/apiLeaderboard';
+import { AxisMedal } from './leaderboard/AxisMedal';
+import { ChaseBar, leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
+import { DimensionCards, dimensionCardInfo } from './leaderboard/DimensionCards';
+import { Podium } from './leaderboard/Podium';
+import { ProfileCard, type ProfileMode } from './leaderboard/ProfileCard';
+import { formatBoardValue, leaderboardAxisColors, leaderboardBoardColor } from './leaderboard/leaderboardTheme';
+
+export { leaderboardTierName };
 
 const RETRY_DELAYS_MS = [2_000, 5_000, 12_000];
+/** At or above this panel width the profile sits in its own column next to the list. */
+const SPLIT_WIDTH = 860;
+const NARROW_WIDTH = 560;
+/** Seven equal board cards need at least this much list width; below it they scroll sideways. */
+const CARDS_GRID_WIDTH = 840;
+const PROFILE_WIDTH = 360;
+const HIGHLIGHT_MS = 1_600;
+/** Web only: keeps the embedded profile column in view while the page scrolls. */
+const WEB_STICKY = { position: 'sticky', top: 0, alignSelf: 'flex-start' } as object;
 
 function periodLabel(period: LeaderboardPeriod): string {
     if (period === 'week') return t('lmc.leaderboard.periodWeek');
@@ -34,28 +52,10 @@ function periodLabel(period: LeaderboardPeriod): string {
     return t('lmc.leaderboard.periodAll');
 }
 
-function boardLabel(board: LeaderboardBoardKey): string {
-    if (board === 'usage') return t('lmc.leaderboard.boardUsage');
-    if (board === 'knowledge') return t('lmc.leaderboard.boardKnowledge');
-    if (board === 'ecosystem') return t('lmc.leaderboard.boardEcosystem');
-    return t('lmc.leaderboard.boardTotal');
-}
-
-export function leaderboardTierName(key: string): string {
-    if (key === 'practitioner') return t('lmc.leaderboard.tierPractitioner');
-    if (key === 'builder') return t('lmc.leaderboard.tierBuilder');
-    if (key === 'architect') return t('lmc.leaderboard.tierArchitect');
-    if (key === 'evangelist') return t('lmc.leaderboard.tierEvangelist');
-    return t('lmc.leaderboard.tierExplorer');
-}
-
 function useDimensionColors() {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const tones = uiTones(theme);
-    const knowledge = tones.success.fg;
-    const ecosystem = tones.warning.fg;
-    return React.useMemo(() => ({ usage: colors.brandInk, knowledge, ecosystem }), [colors.brandInk, knowledge, ecosystem]);
+    const axis = leaderboardAxisColors(theme);
+    return React.useMemo(() => ({ usage: axis.focus.fill, knowledge: axis.crystals.fill, ecosystem: axis.influence.fill }), [axis.focus.fill, axis.crystals.fill, axis.influence.fill]);
 }
 
 /**
@@ -94,18 +94,6 @@ function useLeaderboard(period: LeaderboardPeriod, topDeptId: string | null) {
     return { ...state, retry };
 }
 
-function TierBadge({ entry, compact = false }: { entry: LeaderboardEntryView; compact?: boolean }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    return (
-        <View style={[styles.tierBadge, { backgroundColor: colors.brandSoft }]}>
-            <Text numberOfLines={1} style={[styles.tierBadgeText, { color: colors.brandInk }]}>
-                {compact ? `LV.${entry.tier.level}` : `LV.${entry.tier.level} ${leaderboardTierName(entry.tier.key)}`}
-            </Text>
-        </View>
-    );
-}
-
 function ScoreBar({ entry, maxTotal, height = 6 }: { entry: LeaderboardEntryView; maxTotal: number; height?: number }) {
     const { theme } = useUnistyles();
     const dims = useDimensionColors();
@@ -140,76 +128,14 @@ function Legend() {
     );
 }
 
-function percentText(ratio: number): string {
-    return `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
-}
-
-/** The raw numbers behind one member's points, grouped by dimension. */
-function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; narrow: boolean }) {
-    const { theme } = useUnistyles();
-    const dims = useDimensionColors();
-    const inputs = entry.inputs;
-    if (!inputs) return null;
-    const groups: Array<{ key: string; title: string; color: string; points: number; rows: Array<[string, string, number]> }> = [
-        {
-            key: 'usage', title: t('lmc.leaderboard.boardUsage'), color: dims.usage, points: entry.usagePoints,
-            rows: [
-                [t('lmc.leaderboard.inActiveDays'), formatLeaderboardNumber(inputs.usage.activeDays), entry.parts.usage.activeDays],
-                [t('lmc.leaderboard.inActiveHours'), formatLeaderboardNumber(inputs.usage.netActiveHours), entry.parts.usage.activeHours],
-                [t('lmc.leaderboard.inRequests'), formatLeaderboardNumber(inputs.usage.requests), entry.parts.usage.requests],
-                [t('lmc.leaderboard.inTokens'), formatLeaderboardNumber(inputs.usage.totalTokens), entry.parts.usage.tokens],
-                [t('lmc.leaderboard.inChannels'), formatLeaderboardNumber(inputs.usage.activeChannels), entry.parts.usage.channels],
-            ],
-        },
-        {
-            key: 'knowledge', title: t('lmc.leaderboard.boardKnowledge'), color: dims.knowledge, points: entry.knowledgePoints,
-            rows: [
-                [t('lmc.leaderboard.inMemories'), formatLeaderboardNumber(inputs.knowledge.businessMemories), entry.parts.knowledge.businessMemories],
-                [t('lmc.leaderboard.inPurity'), percentText(inputs.knowledge.purityRatio), entry.parts.knowledge.purityBonus],
-                [t('lmc.leaderboard.inSharedAll'), formatLeaderboardNumber(inputs.knowledge.sharedAllContributions), entry.parts.knowledge.sharedAll],
-            ],
-        },
-        {
-            key: 'ecosystem', title: t('lmc.leaderboard.boardEcosystem'), color: dims.ecosystem, points: entry.ecosystemPoints,
-            rows: [
-                [t('lmc.leaderboard.inPublished'), formatLeaderboardNumber(inputs.ecosystem.publishedSharedCount), entry.parts.ecosystem.published],
-                [t('lmc.leaderboard.inPromoted'), formatLeaderboardNumber(inputs.ecosystem.promotedCount), entry.parts.ecosystem.promoted],
-                [t('lmc.leaderboard.inSubscribers'), formatLeaderboardNumber(inputs.ecosystem.uniqueSubscribers), entry.parts.ecosystem.subscribers],
-                [t('lmc.leaderboard.inInvocations'), formatLeaderboardNumber(inputs.ecosystem.effectiveInvocations), entry.parts.ecosystem.invocations],
-                [t('lmc.leaderboard.inLikes'), formatLeaderboardNumber(inputs.ecosystem.receivedLikes), entry.parts.ecosystem.likes],
-            ],
-        },
-    ];
-    return (
-        <View testID={`leaderboard-inputs-${entry.accountId}`} style={[styles.inputsGrid, narrow && styles.inputsGridNarrow]}>
-            {groups.map((group) => (
-                <View key={group.key} style={[styles.inputsGroup, { borderColor: theme.colors.divider }]}>
-                    <View style={styles.inputsGroupHead}>
-                        <View style={[styles.legendDot, { backgroundColor: group.color }]} />
-                        <Text numberOfLines={1} style={[styles.inputsGroupTitle, { color: theme.colors.text }]}>{group.title}</Text>
-                        <Text style={[styles.inputsGroupPoints, { color: theme.colors.text }]}>
-                            {formatLeaderboardNumber(group.points)} {t('lmc.leaderboard.pointsUnit')}
-                        </Text>
-                    </View>
-                    {group.rows.map(([label, value, points]) => (
-                        <View key={label} style={styles.inputsRow}>
-                            <Text numberOfLines={1} style={[styles.inputsLabel, { color: theme.colors.textSecondary }]}>{label}</Text>
-                            <Text style={[styles.inputsValue, { color: theme.colors.text }]}>{value}</Text>
-                            <Text style={[styles.inputsPoints, { color: theme.colors.textSecondary }]}>+{formatLeaderboardNumber(points)}</Text>
-                        </View>
-                    ))}
-                </View>
-            ))}
-        </View>
-    );
-}
-
 function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']; onClose?: () => void }) {
     const { theme } = useUnistyles();
     const dims = useDimensionColors();
+    const axisColors = leaderboardAxisColors(theme);
     const sections: Array<[string, string, string]> = [
         [dims.usage, t('lmc.leaderboard.boardUsage'), t('lmc.leaderboard.formulaUsage')],
         [dims.knowledge, t('lmc.leaderboard.boardKnowledge'), t('lmc.leaderboard.formulaKnowledge')],
+        [axisColors.purity.fill, t('lmc.leaderboard.axisPurity'), t('lmc.leaderboard.formulaPurity')],
         [dims.ecosystem, t('lmc.leaderboard.boardEcosystem'), t('lmc.leaderboard.formulaEcosystem')],
     ];
     return (
@@ -229,9 +155,9 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
                 <View style={{ gap: 6 }}>
                     <Text style={[styles.formulaHeading, { color: theme.colors.text }]}>{t('lmc.leaderboard.formulaTiers')}</Text>
                     {tiers.map((tier) => (
-                        <View key={tier.key} style={styles.inputsRow}>
-                            <Text style={[styles.inputsLabel, { color: theme.colors.text }]}>{`LV.${tier.level} ${leaderboardTierName(tier.key)}`}</Text>
-                            <Text style={[styles.inputsValue, { color: theme.colors.textSecondary }]}>
+                        <View key={tier.key} style={styles.formulaRow}>
+                            <Text style={[styles.formulaRowLabel, { color: theme.colors.text }]}>{`LV.${tier.level} ${leaderboardTierName(tier.key)}`}</Text>
+                            <Text style={[styles.formulaRowValue, { color: theme.colors.textSecondary }]}>
                                 {`≥ ${formatLeaderboardNumber(tier.minPoints)} ${t('lmc.leaderboard.pointsUnit')}`}
                             </Text>
                         </View>
@@ -242,119 +168,44 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
     );
 }
 
-function MySummary({ data, onFormula }: { data: LeaderboardResponse; onFormula: () => void }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const me = data.me;
-    const progress = me ? tierProgress(me) : null;
-    const nextTier = me ? data.tiers.find((tier) => tier.level === me.tier.level + 1) : undefined;
-    return (
-        <View testID="leaderboard-my-summary" style={[styles.summary, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-            <View style={styles.summaryTop}>
-                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <Text numberOfLines={1} style={[styles.summaryEyebrow, { color: theme.colors.textSecondary }]}>
-                        {me ? t('lmc.leaderboard.myRank', { index: me.rank, total: data.totalMembers }) : t('lmc.leaderboard.notRanked')}
-                    </Text>
-                    <View style={styles.summaryPointsRow}>
-                        <Text style={[styles.summaryPoints, { color: theme.colors.text }]}>
-                            {formatLeaderboardNumber(me?.totalPoints ?? 0)}
-                        </Text>
-                        <Text style={[styles.summaryUnit, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.totalPoints')}</Text>
-                        {me ? <TierBadge entry={me} /> : null}
-                    </View>
-                </View>
-                <Pressable
-                    testID="leaderboard-formula-button"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('lmc.leaderboard.formulaShow')}
-                    onPress={onFormula}
-                    style={({ pressed }) => [styles.formulaButton, { borderColor: theme.colors.divider, opacity: pressed ? 0.7 : 1 }]}
-                >
-                    <Ionicons name="information-circle-outline" size={15} color={theme.colors.textSecondary} />
-                    <Text numberOfLines={1} style={[styles.formulaButtonText, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.formulaShow')}</Text>
-                </Pressable>
-            </View>
-            {me && progress ? (
-                <View style={{ gap: 6 }}>
-                    <View
-                        accessibilityRole="progressbar"
-                        accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.ratio * 100) }}
-                        style={[styles.progressTrack, { backgroundColor: colors.subtle }]}
-                    >
-                        <View style={{ width: `${progress.ratio * 100}%`, backgroundColor: colors.brandInk, borderRadius: 3 }} />
-                    </View>
-                    <Text style={[styles.summaryHint, { color: theme.colors.textSecondary }]}>
-                        {progress.pointsToNext === null || !nextTier
-                            ? t('lmc.leaderboard.topTier')
-                            : t('lmc.leaderboard.nextTier', {
-                                points: formatLeaderboardNumber(progress.pointsToNext),
-                                name: `LV.${nextTier.level} ${leaderboardTierName(nextTier.key)}`,
-                            })}
-                    </Text>
-                </View>
-            ) : null}
-        </View>
-    );
-}
-
-function Podium({ top, board, maxTotal, narrow }: { top: RankedLeaderboardEntry[]; board: LeaderboardBoardKey; maxTotal: number; narrow: boolean }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    if (top.length === 0) return null;
-    return (
-        <View testID="leaderboard-podium" style={[styles.podium, narrow && styles.podiumNarrow]}>
-            {top.map(({ entry, rank, points }) => (
-                <View
-                    key={entry.accountId}
-                    style={[
-                        styles.podiumCard,
-                        narrow && styles.podiumCardNarrow,
-                        { backgroundColor: theme.colors.surface, borderColor: entry.isMe ? colors.brandBorder : theme.colors.divider },
-                    ]}
-                >
-                    <View style={styles.podiumHead}>
-                        <Text style={[styles.podiumRank, { color: rank === 1 ? colors.brandInk : theme.colors.textSecondary }]}>
-                            {String(rank).padStart(2, '0')}
-                        </Text>
-                        <TierBadge entry={entry} compact />
-                    </View>
-                    <Text numberOfLines={1} style={[styles.podiumName, { color: theme.colors.text }]}>{entry.displayName}</Text>
-                    <Text numberOfLines={1} style={[styles.podiumDept, { color: theme.colors.textSecondary }]}>
-                        {entry.department?.topDeptName ?? t('lmc.leaderboard.unassigned')}
-                    </Text>
-                    <View style={styles.summaryPointsRow}>
-                        <Text style={[styles.podiumPoints, { color: theme.colors.text }]}>{formatLeaderboardNumber(points)}</Text>
-                        <Text style={[styles.summaryUnit, { color: theme.colors.textSecondary }]}>
-                            {board === 'total' ? t('lmc.leaderboard.pointsUnit') : `${t('lmc.leaderboard.pointsUnit')} · ${boardLabel(board)}`}
-                        </Text>
-                    </View>
-                    <ScoreBar entry={entry} maxTotal={maxTotal} />
-                </View>
-            ))}
-        </View>
-    );
-}
-
-const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, expanded, onToggle }: {
-    row: RankedLeaderboardEntry; board: LeaderboardBoardKey; maxTotal: number; narrow: boolean; expanded: boolean; onToggle: (accountId: string) => void;
+const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, selected, highlighted, drawer, onPress, onLayoutRow }: {
+    row: RankedLeaderboardEntry;
+    board: LeaderboardBoardKey;
+    maxTotal: number;
+    narrow: boolean;
+    selected: boolean;
+    highlighted: boolean;
+    /** Narrow screens: the profile drawer shown under this row. */
+    drawer: React.ReactNode;
+    onPress: (accountId: string) => void;
+    onLayoutRow: (accountId: string, y: number) => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { entry, rank, points } = row;
-    const canExpand = Boolean(entry.inputs);
+    const accent = leaderboardBoardColor(theme, board, colors.brandInk);
+    const medals = entryMedals(entry);
     return (
-        <View style={[styles.row, { borderColor: theme.colors.divider }, entry.isMe && { backgroundColor: colors.brandSoft }]}>
+        <View
+            onLayout={(event) => onLayoutRow(entry.accountId, event.nativeEvent.layout.y)}
+            style={[
+                styles.row,
+                { borderColor: theme.colors.divider },
+                entry.isMe && { backgroundColor: colors.brandSoft },
+                selected && !entry.isMe && { backgroundColor: colors.subtle },
+            ]}
+        >
+            <View style={[styles.rowAccent, { backgroundColor: highlighted || selected ? accent : 'transparent' }]} />
             <Pressable
                 testID={`leaderboard-row-${entry.accountId}`}
                 interaction="none"
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.leaderboard.toggleDetails', { name: entry.displayName })}
-                accessibilityState={{ expanded }}
-                disabled={!canExpand}
-                onPress={() => onToggle(entry.accountId)}
+                accessibilityState={{ selected, expanded: Boolean(drawer) }}
+                onPress={() => onPress(entry.accountId)}
                 style={({ pressed }) => [styles.rowHead, { opacity: pressed ? 0.75 : 1 }]}
             >
-                <Text style={[styles.rowRank, { color: rank <= 3 ? colors.brandInk : theme.colors.textSecondary }]}>{rank}</Text>
+                <Text style={[styles.rowRank, { color: rank <= 3 ? accent : theme.colors.textSecondary }]}>{rank}</Text>
                 <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
                     <View style={styles.rowTitle}>
                         <Text numberOfLines={1} style={[styles.rowName, { color: theme.colors.text }]}>{entry.displayName}</Text>
@@ -364,6 +215,11 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                             </View>
                         ) : null}
                         <TierBadge entry={entry} compact={narrow} />
+                        {medals.length > 0 ? (
+                            <View style={styles.rowMedals}>
+                                {medals.slice(0, narrow ? 2 : 4).map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} />)}
+                            </View>
+                        ) : null}
                         {!narrow ? (
                             <Text numberOfLines={1} style={[styles.rowDept, { color: theme.colors.textSecondary }]}>
                                 {entry.department?.topDeptName ?? t('lmc.leaderboard.unassigned')}
@@ -373,16 +229,16 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                     <ScoreBar entry={entry} maxTotal={maxTotal} />
                 </View>
                 <View style={styles.rowPointsBox}>
-                    <Text style={[styles.rowPoints, { color: theme.colors.text }]}>{formatLeaderboardNumber(points)}</Text>
+                    <Text style={[styles.rowPoints, { color: row.qualified ? theme.colors.text : theme.colors.textSecondary }]}>{formatBoardValue(board, points)}</Text>
                     {board !== 'total' ? (
                         <Text style={[styles.rowPointsSub, { color: theme.colors.textSecondary }]}>
                             {formatLeaderboardNumber(entry.totalPoints)} {t('lmc.leaderboard.pointsUnit')}
                         </Text>
                     ) : null}
                 </View>
-                {canExpand ? <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} /> : null}
+                {narrow ? <Ionicons name={drawer ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} /> : null}
             </Pressable>
-            {expanded && canExpand ? <InputsGrid entry={entry} narrow={narrow} /> : null}
+            {drawer}
         </View>
     );
 });
@@ -416,46 +272,90 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
     );
 }
 
-/** Team contribution leaderboard: the viewer's own standing, a podium, and the full ranked list. */
-export const LeaderboardPanel = React.memo(function LeaderboardPanel() {
+/**
+ * Team contribution leaderboard: the viewer's standing and chase bar, seven board cards, a
+ * podium, the ranked list and a six-axis profile. From 860px wide the profile is its own
+ * column (an independently scrolling pane in the dialog, sticky on web when embedded); below
+ * that, tapping a row opens the profile as a drawer under it.
+ */
+export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded' }: { layout?: 'dialog' | 'embedded' }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [period, setPeriod] = React.useState<LeaderboardPeriod>('week');
     const [board, setBoard] = React.useState<LeaderboardBoardKey>('total');
     const [topDeptId, setTopDeptId] = React.useState<string | null>(null);
-    const [expandedId, setExpandedId] = React.useState<string | null>(null);
-    const [width, setWidth] = React.useState(900);
+    const [selectedId, setSelectedId] = React.useState<string | null>(null);
+    const [drawerId, setDrawerId] = React.useState<string | null>(null);
+    const [highlightId, setHighlightId] = React.useState<string | null>(null);
+    const { width: windowWidth } = useWindowDimensions();
+    const [width, setWidth] = React.useState(() => (windowWidth > 0 ? Math.min(windowWidth, 1100) : 900));
     const { data, loading, failed, retry } = useLeaderboard(period, topDeptId);
-    const narrow = width < 560;
+    const split = width >= SPLIT_WIDTH;
+    const narrow = width < NARROW_WIDTH;
+    const listWidth = split ? width - PROFILE_WIDTH - 40 : width;
+    const listScrollRef = React.useRef<ScrollView>(null);
+    const listTopRef = React.useRef(0);
+    const rowYRef = React.useRef(new Map<string, number>());
+    const highlightTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    React.useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current); }, []);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
         if (next > 0) setWidth((prev) => (Math.abs(prev - next) > 1 ? next : prev));
     }, []);
-    const ranked = React.useMemo(() => rankLeaderboardEntries(data?.entries ?? [], board), [data, board]);
+    const entries = React.useMemo(() => data?.entries ?? [], [data]);
+    const axesById = React.useMemo(() => resolveAxes(entries), [entries]);
+    const rankedFor = React.useCallback((key: LeaderboardBoardKey) => rankLeaderboardEntries(entries, key), [entries]);
+    const ranked = React.useMemo(() => rankedFor(board), [rankedFor, board]);
+    const cards = React.useMemo(() => (data ? dimensionCardInfo(data, rankedFor) : []), [data, rankedFor]);
     const maxTotal = React.useMemo(() => ranked.reduce((max, row) => Math.max(max, row.entry.totalPoints), 0), [ranked]);
-    const toggle = React.useCallback((accountId: string) => setExpandedId((prev) => (prev === accountId ? null : accountId)), []);
     const openFormula = React.useCallback(() => {
         Modal.show({ component: FormulaDialog, props: { tiers: data?.tiers ?? [] }, blurBackdrop: true, animateExit: true });
     }, [data]);
+
+    const me = data?.me ?? null;
+    const myInList = me ? entries.find((entry) => entry.accountId === me.accountId) ?? null : null;
+    const myAxes: LeaderboardAxesMap | null = me ? (axesById.get(me.accountId) ?? me.axes ?? null) : null;
+    const leader = ranked[0]?.entry ?? null;
+    const selectedEntry = (selectedId ? entries.find((entry) => entry.accountId === selectedId) : null) ?? myInList ?? leader;
+    const profileMode: ProfileMode = selectedEntry && myInList && selectedEntry.accountId === myInList.accountId
+        ? 'mine'
+        : selectedEntry && leader && selectedEntry.accountId === leader.accountId ? 'leader' : 'member';
+
+    const onRowLayout = React.useCallback((accountId: string, y: number) => { rowYRef.current.set(accountId, y); }, []);
+    const onRowPress = React.useCallback((accountId: string) => {
+        setSelectedId(accountId);
+        if (!split) setDrawerId((prev) => (prev === accountId ? null : accountId));
+    }, [split]);
+    const locate = React.useCallback((accountId: string) => {
+        const y = rowYRef.current.get(accountId);
+        if (y !== undefined && listScrollRef.current) {
+            listScrollRef.current.scrollTo({ y: Math.max(0, listTopRef.current + y - 80), animated: true });
+        }
+        setHighlightId(accountId);
+        if (highlightTimer.current) clearTimeout(highlightTimer.current);
+        highlightTimer.current = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS);
+    }, []);
+    const onProfileMode = React.useCallback((mode: 'mine' | 'leader') => {
+        setSelectedId(mode === 'mine' ? myInList?.accountId ?? null : leader?.accountId ?? null);
+    }, [myInList, leader]);
 
     const departments = data?.departments ?? [];
     const knowledgeDate = data?.knowledgeSnapshotAt
         ? new Date(data.knowledgeSnapshotAt).toLocaleDateString(getDateLocale(), { month: 'short', day: 'numeric' })
         : null;
+    const podiumKey = `${board}:${period}:${topDeptId ?? 'all'}`;
 
-    return (
-        <View testID="leaderboard-panel" onLayout={onLayout} style={styles.root}>
+    const listColumn = (
+        <View style={styles.column}>
             <View style={[styles.controls, narrow && styles.controlsNarrow]}>
                 <Segmented testID="leaderboard-period" options={LEADERBOARD_PERIODS} value={period} onChange={setPeriod} label={periodLabel} />
                 {loading ? <ActivityIndicator size="small" color={colors.tertiary} /> : null}
             </View>
 
-            {data ? <MySummary data={data} onFormula={openFormula} /> : null}
+            {data ? <ChaseBar data={data} me={me} myAxes={myAxes} board={board} ranked={ranked} onFormula={openFormula} /> : null}
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.boardTabs}>
-                <Segmented testID="leaderboard-board" options={LEADERBOARD_BOARDS} value={board} onChange={setBoard} label={boardLabel} />
-            </ScrollView>
+            {data ? <DimensionCards cards={cards} value={board} onChange={setBoard} wide={listWidth >= CARDS_GRID_WIDTH} /> : null}
 
             {departments.length > 1 ? (
                 <ScrollView testID="leaderboard-departments" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
@@ -472,7 +372,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel() {
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={`${chip.label} · ${t('lmc.leaderboard.memberCount', { count: chip.count })}`}
-                                onPress={() => { setTopDeptId(chip.topDeptId); setExpandedId(null); }}
+                                onPress={() => { setTopDeptId(chip.topDeptId); setDrawerId(null); }}
                                 style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider }, active && { backgroundColor: colors.brandSoft }]}
                             >
                                 <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{chip.label}</Text>
@@ -497,7 +397,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel() {
 
             {ranked.length > 0 ? (
                 <>
-                    <Podium top={ranked.slice(0, 3)} board={board} maxTotal={maxTotal} narrow={narrow} />
+                    <Podium key={podiumKey} top={ranked.slice(0, 3)} board={board} narrow={narrow} selectedId={selectedEntry?.accountId ?? null} onSelect={onRowPress} />
                     <View style={styles.listHead}>
                         <Legend />
                         {knowledgeDate ? (
@@ -506,20 +406,90 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel() {
                             </Text>
                         ) : null}
                     </View>
-                    <View testID="leaderboard-list" style={[styles.list, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-                        {ranked.map((row) => (
-                            <MemberRow
-                                key={row.entry.accountId}
-                                row={row}
-                                board={board}
-                                maxTotal={maxTotal}
-                                narrow={narrow}
-                                expanded={expandedId === row.entry.accountId}
-                                onToggle={toggle}
-                            />
-                        ))}
+                    <View
+                        testID="leaderboard-list"
+                        onLayout={(event) => { listTopRef.current = event.nativeEvent.layout.y; }}
+                        style={[styles.list, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}
+                    >
+                        {ranked.map((row) => {
+                            const open = !split && drawerId === row.entry.accountId;
+                            return (
+                                <MemberRow
+                                    key={row.entry.accountId}
+                                    row={row}
+                                    board={board}
+                                    maxTotal={maxTotal}
+                                    narrow={narrow}
+                                    selected={split && selectedEntry?.accountId === row.entry.accountId}
+                                    highlighted={highlightId === row.entry.accountId}
+                                    onPress={onRowPress}
+                                    onLayoutRow={onRowLayout}
+                                    drawer={open ? (
+                                        <ProfileCard
+                                            entry={row.entry}
+                                            axes={axesById.get(row.entry.accountId) ?? null}
+                                            myAxes={myAxes}
+                                            period={period}
+                                            mode={row.entry.isMe ? 'mine' : 'member'}
+                                            variant="inline"
+                                            hasMe={Boolean(myInList)}
+                                            hasLeader={Boolean(leader)}
+                                        />
+                                    ) : null}
+                                />
+                            );
+                        })}
                     </View>
                 </>
+            ) : null}
+        </View>
+    );
+
+    const profile = split && selectedEntry ? (
+        <ProfileCard
+            entry={selectedEntry}
+            axes={axesById.get(selectedEntry.accountId) ?? null}
+            myAxes={myAxes}
+            period={period}
+            mode={profileMode}
+            variant="side"
+            hasMe={Boolean(myInList)}
+            hasLeader={Boolean(leader)}
+            onMode={onProfileMode}
+            onBackToMe={myInList ? () => setSelectedId(myInList.accountId) : undefined}
+            onLocate={() => locate(selectedEntry.accountId)}
+        />
+    ) : null;
+
+    const gutter = Platform.OS === 'web' ? (uiStableGutter as object) : null;
+    if (layout === 'dialog') {
+        if (split) {
+            return (
+                <View testID="leaderboard-panel" onLayout={onLayout} style={styles.splitRoot}>
+                    <ScrollView ref={listScrollRef} style={[styles.pane, gutter]} contentContainerStyle={styles.paneContent} showsVerticalScrollIndicator>
+                        {listColumn}
+                    </ScrollView>
+                    {profile ? (
+                        <ScrollView testID="leaderboard-profile-pane" style={[styles.profilePane, { borderColor: theme.colors.divider }, gutter]} contentContainerStyle={styles.paneContent} showsVerticalScrollIndicator>
+                            {profile}
+                        </ScrollView>
+                    ) : null}
+                </View>
+            );
+        }
+        return (
+            <View testID="leaderboard-panel" onLayout={onLayout} style={styles.fill}>
+                <ScrollView ref={listScrollRef} style={[styles.pane, gutter]} contentContainerStyle={styles.paneContent} showsVerticalScrollIndicator>
+                    {listColumn}
+                </ScrollView>
+            </View>
+        );
+    }
+    return (
+        <View testID="leaderboard-panel" onLayout={onLayout} style={[styles.root, split && styles.embeddedSplit]}>
+            <View style={{ flex: 1, minWidth: 0 }}>{listColumn}</View>
+            {profile ? (
+                <View style={[{ width: PROFILE_WIDTH, flexShrink: 0 }, Platform.OS === 'web' ? WEB_STICKY : null]}>{profile}</View>
             ) : null}
         </View>
     );
@@ -527,69 +497,49 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel() {
 
 const styles = StyleSheet.create(() => ({
     root: { gap: 14, width: '100%', maxWidth: '100%' },
+    embeddedSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+    fill: { flex: 1, minHeight: 0, width: '100%' },
+    splitRoot: { flex: 1, minHeight: 0, flexDirection: 'row', width: '100%' },
+    pane: { flex: 1, minHeight: 0, minWidth: 0 },
+    paneContent: { padding: 20, paddingBottom: 28 },
+    profilePane: { width: PROFILE_WIDTH + 40, flexGrow: 0, flexShrink: 0, minHeight: 0, borderLeftWidth: StyleSheet.hairlineWidth },
+    column: { gap: 14, width: '100%', maxWidth: '100%' },
     controls: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
     controlsNarrow: { justifyContent: 'space-between' },
-    boardTabs: { flexGrow: 1 },
     segmented: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
     segment: { minHeight: 32, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     segmentTextActive: { ...Typography.default('semiBold') },
-    summary: { borderWidth: 1, borderRadius: 14, padding: 16, gap: 14 },
-    summaryTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-    summaryEyebrow: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    summaryPointsRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' },
-    summaryPoints: { fontSize: 32, lineHeight: 38, letterSpacing: -0.6, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    summaryUnit: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    summaryHint: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    progressTrack: { height: 6, borderRadius: 3, flexDirection: 'row', overflow: 'hidden' },
-    formulaButton: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 32, paddingHorizontal: 10, borderRadius: 16, borderWidth: 1, flexShrink: 0 },
-    formulaButtonText: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    tierBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5, flexShrink: 0 },
-    tierBadgeText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
     chips: { gap: 8, paddingRight: 4 },
     chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: 12, borderRadius: 16, borderWidth: 1 },
     chipText: { fontSize: 13, lineHeight: 18, maxWidth: 180, ...Typography.default() },
     chipCount: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
     notice: { borderWidth: 1, borderRadius: 12, paddingVertical: 22, paddingHorizontal: 16, alignItems: 'center' },
     noticeText: { fontSize: 13, lineHeight: 18, textAlign: 'center', ...Typography.default() },
-    podium: { flexDirection: 'row', gap: 12 },
-    podiumNarrow: { flexDirection: 'column' },
-    podiumCard: { flex: 1, minWidth: 0, borderWidth: 1, borderRadius: 14, padding: 14, gap: 6 },
-    podiumCardNarrow: { flex: 0 },
-    podiumHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    podiumRank: { fontSize: 22, lineHeight: 26, letterSpacing: -0.4, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    podiumName: { fontSize: 15, lineHeight: 20, ...Typography.default('semiBold') },
-    podiumDept: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    podiumPoints: { fontSize: 20, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     listHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
     legend: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
     legendDot: { width: 8, height: 8, borderRadius: 2 },
     legendText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
     list: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-    row: { borderBottomWidth: StyleSheet.hairlineWidth },
+    row: { borderBottomWidth: StyleSheet.hairlineWidth, position: 'relative' },
+    rowAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, zIndex: 1 },
     rowHead: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingVertical: 10, paddingHorizontal: 12 },
     rowRank: { width: 26, textAlign: 'center', fontSize: 14, lineHeight: 18, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     rowTitle: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     rowName: { fontSize: 14, lineHeight: 19, flexShrink: 1, ...Typography.default('semiBold') },
     rowDept: { fontSize: 12, lineHeight: 16, flexShrink: 2, ...Typography.default() },
+    rowMedals: { flexDirection: 'row', gap: 3, flexShrink: 0 },
     meTag: { paddingHorizontal: 5, borderRadius: 5, borderWidth: 1, flexShrink: 0 },
     meTagText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
     rowPointsBox: { alignItems: 'flex-end', minWidth: 52, flexShrink: 0 },
     rowPoints: { fontSize: 15, lineHeight: 20, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     rowPointsSub: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
     barTrack: { flexDirection: 'row', overflow: 'hidden', width: '100%' },
-    inputsGrid: { flexDirection: 'row', gap: 10, paddingHorizontal: 12, paddingBottom: 12 },
-    inputsGridNarrow: { flexDirection: 'column' },
-    inputsGroup: { flex: 1, minWidth: 0, borderWidth: 1, borderRadius: 10, padding: 10, gap: 5 },
-    inputsGroupHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
-    inputsGroupTitle: { flex: 1, fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
-    inputsGroupPoints: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    inputsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    inputsLabel: { flex: 1, fontSize: 12, lineHeight: 16, ...Typography.default() },
-    inputsValue: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default() },
-    inputsPoints: { minWidth: 36, textAlign: 'right', fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
     formulaBody: { padding: 20, gap: 14 },
     formulaHeading: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
     formulaText: { fontSize: 13, lineHeight: 20, ...Typography.default() },
+    formulaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    formulaRowLabel: { flex: 1, fontSize: 12, lineHeight: 16, ...Typography.default() },
+    formulaRowValue: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default() },
 }));
