@@ -64,9 +64,11 @@ export function ArchetypePill({ axes }: { axes: LeaderboardAxesMap | null | unde
     );
 }
 
-function nudgeFor(board: LeaderboardBoardKey, axes: LeaderboardAxesMap | null | undefined): string {
+function nudgeFor(board: LeaderboardBoardKey, axes: LeaderboardAxesMap | null | undefined, state: 'leading' | 'chasing' | 'solo' | 'absent'): string | null {
     const purity = axes?.purity;
-    if (board === 'purity' || (purity && purity.raw > 0 && purity.raw < 0.7)) return t('lmc.leaderboard.nudgePurity');
+    if (purity && purity.raw > 0 && purity.raw < 0.7) return t('lmc.leaderboard.nudgePurity');
+    if (state === 'leading' || state === 'solo') return null;
+    if (board === 'purity') return t('lmc.leaderboard.nudgePurity');
     if (board === 'crystals' || board === 'total') return t('lmc.leaderboard.nudgeCrystals');
     return t('lmc.leaderboard.nudgeGeneric');
 }
@@ -140,7 +142,10 @@ export const ChaseBar = React.memo(function ChaseBar({ data, me, myAxes, board, 
                     <Ionicons name={gap.state === 'leading' ? 'flag-outline' : 'trending-up-outline'} size={15} color={accent} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                         <Text style={[styles.chaseText, { color: theme.colors.text }]}>{behindText ? `${chaseText} · ${behindText}` : chaseText}</Text>
-                        <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>{nudgeFor(board, myAxes)}</Text>
+                        {(() => {
+                            const nudge = nudgeFor(board, myAxes, gap.state);
+                            return nudge ? <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>{nudge}</Text> : null;
+                        })()}
                     </View>
                 </View>
             ) : null}

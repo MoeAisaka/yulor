@@ -46,13 +46,15 @@ export function dimensionCardInfo(data: LeaderboardResponse, rankedByBoard: (boa
     });
 }
 
-/** Seven board cards (overall + six axes). Equal columns when wide, a fixed-width horizontal strip when narrow. */
-export const DimensionCards = React.memo(function DimensionCards({ cards, value, onChange, wide }: {
+/** Seven board cards (overall + six axes). Equal columns when wide, a clean 4+3 wrap grid on split desktop, or horizontal scroll on mobile. */
+export const DimensionCards = React.memo(function DimensionCards({ cards, value, onChange, wide, layoutMode }: {
     cards: CardInfo[];
     value: LeaderboardBoardKey;
     onChange: (board: LeaderboardBoardKey) => void;
-    wide: boolean;
+    wide?: boolean;
+    layoutMode?: 'row' | 'wrap' | 'scroll';
 }) {
+    const mode = layoutMode ?? (wide ? 'row' : 'scroll');
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const content = cards.map((card) => {
@@ -68,7 +70,7 @@ export const DimensionCards = React.memo(function DimensionCards({ cards, value,
                 onPress={() => onChange(card.board)}
                 style={[
                     styles.card,
-                    wide ? styles.cardWide : { width: CARD_WIDTH },
+                    mode === 'row' ? styles.cardWide : mode === 'wrap' ? styles.cardWrap : { width: CARD_WIDTH },
                     { borderColor: active ? withAlpha(accent, 0.45) : theme.colors.divider, backgroundColor: active ? withAlpha(accent, theme.dark ? 0.14 : 0.08) : theme.colors.surface },
                 ]}
             >
@@ -85,21 +87,27 @@ export const DimensionCards = React.memo(function DimensionCards({ cards, value,
             </Pressable>
         );
     });
-    if (wide) {
+    if (mode === 'row') {
         return <View testID="leaderboard-board" accessibilityRole="tablist" style={styles.grid}>{content}</View>;
     }
+    if (mode === 'wrap') {
+        return <View testID="leaderboard-board" accessibilityRole="tablist" style={styles.wrapGrid}>{content}</View>;
+    }
     return (
-        <ScrollView testID="leaderboard-board" accessibilityRole="tablist" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
+        <ScrollView testID="leaderboard-board" accessibilityRole="tablist" horizontal showsHorizontalScrollIndicator={false} style={styles.stripScroll} contentContainerStyle={styles.strip}>
             {content}
         </ScrollView>
     );
 });
 
 const styles = StyleSheet.create(() => ({
-    grid: { flexDirection: 'row', gap: 8, width: '100%' },
+    grid: { flexDirection: 'row', gap: 8, width: '100%', flexShrink: 0 },
+    wrapGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, width: '100%', flexShrink: 0 },
+    stripScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },
     strip: { gap: 8, paddingRight: 4 },
     card: { borderWidth: 1, borderRadius: 12, paddingTop: 10, paddingBottom: 10, paddingHorizontal: 10, gap: 4, overflow: 'hidden', minHeight: 84 },
     cardWide: { flex: 1, minWidth: 0 },
+    cardWrap: { flexGrow: 1, flexBasis: '23%', minWidth: 132 },
     accent: { position: 'absolute', top: 0, left: 0, right: 0, height: 3 },
     head: { flexDirection: 'row', alignItems: 'center', gap: 5 },
     label: { flex: 1, fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },

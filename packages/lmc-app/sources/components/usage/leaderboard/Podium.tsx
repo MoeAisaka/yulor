@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -12,6 +12,39 @@ import { entryMedals, type LeaderboardBoardKey, type RankedLeaderboardEntry } fr
 import { AxisMedal } from './AxisMedal';
 import { InitialAvatar, TierBadge } from './ChaseBar';
 import { formatBoardValue, leaderboardBoardLabel, leaderboardMedalColors } from './leaderboardTheme';
+
+const ENTRANCE = { duration: 240, easing: Easing.bezier(0.16, 1, 0.3, 1) };
+
+/** Compositor-only staggered fade + 8px rise (never uses Reanimated layout `entering`, which leaves `position: absolute` on web). */
+function PodiumSlot({ place, first, narrow, reducedMotion, children }: {
+    place: 1 | 2 | 3;
+    first: boolean;
+    narrow: boolean;
+    reducedMotion: boolean;
+    children: React.ReactNode;
+}) {
+    const opacity = useSharedValue(reducedMotion ? 1 : 0);
+    const translateY = useSharedValue(reducedMotion ? 0 : 8);
+    React.useEffect(() => {
+        if (reducedMotion) {
+            opacity.value = 1;
+            translateY.value = 0;
+            return;
+        }
+        const delayMs = (place - 1) * 60;
+        opacity.value = withDelay(delayMs, withTiming(1, ENTRANCE));
+        translateY.value = withDelay(delayMs, withTiming(0, ENTRANCE));
+    }, [place, reducedMotion, opacity, translateY]);
+    const animatedStyle = useAnimatedStyle(() => ({
+        opacity: opacity.value,
+        transform: [{ translateY: translateY.value }],
+    }));
+    return (
+        <Animated.View style={[styles.slot, !narrow && first && styles.slotFirst, animatedStyle]}>
+            {children}
+        </Animated.View>
+    );
+}
 
 /**
  * Top three. Wide: 2-1-3 with the winner raised 12px under a crown; narrow: a compact row of
@@ -40,11 +73,7 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                 const selected = selectedId === entry.accountId;
                 const medals = entryMedals(entry);
                 return (
-                    <Animated.View
-                        key={entry.accountId}
-                        entering={reducedMotion ? undefined : FadeInDown.duration(240).delay((place - 1) * 60).withInitialValues({ opacity: 0, transform: [{ translateY: 8 }] })}
-                        style={[styles.slot, !narrow && first && styles.slotFirst]}
-                    >
+                    <PodiumSlot key={entry.accountId} place={place} first={first} narrow={narrow} reducedMotion={reducedMotion}>
                         <Pressable
                             testID={`leaderboard-podium-${entry.accountId}`}
                             accessibilityRole="button"
@@ -86,7 +115,7 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                                 <View style={styles.medals}>{medals.slice(0, 6).map((medal) => <AxisMedal key={medal.axis} medal={medal} />)}</View>
                             ) : null}
                         </Pressable>
-                    </Animated.View>
+                    </PodiumSlot>
                 );
             })}
         </View>
@@ -94,7 +123,7 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
 });
 
 const styles = StyleSheet.create(() => ({
-    podium: { flexDirection: 'row', gap: 8 },
+    podium: { flexDirection: 'row', gap: 8, flexShrink: 0, width: '100%' },
     podiumWide: { gap: 12, alignItems: 'flex-end', paddingTop: 12 },
     slot: { flex: 1, minWidth: 0 },
     slotFirst: { marginBottom: 12 },

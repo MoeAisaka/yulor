@@ -51,7 +51,7 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
     const reducedMotion = useReducedMotion();
     const [activeAxis, setActiveAxis] = React.useState<LeaderboardAxisKey | null>(null);
     const stroke = accent ?? colors.brandInk;
-    const pad = showLabels ? 34 : 10;
+    const pad = showLabels ? 50 : 10;
     const center = size / 2;
     const radius = Math.max(10, center - pad);
 
@@ -136,7 +136,7 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
                 {showLabels ? (
                     <G>
                         {LEADERBOARD_AXES.map((axis, index) => {
-                            const [x, y] = pointFor(index, 1.16, center, radius);
+                            const [x, y] = pointFor(index, 1.28, center, radius);
                             return (
                                 <SvgText
                                     key={axis}
@@ -155,7 +155,7 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
                 ) : null}
             </Svg>
             {showLabels ? LEADERBOARD_AXES.map((axis, index) => {
-                const [x, y] = pointFor(index, 1.16, center, radius);
+                const [x, y] = pointFor(index, 1.28, center, radius);
                 return (
                     <Pressable
                         key={axis}

@@ -285,6 +285,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const [board, setBoard] = React.useState<LeaderboardBoardKey>('total');
     const [topDeptId, setTopDeptId] = React.useState<string | null>(null);
     const [selectedId, setSelectedId] = React.useState<string | null>(null);
+    const [profileTab, setProfileTab] = React.useState<'mine' | 'leader' | null>(null);
     const [drawerId, setDrawerId] = React.useState<string | null>(null);
     const [highlightId, setHighlightId] = React.useState<string | null>(null);
     const { width: windowWidth } = useWindowDimensions();
@@ -318,12 +319,16 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const myAxes: LeaderboardAxesMap | null = me ? (axesById.get(me.accountId) ?? me.axes ?? null) : null;
     const leader = ranked[0]?.entry ?? null;
     const selectedEntry = (selectedId ? entries.find((entry) => entry.accountId === selectedId) : null) ?? myInList ?? leader;
-    const profileMode: ProfileMode = selectedEntry && myInList && selectedEntry.accountId === myInList.accountId
-        ? 'mine'
-        : selectedEntry && leader && selectedEntry.accountId === leader.accountId ? 'leader' : 'member';
+    const isBothMeAndLeader = Boolean(selectedEntry && myInList && leader && selectedEntry.accountId === myInList.accountId && selectedEntry.accountId === leader.accountId);
+    const profileMode: ProfileMode = isBothMeAndLeader
+        ? (profileTab === 'leader' ? 'leader' : 'mine')
+        : selectedEntry && myInList && selectedEntry.accountId === myInList.accountId
+            ? 'mine'
+            : selectedEntry && leader && selectedEntry.accountId === leader.accountId ? 'leader' : 'member';
 
     const onRowLayout = React.useCallback((accountId: string, y: number) => { rowYRef.current.set(accountId, y); }, []);
     const onRowPress = React.useCallback((accountId: string) => {
+        setProfileTab(null);
         setSelectedId(accountId);
         if (!split) setDrawerId((prev) => (prev === accountId ? null : accountId));
     }, [split]);
@@ -337,6 +342,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         highlightTimer.current = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS);
     }, []);
     const onProfileMode = React.useCallback((mode: 'mine' | 'leader') => {
+        setProfileTab(mode);
         setSelectedId(mode === 'mine' ? myInList?.accountId ?? null : leader?.accountId ?? null);
     }, [myInList, leader]);
 
@@ -355,10 +361,17 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
 
             {data ? <ChaseBar data={data} me={me} myAxes={myAxes} board={board} ranked={ranked} onFormula={openFormula} /> : null}
 
-            {data ? <DimensionCards cards={cards} value={board} onChange={setBoard} wide={listWidth >= CARDS_GRID_WIDTH} /> : null}
+            {data ? (
+                <DimensionCards
+                    cards={cards}
+                    value={board}
+                    onChange={setBoard}
+                    layoutMode={listWidth >= CARDS_GRID_WIDTH ? 'row' : listWidth >= 480 ? 'wrap' : 'scroll'}
+                />
+            ) : null}
 
             {departments.length > 1 ? (
-                <ScrollView testID="leaderboard-departments" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+                <ScrollView testID="leaderboard-departments" horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll} contentContainerStyle={styles.chips}>
                     {[{ topDeptId: null as string | null, label: t('lmc.leaderboard.allDepartments'), count: data?.totalMembers ?? 0 },
                         ...departments.map((dept) => ({
                             topDeptId: dept.topDeptId as string | null,
@@ -511,6 +524,7 @@ const styles = StyleSheet.create(() => ({
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     segmentTextActive: { ...Typography.default('semiBold') },
     chips: { gap: 8, paddingRight: 4 },
+    horizontalScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },
     chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: 12, borderRadius: 16, borderWidth: 1 },
     chipText: { fontSize: 13, lineHeight: 18, maxWidth: 180, ...Typography.default() },
     chipCount: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
