@@ -282,7 +282,7 @@ case "$NET_MODE" in
     TRUSTED_PROXIES="127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
     ;;
   4)
-    ORIGIN="$(ask "$(msg '外部访问地址（含协议与非标准端口，如 https://yulor.example.com:11455）' 'Canonical public URL (including scheme & port, e.g. https://yulor.example.com)')" 'https://yulor.example.com')"
+    ORIGIN="$(ask "$(msg '外部访问地址（含协议与非标准端口，如 https://yulor.example.com:8443）' 'Canonical public URL (including scheme & port, e.g. https://yulor.example.com)')" 'https://yulor.example.com')"
     ORIGIN="$(printf '%s' "$ORIGIN" | sed -E 's#/$##')"
     PORT="$(ask "$(msg '本机后端监听端口' 'Local backend port')" '4193')"
     BIND_IP="$(ask "$(msg '本机监听地址（同机反代/CF Tunnel 填 127.0.0.1，跨机反代填 0.0.0.0）' 'Local bind IP (127.0.0.1 for local proxy/CF Tunnel, 0.0.0.0 for remote proxy)')" '127.0.0.1')"

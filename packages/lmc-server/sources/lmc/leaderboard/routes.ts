@@ -14,6 +14,7 @@ import {
     type LeaderboardUsageEvent,
     type LeaderboardWindow,
 } from './board';
+import { resolveCheerWeekKey, summarizeCheers, toggleCheer } from './cheerStore';
 import { KnowledgeSnapshotInputSchema, knowledgeSnapshotStore } from './knowledgeStore';
 import {
     ExternalUsagePushInputSchema,
@@ -25,24 +26,51 @@ export interface LeaderboardRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
-    /** Every enabled team account, with the name and department to show on the board. */
+    /** Every enabled team account, with the name, avatar and department to show on the board. */
     listMembers: () => Promise<LeaderboardMember[]>;
     /** One event per recorded request inside the window, for any account. */
     loadUsageEvents: (window: LeaderboardWindow) => Promise<LeaderboardUsageEvent[]>;
     now?: () => number;
 }
 
+const DAY_MS = 86_400_000;
+const HISTORY_LOOKBACK_DAYS = 90;
 const LEADERBOARD_CACHE_TTL_MS = 30_000;
 const LEADERBOARD_CACHE_MAX = 32;
 const boardCache = new Map<string, { at: number; board: Promise<LeaderboardBoard> }>();
+
+const CHEER_RATE_WINDOW_MS = 60_000;
+const CHEER_RATE_LIMIT = 30;
+const cheerRateBuckets = new Map<string, number[]>();
 
 export function resetLeaderboardCacheForTests(): void {
     boardCache.clear();
 }
 
+export function resetCheerRateLimitForTests(): void {
+    cheerRateBuckets.clear();
+}
+
+function assertCheerRateLimit(actorId: string, nowMs: number): void {
+    const cutoff = nowMs - CHEER_RATE_WINDOW_MS;
+    const recent = (cheerRateBuckets.get(actorId) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= CHEER_RATE_LIMIT) {
+        cheerRateBuckets.set(actorId, recent);
+        throw new AccessError(429, 'rate_limited', '操作过于频繁，请稍后再试');
+    }
+    recent.push(nowMs);
+    cheerRateBuckets.set(actorId, recent);
+}
+
 const querySchema = z.object({
     period: z.enum(LEADERBOARD_PERIODS).default('week'),
     topDeptId: z.string().regex(/^[\w-]{1,64}$/).optional(),
+    tzOffsetMinutes: z.coerce.number().int().min(-840).max(840).default(0),
+}).strict();
+
+const cheerBodySchema = z.object({
+    targetAccountId: z.string().trim().min(1).max(191),
+    period: z.enum(LEADERBOARD_PERIODS).default('week'),
     tzOffsetMinutes: z.coerce.number().int().min(-840).max(840).default(0),
 }).strict();
 
@@ -96,11 +124,25 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             if (cached && nowMs - cached.at < LEADERBOARD_CACHE_TTL_MS) return cached.board;
             const board = (async () => {
                 const window = resolveLeaderboardWindow(period, nowMs, tzOffsetMinutes);
-                const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(window)]);
-                const externalUsageEvents = externalUsageStore.listEvents(window);
+                const shiftMs = tzOffsetMinutes * 60_000;
+                const todayStart = Math.floor((nowMs - shiftMs) / DAY_MS) * DAY_MS + shiftMs;
+                const spanMs = period === 'week' ? 7 * DAY_MS : 30 * DAY_MS;
+                const historyWindow: LeaderboardWindow = window.sinceMs === null
+                    ? window
+                    : {
+                        sinceMs: Math.min(window.sinceMs - spanMs, todayStart - (HISTORY_LOOKBACK_DAYS - 1) * DAY_MS),
+                        untilMs: window.untilMs,
+                    };
+                const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(historyWindow)]);
+                const externalUsageEvents = externalUsageStore.listEvents(historyWindow);
                 const usageEvents = externalUsageEvents.length > 0
                     ? [...localUsageEvents, ...externalUsageEvents]
                     : localUsageEvents;
+                const previousInvocations = window.sinceMs !== null
+                    ? invocationStore.summarize({ sinceMs: window.sinceMs - spanMs, untilMs: window.sinceMs })
+                    : undefined;
+                const currentWeekKey = resolveCheerWeekKey(nowMs, tzOffsetMinutes);
+                const cheers = summarizeCheers({ window, currentWeekKey });
                 return buildLeaderboardBoard({
                     period,
                     tzOffsetMinutes,
@@ -112,6 +154,8 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                         ...(window.sinceMs !== null ? { sinceMs: window.sinceMs } : {}),
                         untilMs: window.untilMs,
                     }),
+                    previousInvocations,
+                    cheers,
                     knowledge: knowledgeSnapshotStore.read(),
                 });
             })();
@@ -140,6 +184,41 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                 { accountId: actor.id, canSeeAllInputs: true },
                 query.topDeptId ?? null,
             );
+        });
+
+        /**
+         * Toggles one peer cheer for a teammate in the current weekly settlement cycle.
+         * Browser and device credentials only (never session tokens or group bots); no self-cheer.
+         */
+        scope.post('/v1/lmc/leaderboard/cheer', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const body = cheerBodySchema.parse(req.body ?? {});
+            if (actor.id === body.targetAccountId) {
+                throw new AccessError(400, 'self_cheer_forbidden', '不能给自己喝彩');
+            }
+            const nowMs = now();
+            assertCheerRateLimit(actor.id, nowMs);
+            const members = await deps.listMembers();
+            if (!members.some((m) => m.id === body.targetAccountId)) {
+                throw new AccessError(404, 'member_not_found', '找不到该团队成员');
+            }
+            // Strictly synchronous read-modify-write after async member verification (zero lost-update race).
+            const writeAt = now();
+            const weekKey = resolveCheerWeekKey(writeAt, body.tzOffsetMinutes);
+            const cheeredByMe = toggleCheer({
+                fromAccountId: actor.id,
+                targetAccountId: body.targetAccountId,
+                weekKey,
+                nowMs: writeAt,
+            });
+            const window = resolveLeaderboardWindow(body.period, writeAt, body.tzOffsetMinutes);
+            const cheerCount = summarizeCheers({ window, currentWeekKey: weekKey }).get(body.targetAccountId)?.totalCount ?? 0;
+            boardCache.clear();
+            return {
+                targetAccountId: body.targetAccountId,
+                cheeredByMe,
+                cheerCount,
+            };
         });
 
         /** Replaces (or merges into) the per-member knowledge counts. Full administrators only. */

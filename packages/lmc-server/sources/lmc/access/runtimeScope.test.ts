@@ -31,6 +31,7 @@ describe('scoped runtime socket boundary', () => {
         // Shared-capability usage counting and the read-only leaderboard; sharing/likes/review stay browser-only.
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/items/community-abc123/invoke')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/leaderboard')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/leaderboard/knowledge-snapshot')).toBe(false);
         // Browsing folders on the personal computer is a browser action; a session never does it.
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/my-pc/companion/list-dir', { path: '/' })).toBe(false);
@@ -237,5 +238,7 @@ describe('group-chat robot session isolation', () => {
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback')).toBe(false);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/summary')).toBe(false);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(false);
+        expect(await allowsRuntimeHttp(dm, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);
     });
 });

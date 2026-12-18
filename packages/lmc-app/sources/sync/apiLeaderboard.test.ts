@@ -4,6 +4,17 @@ const accountRequest = vi.hoisted(() => vi.fn());
 vi.mock('./apiAccounts', () => ({ accountRequest }));
 
 import {
+    applyCheerResult,
+    applyOptimisticCheer,
+    deriveAchievementShelf,
+    LEADERBOARD_SHELF,
+    normalizeDailyHeat,
+    normalizeRankDelta,
+    resolveFallbackNextSettlementMs,
+    resolveNextSettlementMs,
+    splitCountdown,
+    streakFlameDays,
+    toggleLeaderboardCheer,
     axisMetric,
     boardPoints,
     chaseGap,
@@ -284,5 +295,96 @@ describe('leaderboard drawing helpers', () => {
         expect(formatLeaderboardNumber(12.5)).toBe('12.5');
         expect(formatLeaderboardNumber(12_300)).toBe('12.3K');
         expect(formatLeaderboardNumber(4_500_000)).toBe('4.5M');
+    });
+});
+
+describe('leaderboard v3 helpers', () => {
+    beforeEach(() => accountRequest.mockReset());
+
+    it('posts a cheer toggle with a clamped timezone offset', async () => {
+        accountRequest.mockResolvedValueOnce({ targetAccountId: 'x', cheeredByMe: true, cheerCount: 3 });
+        await expect(toggleLeaderboardCheer({ targetAccountId: 'x', period: 'week', tzOffsetMinutes: 9999 })).resolves.toEqual({ targetAccountId: 'x', cheeredByMe: true, cheerCount: 3 });
+        const [path, init] = accountRequest.mock.calls[0];
+        expect(path).toBe('/v1/lmc/leaderboard/cheer');
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(init.body)).toEqual({ targetAccountId: 'x', period: 'week', tzOffsetMinutes: 840 });
+    });
+
+    it('flips cheers optimistically, never on yourself, and settles to the server figures', () => {
+        const a = { ...entry('a', 1, 0, 0, 1), cheerCount: 2, cheeredByMe: false };
+        const b = { ...entry('b', 1, 0, 0, 2) };
+        const me = { ...entry('me', 1, 0, 0, 3), isMe: true, cheerCount: 1 };
+        const on = applyOptimisticCheer([a, b, me], me, 'a');
+        expect(on.entries[0]).toMatchObject({ cheeredByMe: true, cheerCount: 3 });
+        expect(on.entries[1]).toBe(b);
+        const off = applyOptimisticCheer(on.entries, me, 'a');
+        expect(off.entries[0]).toMatchObject({ cheeredByMe: false, cheerCount: 2 });
+        // Missing counts start from 0 and never go negative.
+        expect(applyOptimisticCheer([b], null, 'b').entries[0]).toMatchObject({ cheeredByMe: true, cheerCount: 1 });
+        expect(applyOptimisticCheer([{ ...b, cheeredByMe: true, cheerCount: 0 }], null, 'b').entries[0].cheerCount).toBe(0);
+        // Self-cheer is a no-op.
+        expect(applyOptimisticCheer([a, me], me, 'me').entries[1]).toBe(me);
+        expect(applyCheerResult([a, b], { targetAccountId: 'b', cheeredByMe: true, cheerCount: 9 })[1]).toMatchObject({ cheeredByMe: true, cheerCount: 9 });
+    });
+
+    it('returns all eight shelf achievements with progress, missing hints and metals while keeping deriveAchievements stable', () => {
+        const base = entry('a', 10, 10, 10, 1);
+        const locked = deriveAchievementShelf(base, 'week');
+        expect(locked.map((item) => item.key)).toEqual([...LEADERBOARD_SHELF]);
+        expect(LEADERBOARD_SHELF).toHaveLength(8);
+        expect(locked.every((item) => !item.unlocked && item.progress === 0)).toBe(true);
+        expect(locked.find((item) => item.key === 'fullAttendance')).toMatchObject({ missingCount: 7, missingHintParams: { n: 7 } });
+        expect(locked.find((item) => item.key === 'streakFlame')).toMatchObject({ missingCount: 14, tierMetal: 'silver' });
+
+        const rich: LeaderboardEntryView = {
+            ...base,
+            streakDays: 14,
+            inputs: {
+                usage: { activeDays: 5, netActiveHours: 10, requests: 10, totalTokens: 10, activeChannels: 3 },
+                knowledge: { businessMemories: 120, purityRatio: 0.95, sharedAllContributions: 3, totalMemories: 121, highImportanceMemories: 100 },
+                ecosystem: { publishedSharedCount: 2, promotedCount: 1, uniqueSubscribers: 5, effectiveInvocations: 0, receivedLikes: 0 },
+            },
+        };
+        const shelf = deriveAchievementShelf(rich, 'week');
+        const by = Object.fromEntries(shelf.map((item) => [item.key, item]));
+        expect(by.triChannel.unlocked && by.highPurity.unlocked && by.firstPromoted.unlocked && by.breakout.unlocked && by.hundredCrystals.unlocked && by.streakFlame.unlocked).toBe(true);
+        expect(by.fullAttendance).toMatchObject({ unlocked: false, missingCount: 2 });
+        expect(by.fullAttendance.progress).toBeCloseTo(5 / 7, 5);
+        expect(by.sharePioneer).toMatchObject({ unlocked: false, missingCount: 1, missingHintParams: { n: 1 } });
+        expect(by.streakFlame.progress).toBe(1);
+        expect(deriveAchievements(rich, 'week')).toEqual(['triChannel', 'highPurity', 'firstPromoted', 'breakout', 'hundredCrystals']);
+        expect(deriveAchievementShelf({ ...rich, inputs: { ...rich.inputs!, ecosystem: { ...rich.inputs!.ecosystem, publishedSharedCount: 3 } } }, 'week').find((i) => i.key === 'sharePioneer')!.unlocked).toBe(true);
+    });
+
+    it('works out the next settlement locally and prefers a sane server value', () => {
+        // Wednesday 2026-12-16 10:30 local → Monday 2026-12-21 00:00 local.
+        const wed = new Date(2026, 11, 16, 10, 30).getTime();
+        expect(resolveFallbackNextSettlementMs(wed)).toBe(new Date(2026, 11, 21, 0, 0).getTime());
+        // Monday 00:00 exactly → the following Monday.
+        const mon = new Date(2026, 11, 21, 0, 0).getTime();
+        expect(resolveFallbackNextSettlementMs(mon)).toBe(new Date(2026, 11, 28, 0, 0).getTime());
+        // Sunday 23:59 → next day.
+        expect(resolveFallbackNextSettlementMs(new Date(2026, 11, 20, 23, 59).getTime())).toBe(mon);
+        const server = wed + 3_600_000;
+        expect(resolveNextSettlementMs({ nextSettlementAt: server }, wed)).toBe(server);
+        expect(resolveNextSettlementMs({ nextSettlementAt: wed - 1 }, wed)).toBe(new Date(2026, 11, 21).getTime());
+        expect(resolveNextSettlementMs(undefined, wed)).toBe(new Date(2026, 11, 21).getTime());
+        expect(splitCountdown(wed + 90_061_000, wed)).toEqual({ days: 1, hours: 1, minutes: 1, seconds: 1 });
+        expect(splitCountdown(wed - 5, wed)).toEqual({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+    });
+
+    it('normalizes heat, rank deltas and streak flames', () => {
+        expect(normalizeDailyHeat([9, -1, 2.4])).toEqual([...new Array(11).fill(0), 4, 0, 2]);
+        expect(normalizeDailyHeat(undefined)).toHaveLength(14);
+        expect(normalizeDailyHeat(new Array(20).fill(1))).toHaveLength(14);
+        expect(normalizeRankDelta({ kind: 'up', value: 3 })).toEqual({ kind: 'up', value: 3 });
+        expect(normalizeRankDelta({ kind: 'down', value: -2 })).toEqual({ kind: 'down', value: 2 });
+        expect(normalizeRankDelta({ kind: 'up', value: 0 })).toEqual({ kind: 'same', value: 0 });
+        expect(normalizeRankDelta({ kind: 'streak', value: 1 })).toBeNull();
+        expect(normalizeRankDelta({ kind: 'bogus' as any, value: 1 })).toBeNull();
+        expect(normalizeRankDelta(null)).toBeNull();
+        expect(streakFlameDays({ streakDays: 1 })).toBeNull();
+        expect(streakFlameDays({ streakDays: 6.7 })).toBe(6);
+        expect(streakFlameDays({})).toBeNull();
     });
 });

@@ -11,6 +11,9 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { uiStableGutter } from '@/components/ui/tokens';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
 import {
+    applyCheerResult,
+    applyOptimisticCheer,
+    deriveArchetype,
     entryMedals,
     fetchLeaderboard,
     formatLeaderboardNumber,
@@ -18,6 +21,8 @@ import {
     rankLeaderboardEntries,
     resolveAxes,
     scoreBarSegments,
+    resolveNextSettlementMs,
+    toggleLeaderboardCheer,
     UNASSIGNED_TOP_DEPT_ID,
     type LeaderboardAxesMap,
     type LeaderboardBoardKey,
@@ -26,21 +31,38 @@ import {
     type LeaderboardResponse,
     type RankedLeaderboardEntry,
 } from '@/sync/apiLeaderboard';
+import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { AxisMedal } from './leaderboard/AxisMedal';
-import { ChaseBar, leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
-import { DimensionCards, dimensionCardInfo } from './leaderboard/DimensionCards';
+import {
+    ActivityHeatmap,
+    BoardTabRail,
+    CheerButton,
+    leaderboardZoneOf,
+    RankDeltaBadge,
+    SelfAnchorBar,
+    SettlementCountdown,
+    StreakFlame,
+    TierGallery,
+    ZoneDivider,
+} from './leaderboard/ArenaParts';
+import { leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
+import { dimensionCardInfo } from './leaderboard/DimensionCards';
+import { FlexCardModal } from './leaderboard/FlexCardModal';
+import { MemberAvatar } from './leaderboard/MemberAvatar';
 import { Podium } from './leaderboard/Podium';
 import { ProfileCard, type ProfileMode } from './leaderboard/ProfileCard';
-import { formatBoardValue, leaderboardAxisColors, leaderboardBoardColor } from './leaderboard/leaderboardTheme';
+import { formatBoardValue, leaderboardArchetypeLabel, leaderboardAxisColors, leaderboardBoardColor } from './leaderboard/leaderboardTheme';
 
-export { leaderboardTierName };
+export { leaderboardTierName, TierBadge };
 
 const RETRY_DELAYS_MS = [2_000, 5_000, 12_000];
 /** At or above this panel width the profile sits in its own column next to the list. */
 const SPLIT_WIDTH = 860;
 const NARROW_WIDTH = 560;
-/** Seven equal board cards need at least this much list width; below it they scroll sideways. */
-const CARDS_GRID_WIDTH = 840;
+/** The 14-day heat strip shows from this list width up. */
+const HEATMAP_WIDTH = 720;
+/** Board tabs show their leader hint from this list width up. */
+const TAB_HINT_WIDTH = 760;
 const PROFILE_WIDTH = 360;
 const HIGHLIGHT_MS = 1_600;
 /** Web only: keeps the embedded profile column in view while the page scrolls. */
@@ -91,19 +113,23 @@ function useLeaderboard(period: LeaderboardPeriod, topDeptId: string | null) {
         };
     }, [period, topDeptId, nonce]);
     const retry = React.useCallback(() => setNonce((n) => n + 1), []);
-    return { ...state, retry };
+    /** Local edits (optimistic cheers) on the last good answer. */
+    const update = React.useCallback((fn: (data: LeaderboardResponse) => LeaderboardResponse) => {
+        setState((prev) => (prev.data ? { ...prev, data: fn(prev.data) } : prev));
+    }, []);
+    return { ...state, retry, update };
 }
 
-function ScoreBar({ entry, maxTotal, height = 6 }: { entry: LeaderboardEntryView; maxTotal: number; height?: number }) {
+function ScoreBar({ entry, maxTotal, height = 4 }: { entry: LeaderboardEntryView; maxTotal: number; height?: number }) {
     const { theme } = useUnistyles();
     const dims = useDimensionColors();
     const colors = lmcColors(theme);
     const seg = scoreBarSegments(entry, maxTotal);
     return (
-        <View style={[styles.barTrack, { height, borderRadius: height / 2, backgroundColor: colors.subtle }]}>
+        <View style={[styles.barTrack, { height, borderRadius: 2, backgroundColor: colors.subtle }]}>
             <View style={{ width: `${seg.usage * 100}%`, backgroundColor: dims.usage }} />
-            <View style={{ width: `${seg.knowledge * 100}%`, backgroundColor: dims.knowledge }} />
-            <View style={{ width: `${seg.ecosystem * 100}%`, backgroundColor: dims.ecosystem }} />
+            <View style={{ width: `${seg.knowledge * 100}%`, backgroundColor: dims.knowledge, marginLeft: seg.knowledge > 0 && seg.usage > 0 ? 1 : 0 }} />
+            <View style={{ width: `${seg.ecosystem * 100}%`, backgroundColor: dims.ecosystem, marginLeft: seg.ecosystem > 0 && (seg.usage > 0 || seg.knowledge > 0) ? 1 : 0 }} />
         </View>
     );
 }
@@ -168,23 +194,29 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
     );
 }
 
-const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, selected, highlighted, drawer, onPress, onLayoutRow }: {
+const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, showHeat, archetype, selected, highlighted, cheerPending, drawer, onPress, onCheer, onLayoutRow }: {
     row: RankedLeaderboardEntry;
     board: LeaderboardBoardKey;
     maxTotal: number;
     narrow: boolean;
+    showHeat: boolean;
+    archetype: string | null;
     selected: boolean;
     highlighted: boolean;
+    cheerPending: boolean;
     /** Narrow screens: the profile drawer shown under this row. */
     drawer: React.ReactNode;
     onPress: (accountId: string) => void;
+    onCheer: (accountId: string) => void;
     onLayoutRow: (accountId: string, y: number) => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const palette = leaderboardV3Palette(theme);
     const { entry, rank, points } = row;
     const accent = leaderboardBoardColor(theme, board, colors.brandInk);
     const medals = entryMedals(entry);
+    const rankColor = rank === 1 ? palette.metals.gold.ink : rank === 2 ? palette.metals.silver.ink : rank === 3 ? palette.metals.bronze.ink : theme.colors.textSecondary;
     return (
         <View
             onLayout={(event) => onLayoutRow(entry.accountId, event.nativeEvent.layout.y)}
@@ -192,7 +224,7 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                 styles.row,
                 {
                     borderColor: theme.colors.divider,
-                    backgroundColor: entry.isMe ? colors.brandSoft : selected ? colors.subtle : 'transparent',
+                    backgroundColor: entry.isMe ? palette.champagneSoft : selected ? colors.subtle : 'transparent',
                 },
             ]}
         >
@@ -204,39 +236,49 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                 accessibilityLabel={t('lmc.leaderboard.toggleDetails', { name: entry.displayName })}
                 accessibilityState={{ selected, expanded: Boolean(drawer) }}
                 onPress={() => onPress(entry.accountId)}
-                style={({ pressed }) => [styles.rowHead, { opacity: pressed ? 0.75 : 1 }]}
+                style={({ pressed }) => [styles.rowHead, { borderRadius: 0, opacity: pressed ? 0.75 : 1 }]}
             >
-                <Text style={[styles.rowRank, { color: rank <= 3 ? accent : theme.colors.textSecondary }]}>{rank}</Text>
-                <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+                <View style={styles.rankCol}>
+                    <Text style={[styles.rowRank, { color: rankColor }]}>{rank}</Text>
+                    <RankDeltaBadge delta={entry.rankDelta} testID={`leaderboard-delta-${entry.accountId}`} />
+                </View>
+                <MemberAvatar name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} testID={`leaderboard-avatar-${entry.accountId}`} />
+                <View style={styles.nameCol}>
                     <View style={styles.rowTitle}>
                         <Text numberOfLines={1} style={[styles.rowName, { color: theme.colors.text }]}>{entry.displayName}</Text>
                         {entry.isMe ? (
-                            <View style={[styles.meTag, { borderColor: colors.brandBorder }]}>
-                                <Text style={[styles.meTagText, { color: colors.brandInk }]}>{t('lmc.leaderboard.me')}</Text>
+                            <View style={[styles.meTag, { borderColor: palette.champagneBorder }]}>
+                                <Text style={[styles.meTagText, { color: palette.champagneInk }]}>{t('lmc.leaderboard.me')}</Text>
                             </View>
                         ) : null}
-                        <TierBadge entry={entry} compact={narrow} />
                         {medals.length > 0 ? (
                             <View style={styles.rowMedals}>
                                 {medals.slice(0, narrow ? 2 : 4).map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} />)}
                             </View>
                         ) : null}
-                        {!narrow ? (
-                            <Text numberOfLines={1} style={[styles.rowDept, { color: theme.colors.textSecondary }]}>
-                                {entry.department?.topDeptName ?? t('lmc.leaderboard.unassigned')}
-                            </Text>
+                    </View>
+                    <View style={styles.rowSub}>
+                        <TierBadge entry={entry} compact />
+                        <Text numberOfLines={1} style={[styles.rowDept, { color: theme.colors.textSecondary }]}>
+                            {entry.department?.topDeptName ?? t('lmc.leaderboard.unassigned')}
+                        </Text>
+                        <StreakFlame entry={entry} testID={`leaderboard-streak-${entry.accountId}`} />
+                        {!narrow && archetype ? (
+                            <Text numberOfLines={1} style={[styles.rowArchetype, { color: palette.champagneInk, borderColor: palette.champagneBorder }]}>{archetype}</Text>
                         ) : null}
                     </View>
-                    <ScoreBar entry={entry} maxTotal={maxTotal} />
                 </View>
-                <View style={styles.rowPointsBox}>
+                {showHeat ? <ActivityHeatmap heat={entry.dailyHeat} testID={`leaderboard-heat-${entry.accountId}`} /> : null}
+                <View style={[styles.rowPointsBox, narrow && styles.rowPointsBoxNarrow]}>
                     <Text style={[styles.rowPoints, { color: row.qualified ? theme.colors.text : theme.colors.textSecondary }]}>{formatBoardValue(board, points)}</Text>
                     {board !== 'total' ? (
                         <Text style={[styles.rowPointsSub, { color: theme.colors.textSecondary }]}>
                             {formatLeaderboardNumber(entry.totalPoints)} {t('lmc.leaderboard.pointsUnit')}
                         </Text>
                     ) : null}
+                    <ScoreBar entry={entry} maxTotal={maxTotal} />
                 </View>
+                <CheerButton entry={entry} pending={cheerPending} onToggle={onCheer} />
                 {narrow ? <Ionicons name={drawer ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} /> : null}
             </Pressable>
             {drawer}
@@ -274,10 +316,11 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
 }
 
 /**
- * Team contribution leaderboard: the viewer's standing and chase bar, seven board cards, a
- * podium, the ranked list and a six-axis profile. From 860px wide the profile is its own
- * column (an independently scrolling pane in the dialog, sticky on web when embedded); below
- * that, tapping a row opens the profile as a drawer under it.
+ * Team contribution leaderboard v3. Top bar: period, the weekly settlement countdown and the
+ * scoring rules. Then department filters, the arena (underlined board rail, sculpted podium and
+ * the tier gallery), the ranked ledger in podium / sprint / steady zones with cheers, and the
+ * viewer's sticky self-rank anchor. From 860px wide the collector's profile is its own column;
+ * below that, tapping a row opens the profile as a drawer under it.
  */
 export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded' }: { layout?: 'dialog' | 'embedded' }) {
     const { theme } = useUnistyles();
@@ -289,9 +332,11 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const [profileTab, setProfileTab] = React.useState<'mine' | 'leader' | null>(null);
     const [drawerId, setDrawerId] = React.useState<string | null>(null);
     const [highlightId, setHighlightId] = React.useState<string | null>(null);
+    const [cheerPending, setCheerPending] = React.useState<ReadonlySet<string>>(() => new Set());
+    const cheerPendingRef = React.useRef(new Set<string>());
     const { width: windowWidth } = useWindowDimensions();
     const [width, setWidth] = React.useState(() => (windowWidth > 0 ? Math.min(windowWidth, 1100) : 900));
-    const { data, loading, failed, retry } = useLeaderboard(period, topDeptId);
+    const { data, loading, failed, retry, update } = useLeaderboard(period, topDeptId);
     const split = width >= SPLIT_WIDTH;
     const narrow = width < NARROW_WIDTH;
     const listWidth = split ? width - PROFILE_WIDTH - 40 : width;
@@ -299,7 +344,14 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const listTopRef = React.useRef(0);
     const rowYRef = React.useRef(new Map<string, number>());
     const highlightTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-    React.useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current); }, []);
+    const mountedRef = React.useRef(true);
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            if (highlightTimer.current) clearTimeout(highlightTimer.current);
+        };
+    }, []);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
@@ -309,11 +361,41 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const axesById = React.useMemo(() => resolveAxes(entries), [entries]);
     const rankedFor = React.useCallback((key: LeaderboardBoardKey) => rankLeaderboardEntries(entries, key), [entries]);
     const ranked = React.useMemo(() => rankedFor(board), [rankedFor, board]);
-    const cards = React.useMemo(() => (data ? dimensionCardInfo(data, rankedFor) : []), [data, rankedFor]);
+    const tabs = React.useMemo(() => (data ? dimensionCardInfo(data, rankedFor) : []), [data, rankedFor]);
     const maxTotal = React.useMemo(() => ranked.reduce((max, row) => Math.max(max, row.entry.totalPoints), 0), [ranked]);
+    const archetypeOf = React.useCallback((accountId: string) => {
+        const axes = axesById.get(accountId);
+        return axes ? leaderboardArchetypeLabel(deriveArchetype(axes)) : null;
+    }, [axesById]);
     const openFormula = React.useCallback(() => {
         Modal.show({ component: FormulaDialog, props: { tiers: data?.tiers ?? [] }, blurBackdrop: true, animateExit: true });
     }, [data]);
+
+    const onCheer = React.useCallback((accountId: string) => {
+        if (cheerPendingRef.current.has(accountId)) return;
+        const target = entries.find((entry) => entry.accountId === accountId);
+        if (!target || target.isMe) return;
+        const before = { cheeredByMe: Boolean(target.cheeredByMe), cheerCount: target.cheerCount ?? 0 };
+        cheerPendingRef.current.add(accountId);
+        setCheerPending(new Set(cheerPendingRef.current));
+        update((prev) => {
+            const next = applyOptimisticCheer(prev.entries, prev.me, accountId);
+            return { ...prev, entries: next.entries, me: next.me };
+        });
+        toggleLeaderboardCheer({ targetAccountId: accountId, period })
+            .then((result) => {
+                if (!mountedRef.current) return;
+                update((prev) => (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, result) } : prev));
+            })
+            .catch(() => {
+                if (!mountedRef.current) return;
+                update((prev) => (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, { targetAccountId: accountId, ...before }) } : prev));
+            })
+            .finally(() => {
+                cheerPendingRef.current.delete(accountId);
+                if (mountedRef.current) setCheerPending(new Set(cheerPendingRef.current));
+            });
+    }, [entries, period, update]);
 
     const me = data?.me ?? null;
     const myInList = me ? entries.find((entry) => entry.accountId === me.accountId) ?? null : null;
@@ -334,6 +416,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         if (!split) setDrawerId((prev) => (prev === accountId ? null : accountId));
     }, [split]);
     const locate = React.useCallback((accountId: string) => {
+        if (!entries.some((entry) => entry.accountId === accountId)) return;
         const y = rowYRef.current.get(accountId);
         if (y !== undefined && listScrollRef.current) {
             listScrollRef.current.scrollTo({ y: Math.max(0, listTopRef.current + y - 80), animated: true });
@@ -341,35 +424,45 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         setHighlightId(accountId);
         if (highlightTimer.current) clearTimeout(highlightTimer.current);
         highlightTimer.current = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS);
-    }, []);
+    }, [entries]);
     const onProfileMode = React.useCallback((mode: 'mine' | 'leader') => {
         setProfileTab(mode);
         setSelectedId(mode === 'mine' ? myInList?.accountId ?? null : leader?.accountId ?? null);
     }, [myInList, leader]);
+    const openFlex = React.useCallback((entry: LeaderboardEntryView) => {
+        Modal.show({
+            component: FlexCardModal,
+            props: { entry, axes: axesById.get(entry.accountId) ?? entry.axes ?? null, periodLabel: periodLabel(period) },
+            blurBackdrop: true,
+            animateExit: true,
+        });
+    }, [axesById, period]);
 
     const departments = data?.departments ?? [];
     const knowledgeDate = data?.knowledgeSnapshotAt
         ? new Date(data.knowledgeSnapshotAt).toLocaleDateString(getDateLocale(), { month: 'short', day: 'numeric' })
         : null;
     const podiumKey = `${board}:${period}:${topDeptId ?? 'all'}`;
+    const settlementAt = React.useMemo(() => resolveNextSettlementMs(data, Date.now()), [data]);
+    const showHeat = listWidth >= HEATMAP_WIDTH;
 
     const listColumn = (
         <View style={styles.column}>
-            <View style={[styles.controls, narrow && styles.controlsNarrow]}>
+            <View testID="leaderboard-topbar" style={styles.topBar}>
                 <Segmented testID="leaderboard-period" options={LEADERBOARD_PERIODS} value={period} onChange={setPeriod} label={periodLabel} />
+                <SettlementCountdown targetMs={settlementAt} />
+                <View style={{ flex: 1 }} />
                 {loading ? <ActivityIndicator size="small" color={colors.tertiary} /> : null}
+                <Pressable
+                    testID="leaderboard-formula-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('lmc.leaderboard.formulaShow')}
+                    onPress={openFormula}
+                    style={({ pressed }) => [styles.formulaButton, { borderColor: theme.colors.divider, backgroundColor: pressed ? colors.subtle : 'transparent' }]}
+                >
+                    <Ionicons name="help" size={15} color={theme.colors.textSecondary} />
+                </Pressable>
             </View>
-
-            {data ? <ChaseBar data={data} me={me} myAxes={myAxes} board={board} ranked={ranked} onFormula={openFormula} /> : null}
-
-            {data ? (
-                <DimensionCards
-                    cards={cards}
-                    value={board}
-                    onChange={setBoard}
-                    layoutMode={listWidth >= CARDS_GRID_WIDTH ? 'row' : listWidth >= 480 ? 'wrap' : 'scroll'}
-                />
-            ) : null}
 
             {departments.length > 1 ? (
                 <ScrollView testID="leaderboard-departments" horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll} contentContainerStyle={styles.chips}>
@@ -387,10 +480,10 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={`${chip.label} · ${t('lmc.leaderboard.memberCount', { count: chip.count })}`}
                                 onPress={() => { setTopDeptId(chip.topDeptId); setDrawerId(null); }}
-                                style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
+                                style={[styles.chip, { backgroundColor: active ? colors.subtle : 'transparent' }]}
                             >
-                                <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{chip.label}</Text>
-                                <Text style={[styles.chipCount, { color: active ? colors.brandInk : theme.colors.textSecondary }]}>{chip.count}</Text>
+                                <Text numberOfLines={1} style={[styles.chipText, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.segmentTextActive]}>{chip.label}</Text>
+                                <Text style={[styles.chipCount, { color: theme.colors.textSecondary }]}>{chip.count}</Text>
                             </Pressable>
                         );
                     })}
@@ -403,15 +496,22 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                 </Pressable>
             ) : null}
 
-            {data && ranked.length === 0 ? (
-                <View style={[styles.notice, { borderColor: theme.colors.divider }]}>
-                    <Text style={[styles.noticeText, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.empty')}</Text>
+            {data ? (
+                <View testID="leaderboard-arena" style={[styles.arena, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+                    <BoardTabRail tabs={tabs} value={board} onChange={setBoard} showHints={listWidth >= TAB_HINT_WIDTH} />
+                    {ranked.length > 0 ? (
+                        <Podium key={podiumKey} top={ranked.slice(0, 3)} board={board} narrow={narrow} selectedId={selectedEntry?.accountId ?? null} onSelect={onRowPress} archetypeOf={archetypeOf} />
+                    ) : (
+                        <View style={styles.arenaEmpty}>
+                            <Text style={[styles.noticeText, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.empty')}</Text>
+                        </View>
+                    )}
+                    <TierGallery tiers={data.tiers} currentLevel={me?.tier.level ?? null} narrow={narrow} />
                 </View>
             ) : null}
 
             {ranked.length > 0 ? (
                 <>
-                    <Podium key={podiumKey} top={ranked.slice(0, 3)} board={board} narrow={narrow} selectedId={selectedEntry?.accountId ?? null} onSelect={onRowPress} />
                     <View style={styles.listHead}>
                         <Legend />
                         {knowledgeDate ? (
@@ -425,36 +525,52 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                         onLayout={(event) => { listTopRef.current = event.nativeEvent.layout.y; }}
                         style={[styles.list, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}
                     >
-                        {ranked.map((row) => {
+                        {ranked.map((row, index) => {
                             const open = !split && drawerId === row.entry.accountId;
+                            const zone = leaderboardZoneOf(row.rank, ranked.length);
+                            const prevZone = index > 0 ? leaderboardZoneOf(ranked[index - 1].rank, ranked.length) : null;
+                            const zoneLabel = zone === 'podium' ? t('lmc.leaderboard.zonePodium') : zone === 'sprint' ? t('lmc.leaderboard.zoneSprint') : t('lmc.leaderboard.zoneSteady');
                             return (
-                                <MemberRow
-                                    key={row.entry.accountId}
-                                    row={row}
-                                    board={board}
-                                    maxTotal={maxTotal}
-                                    narrow={narrow}
-                                    selected={split && selectedEntry?.accountId === row.entry.accountId}
-                                    highlighted={highlightId === row.entry.accountId}
-                                    onPress={onRowPress}
-                                    onLayoutRow={onRowLayout}
-                                    drawer={open ? (
-                                        <ProfileCard
-                                            entry={row.entry}
-                                            axes={axesById.get(row.entry.accountId) ?? null}
-                                            myAxes={myAxes}
-                                            period={period}
-                                            mode={row.entry.isMe ? 'mine' : 'member'}
-                                            variant="inline"
-                                            hasMe={Boolean(myInList)}
-                                            hasLeader={Boolean(leader)}
-                                        />
-                                    ) : null}
-                                />
+                                <React.Fragment key={row.entry.accountId}>
+                                    {zone !== prevZone ? <ZoneDivider label={zoneLabel} testID={`leaderboard-zone-${zone}`} /> : null}
+                                    <MemberRow
+                                        row={row}
+                                        board={board}
+                                        maxTotal={maxTotal}
+                                        narrow={narrow}
+                                        showHeat={showHeat}
+                                        archetype={narrow ? null : archetypeOf(row.entry.accountId)}
+                                        selected={split && selectedEntry?.accountId === row.entry.accountId}
+                                        highlighted={highlightId === row.entry.accountId}
+                                        cheerPending={cheerPending.has(row.entry.accountId)}
+                                        onPress={onRowPress}
+                                        onCheer={onCheer}
+                                        onLayoutRow={onRowLayout}
+                                        drawer={open ? (
+                                            <ProfileCard
+                                                entry={row.entry}
+                                                axes={axesById.get(row.entry.accountId) ?? null}
+                                                myAxes={myAxes}
+                                                period={period}
+                                                mode={row.entry.isMe ? 'mine' : 'member'}
+                                                variant="inline"
+                                                hasMe={Boolean(myInList)}
+                                                hasLeader={Boolean(leader)}
+                                                onFlex={() => openFlex(row.entry)}
+                                            />
+                                        ) : null}
+                                    />
+                                </React.Fragment>
                             );
                         })}
                     </View>
                 </>
+            ) : null}
+
+            {data && me ? (
+                <View style={[styles.anchorWrap, Platform.OS === 'web' ? WEB_STICKY_BOTTOM : null]}>
+                    <SelfAnchorBar me={myInList ?? me} ranked={ranked} board={board} onLocate={() => locate(me.accountId)} />
+                </View>
             ) : null}
         </View>
     );
@@ -472,6 +588,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
             onMode={onProfileMode}
             onBackToMe={myInList ? () => setSelectedId(myInList.accountId) : undefined}
             onLocate={() => locate(selectedEntry.accountId)}
+            onFlex={() => openFlex(selectedEntry)}
         />
     ) : null;
 
@@ -509,49 +626,60 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     );
 });
 
+/** Web only: keeps the self-rank anchor at the bottom of the scrolling pane. */
+const WEB_STICKY_BOTTOM = { position: 'sticky', bottom: 0, zIndex: 5 } as object;
+
 const styles = StyleSheet.create(() => ({
-    root: { gap: 14, width: '100%', maxWidth: '100%' },
-    embeddedSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+    root: { gap: 16, width: '100%', maxWidth: '100%' },
+    embeddedSplit: { flexDirection: 'row', alignItems: 'flex-start', gap: 20 },
     fill: { flex: 1, minHeight: 0, width: '100%' },
     splitRoot: { flex: 1, minHeight: 0, flexDirection: 'row', width: '100%' },
     pane: { flex: 1, minHeight: 0, minWidth: 0 },
     paneContent: { padding: 20, paddingBottom: 28 },
     profilePane: { width: PROFILE_WIDTH + 40, flexGrow: 0, flexShrink: 0, minHeight: 0, borderLeftWidth: StyleSheet.hairlineWidth },
-    column: { gap: 14, width: '100%', maxWidth: '100%' },
-    controls: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-    controlsNarrow: { justifyContent: 'space-between' },
-    segmented: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
-    segment: { minHeight: 32, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+    column: { gap: 16, width: '100%', maxWidth: '100%' },
+    topBar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+    segmented: { flexDirection: 'row', borderRadius: 10, padding: 2, gap: 2, height: 32 },
+    segment: { height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     segmentTextActive: { ...Typography.default('semiBold') },
-    chips: { gap: 8, paddingRight: 4 },
+    formulaButton: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+    chips: { gap: 4, paddingRight: 4 },
     horizontalScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },
-    chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: 12, borderRadius: 16, borderWidth: 1 },
+    chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 8 },
     chipText: { fontSize: 13, lineHeight: 18, maxWidth: 180, ...Typography.default() },
     chipCount: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
-    notice: { borderWidth: 1, borderRadius: 12, paddingVertical: 22, paddingHorizontal: 16, alignItems: 'center' },
+    notice: { borderWidth: 1, borderRadius: 12, paddingVertical: 24, paddingHorizontal: 16, alignItems: 'center' },
     noticeText: { fontSize: 13, lineHeight: 18, textAlign: 'center', ...Typography.default() },
-    listHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
+    arena: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16, gap: 16, overflow: 'hidden' },
+    arenaEmpty: { paddingVertical: 32, alignItems: 'center' },
+    listHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },
     legend: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
-    legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+    legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     legendDot: { width: 8, height: 8, borderRadius: 2 },
     legendText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
-    list: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
+    list: { borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
     row: { borderBottomWidth: StyleSheet.hairlineWidth, position: 'relative' },
     rowAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, zIndex: 1 },
-    rowHead: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingVertical: 10, paddingHorizontal: 12 },
-    rowRank: { width: 26, textAlign: 'center', fontSize: 14, lineHeight: 18, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    rowHead: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingVertical: 12, paddingHorizontal: 16 },
+    rankCol: { width: 48, alignItems: 'center', gap: 2, flexShrink: 0 },
+    rowRank: { fontSize: 16, lineHeight: 20, textAlign: 'center', fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    nameCol: { flex: 1, minWidth: 0, gap: 4 },
     rowTitle: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
-    rowName: { fontSize: 14, lineHeight: 19, flexShrink: 1, ...Typography.default('semiBold') },
-    rowDept: { fontSize: 12, lineHeight: 16, flexShrink: 2, ...Typography.default() },
-    rowMedals: { flexDirection: 'row', gap: 3, flexShrink: 0 },
-    meTag: { paddingHorizontal: 5, borderRadius: 5, borderWidth: 1, flexShrink: 0 },
+    rowSub: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+    rowName: { fontSize: 14, lineHeight: 20, flexShrink: 1, ...Typography.default('semiBold') },
+    rowDept: { fontSize: 12, lineHeight: 16, flexShrink: 1, ...Typography.default() },
+    rowArchetype: { fontSize: 11, lineHeight: 15, paddingHorizontal: 6, borderRadius: 8, borderWidth: 1, overflow: 'hidden', flexShrink: 0, ...Typography.default('semiBold') },
+    rowMedals: { flexDirection: 'row', gap: 4, flexShrink: 0 },
+    meTag: { paddingHorizontal: 6, borderRadius: 6, borderWidth: 1, flexShrink: 0 },
     meTagText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    rowPointsBox: { alignItems: 'flex-end', minWidth: 52, flexShrink: 0 },
+    rowPointsBox: { alignItems: 'flex-end', width: 96, gap: 4, flexShrink: 0 },
+    rowPointsBoxNarrow: { width: 64 },
     rowPoints: { fontSize: 15, lineHeight: 20, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     rowPointsSub: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
     barTrack: { flexDirection: 'row', overflow: 'hidden', width: '100%' },
-    formulaBody: { padding: 20, gap: 14 },
+    anchorWrap: { paddingTop: 4 },
+    formulaBody: { padding: 20, gap: 16 },
     formulaHeading: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
     formulaText: { fontSize: 13, lineHeight: 20, ...Typography.default() },
     formulaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

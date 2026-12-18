@@ -65,7 +65,7 @@ import { TeamUserAnalyticsSection } from './TeamUserAnalyticsSection';
 function makeUserRow(overrides: Record<string, unknown>) {
     return {
         accountId: 'acc-1',
-        username: 'zhouzhenjie',
+        username: 'chenming',
         role: 'member' as const,
         enabled: true,
         totals: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, requests: 2, sessions: 1 },
@@ -85,7 +85,7 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         mockOverview.current = {
             loaded: true,
             memberNameById: {
-                'u-active': '镇杰（zhouzhenjie）',
+                'u-active': '陈明（chenming）',
             },
         };
     });
@@ -94,9 +94,9 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         fetchTeamUsageBreakdownMock.mockResolvedValueOnce({
             users: [
-                makeUserRow({ accountId: 'u-active', username: 'zhouzhenjie', adminNote: '旧备注' }),
+                makeUserRow({ accountId: 'u-active', username: 'chenming', adminNote: '旧备注' }),
                 makeUserRow({ accountId: 'u-disabled', username: 'candidate-web-check', adminNote: '测试号', enabled: false }),
-                makeUserRow({ accountId: 'u-plain', username: 'lyjly888' }),
+                makeUserRow({ accountId: 'u-plain', username: 'member-plain' }),
             ],
             range: { start: 1, end: 2 },
             generatedAt: 2,
@@ -115,11 +115,11 @@ describe('TeamUserAnalyticsSection member remark display', () => {
 
         const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
         // Active user prefers live synced memberNameById
-        expect(texts).toContain('镇杰（zhouzhenjie）');
+        expect(texts).toContain('陈明（chenming）');
         // Disabled user (absent from active directory) uses server adminNote from team-breakdown
         expect(texts).toContain('测试号（candidate-web-check）');
         // Unannotated user remains plain username
-        expect(texts).toContain('lyjly888');
+        expect(texts).toContain('member-plain');
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
@@ -152,7 +152,7 @@ describe('TeamUserAnalyticsSection member remark display', () => {
                 }),
                 makeUserRow({
                     accountId: 'u-est',
-                    username: 'zhouzhenjie',
+                    username: 'chenming',
                     memory: { activeSessions: 1, liveMemoryBytes: 97 * 1024 * 1024, peakMemoryBytes: 120 * 1024 * 1024 },
                     traffic: {
                         aiUpBytes: 0,

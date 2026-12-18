@@ -617,7 +617,7 @@ volumes:
       const host = cfg.origin.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
       proxyText = `# Cloudflare Tunnel (Zero Trust -> Public Hostname)\n# Public Hostname: ${host}\n# Service Type: HTTP\n# URL: 127.0.0.1:${cfg.port}\n\n# Or quick CLI test:\ncloudflared tunnel --url http://127.0.0.1:${cfg.port}\n`;
     } else if (state.net === 'proxy' && cfg.proxyKind === 'synology') {
-      proxyText = `# 群晖 DSM -> 控制面板 -> 登录门户 -> 高级 -> 反向代理服务器 -> 新增：\n# 来源：HTTPS / 您的域名 / 端口（如 443 或 11455）\n# 目的地：HTTP / 127.0.0.1 / ${cfg.port}\n# 自定义标题 -> 点击「新增」-> 选择「WebSocket」（自动添加 Upgrade & Connection）\n`;
+      proxyText = `# 群晖 DSM -> 控制面板 -> 登录门户 -> 高级 -> 反向代理服务器 -> 新增：\n# 来源：HTTPS / 您的域名 / 端口（如 443 或 8443）\n# 目的地：HTTP / 127.0.0.1 / ${cfg.port}\n# 自定义标题 -> 点击「新增」-> 选择「WebSocket」（自动添加 Upgrade & Connection）\n`;
     } else if (state.net === 'proxy' && cfg.proxyKind === 'frp') {
       proxyText = `# frpc.toml\n[[proxies]]\nname = "yulor-centre"\ntype = "http"\nlocalIP = "127.0.0.1"\nlocalPort = ${cfg.port}\ncustomDomains = ["${cfg.origin.replace(/^https?:\/\//, '').replace(/[:/].*$/, '')}"]\n`;
     } else if (state.net === 'proxy' && cfg.proxyKind === 'tailscale') {

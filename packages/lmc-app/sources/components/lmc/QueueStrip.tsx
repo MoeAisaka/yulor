@@ -11,7 +11,7 @@ import { getCurrentLanguage, t } from '@/text';
 import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
 import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { lmcColors } from './lmcColors';
-import { describeQueueEntry, isInterSessionQueueKind, type QueueEntryKind, type QueuePreviewKind } from './queuePreview';
+import { describeQueueEntry, type QueueEntryKind, type QueuePreviewKind } from './queuePreview';
 import {
     DEFAULT_QUEUE_SETTLE_TIMEOUT_MS,
     filterUnmatchedOptimisticEntries,
@@ -62,14 +62,14 @@ const QUEUE_KIND_LABEL = {
     handoff: 'lmc.queue.kindHandoff',
 } as const satisfies Record<Exclude<QueuePreviewKind, 'routine'>, string>;
 
-const QUEUE_KIND_ICON: Record<QueueEntryKind, keyof typeof Ionicons.glyphMap> = {
-    me: 'time-outline',
-    workerReport: 'arrow-up',
-    hubTask: 'arrow-down',
-    agentMail: 'mail-unread-outline',
-    handoff: 'swap-horizontal',
-    routine: 'alarm-outline',
-};
+/** One short tag per inter-session row; the full kind stays on the accessibility label. */
+const QUEUE_KIND_SHORT_LABEL = {
+    workerReport: 'lmc.queue.kindShortWorkerReport',
+    hubTask: 'lmc.queue.kindShortHubTask',
+    agentMail: 'lmc.queue.kindShortAgentMail',
+    handoff: 'lmc.queue.kindShortHandoff',
+    routine: 'lmc.queue.kindShortRoutine',
+} as const satisfies Record<QueuePreviewKind, string>;
 
 /** Below this strip width copy/edit fold behind a ··· button so a 390px phone never clips. */
 const QUEUE_NARROW_WIDTH = 520;
@@ -325,30 +325,38 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const accentSettled = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
     const settledFg = accentSettled;
     const spinnerInk = theme.colors.textSecondary;
-    const subtleRowBg = theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.022)';
+    const subtleRowBg = theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.032)';
     const neutralBorder = theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
-    const dashedBorder = theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)';
-    // Restrained palette: neutral monochrome rows with a single 6px dot as the
-    // only color cue so stacked inter-session items never turn the strip loud.
+    const tagBg = theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.055)';
+    // Restrained palette: borderless rows, a whisper-soft fill for entries from
+    // other sessions or routines, and a single 6px dot as the only color cue.
     const rowTone = (kind: QueueEntryKind) => {
         switch (kind) {
             case 'workerReport':
             case 'hubTask':
-                return { bg: subtleRowBg, border: neutralBorder, dashed: false, dot: colors.brandInk, dotOpacity: 1, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.text };
+                return { bg: subtleRowBg, dot: colors.brandInk as string | null, dotOpacity: 1 };
             case 'agentMail':
             case 'handoff':
-                return { bg: subtleRowBg, border: neutralBorder, dashed: false, dot: theme.colors.textSecondary, dotOpacity: 0.55, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.textSecondary };
             case 'routine':
-                return { bg: 'transparent', border: dashedBorder, dashed: true, dot: theme.colors.textSecondary, dotOpacity: 0.45, tileBg: 'transparent', tileFg: theme.colors.textSecondary, labelFg: theme.colors.textSecondary };
+                return { bg: subtleRowBg, dot: theme.colors.textSecondary as string | null, dotOpacity: 0.55 };
             default:
-                return { bg: 'transparent', border: 'transparent', dashed: false, dot: null as string | null, dotOpacity: 1, tileBg: 'transparent', tileFg: colors.placeholder, labelFg: theme.colors.textSecondary };
+                return { bg: 'transparent', dot: null as string | null, dotOpacity: 1 };
         }
     };
     const entries = props.items.map((item) => describeQueueEntry(item.preview, item.copyText));
-    const fromOthers = entries.filter((entry) => isInterSessionQueueKind(entry.kind)).length;
     const showRail = displayMode === 'batch' && totalVisibleRows > 1;
-    const headerCount = t('lmc.queue.headerCount', { count: totalVisibleRows });
-    const headerText = fromOthers > 0 ? `${headerCount} · ${t('lmc.queue.headerFromOthers', { count: fromOthers })}` : headerCount;
+    const headerText = t('lmc.queue.headerCount', { count: totalVisibleRows });
+    // The sequence gutter sits outside the row body, so the batch rail never
+    // touches or crosses a row surface: it runs from below numeral N into the
+    // gap toward numeral N+1.
+    const gutter = (testID: string, railTestID: string, index: number, content: React.ReactNode) => (
+        <View testID={testID} style={styles.seqCol}>
+            <View style={styles.seqHead}>{content}</View>
+            {showRail && index < totalVisibleRows - 1 ? (
+                <View testID={railTestID} pointerEvents="none" style={[styles.rail, { backgroundColor: neutralBorder }]} />
+            ) : null}
+        </View>
+    );
     const modeOption = (value: QueueMode, label: string) => {
         const active = displayMode === value;
         return (
@@ -380,7 +388,6 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
             {totalVisibleRows === 0 ? null : (
                 <View testID="queue-header" style={styles.header}>
                     <View style={styles.headerLeft}>
-                        <View style={[styles.liveDot, { backgroundColor: theme.colors.textSecondary, opacity: 0.65 }]} />
                         <Text testID="queue-header-count" numberOfLines={1} style={styles.headerText}>{headerText}</Text>
                     </View>
                     <View
@@ -408,77 +415,82 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 const isEditBusy = rowAction?.kind === 'edit' || rowAction?.kind === 'save' || rowAction?.kind === 'cancel';
                 const canSave = draftText.trim().length > 0 && !rowLocked;
 
+                const seqNumber = <Text style={styles.seqText}>{index + 1}</Text>;
+
                 if (isLocalEditing) {
                     return (
-                        <View key={item.key} style={styles.editCard}>
-                            <View style={styles.editHeader}>
-                                <View style={styles.editingBadge}>
-                                    <Ionicons name="pause-circle" size={13} color={theme.dark ? '#FBBF24' : '#B45309'} />
-                                    <Text style={styles.editingBadgeText}>{t('lmc.queue.editingPaused')}</Text>
+                        <View key={item.key} style={styles.rowWrap}>
+                            {gutter(`queue-seq-${item.key}`, `queue-rail-${item.key}`, index, seqNumber)}
+                            <View style={styles.editCard}>
+                                <View style={styles.editHeader}>
+                                    <View style={styles.editingBadge}>
+                                        <Ionicons name="pause-circle" size={13} color={theme.dark ? '#FBBF24' : '#B45309'} />
+                                        <Text style={styles.editingBadgeText}>{t('lmc.queue.editingPaused')}</Text>
+                                    </View>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('lmc.queue.withdraw')}
+                                        disabled={rowLocked}
+                                        onPress={() => handleWithdraw(item.key)}
+                                        hitSlop={4}
+                                        style={(p) => [styles.withdraw, { opacity: rowLocked ? 0.45 : p.pressed ? 0.6 : 1 }]}
+                                    >
+                                        {rowAction?.kind === 'withdraw'
+                                            ? <ActivityIndicator size={12} color={colors.tertiary} />
+                                            : <Ionicons name="close" size={15} color={colors.tertiary} />}
+                                    </Pressable>
                                 </View>
-                                <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('lmc.queue.withdraw')}
-                                    disabled={rowLocked}
-                                    onPress={() => handleWithdraw(item.key)}
-                                    hitSlop={4}
-                                    style={(p) => [styles.withdraw, { opacity: rowLocked ? 0.45 : p.pressed ? 0.6 : 1 }]}
-                                >
-                                    {rowAction?.kind === 'withdraw'
-                                        ? <ActivityIndicator size={12} color={colors.tertiary} />
-                                        : <Ionicons name="close" size={15} color={colors.tertiary} />}
-                                </Pressable>
-                            </View>
-                            <TextInput
-                                value={draftText}
-                                onChangeText={setDraftText}
-                                multiline
-                                autoFocus
-                                editable={!rowLocked}
-                                placeholderTextColor={colors.placeholder}
-                                style={styles.editInput}
-                                {...(Platform.OS === 'web'
-                                    ? {
-                                        onKeyDown: (e: any) => {
-                                            if (e.key === 'Escape') {
-                                                e.preventDefault();
-                                                void cancelEdit(item.key);
-                                            } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                                                e.preventDefault();
-                                                void saveEdit(item.key);
-                                            }
-                                        },
-                                    } as any
-                                    : {})}
-                            />
-                            <View style={styles.editFooter}>
-                                <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('lmc.queue.cancelEdit')}
-                                    disabled={rowLocked}
-                                    onPress={() => void cancelEdit(item.key)}
-                                    hitSlop={4}
-                                    style={(p) => [styles.action, { opacity: rowLocked ? 0.45 : p.pressed ? 0.65 : 1 }]}
-                                >
-                                    <Text style={styles.actionText}>{t('lmc.queue.cancelEdit')}</Text>
-                                </Pressable>
-                                <Pressable
-                                    accessibilityRole="button"
-                                    testID={`queue-save-button-${item.key}`}
-                                    accessibilityLabel={rowAction?.kind === 'save' ? feedbackCopy.saving : t('lmc.queue.saveRequeue')}
-                                    accessibilityState={{ disabled: !canSave, busy: rowAction?.kind === 'save' }}
-                                    disabled={!canSave}
-                                    onPress={() => void saveEdit(item.key)}
-                                    hitSlop={4}
-                                    style={(p) => [styles.saveAction, { opacity: !canSave ? 0.55 : p.pressed ? 0.75 : 1 }]}
-                                >
-                                    <Text style={[styles.saveActionText, rowAction?.kind === 'save' && styles.faceHidden]}>{t('lmc.queue.saveRequeue')}</Text>
-                                    {rowAction?.kind === 'save' ? (
-                                        <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-save-overlay-${item.key}`}>
-                                            <ActivityIndicator size={12} color="#FFFFFF" />
-                                        </View>
-                                    ) : null}
-                                </Pressable>
+                                <TextInput
+                                    value={draftText}
+                                    onChangeText={setDraftText}
+                                    multiline
+                                    autoFocus
+                                    editable={!rowLocked}
+                                    placeholderTextColor={colors.placeholder}
+                                    style={styles.editInput}
+                                    {...(Platform.OS === 'web'
+                                        ? {
+                                            onKeyDown: (e: any) => {
+                                                if (e.key === 'Escape') {
+                                                    e.preventDefault();
+                                                    void cancelEdit(item.key);
+                                                } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                                    e.preventDefault();
+                                                    void saveEdit(item.key);
+                                                }
+                                            },
+                                        } as any
+                                        : {})}
+                                />
+                                <View style={styles.editFooter}>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('lmc.queue.cancelEdit')}
+                                        disabled={rowLocked}
+                                        onPress={() => void cancelEdit(item.key)}
+                                        hitSlop={4}
+                                        style={(p) => [styles.action, { opacity: rowLocked ? 0.45 : p.pressed ? 0.65 : 1 }]}
+                                    >
+                                        <Text style={styles.actionText}>{t('lmc.queue.cancelEdit')}</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        testID={`queue-save-button-${item.key}`}
+                                        accessibilityLabel={rowAction?.kind === 'save' ? feedbackCopy.saving : t('lmc.queue.saveRequeue')}
+                                        accessibilityState={{ disabled: !canSave, busy: rowAction?.kind === 'save' }}
+                                        disabled={!canSave}
+                                        onPress={() => void saveEdit(item.key)}
+                                        hitSlop={4}
+                                        style={(p) => [styles.saveAction, { opacity: !canSave ? 0.55 : p.pressed ? 0.75 : 1 }]}
+                                    >
+                                        <Text style={[styles.saveActionText, rowAction?.kind === 'save' && styles.faceHidden]}>{t('lmc.queue.saveRequeue')}</Text>
+                                        {rowAction?.kind === 'save' ? (
+                                            <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-save-overlay-${item.key}`}>
+                                                <ActivityIndicator size={12} color="#FFFFFF" />
+                                            </View>
+                                        ) : null}
+                                    </Pressable>
+                                </View>
                             </View>
                         </View>
                     );
@@ -491,6 +503,9 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 const kindLabel = entry.kind === 'me'
                     ? null
                     : entry.kind === 'routine' ? feedbackCopy.kindRoutine : t(QUEUE_KIND_LABEL[entry.kind]);
+                // One concise tag: the sender's duty when known, otherwise the short kind.
+                const shortTag = entry.kind === 'me' ? null : (entry.duty ?? t(QUEUE_KIND_SHORT_LABEL[entry.kind]));
+                const fullContext = [kindLabel, entry.duty, entry.title, entry.sourceDetail].filter(Boolean).join(' · ') || undefined;
                 const showSecondary = !narrow || moreKey === item.key;
                 const orphanAt = orphanWithdrawableAt(item, props.orphanWithdraw === true);
                 const orphan = orphanAt !== null && orphanAt <= now;
@@ -522,213 +537,218 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 // Siblings of the acting button stay mounted and simply recede.
                 const siblingDim = rowLocked ? 0.3 : null;
 
+                const isBusy = item.awaitingAgent || isEditBusy || isSteering || isPromoting || isWithdrawing;
+
                 return (
-                    <View
-                        key={item.key}
-                        testID={`queue-row-${item.key}`}
-                        {...rowWebDataSet}
-                        style={[
-                            styles.row,
-                            { backgroundColor: tone.bg, borderColor: tone.border, borderStyle: tone.dashed ? 'dashed' : 'solid' },
-                            isWithdrawing && styles.rowWithdrawActive,
-                        ]}
-                    >
-                        <View testID={`queue-seq-${item.key}`} style={styles.seqCol}>
-                            <Text style={styles.seqText}>{index + 1}</Text>
-                            {showRail && index < totalVisibleRows - 1 ? (
-                                <View testID={`queue-rail-${item.key}`} pointerEvents="none" style={[styles.rail, { backgroundColor: neutralBorder }]} />
-                            ) : null}
-                        </View>
-                        {rowAccent ? (
-                            <View testID={`queue-accent-${item.key}`} pointerEvents="none" style={[styles.accentBar, { backgroundColor: rowAccent }]} />
-                        ) : null}
-                        {tone.dot ? (
-                            <View
-                                testID={`queue-dot-${item.key}`}
-                                pointerEvents="none"
-                                style={[styles.sourceDot, { backgroundColor: tone.dot, opacity: tone.dotOpacity }]}
-                            />
-                        ) : null}
-                        <View testID={`queue-tile-${item.key}`} style={[styles.tile, { backgroundColor: tone.tileBg }]}>
-                            {isSettling ? (
-                                <Ionicons name="checkmark-circle" size={14} color={settledFg} />
-                            ) : item.awaitingAgent || isEditBusy || isSteering || isPromoting || isWithdrawing ? (
-                                <ActivityIndicator size={13} color={colors.placeholder} />
-                            ) : isHeld ? (
-                                <Ionicons name="pause-circle" size={15} color={theme.dark ? '#FBBF24' : '#B45309'} />
-                            ) : (
-                                <Ionicons name={QUEUE_KIND_ICON[entry.kind]} size={14} color={tone.tileFg} />
-                            )}
-                        </View>
+                    <View key={item.key} style={styles.rowWrap}>
+                        {gutter(`queue-seq-${item.key}`, `queue-rail-${item.key}`, index, seqNumber)}
                         <View
-                            style={styles.textCol}
-                            accessibilityLabel={[kindLabel, entry.duty, entry.title, entry.sourceDetail].filter(Boolean).join(' · ') || undefined}
-                            {...(Platform.OS === 'web' && entry.sourceDetail ? ({ title: entry.sourceDetail } as any) : {})}
+                            testID={`queue-row-${item.key}`}
+                            {...rowWebDataSet}
+                            style={[
+                                styles.row,
+                                { backgroundColor: tone.bg },
+                                isWithdrawing && styles.rowWithdrawActive,
+                            ]}
                         >
-                            {kindLabel ? (
-                                <>
-                                    <Text numberOfLines={1} style={[styles.kindLabel, { color: tone.labelFg }]}>{kindLabel}</Text>
-                                    {entry.duty ? (
-                                        <View testID={`queue-duty-${item.key}`} style={[styles.dutyPill, { borderColor: neutralBorder }]}>
-                                            <Text numberOfLines={1} style={[styles.dutyText, { color: theme.colors.textSecondary }]}>{entry.duty}</Text>
+                            {rowAccent ? (
+                                <View testID={`queue-accent-${item.key}`} pointerEvents="none" style={[styles.accentBar, { backgroundColor: rowAccent }]} />
+                            ) : null}
+                            {tone.dot ? (
+                                <View
+                                    testID={`queue-dot-${item.key}`}
+                                    pointerEvents="none"
+                                    style={[styles.sourceDot, { backgroundColor: tone.dot, opacity: tone.dotOpacity }]}
+                                />
+                            ) : null}
+                            {/* Idle rows carry no icon; only a transient state earns the 14px slot. */}
+                            {isSettling || isBusy || isHeld ? (
+                                <View testID={`queue-status-${item.key}`} style={styles.statusSlot}>
+                                    {isSettling ? (
+                                        <Ionicons name="checkmark-circle" size={14} color={settledFg} />
+                                    ) : isBusy ? (
+                                        <ActivityIndicator size={12} color={colors.placeholder} />
+                                    ) : (
+                                        <Ionicons name="pause-circle" size={14} color={theme.dark ? '#FBBF24' : '#B45309'} />
+                                    )}
+                                </View>
+                            ) : null}
+                            <View
+                                style={styles.textCol}
+                                accessibilityLabel={fullContext}
+                                {...(Platform.OS === 'web' && kindLabel && fullContext ? ({ title: fullContext } as any) : {})}
+                            >
+                                {shortTag ? (
+                                    <>
+                                        <View
+                                            testID={entry.duty ? `queue-duty-${item.key}` : `queue-kind-${item.key}`}
+                                            style={[styles.tag, { backgroundColor: tagBg }]}
+                                        >
+                                            <Text numberOfLines={1} style={styles.tagText}>{shortTag}</Text>
                                         </View>
-                                    ) : null}
-                                    {entry.title ? (
-                                        <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{entry.title}</Text>
-                                    ) : null}
-                                </>
-                            ) : (
-                                <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{item.preview}</Text>
+                                        {entry.title && entry.title !== entry.duty ? (
+                                            <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{entry.title}</Text>
+                                        ) : null}
+                                    </>
+                                ) : (
+                                    <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{item.preview}</Text>
+                                )}
+                            </View>
+                            {isHeld && (
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.resumeQueue')}
+                                    disabled={rowLocked}
+                                    onPress={() => void cancelEdit(item.key)}
+                                    hitSlop={4}
+                                    style={(p) => [styles.resumeAction, { opacity: rowLocked ? 0.45 : p.pressed ? 0.65 : 1 }]}
+                                >
+                                    <Text style={styles.resumeActionText}>{t('lmc.queue.resumeQueue')}</Text>
+                                </Pressable>
                             )}
-                        </View>
-                        {isHeld && (
+                            {showSecondary ? <MessageCopyButton text={item.copyText} compact /> : null}
+                            {narrow ? (
+                                <Pressable
+                                    testID={`queue-more-button-${item.key}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.moreActions')}
+                                    accessibilityState={{ expanded: moreKey === item.key }}
+                                    onPress={() => setMoreKey((current) => (current === item.key ? null : item.key))}
+                                    hitSlop={4}
+                                    style={(p) => [styles.iconAction, { opacity: p.pressed ? 0.5 : 1 }]}
+                                >
+                                    <Ionicons name="ellipsis-horizontal" size={15} color={theme.colors.textSecondary} />
+                                </Pressable>
+                            ) : null}
+                            {canEdit && showSecondary && (
+                                <Pressable
+                                    testID={`queue-edit-button-${item.key}`}
+                                    interaction="control"
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.queue.edit')}
+                                    disabled={item.awaitingAgent || rowLocked || hasAnyEditBusy}
+                                    onPress={() => void startEdit(item)}
+                                    hitSlop={4}
+                                    {...(Platform.OS === 'web' ? ({ title: t('lmc.queue.edit') } as any) : {})}
+                                    style={(p) => [
+                                        styles.iconAction,
+                                        { opacity: item.awaitingAgent || rowLocked || hasAnyEditBusy ? 0.35 : p.pressed ? 0.5 : 1 },
+                                    ]}
+                                >
+                                    {rowAction?.kind === 'edit'
+                                        ? <ActivityIndicator size={12} color={theme.colors.textSecondary} />
+                                        : <Ionicons name="create-outline" size={15} color={theme.colors.textSecondary} />}
+                                </Pressable>
+                            )}
                             <Pressable
+                                testID={`queue-steer-button-${item.key}`}
                                 accessibilityRole="button"
-                                accessibilityLabel={t('lmc.queue.resumeQueue')}
-                                disabled={rowLocked}
-                                onPress={() => void cancelEdit(item.key)}
+                                accessibilityLabel={isSteering ? (isSettling ? feedbackCopy.steered : feedbackCopy.steering) : t('lmc.queue.steer')}
+                                accessibilityState={{ disabled: item.awaitingAgent || isHeld || rowLocked, busy: isSteering }}
+                                disabled={item.awaitingAgent || isHeld || rowLocked}
+                                accessibilityHint={props.steerState === 'disabled' ? t('lmc.queue.steerUnavailable') : undefined}
+                                onPress={() => handleSteer(item.key)}
                                 hitSlop={4}
-                                style={(p) => [styles.resumeAction, { opacity: rowLocked ? 0.45 : p.pressed ? 0.65 : 1 }]}
-                            >
-                                <Text style={styles.resumeActionText}>{t('lmc.queue.resumeQueue')}</Text>
-                            </Pressable>
-                        )}
-                        {showSecondary ? <MessageCopyButton text={item.copyText} compact /> : null}
-                        {narrow ? (
-                            <Pressable
-                                testID={`queue-more-button-${item.key}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.queue.moreActions')}
-                                accessibilityState={{ expanded: moreKey === item.key }}
-                                onPress={() => setMoreKey((current) => (current === item.key ? null : item.key))}
-                                hitSlop={4}
-                                style={(p) => [styles.iconAction, { opacity: p.pressed ? 0.5 : 1 }]}
-                            >
-                                <Ionicons name="ellipsis-horizontal" size={15} color={theme.colors.textSecondary} />
-                            </Pressable>
-                        ) : null}
-                        {canEdit && showSecondary && (
-                            <Pressable
-                                testID={`queue-edit-button-${item.key}`}
-                                interaction="control"
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.queue.edit')}
-                                disabled={item.awaitingAgent || rowLocked || hasAnyEditBusy}
-                                onPress={() => void startEdit(item)}
-                                hitSlop={4}
-                                {...(Platform.OS === 'web' ? ({ title: t('lmc.queue.edit') } as any) : {})}
                                 style={(p) => [
-                                    styles.iconAction,
-                                    { opacity: item.awaitingAgent || rowLocked || hasAnyEditBusy ? 0.35 : p.pressed ? 0.5 : 1 },
+                                    styles.action,
+                                    isSteering && (isSettling ? styles.actionSettled : styles.actionBusy),
+                                    {
+                                        opacity: isSteering
+                                            ? 1
+                                            : siblingDim ?? (item.awaitingAgent || isHeld || props.steerState === 'disabled'
+                                                ? 0.35
+                                                : p.pressed ? 0.6 : 1),
+                                    },
                                 ]}
                             >
-                                {rowAction?.kind === 'edit'
-                                    ? <ActivityIndicator size={12} color={theme.colors.textSecondary} />
-                                    : <Ionicons name="create-outline" size={15} color={theme.colors.textSecondary} />}
+                                <Text style={[styles.actionText, isSteering && styles.faceHidden]}>{t('lmc.queue.steer')}</Text>
+                                {isSteering ? (
+                                    <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-steer-overlay-${item.key}`}>
+                                        {isSettling
+                                            ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                            : <ActivityIndicator size={12} color={spinnerInk} />}
+                                    </View>
+                                ) : null}
                             </Pressable>
-                        )}
-                        <Pressable
-                            testID={`queue-steer-button-${item.key}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={isSteering ? (isSettling ? feedbackCopy.steered : feedbackCopy.steering) : t('lmc.queue.steer')}
-                            accessibilityState={{ disabled: item.awaitingAgent || isHeld || rowLocked, busy: isSteering }}
-                            disabled={item.awaitingAgent || isHeld || rowLocked}
-                            accessibilityHint={props.steerState === 'disabled' ? t('lmc.queue.steerUnavailable') : undefined}
-                            onPress={() => handleSteer(item.key)}
-                            hitSlop={4}
-                            style={(p) => [
-                                styles.action,
-                                isSteering && (isSettling ? styles.actionSettled : styles.actionBusy),
-                                {
-                                    opacity: isSteering
-                                        ? 1
-                                        : siblingDim ?? (item.awaitingAgent || isHeld || props.steerState === 'disabled'
-                                            ? 0.35
-                                            : p.pressed ? 0.6 : 1),
-                                },
-                            ]}
-                        >
-                            <Text style={[styles.actionText, isSteering && styles.faceHidden]}>{t('lmc.queue.steer')}</Text>
-                            {isSteering ? (
-                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-steer-overlay-${item.key}`}>
-                                    {isSettling
-                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
-                                        : <ActivityIndicator size={12} color={spinnerInk} />}
+                            <Pressable
+                                testID={`queue-promote-button-${item.key}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={isPromoting ? (isSettling ? feedbackCopy.promoted : feedbackCopy.promoting) : t('lmc.queue.promote')}
+                                accessibilityState={{ disabled: item.awaitingAgent || isHeld || rowLocked, busy: isPromoting }}
+                                disabled={item.awaitingAgent || isHeld || rowLocked}
+                                onPress={() => handlePromote(item.key)}
+                                hitSlop={4}
+                                style={(p) => [
+                                    styles.action,
+                                    isPromoting && (isSettling ? styles.actionSettled : styles.actionBusy),
+                                    {
+                                        opacity: isPromoting
+                                            ? 1
+                                            : siblingDim ?? (item.awaitingAgent || isHeld ? 0.35 : p.pressed ? 0.6 : 1),
+                                    },
+                                ]}
+                            >
+                                <Text style={[styles.actionText, isPromoting && styles.faceHidden]}>{t('lmc.queue.promote')}</Text>
+                                {isPromoting ? (
+                                    <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-promote-overlay-${item.key}`}>
+                                        {isSettling
+                                            ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                            : <ActivityIndicator size={12} color={spinnerInk} />}
+                                    </View>
+                                ) : null}
+                            </Pressable>
+                            <Pressable
+                                testID={`queue-withdraw-button-${item.key}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={isWithdrawing ? (isSettling ? feedbackCopy.withdrawn : feedbackCopy.withdrawing) : t('lmc.queue.withdraw')}
+                                accessibilityState={{ disabled: (item.awaitingAgent && !orphan) || rowLocked, busy: isWithdrawing }}
+                                disabled={(item.awaitingAgent && !orphan) || rowLocked}
+                                onPress={() => handleWithdraw(item.key, orphan)}
+                                hitSlop={4}
+                                style={(p) => [
+                                    styles.withdraw,
+                                    {
+                                        opacity: isWithdrawing
+                                            ? 1
+                                            : siblingDim ?? ((item.awaitingAgent && !orphan) ? 0.35 : p.pressed ? 0.6 : 1),
+                                    },
+                                ]}
+                            >
+                                <View style={isWithdrawing ? styles.faceHidden : undefined}>
+                                    <Ionicons name="close" size={15} color={colors.tertiary} />
                                 </View>
-                            ) : null}
-                        </Pressable>
-                        <Pressable
-                            testID={`queue-promote-button-${item.key}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={isPromoting ? (isSettling ? feedbackCopy.promoted : feedbackCopy.promoting) : t('lmc.queue.promote')}
-                            accessibilityState={{ disabled: item.awaitingAgent || isHeld || rowLocked, busy: isPromoting }}
-                            disabled={item.awaitingAgent || isHeld || rowLocked}
-                            onPress={() => handlePromote(item.key)}
-                            hitSlop={4}
-                            style={(p) => [
-                                styles.action,
-                                isPromoting && (isSettling ? styles.actionSettled : styles.actionBusy),
-                                {
-                                    opacity: isPromoting
-                                        ? 1
-                                        : siblingDim ?? (item.awaitingAgent || isHeld ? 0.35 : p.pressed ? 0.6 : 1),
-                                },
-                            ]}
-                        >
-                            <Text style={[styles.actionText, isPromoting && styles.faceHidden]}>{t('lmc.queue.promote')}</Text>
-                            {isPromoting ? (
-                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-promote-overlay-${item.key}`}>
-                                    {isSettling
-                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
-                                        : <ActivityIndicator size={12} color={spinnerInk} />}
-                                </View>
-                            ) : null}
-                        </Pressable>
-                        <Pressable
-                            testID={`queue-withdraw-button-${item.key}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={isWithdrawing ? (isSettling ? feedbackCopy.withdrawn : feedbackCopy.withdrawing) : t('lmc.queue.withdraw')}
-                            accessibilityState={{ disabled: (item.awaitingAgent && !orphan) || rowLocked, busy: isWithdrawing }}
-                            disabled={(item.awaitingAgent && !orphan) || rowLocked}
-                            onPress={() => handleWithdraw(item.key, orphan)}
-                            hitSlop={4}
-                            style={(p) => [
-                                styles.withdraw,
-                                {
-                                    opacity: isWithdrawing
-                                        ? 1
-                                        : siblingDim ?? ((item.awaitingAgent && !orphan) ? 0.35 : p.pressed ? 0.6 : 1),
-                                },
-                            ]}
-                        >
-                            <View style={isWithdrawing ? styles.faceHidden : undefined}>
-                                <Ionicons name="close" size={15} color={colors.tertiary} />
-                            </View>
-                            {isWithdrawing ? (
-                                <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-withdraw-overlay-${item.key}`}>
-                                    {isSettling
-                                        ? <Ionicons name="checkmark" size={13} color={settledFg} />
-                                        : <ActivityIndicator size={12} color={spinnerInk} />}
-                                </View>
-                            ) : null}
-                        </Pressable>
+                                {isWithdrawing ? (
+                                    <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-withdraw-overlay-${item.key}`}>
+                                        {isSettling
+                                            ? <Ionicons name="checkmark" size={13} color={settledFg} />
+                                            : <ActivityIndicator size={12} color={spinnerInk} />}
+                                    </View>
+                                ) : null}
+                            </Pressable>
+                        </View>
                     </View>
                 );
             })}
-            {visibleOptimistic.map((entry) => (
-                <View
-                    key={`optimistic-${entry.id}`}
-                    testID={`queue-optimistic-row-${entry.id}`}
-                    {...(Platform.OS === 'web'
-                        ? ({ dataSet: { yulorQueueEnter: 'true', yulorQueueRow: 'queueing' } } as any)
-                        : {})}
-                    style={[styles.row, styles.rowQueueing]}
-                >
-                    <View pointerEvents="none" style={[styles.accentBar, { backgroundColor: accentQueueing }]} />
-                    <ActivityIndicator size={13} color={colors.placeholder} />
-                    <Text numberOfLines={1} style={styles.preview}>{entry.preview}</Text>
-                    <View style={styles.queueingBadge}>
-                        <Text style={styles.queueingBadgeText}>{feedbackCopy.queueing}</Text>
+            {visibleOptimistic.map((entry, optimisticIndex) => (
+                <View key={`optimistic-${entry.id}`} style={styles.rowWrap}>
+                    {gutter(
+                        `queue-optimistic-seq-${entry.id}`,
+                        `queue-optimistic-rail-${entry.id}`,
+                        props.items.length + optimisticIndex,
+                        <ActivityIndicator size={12} color={colors.placeholder} />,
+                    )}
+                    <View
+                        testID={`queue-optimistic-row-${entry.id}`}
+                        {...(Platform.OS === 'web'
+                            ? ({ dataSet: { yulorQueueEnter: 'true', yulorQueueRow: 'queueing' } } as any)
+                            : {})}
+                        style={[styles.row, styles.rowQueueing]}
+                    >
+                        <View pointerEvents="none" style={[styles.accentBar, { backgroundColor: accentQueueing }]} />
+                        <Text numberOfLines={1} style={styles.preview}>{entry.preview}</Text>
+                        <View style={styles.queueingBadge}>
+                            <Text style={styles.queueingBadgeText}>{feedbackCopy.queueing}</Text>
+                        </View>
                     </View>
                 </View>
             ))}
@@ -761,24 +781,29 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 6,
         marginBottom: 8,
     },
+    rowWrap: {
+        flexDirection: 'row',
+        alignItems: 'stretch',
+        gap: 2,
+        marginBottom: 4,
+    },
     row: {
         position: 'relative',
+        flex: 1,
+        minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingLeft: 4,
+        paddingLeft: 8,
         paddingRight: 4,
         paddingVertical: 4,
-        marginBottom: 3,
         borderRadius: 10,
-        borderWidth: 1,
-        borderColor: 'transparent',
+        borderWidth: 0,
         minHeight: 36,
     },
     rowQueueing: {
-        // Same footprint as a real row so the swap is a 0px jump; quiet hairline surface only.
+        // Same footprint as a real row so the swap is a 0px jump; quiet borderless surface only.
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
-        borderColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)',
         paddingRight: 8,
     },
     accentBar: {
@@ -825,11 +850,6 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: 7,
     },
-    liveDot: {
-        width: 6,
-        height: 6,
-        borderRadius: 999,
-    },
     headerText: {
         flexShrink: 1,
         fontSize: 12,
@@ -855,11 +875,16 @@ const styles = StyleSheet.create((theme) => ({
     },
     seqCol: {
         position: 'relative',
-        width: 18,
+        width: 20,
         alignSelf: 'stretch',
         alignItems: 'center',
-        justifyContent: 'center',
         flexShrink: 0,
+    },
+    seqHead: {
+        // Matches the row's 36px minimum so the numeral centers on a one-line row.
+        height: 36,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     seqText: {
         fontSize: 11,
@@ -870,11 +895,13 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     rail: {
+        // From just below numeral N (centered at 18, 14px line) down through the
+        // 4px row gap, stopping 2px short of numeral N+1.
         position: 'absolute',
         left: '50%',
         marginLeft: -0.5,
-        top: '80%',
-        bottom: -16,
+        top: 27,
+        bottom: -13,
         width: 1,
     },
     sourceDot: {
@@ -883,10 +910,9 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 999,
         flexShrink: 0,
     },
-    tile: {
-        width: 22,
-        height: 22,
-        borderRadius: 6,
+    statusSlot: {
+        width: 14,
+        height: 14,
         alignItems: 'center',
         justifyContent: 'center',
         flexShrink: 0,
@@ -898,24 +924,17 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: 6,
     },
-    kindLabel: {
+    tag: {
         flexShrink: 0,
-        maxWidth: '45%',
-        fontSize: 12,
-        lineHeight: 16,
-        ...Typography.default('semiBold'),
-    },
-    dutyPill: {
-        flexShrink: 0,
-        maxWidth: 96,
-        paddingHorizontal: 6,
+        maxWidth: 88,
+        paddingHorizontal: 5,
         paddingVertical: 1,
-        borderRadius: 999,
-        borderWidth: 1,
+        borderRadius: 6,
     },
-    dutyText: {
+    tagText: {
         fontSize: 11,
         lineHeight: 14,
+        color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
     },
     rowWithdrawActive: {
@@ -991,6 +1010,8 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     editCard: {
+        flex: 1,
+        minWidth: 0,
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.05)' : '#FAFAFA',
         borderRadius: 12,
         borderWidth: 1,

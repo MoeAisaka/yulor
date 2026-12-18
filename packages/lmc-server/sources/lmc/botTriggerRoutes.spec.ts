@@ -84,14 +84,14 @@ describe('botTriggerRoutes', () => {
     it('normalizes DingTalk & GitHub payloads and renders template variables', () => {
         const dtEvent = normalizeWebhookPayload('dingtalk', {
             conversationTitle: '研发值班群',
-            senderNick: '小铁',
+            senderNick: '林默',
             text: { content: '线上登录页按钮错位，请排查修复' },
         });
-        expect(dtEvent.sender).toBe('小铁');
+        expect(dtEvent.sender).toBe('林默');
         expect(dtEvent.body).toContain('按钮错位');
 
         const prompt = renderTriggerPrompt('事件={{event}} | 人={{sender}} | 内容={{body}}', dtEvent);
-        expect(prompt).toBe('事件=dingtalk.mention | 人=小铁 | 内容=线上登录页按钮错位，请排查修复');
+        expect(prompt).toBe('事件=dingtalk.mention | 人=林默 | 内容=线上登录页按钮错位，请排查修复');
     });
 
     it('supports admin CRUD with secret masking, inbound webhook dispatch, and DingTalk markdown reply', async () => {

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -8,19 +9,24 @@ import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { t } from '@/text';
 import {
-    deriveAchievements,
+    deriveAchievementShelf,
     entryCrystalPurity,
     entryMedals,
     formatLeaderboardNumber,
     LEADERBOARD_AXES,
+    tierProgress,
     type LeaderboardAxesMap,
     type LeaderboardEntryView,
     type LeaderboardPeriod,
 } from '@/sync/apiLeaderboard';
-import { AchievementList } from './AchievementBadge';
+import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
+import { PurityGauge, TrophyCabinet } from './AchievementBadge';
 import { AxisMedal } from './AxisMedal';
-import { ArchetypePill, InitialAvatar, TierBadge } from './ChaseBar';
+import { ArchetypePill, TierBadge } from './ChaseBar';
+import { MemberAvatar } from './MemberAvatar';
 import { RadarChart } from './RadarChart';
+import { StreakFlame } from './ArenaParts';
+import { TierCrest } from './TierCrest';
 import { formatPercent, leaderboardAxisColors, leaderboardAxisLabel, leaderboardBoardLabel } from './leaderboardTheme';
 
 /** The raw numbers behind one member's points, grouped by usage / knowledge / ecosystem. */
@@ -129,13 +135,41 @@ function AxisBars({ axes }: { axes: LeaderboardAxesMap | null | undefined }) {
 
 export type ProfileMode = 'mine' | 'leader' | 'member';
 
+/** The tier crest centered in a 72px ring that fills toward the next tier. */
+export function CrestProgressRing({ entry, size = 72 }: { entry: LeaderboardEntryView; size?: number }) {
+    const { theme } = useUnistyles();
+    const palette = leaderboardV3Palette(theme);
+    const ratio = tierProgress(entry).ratio;
+    const r = size / 2 - 3;
+    const length = 2 * Math.PI * r;
+    return (
+        <View testID="leaderboard-profile-crest" accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(ratio * 100) }} style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+            <Svg width={size} height={size} style={StyleSheet.absoluteFill as object}>
+                <Circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={palette.frostBorder} strokeWidth={3} />
+                <Circle
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={r}
+                    fill="none"
+                    stroke={palette.champagne}
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                    strokeDasharray={`${(length * ratio).toFixed(2)} ${length.toFixed(2)}`}
+                    transform={`rotate(-90 ${size / 2} ${size / 2})`}
+                />
+            </Svg>
+            <TierCrest level={entry.tier.level} size={Math.round(size * 0.72)} />
+        </View>
+    );
+}
+
 /**
  * A member's six-axis profile: header, radar with an optional dashed "me" overlay, axis bars
  * with team top-N%, purity breakdown, medals, achievements and the raw inputs. `side` is the
  * 360px column next to the list; `inline` is the drawer under a row on narrow screens.
  */
 export const ProfileCard = React.memo(function ProfileCard({
-    entry, axes, myAxes, period, mode, variant, hasMe, hasLeader, onMode, onBackToMe, onLocate,
+    entry, axes, myAxes, period, mode, variant, hasMe, hasLeader, onMode, onBackToMe, onLocate, onFlex,
 }: {
     entry: LeaderboardEntryView;
     axes: LeaderboardAxesMap | null;
@@ -148,12 +182,16 @@ export const ProfileCard = React.memo(function ProfileCard({
     onMode?: (mode: 'mine' | 'leader') => void;
     onBackToMe?: () => void;
     onLocate?: () => void;
+    /** Opens the shareable flex card for this member. */
+    onFlex?: () => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const palette = leaderboardV3Palette(theme);
     const [compare, setCompare] = React.useState(true);
     const medals = entryMedals(entry);
-    const achievements = deriveAchievements(entry, period);
+    const shelf = deriveAchievementShelf(entry, period);
+    const progress = tierProgress(entry);
     const inline = variant === 'inline';
     const showCompare = !entry.isMe && Boolean(myAxes);
     const title = mode === 'mine' ? t('lmc.leaderboard.profileMine')
@@ -192,33 +230,35 @@ export const ProfileCard = React.memo(function ProfileCard({
                 <Text numberOfLines={1} style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text>
             ) : null}
             <View style={styles.head}>
-                <InitialAvatar name={entry.displayName} level={entry.tier.level} size={inline ? 36 : 44} />
+                {inline
+                    ? <MemberAvatar name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} />
+                    : <CrestProgressRing entry={entry} />}
                 <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
                     <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>{entry.displayName}</Text>
                     <View style={styles.wrapRow}>
                         <ArchetypePill axes={axes} />
                         <TierBadge entry={entry} />
+                        <StreakFlame entry={entry} />
                     </View>
                 </View>
-                <View style={{ alignItems: 'flex-end' }}>
+                <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <Text style={[styles.total, { color: theme.colors.text }]}>{formatLeaderboardNumber(entry.totalPoints)}</Text>
                     <Text style={[styles.small, { color: theme.colors.textSecondary }]}>{`#${entry.rank} · ${leaderboardBoardLabel('total')}`}</Text>
+                    {!inline ? (
+                        <Text numberOfLines={1} style={[styles.small, { color: palette.champagneInk }]}>
+                            {progress.pointsToNext === null
+                                ? t('lmc.leaderboard.topTier')
+                                : t('lmc.leaderboard.nextTier', { points: formatLeaderboardNumber(progress.pointsToNext), name: `LV.${entry.tier.level + 1}` })}
+                        </Text>
+                    ) : null}
                 </View>
             </View>
-            {!inline && (onBackToMe || onLocate) ? (
+            {!inline && onBackToMe && !entry.isMe && hasMe ? (
                 <View style={styles.wrapRow}>
-                    {onBackToMe && !entry.isMe && hasMe ? (
-                        <Pressable testID="leaderboard-profile-back" accessibilityRole="button" accessibilityLabel={t('lmc.leaderboard.profileBackToMe')} onPress={onBackToMe} style={[styles.action, { borderColor: theme.colors.divider }]}>
-                            <Ionicons name="person-outline" size={13} color={theme.colors.textSecondary} />
-                            <Text style={[styles.actionText, { color: theme.colors.text }]}>{t('lmc.leaderboard.profileBackToMe')}</Text>
-                        </Pressable>
-                    ) : null}
-                    {onLocate ? (
-                        <Pressable testID="leaderboard-profile-locate" accessibilityRole="button" accessibilityLabel={t('lmc.leaderboard.profileLocate')} onPress={onLocate} style={[styles.action, { borderColor: theme.colors.divider }]}>
-                            <Ionicons name="locate-outline" size={13} color={theme.colors.textSecondary} />
-                            <Text style={[styles.actionText, { color: theme.colors.text }]}>{t('lmc.leaderboard.profileLocate')}</Text>
-                        </Pressable>
-                    ) : null}
+                    <Pressable testID="leaderboard-profile-back" accessibilityRole="button" accessibilityLabel={t('lmc.leaderboard.profileBackToMe')} onPress={onBackToMe} style={[styles.action, { borderColor: theme.colors.divider }]}>
+                        <Ionicons name="person-outline" size={13} color={theme.colors.textSecondary} />
+                        <Text style={[styles.actionText, { color: theme.colors.text }]}>{t('lmc.leaderboard.profileBackToMe')}</Text>
+                    </Pressable>
                 </View>
             ) : null}
             <View style={inline ? styles.inlineTop : undefined}>
@@ -250,38 +290,67 @@ export const ProfileCard = React.memo(function ProfileCard({
                     <AxisBars axes={axes} />
                 </View>
             ) : null}
-            {(() => {
-                const breakdown = purityBreakdown(entry);
-                return breakdown ? (
-                    <Text testID="leaderboard-profile-purity" style={[styles.small, { color: theme.colors.textSecondary }]}>{breakdown}</Text>
-                ) : null;
-            })()}
+            <View style={[styles.sectionBlock, { borderTopColor: theme.colors.divider }]}>
+                <Text style={[styles.section, { color: theme.colors.text }]}>{t('lmc.leaderboard.purityGaugeTitle')}</Text>
+                <PurityGauge purity={entryCrystalPurity(entry)} breakdown={purityBreakdown(entry)} size={inline ? 140 : 168} />
+            </View>
             {medals.length > 0 ? (
-                <View style={{ gap: 6 }}>
+                <View style={[styles.sectionBlock, { borderTopColor: theme.colors.divider }]}>
                     <Text style={[styles.section, { color: theme.colors.text }]}>{t('lmc.leaderboard.medalsTitle')}</Text>
                     <View style={styles.wrapRow}>{medals.map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} size={inline ? 18 : 28} />)}</View>
                 </View>
             ) : null}
-            {achievements.length > 0 ? (
-                <View style={{ gap: 6 }}>
-                    <Text style={[styles.section, { color: theme.colors.text }]}>{t('lmc.leaderboard.achTitle')}</Text>
-                    <AchievementList achievements={achievements} />
+            <View style={[styles.sectionBlock, { borderTopColor: theme.colors.divider }]}>
+                <Text style={[styles.section, { color: theme.colors.text }]}>{t('lmc.leaderboard.shelfTitle')}</Text>
+                <TrophyCabinet items={shelf} columns={inline ? 2 : 4} />
+            </View>
+            <InputsGrid entry={entry} narrow />
+            {(onFlex || (!inline && onLocate)) ? (
+                <View testID="leaderboard-profile-cta" style={[styles.cta, { borderTopColor: theme.colors.divider }]}>
+                    {onFlex ? (
+                        <Pressable
+                            testID="leaderboard-profile-flex"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.leaderboard.flexOpen')}
+                            onPress={onFlex}
+                            style={({ pressed }) => [styles.ctaPrimary, { backgroundColor: palette.champagne, opacity: pressed ? 0.85 : 1 }]}
+                        >
+                            <Ionicons name="sparkles-outline" size={14} color={palette.onChampagne} />
+                            <Text numberOfLines={1} style={[styles.ctaPrimaryText, { color: palette.onChampagne }]}>{t('lmc.leaderboard.flexOpen')}</Text>
+                        </Pressable>
+                    ) : null}
+                    {!inline && onLocate ? (
+                        <Pressable
+                            testID="leaderboard-profile-locate"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.leaderboard.profileLocate')}
+                            onPress={onLocate}
+                            style={({ pressed }) => [styles.ctaSecondary, { borderColor: theme.colors.divider, backgroundColor: pressed ? palette.champagneSoft : 'transparent' }]}
+                        >
+                            <Ionicons name="locate-outline" size={14} color={theme.colors.textSecondary} />
+                            <Text numberOfLines={1} style={[styles.actionText, { color: theme.colors.text }]}>{t('lmc.leaderboard.profileLocate')}</Text>
+                        </Pressable>
+                    ) : null}
                 </View>
             ) : null}
-            <InputsGrid entry={entry} narrow />
         </View>
     );
 });
 
 const styles = StyleSheet.create(() => ({
-    card: { borderWidth: 1, borderRadius: 14, padding: 16, gap: 12 },
+    card: { borderWidth: 1, borderRadius: 16, padding: 20, gap: 16 },
+    sectionBlock: { gap: 10, paddingTop: 16, borderTopWidth: StyleSheet.hairlineWidth },
+    cta: { flexDirection: 'row', gap: 8, paddingTop: 16, borderTopWidth: StyleSheet.hairlineWidth },
+    ctaPrimary: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 12, paddingHorizontal: 12 },
+    ctaPrimaryText: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
+    ctaSecondary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 40, borderRadius: 12, borderWidth: 1, paddingHorizontal: 12 },
     cardInline: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 14 },
     inlineTop: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
     segmented: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
     segment: { flex: 1, minHeight: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
     segmentText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     title: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
-    head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
     name: { fontSize: 15, lineHeight: 20, ...Typography.default('semiBold') },
     total: { fontSize: 22, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     small: { fontSize: 12, lineHeight: 16, ...Typography.default() },

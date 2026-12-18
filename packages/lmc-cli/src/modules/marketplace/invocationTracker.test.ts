@@ -9,7 +9,7 @@ describe('marketplace invocationTracker', () => {
         expect(isCommunityMarketplaceItemId('community-0123456789abcdef0123')).toBe(true);
         expect(isCommunityMarketplaceItemId('comm-sql-helper-a1b2c3')).toBe(true);
         expect(isCommunityMarketplaceItemId('my-custom-item')).toBe(false);
-        expect(isCommunityMarketplaceItemId('3d66-mysql-data-query')).toBe(false);
+        expect(isCommunityMarketplaceItemId('company-mysql-data-query')).toBe(false);
         expect(isCommunityMarketplaceItemId('community-../escape')).toBe(false);
         expect(isCommunityMarketplaceItemId(null)).toBe(false);
     });

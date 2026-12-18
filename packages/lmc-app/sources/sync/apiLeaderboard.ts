@@ -86,6 +86,9 @@ export interface LeaderboardInputs {
     ecosystem: EcosystemScoreInput;
 }
 
+/** v3: movement since the last weekly settlement. `streak` = weeks held at #1. */
+export type LeaderboardRankDelta = { kind: 'up' | 'down' | 'new' | 'same' | 'streak'; value: number };
+
 export interface LeaderboardEntryView {
     totalPoints: number;
     usagePoints: number;
@@ -102,6 +105,14 @@ export interface LeaderboardEntryView {
     inputs?: LeaderboardInputs;
     axes?: LeaderboardAxesMap;
     medals?: LeaderboardMedal[];
+    /** v3 (optional on older servers). */
+    avatarUrl?: string | null;
+    streakDays?: number;
+    /** 14 ints 0..4, oldest to today. */
+    dailyHeat?: number[];
+    rankDelta?: LeaderboardRankDelta | null;
+    cheerCount?: number;
+    cheeredByMe?: boolean;
 }
 
 export interface LeaderboardResponse {
@@ -119,6 +130,8 @@ export interface LeaderboardResponse {
     me: LeaderboardEntryView | null;
     axisCounts?: Record<LeaderboardAxisKey, number>;
     axisLeaders?: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
+    /** v3: epoch ms of the next local Monday 00:00. */
+    nextSettlementAt?: number;
 }
 
 /** Query string for the board. `tzOffsetMinutes` follows `Date#getTimezoneOffset()`. */
@@ -442,4 +455,164 @@ export function formatLeaderboardNumber(value: number): string {
     if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
     if (abs >= 10_000) return `${(value / 1_000).toFixed(1)}K`;
     return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+//
+// v3: cheers, achievement shelf, settlement countdown, heat and streaks
+//
+
+export interface LeaderboardCheerResult { targetAccountId: string; cheeredByMe: boolean; cheerCount: number }
+
+export const toggleLeaderboardCheer = (input: { targetAccountId: string; period: LeaderboardPeriod; tzOffsetMinutes?: number }) => {
+    const rawOffset = input.tzOffsetMinutes ?? new Date().getTimezoneOffset();
+    const tzOffsetMinutes = Number.isFinite(rawOffset) ? Math.max(-840, Math.min(840, Math.trunc(rawOffset))) : 0;
+    return accountRequest<LeaderboardCheerResult>('/v1/lmc/leaderboard/cheer', {
+        method: 'POST',
+        body: JSON.stringify({ targetAccountId: input.targetAccountId, period: input.period, tzOffsetMinutes }),
+        signal: AbortSignal.timeout(15_000),
+    });
+};
+
+function flipCheer<T extends LeaderboardEntryView>(entry: T): T {
+    const cheeredByMe = !entry.cheeredByMe;
+    return { ...entry, cheeredByMe, cheerCount: Math.max(0, finiteNonNegative(entry.cheerCount) + (cheeredByMe ? 1 : -1)) };
+}
+
+/** Flips the viewer's cheer for one member in the list (and `me`, if it is the same member). Self-cheers are ignored. */
+export function applyOptimisticCheer(
+    entries: readonly LeaderboardEntryView[],
+    me: LeaderboardEntryView | null,
+    targetAccountId: string,
+): { entries: LeaderboardEntryView[]; me: LeaderboardEntryView | null } {
+    if (me && me.accountId === targetAccountId) return { entries: [...entries], me };
+    return {
+        entries: entries.map((entry) => (entry.accountId === targetAccountId && !entry.isMe ? flipCheer(entry) : entry)),
+        me,
+    };
+}
+
+/** Writes the server's settled cheer state into the list. */
+export function applyCheerResult(entries: readonly LeaderboardEntryView[], result: LeaderboardCheerResult): LeaderboardEntryView[] {
+    return entries.map((entry) => (entry.accountId === result.targetAccountId
+        ? { ...entry, cheeredByMe: Boolean(result.cheeredByMe), cheerCount: finiteNonNegative(result.cheerCount) }
+        : entry));
+}
+
+export const LEADERBOARD_SHELF = [...LEADERBOARD_ACHIEVEMENTS, 'streakFlame', 'sharePioneer'] as const;
+export type LeaderboardShelfKey = (typeof LEADERBOARD_SHELF)[number];
+export type LeaderboardShelfMetal = 'gold' | 'silver' | 'bronze';
+
+export interface LeaderboardShelfItem {
+    key: LeaderboardShelfKey;
+    unlocked: boolean;
+    /** 0..1 toward unlocking (1 when unlocked). */
+    progress: number;
+    /** How many units are still missing; 0 when unlocked. */
+    missingCount: number;
+    /** Parameters for the localized "still missing" hint. */
+    missingHintParams: { n: number };
+    tierMetal: LeaderboardShelfMetal;
+}
+
+const SHELF_METAL: Record<LeaderboardShelfKey, LeaderboardShelfMetal> = {
+    fullAttendance: 'silver',
+    triChannel: 'bronze',
+    highPurity: 'gold',
+    firstPromoted: 'silver',
+    breakout: 'gold',
+    hundredCrystals: 'gold',
+    streakFlame: 'silver',
+    sharePioneer: 'bronze',
+};
+
+/**
+ * All eight achievements with progress: the six of `deriveAchievements` plus `streakFlame`
+ * (14-day streak) and `sharePioneer` (3 published shared capabilities). Locked items say how
+ * much is missing; without inputs everything is locked at zero progress.
+ */
+export function deriveAchievementShelf(entry: LeaderboardEntryView, period: LeaderboardPeriod): LeaderboardShelfItem[] {
+    const inputs = entry.inputs;
+    const earned = new Set<LeaderboardShelfKey>(deriveAchievements(entry, period));
+    const days = finiteNonNegative(inputs?.usage?.activeDays);
+    const memories = finiteNonNegative(inputs?.knowledge?.businessMemories);
+    const purity = inputs ? entryCrystalPurity(entry) : 0;
+    const streak = finiteNonNegative(entry.streakDays);
+    const published = finiteNonNegative(inputs?.ecosystem?.publishedSharedCount);
+    if (streak >= 14) earned.add('streakFlame');
+    if (published >= 3) earned.add('sharePioneer');
+    const attendanceTarget = period === 'month' ? 30 : 7;
+    const goals: Record<LeaderboardShelfKey, { have: number; need: number }> = {
+        fullAttendance: { have: period === 'all' ? 0 : days, need: attendanceTarget },
+        triChannel: { have: finiteNonNegative(inputs?.usage?.activeChannels), need: 3 },
+        // Purity needs 10 memories first, then 90%; progress follows whichever is further away.
+        highPurity: memories < 10 ? { have: memories, need: 10 } : { have: Math.round(purity * 100), need: 90 },
+        firstPromoted: { have: finiteNonNegative(inputs?.ecosystem?.promotedCount), need: 1 },
+        breakout: { have: finiteNonNegative(inputs?.ecosystem?.uniqueSubscribers), need: 5 },
+        hundredCrystals: { have: memories, need: 100 },
+        streakFlame: { have: streak, need: 14 },
+        sharePioneer: { have: published, need: 3 },
+    };
+    return LEADERBOARD_SHELF.map((key) => {
+        const unlocked = earned.has(key);
+        const { have, need } = goals[key];
+        const missingCount = unlocked ? 0 : Math.max(1, Math.ceil(need - have));
+        return {
+            key,
+            unlocked,
+            progress: unlocked ? 1 : Math.max(0, Math.min(0.99, need > 0 ? have / need : 0)),
+            missingCount,
+            missingHintParams: { n: missingCount },
+            tierMetal: SHELF_METAL[key],
+        };
+    });
+}
+
+/** Next local Monday 00:00 after `nowMs`, for servers that do not send `nextSettlementAt`. */
+export function resolveFallbackNextSettlementMs(nowMs: number): number {
+    const now = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const daysUntilMonday = ((8 - next.getDay()) % 7) || 7;
+    next.setDate(next.getDate() + daysUntilMonday);
+    return next.getTime();
+}
+
+/** The server's next settlement when it is a sane future time, otherwise the local fallback. */
+export function resolveNextSettlementMs(data: Pick<LeaderboardResponse, 'nextSettlementAt'> | null | undefined, nowMs: number): number {
+    const sent = data?.nextSettlementAt;
+    if (typeof sent === 'number' && Number.isFinite(sent) && sent > nowMs && sent - nowMs <= 8 * 86_400_000) return sent;
+    return resolveFallbackNextSettlementMs(nowMs);
+}
+
+/** Days / hours / minutes / seconds until `targetMs`, never negative. */
+export function splitCountdown(targetMs: number, nowMs: number): { days: number; hours: number; minutes: number; seconds: number } {
+    const total = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
+    return {
+        days: Math.floor(total / 86_400),
+        hours: Math.floor((total % 86_400) / 3_600),
+        minutes: Math.floor((total % 3_600) / 60),
+        seconds: total % 60,
+    };
+}
+
+/** The 14-day heat strip, padded on the left with zeros and clamped to 0..4. */
+export function normalizeDailyHeat(heat: readonly number[] | null | undefined): number[] {
+    const list = Array.isArray(heat) ? heat.slice(-14) : [];
+    const clean = list.map((value) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(4, Math.round(value))) : 0));
+    return [...new Array(Math.max(0, 14 - clean.length)).fill(0), ...clean];
+}
+
+/** A well-formed rank delta or null. */
+export function normalizeRankDelta(delta: LeaderboardRankDelta | null | undefined): LeaderboardRankDelta | null {
+    if (!delta || typeof delta !== 'object') return null;
+    if (!['up', 'down', 'new', 'same', 'streak'].includes(delta.kind)) return null;
+    const value = typeof delta.value === 'number' && Number.isFinite(delta.value) ? Math.max(0, Math.round(Math.abs(delta.value))) : 0;
+    if ((delta.kind === 'up' || delta.kind === 'down') && value === 0) return { kind: 'same', value: 0 };
+    if (delta.kind === 'streak' && value < 2) return null;
+    return { kind: delta.kind, value };
+}
+
+/** Streak days worth showing as a flame (two or more). */
+export function streakFlameDays(entry: Pick<LeaderboardEntryView, 'streakDays'>): number | null {
+    const days = finiteNonNegative(entry.streakDays);
+    return days >= 2 ? Math.floor(days) : null;
 }

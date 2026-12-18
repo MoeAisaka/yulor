@@ -13,6 +13,7 @@ vi.mock('react-native', () => {
         View: el('View'),
         ScrollView: el('ScrollView'),
         ActivityIndicator: el('ActivityIndicator'),
+        Image: el('Image'),
         useWindowDimensions: () => ({ width: 1000, height: 800 }),
     };
 });
@@ -65,7 +66,11 @@ vi.mock('react-native-reanimated', () => {
 vi.mock('react-native-svg', () => {
     const ReactLib = require('react');
     const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
-    return { default: el('Svg'), Circle: el('Circle'), G: el('G'), Line: el('Line'), Polygon: el('Polygon'), Text: el('SvgText') };
+    return {
+        default: el('Svg'), Circle: el('Circle'), G: el('G'), Line: el('Line'), Polygon: el('Polygon'), Text: el('SvgText'),
+        Defs: el('Defs'), LinearGradient: el('LinearGradient'), RadialGradient: el('RadialGradient'), Stop: el('Stop'),
+        Path: el('Path'), Rect: el('Rect'), Ellipse: el('Ellipse'),
+    };
 });
 vi.mock('@/components/lmc/UtilityDialog', () => {
     const ReactLib = require('react');
@@ -122,12 +127,18 @@ describe('LeaderboardPanel', () => {
         return tree as any;
     }
 
-    it('loads this week for the whole team and shows the viewer summary, podium and every member', async () => {
+    it('loads this week for the whole team and shows the self anchor, podium and every member', async () => {
         const tree = await render();
         expect(mocks.accountRequest.mock.calls[0][0]).toMatch(/^\/v1\/lmc\/leaderboard\?period=week&tzOffsetMinutes=-?\d+$/);
-        expect(textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }))).toContain('lmc.leaderboard.myRank:2,4');
-        expect(textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }))).toContain('LV.2 lmc.leaderboard.tierPractitioner');
-        expect(textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }))).toContain('lmc.leaderboard.nextTier:180,LV.3 lmc.leaderboard.tierBuilder');
+        const anchor = textOf(tree.root.findByProps({ testID: 'leaderboard-self-anchor' }));
+        expect(anchor).toContain('lmc.leaderboard.anchorRank:2');
+        expect(anchor).toContain('lmc.leaderboard.anchorChase:1,Ada,lmc.leaderboard.chaseUnitPoints:10');
+        // The old top ChaseBar summary is gone; the arena (tabs + podium + tier gallery) leads instead.
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-my-summary' })).toHaveLength(0);
+        const arena = tree.root.findByProps({ testID: 'leaderboard-arena' });
+        expect(arena.findAllByProps({ testID: 'leaderboard-board' }).length).toBeGreaterThan(0);
+        expect(arena.findAllByProps({ testID: 'leaderboard-tier-gallery' }).length).toBeGreaterThan(0);
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-countdown' }).length).toBeGreaterThan(0);
         const podium = textOf(tree.root.findByProps({ testID: 'leaderboard-podium' }));
         expect(podium).toContain('Ada');
         expect(podium).not.toContain('Di');
@@ -174,13 +185,12 @@ describe('LeaderboardPanel', () => {
         expect(mocks.modalShow.mock.calls[0][0].props.tiers).toHaveLength(3);
     });
 
-    it('updates ChaseBar unit label on axis sub-boards and scopes DimensionCards leaders to the active department filter', async () => {
+    it('makes the self anchor dimension-aware on axis boards and scopes board tab leaders to the active department filter', async () => {
         const tree = await render();
-        // Switching to the Influence sub-board replaces totalPoints label with the axis label.
+        // On the Influence board Bo (10) chases Cy (90) by 80.
         await act(async () => tree.root.findByProps({ testID: 'leaderboard-board-influence' }).props.onPress());
-        const summary = textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }));
-        expect(summary).toContain('lmc.leaderboard.axisInfluence');
-        expect(summary).not.toContain('lmc.leaderboard.totalPoints');
+        const anchor = textOf(tree.root.findByProps({ testID: 'leaderboard-self-anchor' }));
+        expect(anchor).toContain('lmc.leaderboard.anchorChase:1,Cy,lmc.leaderboard.chaseUnitPoints:80');
 
         // Filtering to a department where viewer (Ben, acct b) is absent keeps Ben's own influence value (10)
         // and updates axis dimension cards to reflect the department's own leader/count rather than whole-team totals.
@@ -202,11 +212,71 @@ describe('LeaderboardPanel', () => {
         });
         const chips = tree.root.findByProps({ testID: 'leaderboard-departments' }).findAll((node: any) => node.type === 'Pressable');
         await act(async () => { chips[1].props.onPress(); await flush(); });
-        const summaryOutsideDept = textOf(tree.root.findByProps({ testID: 'leaderboard-my-summary' }));
-        expect(summaryOutsideDept).toContain('10');
-        const influenceCard = textOf(tree.root.findByProps({ testID: 'leaderboard-board-influence' }));
-        expect(influenceCard).toContain('Cy');
-        expect(influenceCard).not.toContain('Ada');
-        expect(influenceCard).toContain('lmc.leaderboard.axisCount:1');
+        const influenceTab = tree.root.findByProps({ testID: 'leaderboard-board-influence' }).props.accessibilityLabel as string;
+        expect(influenceTab).toContain('Cy');
+        expect(influenceTab).not.toContain('Ada');
+        expect(influenceTab).toContain('lmc.leaderboard.axisCount:1');
+    });
+
+    it('cheers optimistically, keeps the server count, rolls back on failure and never cheers yourself', async () => {
+        const tree = await render();
+        const cheer = (id: string) => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === `leaderboard-cheer-${id}`)[0];
+        expect(cheer('b').props.disabled).toBe(true);
+        expect(cheer('b').props.accessibilityLabel).toBe('lmc.leaderboard.cheerSelf');
+
+        let resolveCheer!: (value: unknown) => void;
+        mocks.accountRequest.mockImplementationOnce(() => new Promise((resolve) => { resolveCheer = resolve; }));
+        await act(async () => cheer('a').props.onPress({ stopPropagation: () => {} }));
+        const [path, init] = mocks.accountRequest.mock.calls.at(-1)!;
+        expect(path).toBe('/v1/lmc/leaderboard/cheer');
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(init.body)).toMatchObject({ targetAccountId: 'a', period: 'week' });
+        expect(textOf(cheer('a'))).toContain('1');
+        expect(cheer('a').props.accessibilityState).toMatchObject({ selected: true, busy: true });
+        await act(async () => { resolveCheer({ targetAccountId: 'a', cheeredByMe: true, cheerCount: 7 }); await flush(); });
+        expect(textOf(cheer('a'))).toContain('7');
+
+        mocks.accountRequest.mockImplementationOnce(async () => { throw new Error('offline'); });
+        await act(async () => { cheer('c').props.onPress({ stopPropagation: () => {} }); await flush(); });
+        expect(cheer('c').props.accessibilityState).toMatchObject({ selected: false, busy: false });
+        expect(textOf(cheer('c'))).toContain('0');
+    });
+
+    it('shows rank deltas, streak flames, zone dividers and the 14-day heatmap on wide lists', async () => {
+        const base = board();
+        (base.entries[0] as any).rankDelta = { kind: 'streak', value: 3 };
+        (base.entries[1] as any).rankDelta = { kind: 'up', value: 2 };
+        (base.entries[2] as any).rankDelta = { kind: 'new', value: 0 };
+        (base.entries[3] as any).rankDelta = { kind: 'down', value: 1 };
+        (base.entries[0] as any).streakDays = 5;
+        (base.entries[3] as any).streakDays = 1;
+        (base.entries[0] as any).dailyHeat = [0, 1, 2, 3, 4, 4, 4, 0, 1, 2, 3, 4, 2, 1];
+        mocks.accountRequest.mockImplementation(async () => base);
+        const tree = await render();
+        const text = (id: string) => textOf(tree.root.findAllByProps({ testID: id })[0]);
+        expect(text('leaderboard-delta-a')).toBe('lmc.leaderboard.deltaStreak:3');
+        expect(text('leaderboard-delta-b')).toBe('▲ +2');
+        expect(text('leaderboard-delta-c')).toBe('lmc.leaderboard.deltaNew');
+        expect(text('leaderboard-delta-d')).toBe('▼ -1');
+        expect(text('leaderboard-streak-a')).toBe('lmc.leaderboard.streakDays:5');
+        expect(tree.root.findAll((n: any) => n.type === 'Text' && n.props.testID === 'leaderboard-streak-d')).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-zone-podium' }).length).toBeGreaterThan(0);
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-zone-sprint' }).length).toBeGreaterThan(0);
+        // 1000px panel → split → 600px list: below the 720px heatmap width, so no heat strip.
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-heat-a')).toHaveLength(0);
+    });
+
+    it('builds a sculpted podium with bottom-aligned metal pedestals and opens the flex card from the profile', async () => {
+        const tree = await render();
+        const podium = tree.root.findByProps({ testID: 'leaderboard-podium' });
+        expect(podium.findAllByProps({ testID: 'leaderboard-podium-crown' }).length).toBeGreaterThan(0);
+        const pedestal = (place: number) => podium.findAll((n: any) => n.props.testID === `leaderboard-pedestal-${place}` && n.type === 'View')[0];
+        const height = (node: any) => Object.assign({}, ...[].concat(node.props.style)).height;
+        expect([height(pedestal(1)), height(pedestal(2)), height(pedestal(3))]).toEqual([112, 80, 62]);
+        await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-flex')[0].props.onPress());
+        const call = mocks.modalShow.mock.calls.at(-1)![0];
+        expect(call.component.name).toBe('FlexCardModal');
+        expect(call.props.entry.accountId).toBe('b');
+        expect(call.props.periodLabel).toBe('lmc.leaderboard.periodWeek');
     });
 });

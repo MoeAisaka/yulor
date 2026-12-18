@@ -47,10 +47,10 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
             return null;
         },
         resolveTargetMachine: async (actorId, actorKind, wanted) => {
-            if (actorKind !== 'session' && actorId === 'acct-owner' && (wanted === 'work2' || wanted === 'mid-work2')) {
+            if (actorKind !== 'session' && actorId === 'acct-owner' && (wanted === 'host-b' || wanted === 'mid-host-b')) {
                 return {
                     kind: 'owner',
-                    machineId: 'mid-work2',
+                    machineId: 'mid-host-b',
                     machineName: 'linux-worker-02',
                     ownerId: 'acct-owner',
                     hasEncryptionKey: true,
@@ -65,10 +65,10 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
                     hasEncryptionKey: false,
                 };
             }
-            if (actorId === 'acct-member' && wanted === 'work2') {
+            if (actorId === 'acct-member' && wanted === 'host-b') {
                 return {
                     kind: 'shared',
-                    machineId: 'mid-work2',
+                    machineId: 'mid-host-b',
                     machineName: 'linux-worker-02',
                     ownerId: 'acct-owner',
                     hasEncryptionKey: true,
@@ -77,17 +77,17 @@ function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
             return null;
         },
         checkResumeSession: async (actorId, resumeSessionId) => {
-            if (resumeSessionId === 'sess-old-work2' && actorId === 'acct-owner') {
-                return { exists: true, machineId: 'mid-work2', workerHubSessionId: 'hub-1' };
+            if (resumeSessionId === 'sess-old-host-b' && actorId === 'acct-owner') {
+                return { exists: true, machineId: 'mid-host-b', workerHubSessionId: 'hub-1' };
             }
-            if (resumeSessionId === 'sess-old-member-work2' && actorId === 'acct-member') {
-                return { exists: true, machineId: 'mid-work2', isSharedDevice: true, workerHubSessionId: 'hub-member-1' };
+            if (resumeSessionId === 'sess-old-member-host-b' && actorId === 'acct-member') {
+                return { exists: true, machineId: 'mid-host-b', isSharedDevice: true, workerHubSessionId: 'hub-member-1' };
             }
             if (resumeSessionId === 'sess-foreign-hub') {
-                return { exists: true, machineId: 'mid-work2', workerHubSessionId: 'hub-other' };
+                return { exists: true, machineId: 'mid-host-b', workerHubSessionId: 'hub-other' };
             }
             if (resumeSessionId === 'sess-not-a-worker') {
-                return { exists: true, machineId: 'mid-work2' };
+                return { exists: true, machineId: 'mid-host-b' };
             }
             if (resumeSessionId === 'sess-other-host') {
                 return { exists: true, machineId: 'mid-other', workerHubSessionId: 'hub-1' };
@@ -113,7 +113,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
 
     const basePayload = {
         hubSessionId: 'hub-1',
-        machine: 'work2',
+        machine: 'host-b',
         directory: '/home/dev/repo',
         agent: 'claude',
         model: 'claude-opus-5-5',
@@ -135,7 +135,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         expect(res.json()).toEqual({
             type: 'success',
             sessionId: 'sess-remote-1',
-            machineId: 'mid-work2',
+            machineId: 'mid-host-b',
             machineName: 'linux-worker-02',
             resumed: false,
             directory: '/home/dev/repo',
@@ -144,7 +144,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         });
         expect(callOwnerMachineRpc).toHaveBeenCalledWith(
             'acct-owner',
-            'mid-work2',
+            'mid-host-b',
             'spawn-happy-session',
             expect.objectContaining({
                 directory: '/home/dev/repo',
@@ -183,22 +183,22 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2' },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b' },
         });
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({
             type: 'success',
-            sessionId: 'sess-old-work2',
-            machineId: 'mid-work2',
+            sessionId: 'sess-old-host-b',
+            machineId: 'mid-host-b',
             machineName: 'linux-worker-02',
             resumed: true,
         });
         expect(callOwnerMachineRpc).toHaveBeenCalledTimes(1);
         expect(callOwnerMachineRpc).toHaveBeenCalledWith(
             'acct-owner',
-            'mid-work2',
+            'mid-host-b',
             'resume-happy-session',
-            { sessionId: 'sess-old-work2', model: 'claude-opus-5-5', effort: 'high', permissionMode: 'bypassPermissions' },
+            { sessionId: 'sess-old-host-b', model: 'claude-opus-5-5', effort: 'high', permissionMode: 'bypassPermissions' },
             45_000,
         );
     });
@@ -214,7 +214,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2' },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b' },
         });
         expect(res.statusCode).toBe(504);
         expect(res.json().code).toBe('rpc_timeout');
@@ -233,7 +233,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2' },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b' },
         });
         expect(resFallback.statusCode).toBe(200);
         expect(resFallback.json()).toMatchObject({ sessionId: 'sess-replacement-1', resumed: false });
@@ -243,7 +243,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2', resumeOnly: true },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b', resumeOnly: true },
         });
         expect(resResumeOnly.statusCode).toBe(409);
         expect(resResumeOnly.json()).toMatchObject({ code: 'resume_failed' });
@@ -288,7 +288,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2' },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b' },
         });
         expect(deadlineRes.statusCode).toBe(504);
         expect(deadlineRes.json().code).toBe('rpc_timeout');
@@ -332,7 +332,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer owner-device-token' },
-            payload: { ...basePayload, resumeSessionId: 'sess-old-work2' },
+            payload: { ...basePayload, resumeSessionId: 'sess-old-host-b' },
         });
         expect(res.statusCode).toBe(409);
         expect(res.json()).toMatchObject({
@@ -414,14 +414,14 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         expect(sharedOk.json()).toEqual({
             type: 'success',
             sessionId: 'sess-shared-1',
-            machineId: 'mid-work2',
+            machineId: 'mid-host-b',
             machineName: 'linux-worker-02',
             resumed: false,
         });
         expect(sharedOk.json().directory).toBeUndefined();
         expect(createSharedWorker).toHaveBeenCalledWith(expect.objectContaining({
             actorId: 'acct-member',
-            machineId: 'mid-work2',
+            machineId: 'mid-host-b',
             project: 'proj-alpha',
             hubSessionId: 'hub-member-1',
             sessionRole: 'worker',
@@ -433,10 +433,10 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer member-session-token' },
-            payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2', resumeOnly: true },
+            payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-host-b', resumeOnly: true },
         });
         expect(sharedResume.statusCode).toBe(200);
-        expect(sharedResume.json()).toMatchObject({ sessionId: 'sess-old-member-work2', resumed: true });
+        expect(sharedResume.json()).toMatchObject({ sessionId: 'sess-old-member-host-b', resumed: true });
         expect(resumeSharedWorker).toHaveBeenCalledWith(expect.objectContaining({ hubSessionId: 'hub-member-1', sessionRole: 'worker' }));
 
         // Shared resume timeout must NOT fall through to createSharedWorker
@@ -446,7 +446,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
             method: 'POST',
             url: '/v1/lmc/orchestration/spawn-worker',
             headers: { authorization: 'Bearer member-session-token' },
-            payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2' },
+            payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-host-b' },
         });
         expect(sharedTimeout.statusCode).toBe(504);
         expect(createSharedWorker).not.toHaveBeenCalled();
@@ -459,7 +459,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
                 method: 'POST',
                 url: '/v1/lmc/orchestration/spawn-worker',
                 headers: { authorization: 'Bearer member-session-token' },
-                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2' },
+                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-host-b' },
             });
             expect(recovered.statusCode).toBe(200);
             expect(recovered.json()).toMatchObject({ type: 'success', resumed: false });
@@ -472,7 +472,7 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
                 method: 'POST',
                 url: '/v1/lmc/orchestration/spawn-worker',
                 headers: { authorization: 'Bearer member-session-token' },
-                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-work2', resumeOnly: true },
+                payload: { ...basePayload, hubSessionId: 'hub-member-1', resumeSessionId: 'sess-old-member-host-b', resumeOnly: true },
             });
             expect(strictFail.statusCode).toBe(403);
             expect(createSharedWorker).not.toHaveBeenCalled();

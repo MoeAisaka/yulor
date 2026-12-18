@@ -95,10 +95,10 @@ describe('accountsService.directory', () => {
     });
 
     it('exposes adminNote strictly to admin callers and hides it from regular members', async () => {
-        memberPolicyStore.setAdminNote('acc-2', '小铁', 'acc-1');
+        memberPolicyStore.setAdminNote('acc-2', '林默', 'acc-1');
         findManyMock.mockResolvedValue([
             { id: 'acc-1', username: 'owner', firstName: null, lastName: null, avatar: null },
-            { id: 'acc-2', username: 'maotiezhu', firstName: null, lastName: null, avatar: null },
+            { id: 'acc-2', username: 'linmo', firstName: null, lastName: null, avatar: null },
         ]);
 
         // Admin caller sees adminNote
@@ -106,15 +106,15 @@ describe('accountsService.directory', () => {
         const adminRows = await accountsService.directory('acc-1');
         expect(adminRows).toEqual([
             { id: 'acc-1', username: 'owner', displayName: null, avatarUrl: null },
-            { id: 'acc-2', username: 'maotiezhu', displayName: null, avatarUrl: null, adminNote: '小铁' },
+            { id: 'acc-2', username: 'linmo', displayName: null, avatarUrl: null, adminNote: '林默' },
         ]);
 
         // Non-admin member does NOT see adminNote
-        findUniqueMock.mockResolvedValueOnce({ id: 'acc-2', username: 'maotiezhu', role: 'member', enabled: true, accessVersion: 1 });
+        findUniqueMock.mockResolvedValueOnce({ id: 'acc-2', username: 'linmo', role: 'member', enabled: true, accessVersion: 1 });
         const memberRows = await accountsService.directory('acc-2');
         expect(memberRows).toEqual([
             { id: 'acc-1', username: 'owner', displayName: null, avatarUrl: null },
-            { id: 'acc-2', username: 'maotiezhu', displayName: null, avatarUrl: null },
+            { id: 'acc-2', username: 'linmo', displayName: null, avatarUrl: null },
         ]);
     });
 });

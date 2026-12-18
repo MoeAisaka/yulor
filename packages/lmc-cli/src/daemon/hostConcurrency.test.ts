@@ -44,7 +44,7 @@ describe('hostConcurrency cross-center aggregation', () => {
     it('aggregates live sibling daemons targeting different centers and excludes same-center peers', () => {
         const dir = makeDir();
         const now = 1_700_000_000_000;
-        const homeHash = normalizeServerHash('https://center-a.example:11455/');
+        const homeHash = normalizeServerHash('https://center-a.example:8443/');
         const corpHash = normalizeServerHash('https://center-b.example');
 
         expect(homeHash).not.toBe(corpHash);
@@ -97,7 +97,7 @@ describe('hostConcurrency cross-center aggregation', () => {
     it('ignores stale records, dead PIDs, symlinks, and malformed files while pruning old dead orphans', () => {
         const dir = makeDir();
         const now = 1_700_000_000_000;
-        const homeHash = normalizeServerHash('https://center-a.example:11455');
+        const homeHash = normalizeServerHash('https://center-a.example:8443');
         const corpHash = normalizeServerHash('https://center-b.example');
 
         writeHostConcurrencyRecord({
@@ -188,7 +188,7 @@ describe('hostConcurrency cross-center aggregation', () => {
 
             const homeBridge = createHostConcurrencyBridge({
                 lmcHomeDir: '/tmp/home-agent',
-                serverUrl: 'https://center-a.example:11455',
+                serverUrl: 'https://center-a.example:8443',
                 readLocal: () => ({ counts: homeCounts, totalLive: homeCounts.claude.live + homeCounts.codex.live + homeCounts.agy.live }),
                 readSlots: () => ({ claude: { poolId: 'claude-1' }, agy: { poolId: 'agy-1' } }),
                 publishClusterPools: (pools) => { publishedHome.push(pools); },

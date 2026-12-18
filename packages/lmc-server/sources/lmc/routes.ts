@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '@/storage/db';
+import { getPublicUrl } from '@/storage/files';
 import { lmcAuth, authRevocations } from './auth';
 import {
     getFirstRunSetupStatus,
@@ -225,7 +226,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         listMembers: async () => {
             const rows = (await db.account.findMany({
                 where: { enabled: true },
-                select: { id: true, username: true },
+                select: { id: true, username: true, avatar: true },
                 orderBy: { createdAt: 'asc' },
             })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
             const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
@@ -234,6 +235,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 return {
                     id: acct.id,
                     displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8),
+                    avatarUrl: (() => { const avatarObj = acct.avatar && typeof acct.avatar === 'object' ? acct.avatar as { path?: unknown; url?: unknown } : null; return typeof avatarObj?.path === 'string' && avatarObj.path.trim() ? getPublicUrl(avatarObj.path.trim()) : typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null; })(),
                     department: department ? { topDeptId: department.topDeptId, topDeptName: department.topDeptName } : null,
                 };
             });

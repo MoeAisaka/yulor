@@ -1,0 +1,248 @@
+import React from 'react';
+// @ts-ignore - react-test-renderer types are not installed in this workspace
+import TestRenderer, { act } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ accountRequest: vi.fn(), modalShow: vi.fn(), copy: vi.fn() }));
+
+vi.mock('react-native', () => {
+    const ReactLib = require('react');
+    const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
+    return {
+        Platform: { OS: 'web' },
+        View: el('View'),
+        ScrollView: el('ScrollView'),
+        ActivityIndicator: el('ActivityIndicator'),
+        Image: el('Image'),
+        useWindowDimensions: () => ({ width: 1000, height: 800 }),
+    };
+});
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: { create: (styles: any) => (typeof styles === 'function' ? styles({ colors: {} }, {}) : styles), hairlineWidth: 1 },
+    useUnistyles: () => ({ theme: { dark: false, colors: { text: '#111', textSecondary: '#666', divider: '#eee', surface: '#fff' } } }),
+}));
+vi.mock('@expo/vector-icons', () => {
+    const ReactLib = require('react');
+    return { Ionicons: (props: any) => ReactLib.createElement('Ionicons', props) };
+});
+vi.mock('@/components/InteractionPressable', () => {
+    const ReactLib = require('react');
+    return {
+        InteractionPressable: ({ children, style, ...props }: any) =>
+            ReactLib.createElement('Pressable', { ...props, style: typeof style === 'function' ? style({ pressed: false }) : style }, children),
+    };
+});
+vi.mock('@/components/StyledText', () => {
+    const ReactLib = require('react');
+    return { Text: ({ children, ...props }: any) => ReactLib.createElement('Text', props, children) };
+});
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/modal', () => ({ Modal: { show: (...args: any[]) => mocks.modalShow(...args) } }));
+vi.mock('@/text', () => ({
+    getDateLocale: () => 'en-US',
+    t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${Object.values(params).join(',')}` : key),
+}));
+vi.mock('@/components/lmc/lmcColors', () => ({
+    withAlpha: (color: string) => color,
+    lmcColors: () => ({ brand: '#111', onBrand: '#fff', brandInk: '#2563eb', brandSoft: '#eef', brandBorder: '#99f', subtle: '#f3f3f3', tertiary: '#999' }),
+}));
+vi.mock('@/components/ui/tokens', () => ({ uiStableGutter: {}, uiTones: () => ({ success: { fg: '#0a0' }, warning: { fg: '#a60' } }) }));
+vi.mock('react-native-reanimated', () => {
+    const ReactLib = require('react');
+    const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
+    const builder: any = { duration: () => builder, delay: () => builder, withInitialValues: () => builder };
+    return {
+        default: { View: el('AnimatedView'), createAnimatedComponent: (C: any) => C },
+        Easing: { bezier: () => (x: number) => x },
+        FadeInDown: builder,
+        useReducedMotion: () => true,
+        useSharedValue: (v: any) => ({ value: v }),
+        useAnimatedProps: (fn: () => any) => fn(),
+        useAnimatedStyle: (fn: () => any) => fn(),
+        withDelay: (_d: number, v: any) => v,
+        withTiming: (v: any) => v,
+    };
+});
+vi.mock('react-native-svg', () => {
+    const ReactLib = require('react');
+    const el = (name: string) => ({ children, ...props }: any) => ReactLib.createElement(name, props, children);
+    return {
+        default: el('Svg'), Circle: el('Circle'), G: el('G'), Line: el('Line'), Polygon: el('Polygon'), Text: el('SvgText'),
+        Defs: el('Defs'), LinearGradient: el('LinearGradient'), RadialGradient: el('RadialGradient'), Stop: el('Stop'),
+        Path: el('Path'), Rect: el('Rect'), Ellipse: el('Ellipse'),
+    };
+});
+vi.mock('@/components/lmc/UtilityDialog', () => {
+    const ReactLib = require('react');
+    return { UtilityDialog: ({ children, ...props }: any) => ReactLib.createElement('UtilityDialog', props, children) };
+});
+vi.mock('@/utils/lmc/flexCardExport', async (importOriginal) => ({ ...(await importOriginal<any>()), copyFlexCardPng: (...args: any[]) => mocks.copy(...args) }));
+vi.mock('@/sync/apiAccounts', () => ({ accountRequest: (...args: any[]) => mocks.accountRequest(...args) }));
+
+import { TierCrest } from './leaderboard/TierCrest';
+import { AxisMedal } from './leaderboard/AxisMedal';
+import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
+import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
+import { ProfileCard } from './leaderboard/ProfileCard';
+import { formatCountdown, leaderboardZoneOf, TierGallery } from './leaderboard/ArenaParts';
+import { buildFlexCardSvg, escapeXml, FLEX_CARD_HEIGHT, FLEX_CARD_WIDTH } from '@/utils/lmc/flexCardExport';
+import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
+
+const textOf = (node: any): string => node.children.map((child: any) => (typeof child === 'string' ? child : textOf(child))).join('');
+
+function member(overrides: Record<string, unknown> = {}) {
+    return {
+        accountId: 'a', displayName: 'Ada', department: null, isMe: false, rank: 2,
+        totalPoints: 150, usagePoints: 100, knowledgePoints: 30, ecosystemPoints: 20,
+        tier: { level: 2, key: 'practitioner', minPoints: 100, nextMinPoints: 300 },
+        parts: {
+            usage: { activeDays: 1, activeHours: 1, requests: 1, tokens: 1, channels: 1 },
+            knowledge: { businessMemories: 1, purityBonus: 1, sharedAll: 1 },
+            ecosystem: { published: 1, promoted: 0, subscribers: 1, invocations: 1, likes: 1 },
+        },
+        inputs: {
+            usage: { activeDays: 3, netActiveHours: 3, requests: 40, totalTokens: 1000, activeChannels: 3 },
+            knowledge: { businessMemories: 12, purityRatio: 0.9, sharedAllContributions: 1, totalMemories: 13, highImportanceMemories: 10 },
+            ecosystem: { publishedSharedCount: 1, promotedCount: 0, uniqueSubscribers: 1, effectiveInvocations: 2, receivedLikes: 1 },
+        },
+        medals: [{ axis: 'purity', place: 1 }, { axis: 'reach', place: 2 }, { axis: 'focus', place: 3 }, { axis: 'crystals', place: 3 }],
+        streakDays: 6,
+        ...overrides,
+    } as any;
+}
+
+async function mount(element: React.ReactElement) {
+    let tree: any;
+    await act(async () => { tree = TestRenderer.create(element); });
+    return tree;
+}
+
+describe('leaderboard v3 craft components', () => {
+    beforeEach(() => { mocks.copy.mockReset(); });
+
+    it('draws five distinct crests with per-instance gradient ids that never collide', async () => {
+        const tree = await mount(React.createElement('View', null,
+            ...[1, 2, 3, 4, 5].map((level) => React.createElement(TierCrest, { key: level, level })),
+            React.createElement(TierCrest, { key: 'dup', level: 5, testID: 'dup' })));
+        for (const level of [1, 2, 3, 4, 5]) expect(tree.root.findAllByProps({ testID: `leaderboard-crest-${level}` }).length).toBeGreaterThan(0);
+        const ids = tree.root.findAll((n: any) => n.type === 'LinearGradient').map((n: any) => n.props.id);
+        expect(ids.length).toBe(12);
+        expect(new Set(ids).size).toBe(ids.length);
+        // Each level carries its own emblem geometry.
+        const signature = (level: number) => tree.root.findAllByProps({ testID: `leaderboard-crest-${level}` })[0].findAll((n: any) => ['Path', 'Polygon', 'Circle'].includes(n.type)).length;
+        expect(new Set([1, 2, 3, 4, 5].map(signature)).size).toBeGreaterThan(3);
+        // Out-of-range levels clamp.
+        const clamped = await mount(React.createElement(TierCrest, { level: 99 }));
+        expect(clamped.root.findAllByProps({ testID: 'leaderboard-crest-5' }).length).toBeGreaterThan(0);
+    });
+
+    it('stamps axis medals in metal with the existing testID and tooltip contract', async () => {
+        const tree = await mount(React.createElement(AxisMedal, { medal: { axis: 'purity', place: 1 }, size: 28 }));
+        const button = tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-medal-purity-1')[0];
+        expect(button.props.accessibilityLabel).toBe('lmc.leaderboard.medalTooltip:lmc.leaderboard.axisPurity,1');
+        const gold = leaderboardV3Palette({ dark: false }).metals.gold;
+        expect(tree.root.findAll((n: any) => n.type === 'Stop').map((n: any) => n.props.stopColor)).toEqual([gold.hi, gold.mid, gold.lo]);
+        // Dotted coin bezel at 28px.
+        expect(tree.root.findAll((n: any) => n.type === 'Circle' && n.props.strokeDasharray).length).toBe(1);
+        await act(async () => button.props.onPress({ stopPropagation: () => {} }));
+        expect(textOf(tree.root)).toContain('lmc.leaderboard.medalTooltip');
+    });
+
+    it('shows the real avatar inside the tier ring and falls back to a monogram on missing or failed images', async () => {
+        const tree = await mount(React.createElement(MemberAvatar, { name: 'ada', avatarUrl: 'https://img.example/a.png', level: 4, size: 48, testID: 'av' }));
+        const image = tree.root.findAll((n: any) => n.type === 'Image')[0];
+        expect(image.props.source).toEqual({ uri: 'https://img.example/a.png' });
+        await act(async () => image.props.onError());
+        expect(tree.root.findAll((n: any) => n.type === 'Image')).toHaveLength(0);
+        expect(textOf(tree.root.findAll((n: any) => n.props.testID === 'av-monogram' && n.type === 'Text')[0])).toBe('A');
+        const none = await mount(React.createElement(MemberAvatar, { name: '', avatarUrl: 'javascript:alert(1)', level: 1 }));
+        expect(none.root.findAll((n: any) => n.type === 'Image')).toHaveLength(0);
+        expect(textOf(none.root)).toBe('?');
+        expect(safeAvatarUrl(' data:image/png;base64,AA ')).toBe('data:image/png;base64,AA');
+        expect(safeAvatarUrl('/files/avatars/a.png')).toBe('/files/avatars/a.png');
+        expect(safeAvatarUrl('//evil.example/a.png')).toBeNull();
+        expect(safeAvatarUrl('data:image/svg+xml;base64,AA')).toBeNull();
+        expect(safeAvatarUrl('file:///etc/passwd')).toBeNull();
+    });
+
+    it('builds a self-contained, escaped 720x1120 flex card SVG', () => {
+        const input = flexCardInputFor(member({ displayName: 'A<b>&"c' }), null, 'This week');
+        const svg = buildFlexCardSvg(input);
+        expect(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
+        expect(svg).toContain(`width="${FLEX_CARD_WIDTH}" height="${FLEX_CARD_HEIGHT}"`);
+        expect(svg).toContain('A&lt;b&gt;&amp;&quot;c');
+        expect(svg).not.toContain('A<b>');
+        expect(svg).toContain('#2');
+        expect(svg).toContain('lmc.leaderboard.streakDays:6');
+        expect(svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
+        expect((svg.match(/<circle[^>]*url\(#m[123]\)/g) ?? []).length).toBe(3);
+        expect(escapeXml(`'`)).toBe('&apos;');
+        expect(buildFlexCardSvg({ ...input, streakLabel: null })).not.toContain('lmc.leaderboard.streakDays');
+    });
+
+    it('copies the flex card image on web and reports the outcome', async () => {
+        mocks.copy.mockResolvedValueOnce('copied').mockResolvedValueOnce('downloaded');
+        const onClose = vi.fn();
+        const tree = await mount(React.createElement(FlexCardModal, { entry: member(), axes: null, periodLabel: 'This week', onClose }));
+        const card = textOf(tree.root.findAllByProps({ testID: 'leaderboard-flex-card' })[0]);
+        expect(card).toContain('#2');
+        expect(card).toContain('Ada');
+        expect(tree.root.findAll((n: any) => n.type === 'Pressable' && /^leaderboard-medal-/.test(n.props.testID ?? ''))).toHaveLength(3);
+        const copy = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-flex-copy')[0];
+        await act(async () => { copy().props.onPress(); await Promise.resolve(); });
+        expect(mocks.copy).toHaveBeenCalledTimes(1);
+        expect(mocks.copy.mock.calls[0][0]).toContain('<svg');
+        expect(textOf(tree.root.findAll((n: any) => n.props.testID === 'leaderboard-flex-status' && n.type === 'Text')[0])).toBe('lmc.leaderboard.flexCopied');
+        await act(async () => { copy().props.onPress(); await Promise.resolve(); });
+        expect(textOf(tree.root.findAll((n: any) => n.props.testID === 'leaderboard-flex-status' && n.type === 'Text')[0])).toBe('lmc.leaderboard.flexDownloaded');
+        await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-flex-close')[0].props.onPress());
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('fills the profile with a crest progress ring, purity gauge, eight-slot cabinet and dual CTA', async () => {
+        const onFlex = vi.fn();
+        const onLocate = vi.fn();
+        const tree = await mount(React.createElement(ProfileCard, {
+            entry: member(), axes: null, myAxes: null, period: 'week', mode: 'member', variant: 'side', hasMe: true, hasLeader: true, onFlex, onLocate,
+        }));
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-profile-crest' }).length).toBeGreaterThan(0);
+        expect(textOf(tree.root.findAllByProps({ testID: 'leaderboard-purity-gauge' })[0])).toMatch(/CP \d+%/);
+        const tiles = tree.root.findAll((n: any) => n.type === 'View' && /^leaderboard-trophy-[a-zA-Z]+$/.test(n.props.testID ?? '') && n.props.testID !== 'leaderboard-trophy-cabinet');
+        expect(tiles).toHaveLength(8);
+        const tri = tiles.find((n: any) => n.props.testID === 'leaderboard-trophy-triChannel');
+        const flame = tiles.find((n: any) => n.props.testID === 'leaderboard-trophy-streakFlame');
+        expect(tri.props.accessibilityState).toEqual({ disabled: false });
+        expect(flame.props.accessibilityState).toEqual({ disabled: true });
+        expect(flame.props.accessibilityLabel).toBe('lmc.leaderboard.achStreakFlame · lmc.leaderboard.achMissingStreakFlame:8');
+        expect(Object.assign({}, ...[].concat(flame.props.style)).borderStyle).toBe('dashed');
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-trophy-progress-streakFlame')).toHaveLength(1);
+        await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-flex')[0].props.onPress());
+        await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-locate')[0].props.onPress());
+        expect(onFlex).toHaveBeenCalledTimes(1);
+        expect(onLocate).toHaveBeenCalledTimes(1);
+        // Inline mobile drawer still exposes the primary Flex Card CTA and uses 2-column trophy tiles.
+        const inlineTree = await mount(React.createElement(ProfileCard, {
+            entry: member(), axes: null, myAxes: null, period: 'week', mode: 'mine', variant: 'inline', hasMe: true, hasLeader: true, onFlex, onLocate,
+        }));
+        expect(inlineTree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-flex')).toHaveLength(1);
+        expect(inlineTree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-locate')).toHaveLength(0);
+        const cabinet = inlineTree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-trophy-cabinet')[0];
+        expect(cabinet.children[0].props.style.width).toBe('50%');
+    });
+
+    it('marks the current tier in the gallery and zones the ledger', async () => {
+        const tiers = [1, 2, 3, 4, 5].map((level) => ({ level, key: ['explorer', 'practitioner', 'builder', 'architect', 'evangelist'][level - 1], minPoints: (level - 1) * 100 }));
+        const tree = await mount(React.createElement(TierGallery, { tiers, currentLevel: 3, narrow: false }));
+        const item = tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-tier-gallery-3')[0];
+        expect(item.props.accessibilityLabel).toBe('lmc.leaderboard.currentTier LV.3');
+        expect(textOf(item)).toContain('lmc.leaderboard.currentTier');
+        expect(textOf(tree.root)).toContain('≥ 400');
+        expect(leaderboardZoneOf(3, 20)).toBe('podium');
+        expect(leaderboardZoneOf(6, 20)).toBe('sprint');
+        expect(leaderboardZoneOf(7, 20)).toBe('steady');
+        const now = Date.UTC(2026, 0, 1);
+        expect(formatCountdown(now + 2 * 86_400_000 + 3 * 3_600_000 + 4 * 60_000, now)).toBe('lmc.leaderboard.settleDays:2,03:04');
+        expect(formatCountdown(now + 3_661_000, now)).toBe('01:01:01');
+        expect(formatCountdown(now - 1, now)).toBe('lmc.leaderboard.settleSoon');
+    });
+});

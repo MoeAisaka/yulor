@@ -310,12 +310,12 @@ describe('accountRequest & MembersDialog', () => {
                 tree.root.findByProps({ testID: 'member-note-edit-u-member' }).props.onPress();
             });
             await act(async () => {
-                tree.root.findByProps({ testID: 'member-note-input-u-member' }).props.onChangeText('小铁');
+                tree.root.findByProps({ testID: 'member-note-input-u-member' }).props.onChangeText('林默');
             });
             await act(async () => {
                 tree.root.findByProps({ testID: 'member-note-save-u-member' }).props.onPress();
             });
-            expect(textContent()).toContain('小铁（candidate-web-check）');
+            expect(textContent()).toContain('林默（candidate-web-check）');
 
             await act(async () => {
                 tree.root.findByProps({ testID: 'member-detail-back' }).props.onPress();

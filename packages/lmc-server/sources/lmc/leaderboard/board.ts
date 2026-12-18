@@ -1,4 +1,5 @@
 import type { ItemInvocationSummary } from '../marketplace/invocations';
+import type { CheerTargetSummary } from './cheerStore';
 import type { StoredKnowledgeSnapshot } from './knowledgeStore';
 import {
     ACTIVITY_MERGE_GAP_MS,
@@ -17,7 +18,7 @@ import {
 
 /**
  * Builds the team contribution leaderboard from plain inputs (members, usage events, shared
- * capabilities, knowledge counts). Pure: the route supplies the data and the viewer.
+ * capabilities, knowledge counts, cheers). Pure: the route supplies the data and the viewer.
  */
 
 export const LEADERBOARD_PERIODS = ['week', 'month', 'all'] as const;
@@ -29,7 +30,13 @@ export interface LeaderboardMember {
     id: string;
     displayName: string;
     department: { topDeptId: string; topDeptName: string } | null;
+    avatarUrl?: string | null;
 }
+
+export type LeaderboardRankDelta = {
+    kind: 'up' | 'down' | 'new' | 'same' | 'streak';
+    value: number;
+};
 
 export interface LeaderboardUsageEvent {
     accountId: string;
@@ -72,6 +79,16 @@ export function resolveLeaderboardWindow(period: LeaderboardPeriod, nowMs: numbe
     return { sinceMs: todayStart - daysBack * DAY_MS, untilMs: nowMs + 1 };
 }
 
+/** Next local Monday 00:00:00.000 strictly after `nowMs`. */
+export function resolveNextWeeklySettlementMs(nowMs: number, tzOffsetMinutes: number): number {
+    const shiftMs = tzOffsetMinutes * 60_000;
+    const localDay = Math.floor((nowMs - shiftMs) / DAY_MS);
+    const localMidnight = localDay * DAY_MS + shiftMs;
+    const mondayOffset = (new Date(localDay * DAY_MS).getUTCDay() + 6) % 7;
+    const daysUntilMonday = (7 - mondayOffset) % 7 || 7;
+    return localMidnight + daysUntilMonday * DAY_MS;
+}
+
 export interface LeaderboardInputs {
     usage: UsageScoreInput;
     knowledge: KnowledgeScoreInput;
@@ -92,6 +109,10 @@ export interface LeaderboardBoardEntry extends MemberScore {
     /** Position in the whole team; members with equal points share a rank. */
     rank: number;
     inputs: LeaderboardInputs;
+    avatarUrl: string | null;
+    streakDays: number;
+    dailyHeat: number[];
+    rankDelta: LeaderboardRankDelta | null;
 }
 
 export interface LeaderboardBoard {
@@ -99,10 +120,13 @@ export interface LeaderboardBoard {
     tzOffsetMinutes: number;
     generatedAt: number;
     window: LeaderboardWindow;
+    nextSettlementAt: number;
     knowledgeSnapshotAt: number | null;
     entries: LeaderboardBoardEntry[];
     axisCounts: Record<LeaderboardAxisKey, number>;
     axisLeaders: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
+    /** Viewer-agnostic cheer summaries keyed by targetAccountId so boardCache stays shared across viewers. */
+    cheerSummary: Record<string, CheerTargetSummary>;
 }
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
@@ -113,24 +137,36 @@ function assignRanks<T extends { totalPoints: number; rank: number }>(sorted: T[
     }
 }
 
-export function buildLeaderboardBoard(input: {
-    period: LeaderboardPeriod;
+interface WindowScoredMember {
+    accountId: string;
+    displayName: string;
+    score: MemberScore;
+    usage: UsageScoreInput;
+    knowledge: KnowledgeScoreInput;
+    ecosystem: EcosystemScoreInput;
+    crystalPurity: number;
+    rank: number;
+    totalPoints: number;
+    usagePoints: number;
+}
+
+/** Scores and ranks all members for one arbitrary `[sinceMs, untilMs)` window. */
+function scoreMembersForWindow(params: {
+    window: LeaderboardWindow;
     tzOffsetMinutes: number;
-    nowMs: number;
     members: readonly LeaderboardMember[];
+    memberIds: ReadonlySet<string>;
     usageEvents: readonly LeaderboardUsageEvent[];
     communityItems: readonly LeaderboardCommunityItem[];
-    /** Per shared item, already limited to the same window. */
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
-}): LeaderboardBoard {
-    const window = resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
+}): WindowScoredMember[] {
+    const { window, tzOffsetMinutes, members, memberIds, usageEvents, communityItems, invocations, knowledge } = params;
     const inWindow = (ts: number | null | undefined): boolean =>
         typeof ts === 'number' && (window.sinceMs === null || ts >= window.sinceMs) && ts < window.untilMs;
-    const memberIds = new Set(input.members.map((m) => m.id));
 
     const usageByAccount = new Map<string, { stamps: number[]; requests: number; tokens: number; channels: Set<string> }>();
-    for (const event of input.usageEvents) {
+    for (const event of usageEvents) {
         if (!memberIds.has(event.accountId)) continue;
         const startIn = inWindow(event.timestampMs);
         const hasEnd = typeof event.endTimestampMs === 'number' && event.endTimestampMs > event.timestampMs;
@@ -142,7 +178,7 @@ export function buildLeaderboardBoard(input: {
         if (hasEnd) {
             const clampedEnd = Math.min(clampedStart + DAY_MS, endIn ? event.endTimestampMs! : (window.untilMs - 1));
             if (clampedEnd > clampedStart) {
-                const shiftMs = input.tzOffsetMinutes * 60_000;
+                const shiftMs = tzOffsetMinutes * 60_000;
                 const pushWithDayEdge = (prev: number, next: number) => {
                     const prevDay = Math.floor((prev - shiftMs) / DAY_MS);
                     const nextDay = Math.floor((next - shiftMs) / DAY_MS);
@@ -171,8 +207,7 @@ export function buildLeaderboardBoard(input: {
     }
 
     const ecosystemByAuthor = new Map<string, EcosystemScoreInput & { subscriberIds: Set<string> }>();
-    for (const item of input.communityItems) {
-        // Only what the team can use right now counts; likes and subscribers must be current members.
+    for (const item of communityItems) {
         if (item.status !== 'published' || !memberIds.has(item.authorAccountId)) continue;
         const bucket = ecosystemByAuthor.get(item.authorAccountId) ?? {
             publishedSharedCount: 0,
@@ -192,14 +227,14 @@ export function buildLeaderboardBoard(input: {
         for (const [likerId, at] of Object.entries(item.likes)) {
             if (likerId !== item.authorAccountId && memberIds.has(likerId) && inWindow(at)) bucket.receivedLikes += 1;
         }
-        bucket.effectiveInvocations += input.invocations.get(item.id)?.effective ?? 0;
+        bucket.effectiveInvocations += invocations.get(item.id)?.effective ?? 0;
         bucket.uniqueSubscribers = bucket.subscriberIds.size;
         ecosystemByAuthor.set(item.authorAccountId, bucket);
     }
 
-    const entries: LeaderboardBoardEntry[] = input.members.map((member) => {
+    const rows: WindowScoredMember[] = members.map((member) => {
         const usageRaw = usageByAccount.get(member.id);
-        const activity = usageRaw ? computeActivity(usageRaw.stamps, input.tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
+        const activity = usageRaw ? computeActivity(usageRaw.stamps, tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
         const usage: UsageScoreInput = {
             activeDays: activity.activeDays,
             netActiveHours: activity.netActiveHours,
@@ -207,8 +242,8 @@ export function buildLeaderboardBoard(input: {
             totalTokens: usageRaw?.tokens ?? 0,
             activeChannels: usageRaw?.channels.size ?? 0,
         };
-        const snapshot = input.knowledge.accounts[member.id];
-        const knowledge: KnowledgeScoreInput = {
+        const snapshot = knowledge.accounts[member.id];
+        const knowledgeInput: KnowledgeScoreInput = {
             businessMemories: snapshot?.businessMemories ?? 0,
             purityRatio: snapshot?.purityRatio ?? 0,
             sharedAllContributions: snapshot?.sharedAllContributions ?? 0,
@@ -223,24 +258,187 @@ export function buildLeaderboardBoard(input: {
             effectiveInvocations: eco?.effectiveInvocations ?? 0,
             receivedLikes: eco?.receivedLikes ?? 0,
         };
-        // Points come from the exact values; only the displayed hours and ratio are rounded.
-        const score = scoreMember({ usage, knowledge, ecosystem });
-        const crystalPurity = computeCrystalPurity(knowledge);
+        const score = scoreMember({ usage, knowledge: knowledgeInput, ecosystem });
+        const crystalPurity = computeCrystalPurity(knowledgeInput);
         return {
-            ...score,
             accountId: member.id,
             displayName: member.displayName,
-            department: member.department,
+            score,
+            usage,
+            knowledge: knowledgeInput,
+            ecosystem,
+            crystalPurity,
             rank: 0,
+            totalPoints: score.totalPoints,
+            usagePoints: score.usagePoints,
+        };
+    });
+
+    rows.sort((a, b) => b.totalPoints - a.totalPoints
+        || b.usagePoints - a.usagePoints
+        || a.displayName.localeCompare(b.displayName)
+        || a.accountId.localeCompare(b.accountId));
+    assignRanks(rows);
+    return rows;
+}
+
+export function buildLeaderboardBoard(input: {
+    period: LeaderboardPeriod;
+    tzOffsetMinutes: number;
+    nowMs: number;
+    members: readonly LeaderboardMember[];
+    usageEvents: readonly LeaderboardUsageEvent[];
+    communityItems: readonly LeaderboardCommunityItem[];
+    /** Per shared item, already limited to the same window. */
+    invocations: ReadonlyMap<string, ItemInvocationSummary>;
+    /** Per shared item for the immediately preceding window (used for `rankDelta`). */
+    previousInvocations?: ReadonlyMap<string, ItemInvocationSummary>;
+    /** Viewer-agnostic cheer summaries for the active window & current week. */
+    cheers?: ReadonlyMap<string, CheerTargetSummary>;
+    knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
+}): LeaderboardBoard {
+    const window = resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
+    const memberIds = new Set(input.members.map((m) => m.id));
+    const memberById = new Map(input.members.map((m) => [m.id, m]));
+
+    const scoredCurrent = scoreMembersForWindow({
+        window,
+        tzOffsetMinutes: input.tzOffsetMinutes,
+        members: input.members,
+        memberIds,
+        usageEvents: input.usageEvents,
+        communityItems: input.communityItems,
+        invocations: input.invocations,
+        knowledge: input.knowledge,
+    });
+
+    // Track per-local-day request counts over the past 365 days (powers both 14-day heatmap and full streakDays).
+    const localDayOf = (ts: number) => Math.floor((ts - input.tzOffsetMinutes * 60_000) / DAY_MS);
+    const today = localDayOf(input.nowMs);
+    const oldestTrackedDay = today - 365;
+    const dayCountsByAccount = new Map<string, Map<number, number>>();
+    for (const ev of input.usageEvents) {
+        if (!memberIds.has(ev.accountId)) continue;
+        const count = typeof ev.requests === 'number' && Number.isFinite(ev.requests) && ev.requests > 0 ? Math.floor(ev.requests) : 1;
+        const end = Math.max(ev.timestampMs, ev.endTimestampMs ?? ev.timestampMs);
+        const first = Math.max(oldestTrackedDay, localDayOf(ev.timestampMs));
+        const last = Math.min(today, localDayOf(end));
+        if (last < first) continue;
+        const spanDays = last - first + 1;
+        const perDay = ev.endTimestampMs ? Math.max(1, Math.floor(count / spanDays)) : count;
+        const counts = dayCountsByAccount.get(ev.accountId) ?? new Map<number, number>();
+        for (let d = first; d <= last; d += 1) {
+            counts.set(d, (counts.get(d) ?? 0) + perDay);
+        }
+        dayCountsByAccount.set(ev.accountId, counts);
+    }
+
+    const entries: LeaderboardBoardEntry[] = scoredCurrent.map((row) => {
+        const member = memberById.get(row.accountId)!;
+        const counts = dayCountsByAccount.get(member.id);
+        const dailyHeat = Array.from({ length: 14 }, (_, i) => {
+            const n = counts?.get(today - 13 + i) ?? 0;
+            return n === 0 ? 0 : n < 5 ? 1 : n < 15 ? 2 : n < 40 ? 3 : 4;
+        });
+        let streakDay: number | null = (counts?.get(today) ?? 0) > 0
+            ? today
+            : (counts?.get(today - 1) ?? 0) > 0
+                ? today - 1
+                : null;
+        let streakDays = 0;
+        while (streakDay !== null && streakDay >= oldestTrackedDay && (counts?.get(streakDay) ?? 0) > 0) {
+            streakDays += 1;
+            streakDay -= 1;
+        }
+        const avatarUrl = typeof member.avatarUrl === 'string' && member.avatarUrl.trim()
+            ? member.avatarUrl.trim()
+            : null;
+        return {
+            ...row.score,
+            accountId: member.id,
+            avatarUrl,
+            streakDays,
+            dailyHeat,
+            rankDelta: null,
+            displayName: member.displayName,
+            department: member.department,
+            rank: row.rank,
             axes: {} as LeaderboardAxesMap,
             medals: [],
             inputs: {
-                usage: { ...usage, netActiveHours: round2(usage.netActiveHours) },
-                knowledge: { ...knowledge, purityRatio: round2(knowledge.purityRatio), crystalPurity },
-                ecosystem,
+                usage: { ...row.usage, netActiveHours: round2(row.usage.netActiveHours) },
+                knowledge: { ...row.knowledge, purityRatio: round2(row.knowledge.purityRatio), crystalPurity: row.crystalPurity },
+                ecosystem: row.ecosystem,
             },
         };
     });
+
+    // Compute previous-window rank deltas for `week` and `month` (never for `all`).
+    if ((input.period === 'week' || input.period === 'month') && window.sinceMs !== null) {
+        const spanMs = (input.period === 'week' ? 7 : 30) * DAY_MS;
+        const prevWindow: LeaderboardWindow = { sinceMs: window.sinceMs - spanMs, untilMs: window.sinceMs };
+        const scoredPrev = scoreMembersForWindow({
+            window: prevWindow,
+            tzOffsetMinutes: input.tzOffsetMinutes,
+            members: input.members,
+            memberIds,
+            usageEvents: input.usageEvents,
+            communityItems: input.communityItems,
+            invocations: input.previousInvocations ?? new Map(),
+            knowledge: input.knowledge,
+        });
+        const prevById = new Map(scoredPrev.map((r) => [r.accountId, r]));
+
+        // Check up to 2 earlier weeks for defending #1 streak on weekly boards.
+        const countChampionStreak = (championId: string): number => {
+            if (input.period !== 'week') return 2;
+            let weeks = 2;
+            const emptyInv = new Map<string, ItemInvocationSummary>();
+            for (let step = 2; step <= 3; step += 1) {
+                const olderWindow: LeaderboardWindow = {
+                    sinceMs: window.sinceMs! - step * spanMs,
+                    untilMs: window.sinceMs! - (step - 1) * spanMs,
+                };
+                const olderRows = scoreMembersForWindow({
+                    window: olderWindow,
+                    tzOffsetMinutes: input.tzOffsetMinutes,
+                    members: input.members,
+                    memberIds,
+                    usageEvents: input.usageEvents,
+                    communityItems: input.communityItems,
+                    invocations: emptyInv,
+                    knowledge: input.knowledge,
+                });
+                const champ = olderRows.find((r) => r.accountId === championId);
+                if (champ && champ.rank === 1 && champ.totalPoints > 0 && (champ.usagePoints > 0 || champ.score.ecosystemPoints > 0)) {
+                    weeks += 1;
+                } else {
+                    break;
+                }
+            }
+            return weeks;
+        };
+
+        for (const entry of entries) {
+            if (entry.totalPoints <= 0) {
+                entry.rankDelta = null;
+                continue;
+            }
+            const prev = prevById.get(entry.accountId);
+            if (!prev || prev.totalPoints <= 0) {
+                entry.rankDelta = { kind: 'new', value: 0 };
+            } else if (entry.rank === 1 && prev.rank === 1) {
+                entry.rankDelta = { kind: 'streak', value: countChampionStreak(entry.accountId) };
+            } else if (prev.rank > entry.rank) {
+                entry.rankDelta = { kind: 'up', value: prev.rank - entry.rank };
+            } else if (prev.rank < entry.rank) {
+                entry.rankDelta = { kind: 'down', value: entry.rank - prev.rank };
+            } else {
+                entry.rankDelta = { kind: 'same', value: 0 };
+            }
+        }
+    }
+
     const rawFor = (e: LeaderboardBoardEntry, axis: LeaderboardAxisKey): number => ({
         focus: e.parts.usage.activeDays + e.parts.usage.activeHours,
         throughput: e.parts.usage.requests + e.parts.usage.tokens,
@@ -301,21 +499,29 @@ export function buildLeaderboardBoard(input: {
             : null;
         eligible.slice(0, 3).forEach((e, i) => e.medals.push({ axis, place: (i + 1) as 1 | 2 | 3 }));
     }
-    entries.sort((a, b) => b.totalPoints - a.totalPoints
-        || b.usagePoints - a.usagePoints
-        || a.displayName.localeCompare(b.displayName)
-        || a.accountId.localeCompare(b.accountId));
-    assignRanks(entries);
+
+    const cheerSummary: Record<string, CheerTargetSummary> = {};
+    if (input.cheers) {
+        for (const [targetId, summary] of input.cheers.entries()) {
+            if (!memberIds.has(targetId)) continue;
+            cheerSummary[targetId] = {
+                totalCount: summary.totalCount,
+                currentWeekFromIds: [...summary.currentWeekFromIds],
+            };
+        }
+    }
 
     return {
         period: input.period,
         tzOffsetMinutes: input.tzOffsetMinutes,
         generatedAt: input.nowMs,
         window,
+        nextSettlementAt: resolveNextWeeklySettlementMs(input.nowMs, input.tzOffsetMinutes),
         knowledgeSnapshotAt: input.knowledge.updatedAt,
         entries,
         axisCounts,
         axisLeaders,
+        cheerSummary,
     };
 }
 
@@ -330,6 +536,12 @@ export interface LeaderboardEntryView extends MemberScore {
     isMe: boolean;
     /** The raw numbers behind the points. Present on the viewer's own entry, and on every entry for managers. */
     inputs?: LeaderboardInputs;
+    avatarUrl: string | null;
+    streakDays: number;
+    dailyHeat: number[];
+    rankDelta: LeaderboardRankDelta | null;
+    cheerCount: number;
+    cheeredByMe: boolean;
 }
 
 export interface LeaderboardResponse {
@@ -337,6 +549,7 @@ export interface LeaderboardResponse {
     tzOffsetMinutes: number;
     generatedAt: number;
     window: LeaderboardWindow;
+    nextSettlementAt: number;
     /** The department filter applied, or null for the whole team. */
     topDeptId: string | null;
     knowledgeSnapshotAt: number | null;
@@ -351,7 +564,7 @@ export interface LeaderboardResponse {
     me: LeaderboardEntryView | null;
 }
 
-/** Shapes a board for one viewer: department filter, `isMe`, and who may see raw inputs. */
+/** Shapes a board for one viewer: department filter, `isMe`, per-viewer cheers, and who may see raw inputs. */
 export function presentLeaderboard(
     board: LeaderboardBoard,
     viewer: { accountId: string; canSeeAllInputs: boolean },
@@ -361,7 +574,17 @@ export function presentLeaderboard(
     const toView = (entry: LeaderboardBoardEntry, rank: number): LeaderboardEntryView => {
         const { inputs, rank: _teamRank, ...rest } = entry;
         const isMe = entry.accountId === viewer.accountId;
-        return { ...rest, rank, isMe, ...(isMe || viewer.canSeeAllInputs ? { inputs } : {}) };
+        const cheer = board.cheerSummary?.[entry.accountId];
+        const cheerCount = cheer?.totalCount ?? 0;
+        const cheeredByMe = !isMe && Boolean(cheer?.currentWeekFromIds.includes(viewer.accountId));
+        return {
+            ...rest,
+            rank,
+            isMe,
+            cheerCount,
+            cheeredByMe,
+            ...(isMe || viewer.canSeeAllInputs ? { inputs } : {}),
+        };
     };
 
     const departments = new Map<string, { topDeptId: string; topDeptName: string | null; memberCount: number }>();
@@ -382,6 +605,7 @@ export function presentLeaderboard(
         tzOffsetMinutes: board.tzOffsetMinutes,
         generatedAt: board.generatedAt,
         window: board.window,
+        nextSettlementAt: board.nextSettlementAt,
         topDeptId,
         knowledgeSnapshotAt: board.knowledgeSnapshotAt,
         tiers: LEADERBOARD_TIERS.map((tier) => ({ ...tier })),

@@ -336,43 +336,124 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         expect(hostStyle(renderer!.root.findByProps({ testID: 'queue-mode-batch' })).backgroundColor).not.toBe('transparent');
     });
 
-    it('numbers rows, links them with a rail only in batch mode, and counts entries from other sessions in the header', async () => {
+    it('numbers rows in a detached gutter, links them with a rail only in batch mode, and keeps the header to a bare count', async () => {
         const items = [
             { key: 'a', preview: 'My own prompt', copyText: 'My own prompt', createdAt: 1, awaitingAgent: false },
-            { key: 'b', preview: '[from your worker · MacMini · Claude · 【编码】Yulor] reporting', copyText: '[from your worker · MacMini · Claude · 【编码】Yulor] reporting', createdAt: 2, awaitingAgent: false },
-            { key: 'c', preview: '[agent mail from Box · Codex · 【总控】Box] hello', copyText: '[agent mail from Box · Codex · 【总控】Box] hello', createdAt: 3, awaitingAgent: false },
+            { key: 'b', preview: '[from your worker · MacMini · Claude · 【方案设计】Yulor queue polish] reporting', copyText: '[from your worker · MacMini · Claude · 【方案设计】Yulor queue polish] reporting', createdAt: 2, awaitingAgent: false },
+            { key: 'c', preview: '[agent mail from Box · Codex · Box inbox] hello', copyText: '[agent mail from Box · Codex · Box inbox] hello', createdAt: 3, awaitingAgent: false },
         ];
         await act(async () => {
             renderer = create(React.createElement(QueueStrip, makeProps({ items, mode: 'batch' })));
         });
         const root = renderer!.root;
-        expect(root.findAllByProps({ testID: 'queue-seq-a' })[0]!.findAllByType('Text')[0]!.props.children).toBe(1);
-        expect(root.findAllByProps({ testID: 'queue-seq-c' })[0]!.findAllByType('Text')[0]!.props.children).toBe(3);
-        expect(root.findAllByProps({ testID: 'queue-rail-a' }).length).toBeGreaterThan(0);
-        expect(root.findAllByProps({ testID: 'queue-rail-c' })).toHaveLength(0);
-        expect(root.findAllByProps({ testID: 'queue-header-count' })[0]!.props.children).toBe('lmc.queue.headerCount · lmc.queue.headerFromOthers');
+        const one = (testID: string) => root.findAllByProps({ testID })[0]!;
+        const textsIn = (node: any) => node.findAllByType('Text').map((n: any) => [].concat(n.props.children).join(''));
 
-        // Source treatment: worker report gets kind label, duty pill and short title, no raw header.
-        const texts = root.findAllByType('Text').map((n: any) => [].concat(n.props.children).join(''));
-        expect(texts).toContain('lmc.queue.kindWorkerReport');
-        expect(texts).toContain('编码');
-        expect(texts).toContain('Yulor');
-        expect(texts.join(' ')).not.toContain('[from your worker');
-        expect(root.findAllByProps({ testID: 'queue-duty-b' }).length).toBeGreaterThan(0);
-        const tileIcon = (key: string) => root.findAllByProps({ testID: `queue-tile-${key}` })[0]!.findAllByType('Ionicons')[0]!.props.name;
-        expect(tileIcon('a')).toBe('time-outline');
-        expect(tileIcon('b')).toBe('arrow-up');
-        expect(tileIcon('c')).toBe('mail-unread-outline');
-        // Restrained palette: neutral monochrome rows, transparent icon slot, 6px dot only for non-human rows.
-        expect(flat(root.findAllByProps({ testID: 'queue-tile-b' })[0]!.props.style)).toMatchObject({ width: 22, height: 22, backgroundColor: 'transparent' });
-        expect(flat(root.findAllByProps({ testID: 'queue-dot-b' })[0]!.props.style)).toMatchObject({ width: 6, height: 6, borderRadius: 999 });
+        // Header: only the concise count, no "N from other sessions" suffix and no decorative dot.
+        expect(one('queue-header-count').props.children).toBe('lmc.queue.headerCount');
+        expect(textsIn(one('queue-header')).join(' ')).not.toContain('headerFromOthers');
+
+        expect(one('queue-seq-a').findAllByType('Text')[0]!.props.children).toBe(1);
+        expect(one('queue-seq-c').findAllByType('Text')[0]!.props.children).toBe(3);
+        expect(one('queue-seq-a').findAllByProps({ testID: 'queue-rail-a' }).length).toBeGreaterThan(0);
+        expect(root.findAllByProps({ testID: 'queue-rail-c' })).toHaveLength(0);
+
+        // The gutter (with its rail) is a sibling of the row body, never inside it, and rows carry no border.
+        for (const key of ['a', 'b', 'c']) {
+            const row = one(`queue-row-${key}`);
+            expect(row.findAllByProps({ testID: `queue-seq-${key}` })).toHaveLength(0);
+            expect(row.findAllByProps({ testID: `queue-rail-${key}` })).toHaveLength(0);
+            expect(row.parent!.children).toContain(one(`queue-seq-${key}`));
+            expect(flat(row.props.style).borderWidth).toBe(0);
+            expect(flat(row.props.style).borderStyle).toBeUndefined();
+        }
+        const rail = flat(one('queue-rail-a').props.style);
+        expect(rail).toMatchObject({ position: 'absolute', left: '50%', width: 1 });
+        // Own prompts stay transparent; inter-session rows get only a soft neutral fill.
+        expect(flat(one('queue-row-a').props.style).backgroundColor).toBe('transparent');
+        expect(flat(one('queue-row-b').props.style).backgroundColor).toBe('rgba(255,255,255,0.045)');
+
+        // Idle rows carry no static icons at all.
+        const icons = root.findAllByType('Ionicons').map((n: any) => n.props.name);
+        for (const name of ['time-outline', 'arrow-up', 'arrow-down', 'mail-unread-outline', 'swap-horizontal', 'alarm-outline']) {
+            expect(icons).not.toContain(name);
+        }
+        expect(root.findAllByProps({ testID: 'queue-status-a' })).toHaveLength(0);
+
+        // Own prompt: no dot, no tag, just the text.
         expect(root.findAllByProps({ testID: 'queue-dot-a' })).toHaveLength(0);
-        expect(flat(root.findAllByProps({ testID: 'queue-row-b' })[0]!.props.style).backgroundColor).not.toContain('0,96,240');
+        expect(root.findAllByProps({ testID: 'queue-duty-a' })).toHaveLength(0);
+        expect(root.findAllByProps({ testID: 'queue-kind-a' })).toHaveLength(0);
+        expect(textsIn(one('queue-row-a'))).toContain('My own prompt');
+
+        // Worker report with a duty: one duty tag + full title, never the verbose kind label beside it.
+        expect(flat(one('queue-dot-b').props.style)).toMatchObject({ width: 6, height: 6, borderRadius: 999, backgroundColor: '#38bdf8' });
+        expect(textsIn(one('queue-duty-b'))).toEqual(['方案设计']);
+        expect(root.findAllByProps({ testID: 'queue-kind-b' })).toHaveLength(0);
+        const rowB = textsIn(one('queue-row-b'));
+        expect(rowB).toContain('Yulor queue polish');
+        expect(rowB).not.toContain('lmc.queue.kindWorkerReport');
+        expect(rowB).not.toContain('lmc.queue.kindShortWorkerReport');
+        expect(rowB.join(' ')).not.toContain('[from your worker');
+        // Full context survives on the accessibility label and web tooltip.
+        const textColB = one('queue-row-b').findAll((n: any) => typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel.includes('方案设计'))[0]!;
+        expect(textColB.props.accessibilityLabel).toBe('lmc.queue.kindWorkerReport · 方案设计 · Yulor queue polish · MacMini · Claude');
+        expect(textColB.props.title).toBe(textColB.props.accessibilityLabel);
+
+        // Mail without a duty: the concise short kind tag + title, muted dot.
+        expect(textsIn(one('queue-kind-c'))).toEqual(['lmc.queue.kindShortAgentMail']);
+        expect(root.findAllByProps({ testID: 'queue-duty-c' })).toHaveLength(0);
+        expect(textsIn(one('queue-row-c'))).toContain('Box inbox');
+        expect(textsIn(one('queue-row-c'))).not.toContain('lmc.queue.kindAgentMail');
+        expect(flat(one('queue-dot-c').props.style)).toMatchObject({ opacity: 0.55 });
 
         await act(async () => {
             renderer!.update(React.createElement(QueueStrip, makeProps({ items, mode: 'sequential' })));
         });
         expect(renderer!.root.findAllByProps({ testID: 'queue-rail-a' })).toHaveLength(0);
+    });
+
+    it('shows a 14px status indicator only for busy, held and settling rows', async () => {
+        let resolvePromote!: (val: boolean) => void;
+        const onPromote = vi.fn(() => new Promise<boolean>((resolve) => { resolvePromote = resolve; }));
+        const items = [
+            { key: 'idle', preview: 'Idle prompt', copyText: 'Idle prompt', createdAt: 1, awaitingAgent: false },
+            { key: 'busy', preview: 'Busy prompt', copyText: 'Busy prompt', createdAt: 2, awaitingAgent: true },
+            { key: 'held', preview: 'Held prompt', copyText: 'Held prompt', createdAt: 3, awaitingAgent: false, editing: true },
+        ];
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({ items, onPromote })));
+        });
+        const root = () => renderer!.root;
+        const status = (key: string) => root().findAllByProps({ testID: `queue-status-${key}` });
+        expect(status('idle')).toHaveLength(0);
+        expect(status('busy')[0]!.findAllByType('ActivityIndicator')).toHaveLength(1);
+        expect(status('held')[0]!.findAllByType('Ionicons')[0]!.props.name).toBe('pause-circle');
+        expect(flat(status('busy')[0]!.props.style)).toMatchObject({ width: 14, height: 14 });
+
+        await act(async () => { root().findByProps({ testID: 'queue-promote-button-idle' }).props.onPress(); });
+        expect(status('idle')[0]!.findAllByType('ActivityIndicator')).toHaveLength(1);
+        await act(async () => { resolvePromote(true); await Promise.resolve(); });
+        expect(status('idle')[0]!.findAllByType('Ionicons')[0]!.props.name).toBe('checkmark-circle');
+    });
+
+    it('puts the optimistic spinner in the same left gutter and continues the rail from queued rows', async () => {
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, makeProps({
+                optimisticItems: [{ id: 'o1', preview: 'Sending now', startedAt: Date.now() }],
+            })));
+        });
+        const root = renderer!.root;
+        const seq = root.findAllByProps({ testID: 'queue-optimistic-seq-o1' })[0]!;
+        expect(seq.findAllByType('ActivityIndicator')).toHaveLength(1);
+        const body = root.findAllByProps({ testID: 'queue-optimistic-row-o1' })[0]!;
+        expect(body.findAllByType('ActivityIndicator')).toHaveLength(0);
+        expect(flat(body.props.style).borderWidth).toBe(0);
+        expect(body.parent!.children).toContain(seq);
+        expect(flat(seq.props.style).width).toBe(flat(root.findAllByProps({ testID: 'queue-seq-k1' })[0]!.props.style).width);
+        // k1 is followed by the optimistic row, so its rail continues; the last row has none.
+        expect(root.findAllByProps({ testID: 'queue-rail-k1' }).length).toBeGreaterThan(0);
+        expect(root.findAllByProps({ testID: 'queue-optimistic-rail-o1' })).toHaveLength(0);
     });
 
     it('folds copy and edit behind a ··· button on narrow strips so actions never clip', async () => {
@@ -462,7 +543,7 @@ describe('send feedback and canvas seam (static source guards)', () => {
         expect(css.slice(css.indexOf('@media (prefers-color-scheme: dark) {\n    html:not(.light) [data-yulor-ambient-mist'))).toContain('mask-image');
     });
 
-    it('renders scheduled routines with alarm icon and localized routine label instead of unrelated peer mail', async () => {
+    it('renders scheduled routines with the short routine tag and full localized label for assistive tech instead of unrelated peer mail', async () => {
         let tree: any;
         try {
             await act(async () => {
@@ -486,13 +567,16 @@ describe('send feedback and canvas seam (static source guards)', () => {
                 })));
             });
             const texts = tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
-            expect(texts.filter((text: string) => text === '定时巡检')).toHaveLength(2);
+            expect(texts.filter((text: string) => text === 'lmc.queue.kindShortRoutine')).toHaveLength(2);
             expect(texts).toContain('Nightly Patrol');
             expect(texts).toContain('Legacy Check');
             expect(texts.join(' ')).not.toContain('Unrelated');
-            expect(texts.join(' ')).not.toContain('lmc.queue.kindAgentMail');
-            const alarmIcons = tree.root.findAllByType('Ionicons').filter((n: any) => n.props.name === 'alarm-outline');
-            expect(alarmIcons).toHaveLength(2);
+            expect(texts.join(' ')).not.toContain('lmc.queue.kindShortAgentMail');
+            // The full localized kind stays available to assistive tech.
+            const labelled = tree.root.findAll((n: any) => typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel.startsWith('定时巡检'));
+            expect(labelled.length).toBeGreaterThanOrEqual(2);
+            // Idle routines no longer carry a static alarm icon.
+            expect(tree.root.findAllByType('Ionicons').filter((n: any) => n.props.name === 'alarm-outline')).toHaveLength(0);
         } finally {
             await act(async () => tree?.unmount());
         }

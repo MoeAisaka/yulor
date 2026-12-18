@@ -6,10 +6,17 @@ import { join } from 'node:path';
 import { invocationStore } from '../marketplace/invocations';
 import { marketplaceStore } from '../marketplace/store';
 import { communityItemIdFor } from '../marketplace/communityShare';
-import { buildLeaderboardBoard, presentLeaderboard, resolveLeaderboardWindow, type LeaderboardUsageEvent } from './board';
+import {
+    buildLeaderboardBoard,
+    presentLeaderboard,
+    resolveLeaderboardWindow,
+    resolveNextWeeklySettlementMs,
+    type LeaderboardUsageEvent,
+} from './board';
+import { resetCheerStoreForTests, resolveCheerWeekKey } from './cheerStore';
 import { knowledgeSnapshotStore } from './knowledgeStore';
 import { externalUsageStore } from './externalUsageStore';
-import { registerLeaderboardRoutes, resetLeaderboardCacheForTests } from './routes';
+import { registerLeaderboardRoutes, resetCheerRateLimitForTests, resetLeaderboardCacheForTests } from './routes';
 import {
     computeActivity,
     computeCrystalPurity,
@@ -183,6 +190,8 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         usageEvents = [];
         usageLoads = 0;
         resetLeaderboardCacheForTests();
+        resetCheerRateLimitForTests();
+        resetCheerStoreForTests();
         externalUsageStore.resetCacheForTests();
         invocationStore.resetMemoForTests();
     });
@@ -375,9 +384,10 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(res.headers['cache-control']).toBe('no-store');
         const body = res.json();
         expect(Object.keys(body).sort()).toEqual([
-            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'window',
+            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'nextSettlementAt', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'window',
         ]);
         expect(body).toMatchObject({ period: 'week', tzOffsetMinutes: 0, topDeptId: null, totalMembers: 4, knowledgeSnapshotAt: null, generatedAt: nowMs });
+        expect(body.nextSettlementAt).toBe(resolveNextWeeklySettlementMs(nowMs, 0));
         expect(body.tiers).toEqual([
             { level: 1, key: 'explorer', minPoints: 0 },
             { level: 2, key: 'practitioner', minPoints: 100 },
@@ -387,7 +397,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         ]);
         const alice = body.entries[0];
         expect(Object.keys(alice).sort()).toEqual([
-            'accountId', 'axes', 'department', 'displayName', 'ecosystemPoints', 'inputs', 'isMe', 'knowledgePoints', 'medals', 'parts', 'rank', 'tier', 'totalPoints', 'usagePoints',
+            'accountId', 'avatarUrl', 'axes', 'cheerCount', 'cheeredByMe', 'dailyHeat', 'department', 'displayName', 'ecosystemPoints', 'inputs', 'isMe', 'knowledgePoints', 'medals', 'parts', 'rank', 'rankDelta', 'streakDays', 'tier', 'totalPoints', 'usagePoints',
         ]);
         // usage: 12 + 0 + 0 + 5 + 0; ecosystem: 20 published + 15 subscriber + 3 effective invocations*4 + 12 like
         expect(alice).toMatchObject({ accountId: 'acct_alice', displayName: 'Alice', isMe: true, rank: 1, usagePoints: 17, ecosystemPoints: 59, totalPoints: 76 });
@@ -641,5 +651,159 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(delRes.json()).toMatchObject({ success: true, sourceKey: 'ext-node-a', removed: true });
         const weekAfterDelete = (await get(app, '/v1/lmc/leaderboard?period=week', 'admin-web')).json();
         expect(weekAfterDelete.me.inputs.usage).toMatchObject({ activeDays: 1, requests: 1, totalTokens: 200_000, activeChannels: 1 });
+    });
+
+    it('computes v3 settlement timestamps, avatarUrl, >14d streaks, 14-day dailyHeat, and previous-window rankDelta', () => {
+        // 2026-06-15 is a Monday; next local Monday is 2026-06-22 00:00 local.
+        const mondayNoonUtc = Date.UTC(2026, 5, 15, 12);
+        expect(resolveNextWeeklySettlementMs(mondayNoonUtc, 0)).toBe(Date.UTC(2026, 5, 22, 0));
+        // Sunday 2026-06-14 23:00 UTC -> next Monday is 1 hour later (2026-06-15 00:00 UTC).
+        expect(resolveNextWeeklySettlementMs(Date.UTC(2026, 5, 14, 23), 0)).toBe(Date.UTC(2026, 5, 15, 0));
+        // UTC+8 (-480): Sunday 2026-06-14 17:00 UTC is already Monday 01:00 local -> next Monday is 2026-06-21 16:00 UTC.
+        expect(resolveNextWeeklySettlementMs(Date.UTC(2026, 5, 14, 17), -480)).toBe(Date.UTC(2026, 5, 21, 16));
+        // UTC-5 (+300): Monday 2026-06-15 02:00 UTC is still Sunday 21:00 local -> next Monday is 2026-06-15 05:00 UTC.
+        expect(resolveNextWeeklySettlementMs(Date.UTC(2026, 5, 15, 2), 300)).toBe(Date.UTC(2026, 5, 15, 5));
+        expect(resolveCheerWeekKey(Date.UTC(2026, 5, 14, 17), -480)).toBe('2026-06-15');
+
+        const membersWithAvatars = [
+            { id: 'acct_admin', displayName: 'Owner', department: null, avatarUrl: 'https://cdn.example.test/owner.png' },
+            { id: 'acct_coadmin', displayName: 'Lead', department: ENG, avatarUrl: '   ' },
+            { id: 'acct_alice', displayName: 'Alice', department: ENG },
+            { id: 'acct_bob', displayName: 'Bob', department: { topDeptId: 'dept-ops', topDeptName: 'Operations' }, avatarUrl: null },
+        ];
+        const today = Date.UTC(2026, 5, 15, 10);
+        const events: LeaderboardUsageEvent[] = [];
+        // Owner: active every day for 20 consecutive days (ending today) with heavy activity -> #1 for 3 weeks straight (streak: 3), streakDays: 20.
+        for (let d = 0; d < 20; d += 1) {
+            events.push({ accountId: 'acct_admin', timestampMs: today - d * DAY, requests: d === 0 ? 40 : 12, tokens: 500_000, channel: 'yulor_web' });
+        }
+        // Lead: active yesterday & 2 days ago only (grace period keeps streakDays=2), strong current week, weak previous week -> rank moves up.
+        events.push({ accountId: 'acct_coadmin', timestampMs: today - DAY, requests: 20, tokens: 400_000, channel: 'yulor_web' });
+        events.push({ accountId: 'acct_coadmin', timestampMs: today - 2 * DAY, requests: 20, tokens: 400_000, channel: 'dingtalk_dm' });
+        events.push({ accountId: 'acct_coadmin', timestampMs: today - 9 * DAY, requests: 1, tokens: 10_000, channel: 'yulor_web' });
+        // Alice: active 2 days ago only (inactive today & yesterday -> streak broken -> 0), weaker this week than last week -> rank moves down.
+        events.push({ accountId: 'acct_alice', timestampMs: today - 2 * DAY, requests: 1, tokens: 10_000, channel: 'yulor_web' });
+        events.push({ accountId: 'acct_alice', timestampMs: today - 8 * DAY, requests: 30, tokens: 500_000, channel: 'yulor_web' });
+        events.push({ accountId: 'acct_alice', timestampMs: today - 9 * DAY, requests: 30, tokens: 500_000, channel: 'dingtalk_dm' });
+        // Bob: only active today (new this week, zero previous week) -> rankDelta { kind: 'new', value: 0 }, streakDays: 1.
+        events.push({ accountId: 'acct_bob', timestampMs: today, requests: 1, tokens: 1000, channel: 'yulor_web' });
+
+        const weekBoard = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs: mondayNoonUtc,
+            members: membersWithAvatars,
+            usageEvents: events,
+            communityItems: [],
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        const owner = weekBoard.entries.find((e) => e.accountId === 'acct_admin')!;
+        const lead = weekBoard.entries.find((e) => e.accountId === 'acct_coadmin')!;
+        const alice = weekBoard.entries.find((e) => e.accountId === 'acct_alice')!;
+        const bob = weekBoard.entries.find((e) => e.accountId === 'acct_bob')!;
+
+        expect(owner.avatarUrl).toBe('https://cdn.example.test/owner.png');
+        expect(lead.avatarUrl).toBeNull();
+        expect(alice.avatarUrl).toBeNull();
+        expect(owner.streakDays).toBe(20);
+        expect(lead.streakDays).toBe(2);
+        expect(alice.streakDays).toBe(0);
+        expect(bob.streakDays).toBe(1);
+        expect(owner.dailyHeat).toHaveLength(14);
+        expect(owner.dailyHeat.every((level) => level >= 1 && level <= 4)).toBe(true);
+        expect(owner.dailyHeat[13]).toBe(4);
+        expect(bob.dailyHeat.slice(0, 13)).toEqual(new Array(13).fill(0));
+        expect(bob.dailyHeat[13]).toBe(1);
+
+        expect(owner.rank).toBe(1);
+        expect(owner.rankDelta).toEqual({ kind: 'streak', value: 3 });
+        expect(lead.rank).toBe(2);
+        expect(lead.rankDelta).toEqual({ kind: 'up', value: 1 });
+        expect(alice.rank).toBe(3);
+        expect(alice.rankDelta).toEqual({ kind: 'down', value: 1 });
+        expect(bob.rankDelta).toEqual({ kind: 'new', value: 0 });
+
+        // `all` period has no previous-window comparison, so rankDelta is always null.
+        const allBoard = buildLeaderboardBoard({
+            period: 'all',
+            tzOffsetMinutes: 0,
+            nowMs: mondayNoonUtc,
+            members: membersWithAvatars,
+            usageEvents: events,
+            communityItems: [],
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        expect(allBoard.entries.every((e) => e.rankDelta === null)).toBe(true);
+    });
+
+    it('enforces auth, self-cheer guard, rate limits, per-viewer isolation, and corrupt-store safety on POST /v1/lmc/leaderboard/cheer', async () => {
+        const app = buildApp();
+        const postCheer = (token: string, payload: unknown, headers: Record<string, string> = {}) => app.inject({
+            method: 'POST',
+            url: '/v1/lmc/leaderboard/cheer',
+            headers: { authorization: `Bearer ${token}`, ...headers },
+            payload: payload as object,
+        });
+
+        // Auth, credential kind, origin, input validation, self-cheer and unknown target guards.
+        expect((await postCheer('nope', { targetAccountId: 'acct_bob' })).statusCode).toBe(401);
+        expect((await postCheer('gone-web', { targetAccountId: 'acct_bob' })).statusCode).toBe(401);
+        expect((await postCheer('alice-session', { targetAccountId: 'acct_bob' })).statusCode).toBe(403);
+        expect((await postCheer('alice-group-session', { targetAccountId: 'acct_bob' })).statusCode).toBe(403);
+        expect((await postCheer('alice-web', { targetAccountId: 'acct_bob' }, { origin: 'https://evil.example.test' })).statusCode).toBe(403);
+        const selfRes = await postCheer('alice-web', { targetAccountId: 'acct_alice' });
+        expect(selfRes.statusCode).toBe(400);
+        expect(selfRes.json().code).toBe('self_cheer_forbidden');
+        expect((await postCheer('alice-web', { targetAccountId: '' })).statusCode).toBe(400);
+        expect((await postCheer('alice-web', { targetAccountId: 'acct_bob', extra: true })).statusCode).toBe(400);
+        const missingRes = await postCheer('alice-web', { targetAccountId: 'acct_missing' });
+        expect(missingRes.statusCode).toBe(404);
+        expect(missingRes.json().code).toBe('member_not_found');
+
+        // Toggle ON writes atomic 0600 JSON and reflects per-viewer `cheeredByMe` across one shared board cache load.
+        const onRes = await postCheer('alice-web', { targetAccountId: 'acct_bob', period: 'week', tzOffsetMinutes: 0 });
+        expect(onRes.statusCode).toBe(200);
+        expect(onRes.json()).toEqual({ targetAccountId: 'acct_bob', cheeredByMe: true, cheerCount: 1 });
+        const cheerFile = join(tempDir, 'lmc-leaderboard-cheers.json');
+        expect(statSync(cheerFile).mode & 0o777).toBe(0o600);
+
+        usageLoads = 0;
+        const aliceBoard = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        const leadBoard = (await get(app, '/v1/lmc/leaderboard?period=week', 'coadmin-web')).json();
+        const bobBoard = (await get(app, '/v1/lmc/leaderboard?period=week', 'bob-web')).json();
+        expect(usageLoads).toBe(1);
+        expect(aliceBoard.entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 1, cheeredByMe: true });
+        expect(leadBoard.entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 1, cheeredByMe: false });
+        expect(bobBoard.me).toMatchObject({ accountId: 'acct_bob', cheerCount: 1, cheeredByMe: false });
+
+        // Toggle OFF clears board cache immediately and decrements back to 0.
+        const offRes = await postCheer('alice-web', { targetAccountId: 'acct_bob', period: 'week', tzOffsetMinutes: 0 });
+        expect(offRes.statusCode).toBe(200);
+        expect(offRes.json()).toEqual({ targetAccountId: 'acct_bob', cheeredByMe: false, cheerCount: 0 });
+        const afterOff = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(afterOff.entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 0, cheeredByMe: false });
+
+        // Rate limit: 30 toggles per 60s window for the same actor -> 31st returns 429; advancing clock >60s recovers.
+        resetCheerRateLimitForTests();
+        for (let i = 0; i < 30; i += 1) {
+            expect((await postCheer('coadmin-web', { targetAccountId: 'acct_bob' })).statusCode).toBe(200);
+        }
+        const limited = await postCheer('coadmin-web', { targetAccountId: 'acct_bob' });
+        expect(limited.statusCode).toBe(429);
+        expect(limited.json().code).toBe('rate_limited');
+        nowMs += 61_000;
+        expect((await postCheer('coadmin-web', { targetAccountId: 'acct_bob' })).statusCode).toBe(200);
+
+        // Corrupt JSON on disk: writes fail closed without wiping the file, while read-only GET still succeeds.
+        writeFileSync(cheerFile, '{corrupt-json', { mode: 0o600 });
+        resetLeaderboardCacheForTests();
+        const corruptWrite = await postCheer('admin-device', { targetAccountId: 'acct_bob' });
+        expect(corruptWrite.statusCode).toBe(500);
+        expect(readFileSync(cheerFile, 'utf8')).toBe('{corrupt-json');
+        const corruptRead = await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web');
+        expect(corruptRead.statusCode).toBe(200);
+        expect(corruptRead.json().entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 0, cheeredByMe: false });
     });
 });

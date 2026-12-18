@@ -3,17 +3,17 @@ import { formatMemberUsernameWithNote } from './memberDisplayName';
 
 describe('formatMemberUsernameWithNote', () => {
     it('leads with adminNote, using full-width parentheses for CJK notes and ASCII parentheses for Latin notes', () => {
-        expect(formatMemberUsernameWithNote('maotiezhu', '小铁')).toBe('小铁（maotiezhu）');
-        expect(formatMemberUsernameWithNote('maotiezhu', 'Alex')).toBe('Alex (maotiezhu)');
-        expect(formatMemberUsernameWithNote('maotiezhu', 'Alex', '', true)).toBe('Alex（maotiezhu）');
-        expect(formatMemberUsernameWithNote('maotiezhu', '小铁', '', false)).toBe('小铁 (maotiezhu)');
+        expect(formatMemberUsernameWithNote('linmo', '林默')).toBe('林默（linmo）');
+        expect(formatMemberUsernameWithNote('linmo', 'Alex')).toBe('Alex (linmo)');
+        expect(formatMemberUsernameWithNote('linmo', 'Alex', '', true)).toBe('Alex（linmo）');
+        expect(formatMemberUsernameWithNote('linmo', '林默', '', false)).toBe('林默 (linmo)');
     });
 
     it('trims whitespace, falls back when username is null, and omits redundant or empty notes', () => {
-        expect(formatMemberUsernameWithNote('maotiezhu', '  小铁  ')).toBe('小铁（maotiezhu）');
-        expect(formatMemberUsernameWithNote('maotiezhu', '   ')).toBe('maotiezhu');
-        expect(formatMemberUsernameWithNote('maotiezhu', null)).toBe('maotiezhu');
-        expect(formatMemberUsernameWithNote('maotiezhu', 'maotiezhu')).toBe('maotiezhu');
-        expect(formatMemberUsernameWithNote(null, '小铁', 'acc-1')).toBe('小铁（acc-1）');
+        expect(formatMemberUsernameWithNote('linmo', '  林默  ')).toBe('林默（linmo）');
+        expect(formatMemberUsernameWithNote('linmo', '   ')).toBe('linmo');
+        expect(formatMemberUsernameWithNote('linmo', null)).toBe('linmo');
+        expect(formatMemberUsernameWithNote('linmo', 'linmo')).toBe('linmo');
+        expect(formatMemberUsernameWithNote(null, '林默', 'acc-1')).toBe('林默（acc-1）');
     });
 });

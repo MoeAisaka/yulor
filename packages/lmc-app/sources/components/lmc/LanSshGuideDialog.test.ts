@@ -411,8 +411,8 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
             mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({
                 status: 'reported',
                 report: {
-                    username: 'xixi',
-                    hostname: 'XIXI-WIN',
+                    username: 'bob',
+                    hostname: 'BOB-WIN',
                     ips: ['192.168.0.66'],
                     os: 'windows',
                     reportedAt: Date.now(),
@@ -440,7 +440,7 @@ describe('LanSshGuideDialog member vs admin host presentation', () => {
             });
 
             expect(findHostNodesByTestId(tree.root, 'lan-ssh-autofill-banner')).toHaveLength(1);
-            expect(collectText(tree.toJSON())).toContain('xixi@192.168.0.66');
+            expect(collectText(tree.toJSON())).toContain('bob@192.168.0.66');
 
             // Expand collapsible full offline script toggle.
             const toggleBtn = tree.root.find((n: any) => n.props?.testID === 'lan-ssh-toggle-full-script' && typeof n.props?.onPress === 'function');

@@ -173,7 +173,7 @@ describe('adminSharingOverview', () => {
         accountDirectoryMock.mockResolvedValueOnce({
             accounts: [
                 { id: 'admin-1', username: 'owner' },
-                { id: 'member-1', username: 'maotiezhu', adminNote: '小铁' },
+                { id: 'member-1', username: 'linmo', adminNote: '林默' },
             ],
         });
         listManagedResourcesMock.mockResolvedValueOnce({ resources: [] });
@@ -183,7 +183,7 @@ describe('adminSharingOverview', () => {
 
         const snap = getAdminSharingOverviewSnapshot();
         expect(snap.memberNameById['admin-1']).toBe('owner');
-        expect(snap.memberNameById['member-1']).toMatch(/^小铁[（(]maotiezhu[）)]$/);
+        expect(snap.memberNameById['member-1']).toMatch(/^林默[（(]linmo[）)]$/);
     });
 
     it('flags a pending account and never asks for the directory; admins are never pending', async () => {
