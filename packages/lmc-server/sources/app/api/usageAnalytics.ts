@@ -1,6 +1,6 @@
 import { quotaHistoryHandler, quotaHistoryRoutes } from './quotaHistory';
 import { z } from 'zod';
-import { UsageRecordSchema, usageTotal, type UsageRecord } from 'lmc-wire';
+import { USAGE_CHANNELS, UsageRecordSchema, usageTotal, type UsageChannel, type UsageRecord } from 'lmc-wire';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import type { Fastify } from './types';
@@ -14,7 +14,8 @@ import {
 } from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
 import { resolveAccountDepartments, type AccountDepartmentInfo } from '@/lmc/access/dingtalk/departments';
-import { getActiveBotTurnAttribution } from '@/lmc/access/dingtalk/botTurnAttribution';
+import { getActiveBotTurnAttribution, getActiveBotTurnChannel } from '@/lmc/access/dingtalk/botTurnAttribution';
+import { parseRuntimeScope } from '@/lmc/access/runtimeScope';
 import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
 import { lmcAuth } from '@/lmc/auth';
 import { decryptResourceJson } from '@/lmc/access/resourceCrypto';
@@ -68,6 +69,38 @@ export function sanitizeUsageAttribution(raw: unknown): UsageAttribution | null 
     return { ...(speakerAccountId ? { speakerAccountId } : {}), speakerStaffId, ...(speakerName ? { speakerName } : {}), department };
 }
 
+const isUsageChannel = (value: unknown): value is UsageChannel =>
+    typeof value === 'string' && (USAGE_CHANNELS as readonly string[]).includes(value);
+
+/**
+ * Channel of a stored usage report: the one decided when it was stored, else (older reports) a group
+ * robot turn when a speaker was recorded, else the web.
+ */
+export function resolveStoredUsageChannel(data: unknown): UsageChannel {
+    const stored = data && typeof data === 'object' ? data as { channel?: unknown; attribution?: unknown } : null;
+    if (isUsageChannel(stored?.channel)) return stored.channel;
+    return stored?.attribution ? 'dingtalk_group' : 'yulor_web';
+}
+
+const emptyChannelUsage = (): Record<UsageChannel, { tokens: number; requests: number }> => ({
+    yulor_web: { tokens: 0, requests: 0 },
+    dingtalk_dm: { tokens: 0, requests: 0 },
+    dingtalk_group: { tokens: 0, requests: 0 },
+});
+
+function addChannelUsage(
+    into: Record<UsageChannel, { tokens: number; requests: number }>,
+    from: Partial<Record<UsageChannel, { tokens: number; requests: number }>> | undefined,
+): void {
+    if (!from) return;
+    for (const channel of USAGE_CHANNELS) {
+        const value = from[channel];
+        if (!value) continue;
+        into[channel].tokens += value.tokens;
+        into[channel].requests += value.requests;
+    }
+}
+
 export function usageAnalyticsHandler(userId: string, connection: ClientConnection) {
     quotaHistoryHandler(userId, connection);
     connection.socket.on('usage-report-v2', async (body: unknown, callback?: (r: { success: boolean }) => void) => {
@@ -78,7 +111,8 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
             callback?.({ success: false }); return;
         }
         try {
-            const incoming = parsed.data;
+            // The channel is decided here, never by the reporting client.
+            const { channel: _clientChannel, ...incoming } = parsed.data;
             const owned = await db.session.findFirst({ where: { id: incoming.sessionId, accountId: userId }, select: { id: true } });
             if (!owned) { callback?.({ success: false }); return; }
             // Allow usage reports from both owned machines and authorized shared-device runs.
@@ -105,16 +139,24 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
             await inTx(async tx => {
                 const identity = { accountId: userId, sessionId: incoming.sessionId, key: incoming.key };
                 const previous = await tx.usageReport.findUnique({ where: { accountId_sessionId_key: identity } });
-                const detail = previous?.data.detail ? mergeUsage(previous.data.detail, incoming) : incoming;
+                const merged: UsageRecord = previous?.data.detail ? mergeUsage(previous.data.detail, incoming) : incoming;
+                const { channel: _storedChannel, ...detail } = merged;
                 if (previous?.data.detail && JSON.stringify(previous.data.detail) === JSON.stringify(detail)) return;
                 // Shared robot session: this usage belongs to whoever is speaking in the current turn (or the
                 // one that just ended), not to the hosting account. A report keeps the speaker it first got.
                 const attribution = sanitizeUsageAttribution(previous?.data.attribution)
                     ?? sanitizeUsageAttribution(getActiveBotTurnAttribution(incoming.sessionId));
+                // Decided once per report, like the speaker: a robot turn running now (or just ended), a
+                // recorded speaker (only group turns have one), a group robot credential, else the web.
+                const channel: UsageChannel = isUsageChannel(previous?.data.channel) ? previous.data.channel
+                    : getActiveBotTurnChannel(incoming.sessionId)
+                    ?? (attribution ? 'dingtalk_group'
+                        : parseRuntimeScope(connection.socket.data?.runtimeScope)?.botMode === 'group' ? 'dingtalk_group'
+                        : 'yulor_web');
                 const data: PrismaJson.UsageReportData = { detail, tokens: { total: usageTotal(detail.tokens),
                     input: detail.tokens.input, output: detail.tokens.output,
                     cache_read: detail.tokens.cacheRead, cache_creation: detail.tokens.cacheWrite }, cost: { total: 0 },
-                    ...(attribution ? { attribution } : {}) };
+                    channel, ...(attribution ? { attribution } : {}) };
                 if (previous) await tx.usageReport.update({ where: { id: previous.id }, data: { data } });
                 else await tx.usageReport.create({ data: { ...identity, data, createdAt: new Date(detail.occurredAt) } });
             });
@@ -143,6 +185,8 @@ export interface TeamUserUsageRow {
         sessions: number;
     };
     engines: Record<string, { tokens: number; requests: number }>;
+    /** Usage by the channel each turn came through (web/app, robot single chat, robot group chat). */
+    channels: Record<UsageChannel, { tokens: number; requests: number }>;
     models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
     hourlyActivity: Array<{ hour: number; requests: number; tokens: number }>;
     frequency: {
@@ -195,6 +239,8 @@ export interface TeamDepartmentUsageRow {
     activeMemberCount: number;
     totals: TeamUserUsageRow['totals'];
     engines: Record<string, { tokens: number; requests: number }>;
+    /** Usage by channel, guest speakers included. */
+    channels: Record<UsageChannel, { tokens: number; requests: number }>;
     models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
     aiTrafficBytes: number;
     /** 0..100, 1 decimal place */
@@ -223,6 +269,8 @@ export interface TeamGuestUsage {
     department: UsageAttribution['department'];
     totals: TeamUserUsageRow['totals'];
     engines: Record<string, { tokens: number; requests: number }>;
+    /** Group robot usage by default when absent. */
+    channels?: Partial<Record<UsageChannel, { tokens: number; requests: number }>>;
     models: ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>;
     aiTrafficBytes: number;
 }
@@ -295,6 +343,7 @@ export function buildTeamDepartmentUsage(
                 activeMemberCount: 0,
                 totals: emptyUsageTotals(),
                 engines: {},
+                channels: emptyChannelUsage(),
                 aiTrafficBytes: 0,
                 accountIds: [],
                 modelMap: new Map(),
@@ -309,6 +358,7 @@ export function buildTeamDepartmentUsage(
         addUsageTotals(bucket.totals, user.totals);
         bucket.aiTrafficBytes += aiBytes;
         bucket.accountIds.push(user.accountId);
+        addChannelUsage(bucket.channels, user.channels);
         for (const [engine, value] of Object.entries(user.engines)) {
             const entry = bucket.engines[engine] ?? (bucket.engines[engine] = { tokens: 0, requests: 0 });
             entry.tokens += value.tokens;
@@ -358,6 +408,7 @@ export function buildTeamDepartmentUsage(
                 activeMemberCount: 0,
                 totals: emptyUsageTotals(),
                 engines: {},
+                channels: emptyChannelUsage(),
                 aiTrafficBytes: 0,
                 accountIds: [],
                 modelMap: new Map(),
@@ -369,6 +420,8 @@ export function buildTeamDepartmentUsage(
         bucket.aiTrafficBytes += guest.aiTrafficBytes;
         bucket.guestTotals = bucket.guestTotals ?? emptyUsageTotals();
         addUsageTotals(bucket.guestTotals, guest.totals);
+        addChannelUsage(bucket.channels, guest.channels
+            ?? { dingtalk_group: { tokens: guest.totals.totalTokens, requests: guest.totals.requests } });
         for (const [engine, value] of Object.entries(guest.engines)) {
             const entry = bucket.engines[engine] ?? (bucket.engines[engine] = { tokens: 0, requests: 0 });
             entry.tokens += value.tokens;
@@ -703,7 +756,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         for (const r of pageRows) {
             const detail = fastReadUsageRecord((r.data as any)?.detail);
             if (!detail) continue;
-            records.push(detail);
+            records.push({ ...detail, channel: resolveStoredUsageChannel(r.data) });
             if (scope === 'team' && typeof r.accountId === 'string' && r.accountId.length > 0) {
                 sessionAccounts[detail.sessionId] = r.accountId;
             }
@@ -899,6 +952,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             requests: number;
             sessionIds: Set<string>;
             engines: Record<string, { tokens: number; requests: number }>;
+            channels: Record<UsageChannel, { tokens: number; requests: number }>;
             models: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
             hourly: Array<{ hour: number; requests: number; tokens: number }>;
             hourBucketCounts: Map<number, number>;
@@ -914,6 +968,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             requests: 0,
             sessionIds: new Set(),
             engines: {},
+            channels: emptyChannelUsage(),
             models: new Map(),
             hourly: Array.from({ length: 24 }, (_, hour) => ({ hour, requests: 0, tokens: 0 })),
             hourBucketCounts: new Map(),
@@ -999,6 +1054,10 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 if (!st.engines[eng]) st.engines[eng] = { tokens: 0, requests: 0 };
                 st.engines[eng].tokens += tot;
                 st.engines[eng].requests += 1;
+
+                const channelEntry = st.channels[resolveStoredUsageChannel(row.data)];
+                channelEntry.tokens += tot;
+                channelEntry.requests += 1;
 
                 const modelKey = `${eng}:${rec.model || 'unknown'}`;
                 const mEntry = st.models.get(modelKey) ?? { model: rec.model || 'unknown', engine: eng, tokens: 0, requests: 0 };
@@ -1093,6 +1152,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     sessions: st.sessionIds.size,
                 },
                 engines: st.engines,
+                channels: st.channels,
                 models: Array.from(st.models.values())
                     .sort((a, b) => b.tokens - a.tokens)
                     .slice(0, 12),
@@ -1135,6 +1195,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             department,
             totals: { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, totalTokens: st.totalTokens, requests: st.requests, sessions: st.sessionIds.size },
             engines: st.engines,
+            channels: st.channels,
             models: Array.from(st.models.values()),
             aiTrafficBytes: Array.from(st.estAiByHour.values()).reduce((acc, est) => acc + est.up + est.down, 0),
         }));

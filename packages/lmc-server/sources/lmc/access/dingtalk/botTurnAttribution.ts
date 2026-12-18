@@ -50,6 +50,51 @@ export function getActiveBotTurnAttribution(sessionId: string, now: number = Dat
     return entry.attribution;
 }
 
+
+/**
+ * Which robot channel the running turn of a session came through (single chat or group chat).
+ * Tracked for every robot turn, company and personal alike, so usage from a session that is
+ * also open on the web is attributed to the channel that actually started the turn. A message
+ * sent from the web or the app clears it at once: that turn belongs to the web.
+ */
+export type BotTurnChannel = 'dingtalk_dm' | 'dingtalk_group';
+
+const channelTurns = new Map<string, { channel: BotTurnChannel; endedAt: number | null }>();
+
+/** Starts (or replaces) the channel of `sessionId`'s running turn. */
+export function setActiveBotTurnChannel(sessionId: string, channel: BotTurnChannel): void {
+    channelTurns.delete(sessionId);
+    channelTurns.set(sessionId, { channel, endedAt: null });
+    while (channelTurns.size > MAX_TRACKED_SESSIONS) {
+        const oldest = channelTurns.keys().next().value;
+        if (oldest === undefined) break;
+        channelTurns.delete(oldest);
+    }
+}
+
+/** Marks the robot turn as finished; its channel stays readable for the grace period. */
+export function markBotTurnChannelEnded(sessionId: string, now: number = Date.now()): void {
+    const entry = channelTurns.get(sessionId);
+    if (entry && entry.endedAt === null) entry.endedAt = now;
+}
+
+/** Forgets the robot channel of `sessionId` at once: the next turn came from the web or the app. */
+export function clearActiveBotTurnChannel(sessionId: string): void {
+    channelTurns.delete(sessionId);
+}
+
+/** The channel of the running robot turn, or of one that ended less than the grace period ago. */
+export function getActiveBotTurnChannel(sessionId: string, now: number = Date.now()): BotTurnChannel | null {
+    const entry = channelTurns.get(sessionId);
+    if (!entry) return null;
+    if (entry.endedAt !== null && now - entry.endedAt > BOT_TURN_ATTRIBUTION_GRACE_MS) {
+        channelTurns.delete(sessionId);
+        return null;
+    }
+    return entry.channel;
+}
+
 export function clearBotTurnAttributionForTest(): void {
     turns.clear();
+    channelTurns.clear();
 }

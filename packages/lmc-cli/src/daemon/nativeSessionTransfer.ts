@@ -225,7 +225,7 @@ async function trySqliteVacuumSnapshot(sourceDbPath: string, tempSnapshotPath: s
 
     // 2. Fallback to sqlite3 CLI if installed on host.
     return new Promise<boolean>((resolvePromise) => {
-        execFile('sqlite3', [sourceDbPath, sql], { timeout: 45_000 }, (err) => {
+        execFile('sqlite3', [sourceDbPath, sql], { timeout: 45_000, windowsHide: true }, (err) => {
             if (err) {
                 safeUnlink(tempSnapshotPath);
                 resolvePromise(false);

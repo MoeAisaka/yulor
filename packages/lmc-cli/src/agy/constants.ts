@@ -22,32 +22,58 @@ export const AGY_BIN = 'agy';
  * the bare name fails with ENOENT even though agy is installed. Resolution order:
  * Explicit LMC_AGY_PATH/HAPPY_AGY_PATH wins and fails closed when invalid.
  * Otherwise resolve an executable on PATH, then the official per-user directory
- * (~/.local/bin on POSIX; LocalAppData/agy/bin on Windows).
+ * (~/.local/bin on POSIX; LocalAppData/agy/bin on Windows). Windows scans PATH
+ * in-process and never spawns `where`/cmd.exe.
  *
  */
-export function findAgyBin(context: { platform?: NodeJS.Platform; home?: string; localAppData?: string } = {}): string | undefined {
+export function findAgyBin(context: { platform?: NodeJS.Platform; home?: string; localAppData?: string; pathEnv?: string } = {}): string | undefined {
   const platform = context.platform ?? process.platform;
   const home = context.home ?? os.homedir();
   const override = process.env.LMC_AGY_PATH || process.env.HAPPY_AGY_PATH;
   if (override) return (platform === 'win32' ? win32.isAbsolute(override) : isAbsolute(override)) && existsSync(override) ? override : undefined;
 
+  if (platform === 'win32') {
+    // Scan PATH in-process: `where` spawns cmd.exe, which flashes a console
+    // window from a detached daemon on every probe. A real agy.exe anywhere
+    // (PATH first, then the official per-user installs) beats a .cmd/.bat
+    // shim, because a shell-less spawn cannot launch batch files.
+    const pathEnv = context.pathEnv ?? process.env.PATH ?? process.env.Path ?? '';
+    const installs = [
+      win32.join(context.localAppData ?? process.env.LOCALAPPDATA ?? win32.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'),
+      win32.join(home, '.local', 'bin', 'agy.exe'),
+    ];
+    return findOnWindowsPath(pathEnv, [`${AGY_BIN}.exe`])
+      ?? installs.find(p => existsSync(p))
+      ?? findOnWindowsPath(pathEnv, [`${AGY_BIN}.cmd`, `${AGY_BIN}.bat`]);
+  }
+
   // Already on PATH? Then the bare name is enough (and respects PATH ordering).
   try {
-    const probe = platform === 'win32'
-      ? `where ${AGY_BIN}`
-      : `command -v ${AGY_BIN}`;
-    const output = execSync(probe, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, encoding: 'utf8' }).toString();
-    const binary = output.split(/\r?\n/).map(p => p.trim()).find(p =>
-      (platform === 'win32' ? win32.isAbsolute(p) && /\.exe$/i.test(p) : isAbsolute(p)) && existsSync(p));
+    const output = execSync(`command -v ${AGY_BIN}`, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, encoding: 'utf8' }).toString();
+    const binary = output.split(/\r?\n/).map(p => p.trim()).find(p => isAbsolute(p) && existsSync(p));
     if (binary) return binary;
   } catch {
     // not on PATH — fall through to the known install location
   }
+  const installed = join(home, '.local', 'bin', AGY_BIN);
+  return existsSync(installed) ? installed : undefined;
+}
 
-  const candidates = platform === 'win32'
-    ? [win32.join(context.localAppData ?? process.env.LOCALAPPDATA ?? win32.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'), win32.join(home, '.local', 'bin', 'agy.exe')]
-    : [join(home, '.local', 'bin', AGY_BIN)];
-  return candidates.find(p => existsSync(p));
+/**
+ * Resolve one of `names` on a Windows PATH without spawning a shell. Segments
+ * are tried in PATH order; within a segment `names` order wins. Relative or
+ * empty segments are ignored so the daemon's cwd cannot plant an executable.
+ */
+function findOnWindowsPath(pathEnv: string, names: readonly string[]): string | undefined {
+  for (const rawSegment of pathEnv.split(';')) {
+    const segment = rawSegment.trim().replace(/^"(.*)"$/, '$1');
+    if (!segment || !win32.isAbsolute(segment)) continue;
+    for (const name of names) {
+      const candidate = win32.join(segment, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }
 
 /**

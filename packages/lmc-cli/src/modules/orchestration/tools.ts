@@ -922,7 +922,7 @@ export function inScope(file: string, scope: string[]): boolean {
 }
 
 const sh = (cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string; spawnFailed: boolean }> => new Promise((resolve) => {
-    execFile(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
+    execFile(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
         const errCode = error ? (error as NodeJS.ErrnoException & { code?: number | string }).code : undefined;
         const numericCode = typeof errCode === 'number' ? errCode : undefined;
         // A spawn-level failure (bad binary, EACCES, killed by timeout/signal)

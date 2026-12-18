@@ -3,6 +3,7 @@ import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { getLmcClientId } from './apiSocket';
 import { accountRequest, type AccountDepartmentInfo } from './apiAccounts';
+import type { UsageChannel } from 'lmc-wire';
 
 export interface UsageDataPoint {
     timestamp: number;
@@ -153,6 +154,8 @@ export interface TeamUserUsageRow {
         sessions: number;
     };
     engines: Record<string, { tokens: number; requests: number }>;
+    /** Per-channel totals; absent on older servers. */
+    channels?: Record<UsageChannel, { tokens: number; requests: number }>;
     models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
     hourlyActivity: Array<{ hour: number; requests: number; tokens: number }>;
     frequency: {
@@ -209,6 +212,8 @@ export interface TeamDepartmentUsageRow {
     activeMemberCount: number;
     totals: TeamUserUsageRow['totals'];
     engines: Record<string, { tokens: number; requests: number }>;
+    /** Per-channel totals; absent on older servers. */
+    channels?: Record<UsageChannel, { tokens: number; requests: number }>;
     models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
     aiTrafficBytes: number;
     sharePct: number;

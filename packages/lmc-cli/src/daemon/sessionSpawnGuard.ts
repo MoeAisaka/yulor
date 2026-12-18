@@ -128,37 +128,48 @@ function lmcCliArguments(proc: RunningProcess): string | undefined {
     // ps-list may omit the interpreter or flatten spaces in a script path.
     // Consume the first script, never an LMC path appearing in its arguments.
     const withoutNode = cmd.replace(/^(?:"(?:[^"]*\/)?node(?:\.exe)?"|'(?:[^']*\/)?node(?:\.exe)?'|(?:[^\s"']*\/)?node(?:\.exe)?)(?:\s+--(?:no-warnings|no-deprecation|enable-source-maps))*\s+/i, '');
-    const entry = withoutNode.match(/^["']?(.+?\.[cm]?js)["']?(?:\s+(.*))?$/);
+    const entry = withoutNode.match(/^["']?(.+?\.[cm]?js)["']?(?:\s+(.*))?$/i);
     if (!entry) return undefined;
-    const installedHappy = /(?:^|\/)(?:happy|happy-cli|happy-coder|link-my-cli)\/dist\/index\.[cm]?js$/.test(entry[1]);
-    const installedLmc = /\/\.lmc\/(?:agent-releases|agent\/releases)\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(entry[1]);
-    if (!installedHappy && !installedLmc && !isRelocatedAgentEntry(entry[1])) return undefined;
+    // Case-insensitive: Windows paths may surface as `.Yulor\CLI\...` or `Dist\Index.MJS`.
+    const installedHappy = /(?:^|\/)(?:happy|happy-cli|happy-coder|link-my-cli)\/dist\/index\.[cm]?js$/i.test(entry[1]);
+    const installedLmc = /\/\.(?:lmc|yulor)\/(?:agent-releases|agent\/releases)\/(?!\.\.?(?:\/|$))[a-z0-9._-]+\/dist\/index\.[cm]?js$/i.test(entry[1]);
+    // ~/.yulor/cli/dist, ~/.yulor/cli/<ver|current>/dist, ~/.yulor/cli/releases/<ver>/dist
+    const installedYulorCli = /\/\.yulor\/cli\/(?:(?:releases\/)?(?!\.\.?(?:\/|$))[a-z0-9._-]+\/)?dist\/index\.[cm]?js$/i.test(entry[1]);
+    if (!installedHappy && !installedLmc && !installedYulorCli && !isRelocatedAgentEntry(entry[1])) return undefined;
     return (entry[2] ?? '').trim();
 }
 
 /**
  * The compatibility install directory (or relocated release storage on Windows/external
  * volumes such as D:\Services\UserData\LMC\agent-releases or ~/.lmc/agent/releases)
- * may live outside ~/.lmc/agent-releases. Accept releases strictly inside either
- * ~/.lmc/agent-releases, ~/.lmc/agent/releases (following symlinks), or the currently
- * running daemon's own parent release root.
+ * may live outside ~/.lmc/agent-releases. Accept releases strictly inside
+ * ~/.lmc/agent-releases, ~/.yulor/agent-releases, ~/.yulor/cli[/releases]
+ * (following symlinks), or the currently running daemon's own parent release root.
+ * `~/.yulor/cli` alone may also hold the entry directly (`~/.yulor/cli/dist/index.mjs`).
  */
 function isRelocatedAgentEntry(entry: string): boolean {
-    const candidateRoots: string[] = [join(homedir(), '.lmc', 'agent-releases')];
+    const home = homedir();
+    const candidateRoots: Array<{ path: string; direct: boolean }> = [
+        { path: join(home, '.lmc', 'agent-releases'), direct: false },
+        { path: join(home, '.yulor', 'agent-releases'), direct: false },
+        { path: join(home, '.yulor', 'cli', 'releases'), direct: false },
+        { path: join(home, '.yulor', 'cli'), direct: true },
+    ];
     try {
         const ownProject = projectPath();
         const ownParent = ownProject ? dirname(ownProject) : '';
         const parentName = ownParent ? basename(ownParent).toLowerCase() : '';
         if (ownParent && (parentName === 'agent-releases' || parentName === 'releases')) {
-            candidateRoots.push(ownParent);
+            candidateRoots.push({ path: ownParent, direct: false });
         }
     } catch {}
+    const isWindows = process.platform === 'win32';
     const normalizedEntry = resolve(entry);
-    for (const rawRoot of candidateRoots) {
+    for (const candidate of candidateRoots) {
         try {
-            const root = realpathSync(rawRoot);
+            const root = realpathSync(candidate.path);
             let local = relative(root, normalizedEntry).split(sep).join('/');
-            if (process.platform === 'win32' && /^[A-Za-z]:/.test(local)) {
+            if (isWindows && /^[A-Za-z]:/.test(local)) {
                 // Case-insensitive drive letter comparison on Windows
                 const rootLower = root.toLowerCase();
                 const entryLower = normalizedEntry.toLowerCase();
@@ -166,7 +177,11 @@ function isRelocatedAgentEntry(entry: string): boolean {
                     local = normalizedEntry.slice(root.length + 1).replace(/\\/g, '/');
                 }
             }
-            if (/^(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/.test(local)) {
+            const versioned = isWindows
+                ? /^(?!\.\.?(?:\/|$))[a-z0-9._-]+\/dist\/index\.[cm]?js$/i
+                : /^(?!\.\.?(?:\/|$))[a-zA-Z0-9._-]+\/dist\/index\.[cm]?js$/;
+            const direct = isWindows ? /^dist\/index\.[cm]?js$/i : /^dist\/index\.[cm]?js$/;
+            if (versioned.test(local) || (candidate.direct && direct.test(local))) {
                 return true;
             }
         } catch {

@@ -20,7 +20,7 @@ export async function listSessionProcesses(): Promise<RunningProcess[]> {
     if (process.platform !== 'win32') return psList();
     const executable = win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const { stdout } = await execFileAsync(executable, [
-        '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(windowsScript, 'utf16le').toString('base64'),
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(windowsScript, 'utf16le').toString('base64'),
     ], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, encoding: 'utf8' });
     const rows: unknown = JSON.parse(stdout.replace(/^\uFEFF/, '').trim());
     if (!Array.isArray(rows)) throw new Error('Invalid Windows session process inventory');

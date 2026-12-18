@@ -22,6 +22,7 @@ import {
 } from "@/lmc/access/memberPolicies";
 import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
 import { botScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
+import { clearActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
 function extractSharedLaunchRecord(meta: Record<string, unknown> | null): Record<string, unknown> {
     const raw = meta?.sharedLaunch;
@@ -563,6 +564,8 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                         return;
                     }
                 }
+                // A turn typed in the web or the app is never a robot turn, even on a session a robot also answers.
+                if (connection.connectionType === 'user-scoped') clearActiveBotTurnChannel(sid);
                 let useLocalId = typeof localId === 'string' ? localId : null;
 
                 // Create encrypted message

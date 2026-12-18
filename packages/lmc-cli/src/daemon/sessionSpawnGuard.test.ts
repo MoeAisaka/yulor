@@ -3,7 +3,10 @@ import { realpathSync } from 'node:fs';
 import { findLiveSessionProcess, findOrphanedSessionPid, SingleFlight, findProviderSessionPid } from './sessionSpawnGuard';
 import type { TrackedSession } from './types';
 
-vi.mock('node:fs', () => ({ realpathSync: vi.fn(() => '/Volumes/External Disk/LMC-runtime/runtime/agent-releases') }));
+// Only ~/.lmc/agent-releases is relocated (symlinked) to an external volume; every
+// other candidate root resolves to itself.
+vi.mock('node:fs', () => ({ realpathSync: vi.fn((p: string) => /[\\/]\.lmc[\\/]agent-releases$/.test(p)
+    ? '/Volumes/External Disk/LMC-runtime/runtime/agent-releases' : p) }));
 
 const tracked = (pid: number, happySessionId?: string): TrackedSession => ({
     startedBy: 'daemon',
@@ -266,4 +269,43 @@ it('fails closed when the relocated installation cannot be resolved', async () =
         happySessionMetadataFromLocalWebhook: { hostPid: 123 } } as TrackedSession;
     expect(await findOrphanedSessionPid(session, async () => [{ pid: 123,
         cmd: 'node /Volumes/External Disk/LMC-runtime/runtime/agent-releases/v1/dist/index.mjs codex' }])).toBeUndefined();
+});
+
+describe('Yulor CLI install layouts', () => {
+    const thread = '01a0ace8-a4f4-7b03-bca9-377ee29d301a';
+    const session = { ...tracked(0, 's'), startedBy: 'persisted' as const,
+        happySessionMetadataFromLocalWebhook: { hostPid: 123 } } as TrackedSession;
+    const at = (cmd: string) => [{ pid: 123, name: 'node', cmd }];
+
+    it.each([
+        '/usr/local/bin/node /Users/dev/.yulor/cli/current/dist/index.mjs claude --started-by daemon',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/dist/index.mjs codex --started-by daemon',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/1.2.295/dist/index.cjs agy --started-by daemon',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/releases/1.2.295/dist/index.js claude',
+        '/usr/local/bin/node /Users/dev/.yulor/agent-releases/1.2.295/dist/index.mjs codex',
+        '/usr/local/bin/node /home/dev/.yulor/agent/releases/1.2.295/dist/index.mjs claude',
+        String.raw`"C:\Program Files\nodejs\node.exe" "C:\Users\Dev\.Yulor\CLI\1.2.295\dist\index.mjs" claude --started-by daemon`,
+        String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.YULOR\cli\Current\Dist\Index.MJS codex --resume abc`,
+    ])('recognizes the Yulor session wrapper: %s', async cmd => {
+        expect(await findOrphanedSessionPid(session, async () => at(cmd))).toBe(123);
+    });
+
+    it('matches a Yulor wrapper by the conversation it resumes', () => {
+        const cmd = `node /Users/dev/.yulor/cli/current/dist/index.mjs codex --resume ${thread}`;
+        expect(findProviderSessionPid([{ pid: 7, cmd }], thread)).toBe(7);
+    });
+
+    it.each([
+        '/usr/local/bin/node /Users/dev/.yulor/cli/current/dist/index.mjs daemon start-sync',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/current/dist/index.mjs mcp',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/../../tmp/dist/index.mjs claude',
+        '/usr/local/bin/node /Users/dev/.yulor/cli/a/b/dist/index.mjs claude',
+        '/usr/local/bin/node /Users/dev/.yulor/other/1.2.295/dist/index.mjs claude',
+        '/usr/local/bin/node /Users/dev/yulor/cli/current/dist/index.mjs claude',
+        '/usr/local/bin/node /opt/unrelated/dist/index.mjs claude',
+        String.raw`"C:\Program Files\nodejs\node.exe" "C:\Users\Dev\Tools\dist\index.mjs" claude`,
+        '/usr/local/bin/node /opt/helper.mjs /Users/dev/.yulor/cli/current/dist/index.mjs claude',
+    ])('rejects non-Yulor or non-session entry fail-closed: %s', async cmd => {
+        expect(await findOrphanedSessionPid(session, async () => at(cmd))).toBeUndefined();
+    });
 });

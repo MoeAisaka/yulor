@@ -304,8 +304,8 @@ export function parseProxyCoreCommand(commandLine: string, readConfig: (path: st
 
 async function findProxyEndpoints(platform: NodeJS.Platform): Promise<ProxyEndpoint[]> {
     const { stdout } = platform !== 'win32'
-        ? await execFileAsync('/bin/ps', ['-axo', 'command='], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
-        : await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        ? await execFileAsync('/bin/ps', ['-axo', 'command='], { timeout: 15000, maxBuffer: 8 * 1024 * 1024, windowsHide: true })
+        : await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
             "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(verge-)?mihomo\\.exe$' } | Select-Object -ExpandProperty CommandLine"],
         { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
     const found: ProxyEndpoint[] = [];
@@ -421,6 +421,7 @@ export async function sampleEstablishedPortOwners(platform: NodeJS.Platform = pr
     const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:ESTABLISHED', '-F', 'pn'], {
         timeout: 8000,
         maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
     });
     return parseLsofEstablishedPorts(stdout);
 }
@@ -428,7 +429,7 @@ export async function sampleEstablishedPortOwners(platform: NodeJS.Platform = pr
 export async function sampleProcessParentsMap(platform: NodeJS.Platform = process.platform): Promise<Map<number, number>> {
     const parents = new Map<number, number>();
     if (platform === 'win32') {
-        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
             'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Csv -NoTypeInformation'],
         { timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
         for (const line of stdout.split(/\r?\n/).slice(1)) {
@@ -437,7 +438,7 @@ export async function sampleProcessParentsMap(platform: NodeJS.Platform = proces
         }
         return parents;
     }
-    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid='], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid='], { timeout: 8000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
     for (const line of stdout.split('\n')) {
         const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
         if (m) parents.set(Number(m[1]), Number(m[2]));
@@ -575,7 +576,7 @@ function startNettop(onDelta: (delta: AttributedTrafficDelta) => void): () => vo
             ...ENGINE_PROCESS_NAMES.flatMap(name => ['-p', name]), '-J', 'bytes_in,bytes_out'],
             // nettop polls its input for keys: on /dev/null that read returns at once and it spins a whole core.
             // An open pipe that is never written to keeps it asleep between samples.
-            { stdio: ['pipe', 'pipe', 'ignore'] });
+            { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
         child.stdin?.on('error', () => {});
         child.stdout?.setEncoding('utf8');
         child.stdout?.on('data', parse);

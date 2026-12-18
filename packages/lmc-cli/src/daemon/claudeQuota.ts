@@ -243,7 +243,7 @@ async function readMacKeychainClaudeCredential(): Promise<ClaudeOAuthCredential 
         execFile(
             '/usr/bin/security',
             ['find-generic-password', '-s', CLAUDE_KEYCHAIN_SERVICE, '-w'],
-            { timeout: 3_000, maxBuffer: MAX_CREDENTIAL_BYTES },
+            { timeout: 3_000, maxBuffer: MAX_CREDENTIAL_BYTES, windowsHide: true },
             (err, stdout) => {
                 if (err || !stdout) {
                     resolve(null);
@@ -483,7 +483,7 @@ function fetchViaSocksProxy(
                 '-',
                 `https://${CLAUDE_USAGE_HOST}${CLAUDE_USAGE_PATH}`,
             ],
-            { timeout: timeoutMs + 1500, maxBuffer: MAX_RESPONSE_BYTES + MAX_HEADER_BYTES },
+            { timeout: timeoutMs + 1500, maxBuffer: MAX_RESPONSE_BYTES + MAX_HEADER_BYTES, windowsHide: true },
             (err, stdout) => {
                 if (err || !stdout) {
                     reject(new Error('socks_request_failed'));

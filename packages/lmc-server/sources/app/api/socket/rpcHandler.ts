@@ -82,6 +82,56 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type RoomSockets = RemoteSocket<DefaultEventsMap, any>[];
 
+// Registration order per method. When a daemon reconnects, the server may not
+// have noticed the old socket's death yet (half-open TCP, replica lag), so the
+// room briefly holds both; the newest registration is the live one.
+// Wall-clock based so sequences from different replicas stay comparable, and
+// strictly increasing within this process so same-millisecond registrations
+// are still ordered.
+let lastRegistrationSeq = 0;
+function nextRegistrationSeq(): number {
+    lastRegistrationSeq = Math.max(Date.now(), lastRegistrationSeq + 1);
+    return lastRegistrationSeq;
+}
+
+type RpcSocketData = { rpcRegisteredAt?: Record<string, number> } | undefined;
+
+function registrationSeq(data: RpcSocketData, method: string): number {
+    return data?.rpcRegisteredAt?.[method] ?? 0;
+}
+
+/**
+ * Pick the socket to dispatch an rpc-call to: the most recently registered
+ * one (ties go to the later element), preferring sockets other than the
+ * caller. Returns the caller only when it is the sole member, so the caller
+ * still gets the explicit self-call error.
+ */
+export function selectRpcTarget<T extends { id: string; data?: RpcSocketData }>(targets: T[], method: string, callerId: string): T | undefined {
+    const others = targets.filter((t) => t.id !== callerId);
+    const pool = others.length > 0 ? others : targets;
+    let best: T | undefined;
+    for (const candidate of pool) {
+        if (!best || registrationSeq(candidate.data, method) >= registrationSeq(best.data, method)) {
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+/**
+ * Remove sockets that registered `method` no later than `mySeq` from the room.
+ * A socket that registered after us (higher sequence) is never touched.
+ */
+async function evictStaleRpcSockets(io: Server, room: string, method: string, selfId: string, mySeq: number): Promise<void> {
+    const members = await fetchRoomSockets(io, room, RPC_LOOKUP_FETCH_TIMEOUTS_MS[0]);
+    for (const other of members) {
+        if (other.id === selfId) continue;
+        if (registrationSeq(other.data, method) > mySeq) continue;
+        log({ module: 'websocket', level: 'warn' }, `Evicting stale socket ${other.id} from ${room}`);
+        other.leave(room);
+    }
+}
+
 /**
  * fetchSockets(room) wrapped with a caller-specified timeout. Returns `[]`
  * and logs on failure (cluster-adapter request timeout, peer replica
@@ -135,8 +185,16 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
                 socket.emit('rpc-error', { type: 'register', error: 'Invalid method name' });
                 return;
             }
-            socket.join(rpcRoom(userId, method));
+            const room = rpcRoom(userId, method);
+            // Stamp before joining so any concurrent lookup that sees us in the
+            // room also sees our registration order.
+            const mySeq = nextRegistrationSeq();
+            socket.data.rpcRegisteredAt = { ...(socket.data.rpcRegisteredAt ?? {}), [method]: mySeq };
+            socket.join(room);
             socket.emit('rpc-registered', { method });
+            evictStaleRpcSockets(io, room, method, socket.id, mySeq).catch((error) => {
+                log({ module: 'websocket', level: 'error' }, `Error evicting stale sockets from ${room}: ${error}`);
+            });
         } catch (error) {
             log({ module: 'websocket', level: 'error' }, `Error in rpc-register: ${error}`);
             socket.emit('rpc-error', { type: 'register', error: 'Internal error' });
@@ -151,6 +209,10 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
                 return;
             }
             socket.leave(rpcRoom(userId, method));
+            if (socket.data.rpcRegisteredAt) {
+                const { [method]: _removed, ...rest } = socket.data.rpcRegisteredAt as Record<string, number>;
+                socket.data.rpcRegisteredAt = rest;
+            }
             socket.emit('rpc-unregistered', { method });
         } catch (error) {
             log({ module: 'websocket', level: 'error' }, `Error in rpc-unregister: ${error}`);
@@ -193,10 +255,10 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
             }
             if (targets.length > 1) {
                 log({ module: 'websocket', level: 'warn' },
-                    `Multiple sockets in ${room} (${targets.length}); using first`);
+                    `Multiple sockets in ${room} (${targets.length}); using newest registration`);
             }
 
-            const target = targets[0];
+            const target = selectRpcTarget(targets, method, socket.id)!;
             if (target.id === socket.id) {
                 finish('self_call');
                 callback?.({ ok: false, error: 'Cannot call RPC on the same socket' });

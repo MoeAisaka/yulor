@@ -26,7 +26,12 @@ fs.mkdirSync(pkgDir, { recursive: true });
 
 function run(cmd, args, cwd = repoRoot) {
   console.log(`▶ ${cmd} ${args.join(' ')}`);
-  cp.execFileSync(cmd, args, { cwd, stdio: 'inherit' });
+  const isWinPnpm = process.platform === 'win32' && cmd === 'pnpm';
+  cp.execFileSync(isWinPnpm ? 'pnpm.cmd' : cmd, args, {
+    cwd,
+    stdio: 'inherit',
+    ...(isWinPnpm ? { shell: true } : {}),
+  });
 }
 
 run('pnpm', ['--filter', 'lmc-wire', 'build']);

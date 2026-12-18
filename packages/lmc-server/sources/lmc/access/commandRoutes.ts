@@ -14,6 +14,7 @@ import { notifySharedSession } from './sessionNotifications';
 import { assertModelSelectionAllowed, isStoredSessionWorker, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { evaluatePromptGuardrails } from './promptGuardrails';
 import { recordAccountTraffic } from './userTelemetry';
+import { clearActiveBotTurnChannel } from './dingtalk/botTurnAttribution';
 import { db } from '@/storage/db';
 
 const ALLOWED_AGENT_MODES_PERMISSIONS = [
@@ -297,6 +298,8 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                 throw err;
             });
             recordAccountTraffic({ accountId: verified.userId, rxBytes: input.content.length, countRequest: true });
+            // A collaborator's web turn is never a robot turn, even on a session a robot also answers.
+            clearActiveBotTurnChannel(sessionId);
             if (result.messages && result.messages.length > 0) {
                 for (const msg of result.messages) {
                     eventRouter.emitUpdate({

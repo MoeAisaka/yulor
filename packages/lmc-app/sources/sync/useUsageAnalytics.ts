@@ -60,7 +60,7 @@ function getAccountCache(scope: UsageQueryScope): CachedAccountUsage {
 }
 
 /** Fast structural guard avoiding per-row Zod overhead across tens of thousands of records on mobile. */
-function coerceUsageRecord(raw: unknown): UsageRecord | null {
+export function coerceUsageRecord(raw: unknown): UsageRecord | null {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
     const engine = r.engine;
@@ -77,6 +77,11 @@ function coerceUsageRecord(raw: unknown): UsageRecord | null {
         || typeof cacheWrite !== 'number' || !Number.isFinite(cacheWrite) || cacheWrite < 0
     ) {
         return null;
+    }
+    // Keep a known channel; drop an unknown one so it normalizes to the default channel downstream.
+    if (r.channel !== undefined && r.channel !== 'yulor_web' && r.channel !== 'dingtalk_dm' && r.channel !== 'dingtalk_group') {
+        const { channel: _dropped, ...rest } = r;
+        return rest as UsageRecord;
     }
     return raw as UsageRecord;
 }

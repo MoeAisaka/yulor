@@ -1,4 +1,4 @@
-import { addUsage, emptyUsage, usageTotal, type AccountQuotaSnapshot, type UsageRecord, type UsageTokens } from 'lmc-wire';
+import { addUsage, emptyUsage, normalizeUsageChannel, USAGE_CHANNELS, usageTotal, type AccountQuotaSnapshot, type UsageChannel, type UsageRecord, type UsageTokens } from 'lmc-wire';
 import { getCurrentLanguage, t, type SupportedLanguage } from '@/text';
 
 export type UsagePeriod = '5hours' | 'today' | '7days' | '30days' | 'month';
@@ -38,14 +38,18 @@ export function fiveHourUsageRange(snapshot: AccountQuotaSnapshot | null | undef
     return { start: window.resetsAt - FIVE_HOURS, end: now + 1, official: true };
 }
 
-export type UsageBucket = { at: number; tokens: UsageTokens; count: number };
+export type UsageChannelTotals = Record<UsageChannel, { tokens: number; count: number }>;
+export const emptyChannelTotals = (): UsageChannelTotals =>
+    Object.fromEntries(USAGE_CHANNELS.map(c => [c, { tokens: 0, count: 0 }])) as UsageChannelTotals;
+export type UsageBucket = { at: number; tokens: UsageTokens; count: number; channels: UsageChannelTotals };
 export type UsageGroup = { id: string; tokens: UsageTokens; count: number; last: number; engines: string[] };
 export function summarizeUsage(records: UsageRecord[], period: UsagePeriod, now: number,
-    filters: { engine?: string; machineId?: string; sessionId?: string; monthOffset?: number; range?: UsageTimeRange } = {}) {
+    filters: { engine?: string; machineId?: string; sessionId?: string; channel?: UsageChannel | ''; monthOffset?: number; range?: UsageTimeRange } = {}) {
     const range = filters.range ?? usageRange(period, now, filters.monthOffset);
     const selected = [...new Map(records.map(r => [`${r.sessionId}:${r.key}`, r])).values()].filter(r =>
         r.occurredAt >= range.start && r.occurredAt < range.end && (!filters.engine || r.engine === filters.engine)
-        && (!filters.machineId || r.machineId === filters.machineId) && (!filters.sessionId || r.sessionId === filters.sessionId));
+        && (!filters.machineId || r.machineId === filters.machineId) && (!filters.sessionId || r.sessionId === filters.sessionId)
+        && (!filters.channel || normalizeUsageChannel(r.channel) === filters.channel));
     const bucketAt = (time: number) => {
         if (period === '5hours') return Math.floor(time / QUARTER_HOUR) * QUARTER_HOUR;
         const d = new Date(time);
@@ -56,7 +60,7 @@ export function summarizeUsage(records: UsageRecord[], period: UsagePeriod, now:
     const buckets = new Map<number, UsageBucket>();
     const date = new Date(bucketAt(range.start));
     while (date.getTime() < range.end) {
-        const at = date.getTime(); buckets.set(at, { at, tokens: emptyUsage(), count: 0 });
+        const at = date.getTime(); buckets.set(at, { at, tokens: emptyUsage(), count: 0, channels: emptyChannelTotals() });
         if (period === '5hours') date.setTime(date.getTime() + QUARTER_HOUR);
         else if (period === 'today') date.setTime(date.getTime() + 3600_000);
         else date.setDate(date.getDate() + 1);
@@ -65,6 +69,7 @@ export function summarizeUsage(records: UsageRecord[], period: UsagePeriod, now:
     const engines = new Map<string, UsageGroup>();
     const models = new Map<string, UsageGroup>();
     let total = emptyUsage(), recent = 0;
+    const channels = emptyChannelTotals();
     const pulse = Array.from({ length: 30 }, (_, i) => ({ at: Math.floor(now / 60_000) * 60_000 - (29 - i) * 60_000, tokens: emptyUsage(), count: 0 }));
     const group = (map: Map<string, UsageGroup>, id: string, r: UsageRecord) => {
         const value = map.get(id) ?? { id, tokens: emptyUsage(), count: 0, last: 0, engines: [] };
@@ -74,17 +79,19 @@ export function summarizeUsage(records: UsageRecord[], period: UsagePeriod, now:
     };
     for (const r of selected) {
         total = addUsage(total, r.tokens);
+        const tokenSum = usageTotal(r.tokens), channel = normalizeUsageChannel(r.channel);
+        channels[channel].tokens += tokenSum; channels[channel].count++;
         const b = buckets.get(bucketAt(r.occurredAt));
-        if (b) { b.tokens = addUsage(b.tokens, r.tokens); b.count++; }
+        if (b) { b.tokens = addUsage(b.tokens, r.tokens); b.count++; b.channels[channel].tokens += tokenSum; b.channels[channel].count++; }
         group(sessions, r.sessionId, r); group(engines, r.engine, r); group(models, `${r.engine} · ${r.model ?? t('lmc.usage.unreportedModel')}`, r);
-        if (r.occurredAt >= now - 600_000) recent += usageTotal(r.tokens);
+        if (r.occurredAt >= now - 600_000) recent += tokenSum;
         const minute = Math.floor(r.occurredAt / 60_000) * 60_000;
         const p = pulse.find(p => p.at === minute); if (p) { p.tokens = addUsage(p.tokens, r.tokens); p.count++; }
     }
     const sorted = (map: Map<string, UsageGroup>) => [...map.values()].sort((a, b) => usageTotal(b.tokens) - usageTotal(a.tokens));
     const denominator = total.input + total.cacheRead + total.cacheWrite;
     return { range, total, count: selected.length, sessions: sorted(sessions), engines: sorted(engines), models: sorted(models),
-        buckets: [...buckets.values()], pulse, perMinute: recent / 10,
+        buckets: [...buckets.values()], channels, pulse, perMinute: recent / 10,
         cacheRate: denominator ? total.cacheRead / denominator : null,
         records: selected.sort((a, b) => b.occurredAt - a.occurredAt) };
 }
@@ -98,7 +105,7 @@ export function usageCalendar(buckets: UsageBucket[], now: number, monthOffset =
     const days: UsageCalendarDay[] = [];
     for (let day = 1; day <= new Date(year, month + 1, 0).getDate(); day++) {
         const at = new Date(year, month, day).getTime(), end = new Date(year, month, day + 1).getTime();
-        const bucket = byDay.get(at) ?? { at, tokens: emptyUsage(), count: 0 };
+        const bucket = byDay.get(at) ?? { at, tokens: emptyUsage(), count: 0, channels: emptyChannelTotals() };
         const state = at > now ? 'future' : bucket.count > 0 ? 'recorded' : collectedSince !== null && end <= collectedSince ? 'uncollected' : 'empty';
         days.push({ ...bucket, day, end, state, level: bucket.count ? Math.max(1, Math.ceil(Math.sqrt(usageTotal(bucket.tokens) / max) * 4)) : 0 });
     }

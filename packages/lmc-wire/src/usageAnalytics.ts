@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+export const USAGE_CHANNELS = ['yulor_web', 'dingtalk_dm', 'dingtalk_group'] as const;
+export type UsageChannel = (typeof USAGE_CHANNELS)[number];
+export const UsageChannelSchema = z.enum(USAGE_CHANNELS);
+export function normalizeUsageChannel(raw: unknown): UsageChannel {
+    return raw === 'dingtalk_dm' || raw === 'dingtalk_group' ? raw : 'yulor_web';
+}
+
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 /** Disjoint categories: cache is never added twice to input. No billing inference. */
 export const UsageTokensSchema = z.object({ input: count, output: count, cacheRead: count, cacheWrite: count });
@@ -13,6 +20,7 @@ export const UsageRecordSchema = z.object({
     machineId: z.string().min(1).max(200),
     occurredAt: z.number().int().positive(),
     tokens: UsageTokensSchema,
+    channel: UsageChannelSchema.optional(),
 });
 export type UsageRecord = z.infer<typeof UsageRecordSchema>;
 export const usageTotal = (t: UsageTokens) => t.input + t.output + t.cacheRead + t.cacheWrite;

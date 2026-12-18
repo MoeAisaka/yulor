@@ -1627,6 +1627,13 @@ export async function startDaemon(): Promise<void> {
         ...s,
         defaultWorkspaceDir: result.path,
       }));
+      // Keep declared metadata synchronized so reconnects/heartbeats never
+      // revert defaultWorkspaceDir to the startup path.
+      declaredMachineMetadata = {
+        ...declaredMachineMetadata,
+        defaultWorkspaceDir: result.path,
+      };
+      apiMachine.declareMetadata(declaredMachineMetadata);
       await apiMachine.updateMachineMetadata((m) => ({
         ...m!,
         defaultWorkspaceDir: result.path,

@@ -51,7 +51,7 @@ import {
     type BotSender,
     type DingtalkBotBackend,
 } from './botBridge';
-import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearBotTurnAttributionForTest, getActiveBotTurnAttribution } from './botTurnAttribution';
+import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearActiveBotTurnChannel, clearBotTurnAttributionForTest, getActiveBotTurnAttribution, getActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL } from './botReply';
 import { BOT_MEDIA_MAX_FILE_BYTES, DINGTALK_MESSAGE_FILE_DOWNLOAD_URL, type BotMediaFile } from './botMedia';
@@ -2236,5 +2236,53 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         const w = chat({ runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] } });
         await w.turn(group('切到 carbon'));
         expect(w.meta()).toMatchObject({ displayText: '[群成员：Alice] 切到 carbon', model: 'gemini-4-neon' });
+    });
+});
+
+describe('usage channel of robot turns', () => {
+    const allowlisted = { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 };
+
+    it('marks every single-chat turn as dingtalk_dm while it runs and for the grace period after it', async () => {
+        clearBotTurnAttributionForTest();
+        const w = world();
+        w.member('staff001');
+        const seen: Array<ReturnType<typeof getActiveBotTurnChannel>> = [];
+        await w.turn(dm('hello'), (sessionId) => {
+            seen.push(getActiveBotTurnChannel(sessionId));
+            w.emit(sessionId, turnEnd);
+        });
+        expect(seen).toEqual(['dingtalk_dm']);
+        const sessionId = w.posted[0].sessionId;
+        // A single chat has no speaker attribution: only the channel is tracked.
+        expect(getActiveBotTurnAttribution(sessionId)).toBeNull();
+        expect(getActiveBotTurnChannel(sessionId, Date.now())).toBe('dingtalk_dm');
+        expect(getActiveBotTurnChannel(sessionId, Date.now() + BOT_TURN_ATTRIBUTION_GRACE_MS + 1_000)).toBeNull();
+    });
+
+    it('marks group turns as dingtalk_group, and a web turn clears the robot channel at once', async () => {
+        clearBotTurnAttributionForTest();
+        const w = world({ runtime: allowlisted });
+        w.member('staff001');
+        const seen: Array<ReturnType<typeof getActiveBotTurnChannel>> = [];
+        await w.turn(group('第一个问题'), (sessionId) => {
+            seen.push(getActiveBotTurnChannel(sessionId));
+            w.emit(sessionId, turnEnd);
+        });
+        expect(seen).toEqual(['dingtalk_group']);
+        const sessionId = w.posted[0].sessionId;
+        expect(getActiveBotTurnChannel(sessionId)).toBe('dingtalk_group');
+        clearActiveBotTurnChannel(sessionId);
+        expect(getActiveBotTurnChannel(sessionId)).toBeNull();
+    });
+
+    it('clears the channel immediately when the message is refused before it is stored', async () => {
+        clearBotTurnAttributionForTest();
+        const w = world({ governance: new AccessError(403, 'prompt_policy_blocked', 'blocked') });
+        w.member('staff001');
+        await w.turn(dm('hello'));
+        expect(w.created).toHaveLength(1);
+        expect(w.posted).toHaveLength(0);
+        // Refused before posting (`!replyOpen`): cleared immediately in `finally` with no grace window.
+        expect(getActiveBotTurnChannel('sess-1', Date.now())).toBeNull();
     });
 });

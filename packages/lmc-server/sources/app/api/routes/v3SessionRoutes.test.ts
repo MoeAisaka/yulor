@@ -238,6 +238,7 @@ vi.mock("@/app/events/eventRouter", () => ({
 }));
 
 import { v3SessionRoutes } from "./v3SessionRoutes";
+import { clearBotTurnAttributionForTest, getActiveBotTurnChannel, setActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
 async function createApp() {
     const app = fastify();
@@ -251,6 +252,8 @@ async function createApp() {
             return reply.code(401).send({ error: "Unauthorized" });
         }
         request.userId = userId;
+        const authKind = request.headers["x-auth-kind"];
+        if (typeof authKind === "string") request.authKind = authKind;
     });
 
     v3SessionRoutes(typed);
@@ -588,5 +591,25 @@ describe("v3SessionRoutes", () => {
             }
         });
         expect(wrongOwner.statusCode).toBe(404);
+    });
+
+    it("clears the robot channel of a session on a web send, never on an agent send", async () => {
+        clearBotTurnAttributionForTest();
+        seedSession({ id: "session-1", accountId: "user-1", seq: 0 });
+        app = await createApp();
+        const send = (localId: string, authKind?: string) => app.inject({
+            method: "POST",
+            url: "/v3/sessions/session-1/messages",
+            headers: { "x-user-id": "user-1", ...(authKind ? { "x-auth-kind": authKind } : {}) },
+            payload: { messages: [{ localId, content: `enc-${localId}` }] }
+        });
+
+        setActiveBotTurnChannel("session-1", "dingtalk_dm");
+        expect((await send("agent-1", "session")).statusCode).toBe(200);
+        expect(getActiveBotTurnChannel("session-1")).toBe("dingtalk_dm");
+
+        expect((await send("web-1", "web")).statusCode).toBe(200);
+        expect(getActiveBotTurnChannel("session-1")).toBeNull();
+        clearBotTurnAttributionForTest();
     });
 });

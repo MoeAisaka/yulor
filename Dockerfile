@@ -78,7 +78,7 @@ RUN pnpm --filter lmc-wire --fail-if-no-match build
 
 COPY --from=web-builder /srv/web /srv/web
 COPY deploy/lmc/docker-entrypoint.sh /usr/local/bin/yulor-entrypoint.sh
-RUN chmod +x /usr/local/bin/yulor-entrypoint.sh && mkdir -p /srv/data
+RUN sed -i 's/\r$//' /usr/local/bin/yulor-entrypoint.sh && chmod +x /usr/local/bin/yulor-entrypoint.sh && mkdir -p /srv/data
 
 ENV NODE_ENV=production
 ENV LMC_BIND_HOST=0.0.0.0

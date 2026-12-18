@@ -228,3 +228,52 @@ describe('compactTokens unit formatting', () => {
         expect(hybrid.totalBytes).toBe(5_500_000 + hybrid.estimatedBytes);
     });
 });
+
+describe('usage channels', () => {
+    const at = (h: number) => new Date(2026, 9, 5, h, 10).getTime();
+    const records = [
+        make({ key: 'u2:a', occurredAt: at(9) }),
+        make({ key: 'u2:b', occurredAt: at(9), channel: 'dingtalk_dm' }),
+        make({ key: 'u2:c', occurredAt: at(10), channel: 'dingtalk_group', tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+        // Legacy or unknown channels count as the default channel.
+        make({ key: 'u2:d', occurredAt: at(10), channel: 'smoke-signal' as unknown as UsageRecord['channel'] }),
+    ];
+    it('buckets each slot by channel and reconciles with the slot total', () => {
+        const s = summarizeUsage(records, 'today', now);
+        expect(s.channels).toEqual({ yulor_web: { tokens: 200, count: 2 }, dingtalk_dm: { tokens: 100, count: 1 }, dingtalk_group: { tokens: 2, count: 1 } });
+        const nine = s.buckets.find(b => b.at === new Date(2026, 9, 5, 9).getTime())!;
+        expect(nine.channels.yulor_web).toEqual({ tokens: 100, count: 1 });
+        expect(nine.channels.dingtalk_dm).toEqual({ tokens: 100, count: 1 });
+        for (const b of s.buckets) {
+            expect(Object.values(b.channels).reduce((n, c) => n + c.tokens, 0)).toBe(usageTotal(b.tokens));
+            expect(Object.values(b.channels).reduce((n, c) => n + c.count, 0)).toBe(b.count);
+        }
+        expect(s.buckets.every(b => b.channels.dingtalk_group.count >= 0)).toBe(true);
+    });
+    it('filters by channel, treating a missing channel as the default one, and an empty filter as all', () => {
+        expect(summarizeUsage(records, 'today', now, { channel: 'dingtalk_group' }).count).toBe(1);
+        const web = summarizeUsage(records, 'today', now, { channel: 'yulor_web' });
+        expect(web.records.map(r => r.key).sort()).toEqual(['u2:a', 'u2:d']);
+        expect(web.channels.dingtalk_dm.count).toBe(0);
+        expect(summarizeUsage(records, 'today', now, { channel: '' }).count).toBe(4);
+    });
+    it('gives empty calendar days zeroed channels', () => {
+        const days = usageCalendar([], now).days;
+        expect(days[0].channels).toEqual({ yulor_web: { tokens: 0, count: 0 }, dingtalk_dm: { tokens: 0, count: 0 }, dingtalk_group: { tokens: 0, count: 0 } });
+    });
+});
+
+describe('usage record coercion keeps channels', () => {
+    it('preserves a valid channel and drops an unknown one', async () => {
+        vi.doMock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'web' } }));
+        vi.doMock('./apiSocket', () => ({ apiSocket: {} }));
+        vi.doMock('./storage', () => ({ storage: { getState: () => ({}) } }));
+        const { coerceUsageRecord } = await import('./useUsageAnalytics');
+        expect(coerceUsageRecord(make({ channel: 'dingtalk_group' }))?.channel).toBe('dingtalk_group');
+        expect(coerceUsageRecord(make())?.channel).toBeUndefined();
+        const unknown = coerceUsageRecord({ ...make(), channel: 'fax' });
+        expect(unknown).not.toBeNull();
+        expect(unknown && 'channel' in unknown).toBe(false);
+        expect(coerceUsageRecord({ ...make(), engine: 'other' })).toBeNull();
+    });
+});

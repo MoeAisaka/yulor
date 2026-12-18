@@ -1,3 +1,6 @@
 
+# Keep shell scripts LF-only so Windows checkouts never break Linux Docker entrypoints.
+*.sh text eol=lf
+
 # Keep applied Prisma migrations byte-for-byte; generated SQL ends with a blank line.
 packages/lmc-server/prisma/migrations/**/*.sql whitespace=-blank-at-eof

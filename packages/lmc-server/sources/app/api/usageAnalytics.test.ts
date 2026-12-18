@@ -41,10 +41,14 @@ import {
 } from '@/lmc/access/userTelemetry';
 import {
     BOT_TURN_ATTRIBUTION_GRACE_MS,
+    clearActiveBotTurnChannel,
     clearBotTurnAttributionForTest,
     getActiveBotTurnAttribution,
+    getActiveBotTurnChannel,
     markBotTurnAttributionEnded,
+    markBotTurnChannelEnded,
     setActiveBotTurnAttribution,
+    setActiveBotTurnChannel,
 } from '@/lmc/access/dingtalk/botTurnAttribution';
 import {
     sanitizeUsageAttribution,
@@ -52,6 +56,7 @@ import {
     buildTeamDepartmentUsage,
     mergeUsage,
     resetUsageAnalyticsCachesForTests,
+    resolveStoredUsageChannel,
     UNASSIGNED_DEPARTMENT_ID,
     usageAnalyticsHandler,
     usageAnalyticsRoutes,
@@ -968,5 +973,186 @@ describe('per-speaker attribution of shared robot sessions (v2.10.50)', () => {
         ]);
         expect(rows[0].subDepartments).toEqual([expect.objectContaining({ deptId: '110', memberCount: 0, accountIds: [], sharePct: 66.7 })]);
         expect(rows.reduce((acc, row) => acc + tenths(row.sharePct), 0)).toBe(1000);
+    });
+});
+
+describe('server-authoritative usage channel (v2.10.54)', () => {
+    const DESIGN = { primaryDeptId: '200', topDeptId: '200', topDeptName: 'Design', leafDeptId: '200', leafDeptName: 'Design', deptPath: 'Design', ancestorIds: ['200'] };
+    beforeEach(() => clearBotTurnAttributionForTest());
+    const connect = (runtimeScope?: unknown) => {
+        let handler: any;
+        usageAnalyticsHandler('host', { connectionType: 'session-scoped', sessionId: 's1', socket: { data: runtimeScope ? { runtimeScope } : {}, on: (_: string, fn: any) => { handler = fn; } } } as any);
+        return async (body: unknown, previous: unknown = null) => {
+            const reply = vi.fn();
+            mocks.usageReport.findUnique.mockResolvedValueOnce(previous);
+            await handler(body, reply);
+            expect(reply).toHaveBeenLastCalledWith({ success: true });
+        };
+    };
+    const lastCreated = () => mocks.usageReport.create.mock.calls.at(-1)![0].data.data;
+
+    it('tracks the robot channel per session with a 30 s grace period, a web clear, and a bounded map', () => {
+        const t0 = 1_000_000;
+        expect(getActiveBotTurnChannel('s1', t0)).toBeNull();
+        setActiveBotTurnChannel('s1', 'dingtalk_dm');
+        expect(getActiveBotTurnChannel('s1', t0 + 10 * 60_000)).toBe('dingtalk_dm'); // a long turn stays tracked
+        expect(getActiveBotTurnChannel('other', t0)).toBeNull();
+        markBotTurnChannelEnded('s1', t0);
+        markBotTurnChannelEnded('s1', t0 + 20_000); // ending twice never extends the window
+        expect(getActiveBotTurnChannel('s1', t0 + BOT_TURN_ATTRIBUTION_GRACE_MS)).toBe('dingtalk_dm');
+        expect(getActiveBotTurnChannel('s1', t0 + BOT_TURN_ATTRIBUTION_GRACE_MS + 1)).toBeNull();
+        expect(getActiveBotTurnChannel('s1', t0)).toBeNull(); // gone for good once expired
+        // A new turn supersedes; a web message clears it at once, even mid-turn.
+        setActiveBotTurnChannel('s1', 'dingtalk_dm');
+        setActiveBotTurnChannel('s1', 'dingtalk_group');
+        expect(getActiveBotTurnChannel('s1')).toBe('dingtalk_group');
+        clearActiveBotTurnChannel('s1');
+        expect(getActiveBotTurnChannel('s1')).toBeNull();
+        clearActiveBotTurnChannel('never-tracked'); // harmless
+        // Bounded: the oldest session is evicted first.
+        for (let i = 0; i <= 2_000; i += 1) setActiveBotTurnChannel(`cap-${i}`, 'dingtalk_dm');
+        expect(getActiveBotTurnChannel('cap-0')).toBeNull();
+        expect(getActiveBotTurnChannel('cap-1')).toBe('dingtalk_dm');
+        expect(getActiveBotTurnChannel('cap-2000')).toBe('dingtalk_dm');
+        // The test reset clears channels together with speakers.
+        setActiveBotTurnAttribution('cap-1', { speakerAccountId: null, speakerStaffId: 'staff-1', speakerName: null, department: null });
+        clearBotTurnAttributionForTest();
+        expect(getActiveBotTurnChannel('cap-1')).toBeNull();
+        expect(getActiveBotTurnAttribution('cap-1')).toBeNull();
+    });
+
+    it('ignores a client-supplied channel and stores the server-resolved one', async () => {
+        const send = connect();
+        await send({ ...record, key: 'u2:claude:spoof', channel: 'dingtalk_group' });
+        expect(lastCreated().channel).toBe('yulor_web');
+        expect('channel' in lastCreated().detail).toBe(false);
+        expect('attribution' in lastCreated()).toBe(false);
+    });
+
+    it('resolves the channel from the running robot turn, its grace period, and a web clear', async () => {
+        const send = connect();
+        setActiveBotTurnChannel('s1', 'dingtalk_dm');
+        await send({ ...record, key: 'u2:claude:dm', channel: 'yulor_web' });
+        expect(lastCreated().channel).toBe('dingtalk_dm');
+        markBotTurnChannelEnded('s1');
+        await send({ ...record, key: 'u2:claude:dm-late' });
+        expect(lastCreated().channel).toBe('dingtalk_dm'); // inside the grace period
+        // The same DM session is used from the web: the web message clears the channel.
+        clearActiveBotTurnChannel('s1');
+        await send({ ...record, key: 'u2:claude:web' });
+        expect(lastCreated().channel).toBe('yulor_web');
+        // Group turn without a speaker (personal robot in a group) is still a group turn.
+        setActiveBotTurnChannel('s1', 'dingtalk_group');
+        await send({ ...record, key: 'u2:claude:group' });
+        expect(lastCreated().channel).toBe('dingtalk_group');
+        // Another session is never affected.
+        expect(getActiveBotTurnChannel('s2')).toBeNull();
+    });
+
+    it('falls back to the speaker attribution, then the group credential, else the web', async () => {
+        setActiveBotTurnAttribution('s1', { speakerAccountId: null, speakerStaffId: 'staff-guest', speakerName: null, department: DESIGN });
+        await connect()({ ...record, key: 'u2:claude:attributed' });
+        expect(lastCreated()).toMatchObject({ channel: 'dingtalk_group', attribution: { speakerStaffId: 'staff-guest' } });
+        clearBotTurnAttributionForTest();
+        await connect({ sessionId: 's1', machineId: 'm1', botMode: 'group' })({ ...record, key: 'u2:claude:group-token' });
+        expect(lastCreated().channel).toBe('dingtalk_group');
+        await connect({ sessionId: 's1', machineId: 'm1', botMode: 'dm' })({ ...record, key: 'u2:claude:dm-token' });
+        expect(lastCreated().channel).toBe('yulor_web');
+        await connect({ sessionId: 's1', machineId: 'm1' })({ ...record, key: 'u2:claude:plain-token' });
+        expect(lastCreated().channel).toBe('yulor_web');
+    });
+
+    it('keeps the first channel of a report on later fragments', async () => {
+        const send = connect();
+        const previous = { id: 'row-1', data: { detail: record, tokens: { total: 100 }, cost: { total: 0 }, channel: 'dingtalk_dm' } };
+        setActiveBotTurnChannel('s1', 'dingtalk_group');
+        await send({ ...record, tokens: { ...record.tokens, output: 99 }, channel: 'yulor_web' }, previous);
+        const updated = mocks.usageReport.update.mock.calls[0][0].data.data;
+        expect(updated.channel).toBe('dingtalk_dm');
+        expect(updated.detail.tokens.output).toBe(99);
+        expect('channel' in updated.detail).toBe(false);
+        // A stored value that is not a channel is never trusted: resolved afresh.
+        await send({ ...record, tokens: { ...record.tokens, output: 120 } }, { ...previous, data: { ...previous.data, channel: 'bogus' } });
+        expect(mocks.usageReport.update.mock.calls[1][0].data.data.channel).toBe('dingtalk_group');
+    });
+
+    it('resolves stored channels for older reports', () => {
+        expect(resolveStoredUsageChannel({ channel: 'dingtalk_dm' })).toBe('dingtalk_dm');
+        expect(resolveStoredUsageChannel({ channel: 'dingtalk_dm', attribution: { speakerStaffId: 'x' } })).toBe('dingtalk_dm');
+        expect(resolveStoredUsageChannel({ attribution: { speakerStaffId: 'x' } })).toBe('dingtalk_group');
+        expect(resolveStoredUsageChannel({ channel: 'bogus' })).toBe('yulor_web');
+        expect(resolveStoredUsageChannel({})).toBe('yulor_web');
+        expect(resolveStoredUsageChannel(null)).toBe('yulor_web');
+    });
+
+    it('returns the resolved channel on every /v2/usage/query record', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'owner'; });
+        usageAnalyticsRoutes(app as any);
+        const start = record.occurredAt, end = start + 86400_000;
+        const rowTime = new Date(start + 1000);
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            { id: 'a', createdAt: rowTime, data: { detail: { ...record, key: 'u2:a' }, channel: 'dingtalk_dm' } },
+            { id: 'b', createdAt: rowTime, data: { detail: { ...record, key: 'u2:b' }, attribution: { speakerStaffId: 'staff-1' } } },
+            { id: 'c', createdAt: rowTime, data: { detail: { ...record, key: 'u2:c' } } },
+            { id: 'd', createdAt: rowTime, data: { detail: { ...record, key: 'u2:d', channel: 'dingtalk_group' } } }, // detail never decides
+        ]);
+        mocks.usageReport.findFirst.mockResolvedValueOnce(null);
+        const res = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end } });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().records.map((r: any) => [r.key, r.channel])).toEqual([
+            ['u2:a', 'dingtalk_dm'], ['u2:b', 'dingtalk_group'], ['u2:c', 'yulor_web'], ['u2:d', 'yulor_web'],
+        ]);
+        for (const r of res.json().records) expect(UsageRecordSchema.safeParse(r).success).toBe(true);
+        await app.close();
+    });
+
+    it('breaks team usage down by channel on member and department rows, guests included', async () => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'host'; });
+        usageAnalyticsRoutes(app as any);
+        const start = record.occurredAt - 3600_000;
+        const end = start + 86400_000;
+        const report = (id: string, input: number, extra: Record<string, unknown> = {}) => ({
+            id, accountId: 'host', sessionId: 's1', createdAt: new Date(record.occurredAt),
+            data: { detail: { ...record, key: id, tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 } }, ...extra },
+        });
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'host', username: 'host', role: 'admin', enabled: true },
+            { id: 'u-member', username: 'member', role: 'member', enabled: true },
+        ]);
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            report('web', 100, { channel: 'yulor_web' }),
+            report('legacy', 10), // stored before channels existed: the web
+            report('dm', 200, { channel: 'dingtalk_dm' }),
+            report('group-member', 300, { channel: 'dingtalk_group', attribution: { speakerAccountId: 'u-member', speakerStaffId: 'staff-1', department: DESIGN } }),
+            report('group-guest', 50, { attribution: { speakerStaffId: 'staff-guest', department: DESIGN } }), // legacy group row
+        ]);
+        mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+        mocks.session.groupBy.mockResolvedValueOnce([]);
+        mocks.listAdminNotes.mockReturnValueOnce({});
+        mocks.resolveAccountDepartments.mockResolvedValueOnce(new Map<string, TeamUserUsageRow['department']>([['host', null], ['u-member', DESIGN]]));
+        const body = (await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } })).json();
+        const users = Object.fromEntries(body.users.map((u: any) => [u.accountId, u]));
+        expect(users.host.channels).toEqual({ yulor_web: { tokens: 110, requests: 2 }, dingtalk_dm: { tokens: 200, requests: 1 }, dingtalk_group: { tokens: 0, requests: 0 } });
+        expect(users['u-member'].channels).toEqual({ yulor_web: { tokens: 0, requests: 0 }, dingtalk_dm: { tokens: 0, requests: 0 }, dingtalk_group: { tokens: 300, requests: 1 } });
+        const depts = Object.fromEntries(body.departments.map((d: any) => [d.deptId, d]));
+        expect(depts['200'].channels).toEqual({ yulor_web: { tokens: 0, requests: 0 }, dingtalk_dm: { tokens: 0, requests: 0 }, dingtalk_group: { tokens: 350, requests: 2 } });
+        expect(depts[UNASSIGNED_DEPARTMENT_ID].channels).toEqual({ yulor_web: { tokens: 110, requests: 2 }, dingtalk_dm: { tokens: 200, requests: 1 }, dingtalk_group: { tokens: 0, requests: 0 } });
+        // Channels partition the totals exactly.
+        for (const row of [...body.users, ...body.departments]) {
+            const sum = Object.values(row.channels as Record<string, { tokens: number; requests: number }>).reduce((acc, v) => ({ tokens: acc.tokens + v.tokens, requests: acc.requests + v.requests }), { tokens: 0, requests: 0 });
+            expect(sum).toEqual({ tokens: row.totals.totalTokens, requests: row.totals.requests });
+        }
+        await app.close();
+    });
+
+    it('counts guest usage without a channel breakdown as group usage in department rows', () => {
+        const rows = buildTeamDepartmentUsage([], undefined, [
+            { department: DESIGN, totals: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 5, requests: 2, sessions: 1 }, engines: {}, models: [], aiTrafficBytes: 0 },
+            { department: DESIGN, totals: { input: 7, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 7, requests: 1, sessions: 1 }, engines: {}, models: [], aiTrafficBytes: 0, channels: { dingtalk_group: { tokens: 7, requests: 1 } } },
+        ]);
+        expect(rows[0].channels).toEqual({ yulor_web: { tokens: 0, requests: 0 }, dingtalk_dm: { tokens: 0, requests: 0 }, dingtalk_group: { tokens: 12, requests: 3 } });
     });
 });

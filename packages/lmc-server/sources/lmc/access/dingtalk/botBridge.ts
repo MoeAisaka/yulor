@@ -33,7 +33,7 @@ import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './con
 import { createBotReplySession, replyViaSessionWebhook, type BotReplyTimers } from './botReply';
 import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
-import { markBotTurnAttributionEnded, setActiveBotTurnAttribution } from './botTurnAttribution';
+import { clearActiveBotTurnChannel, markBotTurnAttributionEnded, markBotTurnChannelEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_USER_ID_RE } from './service';
 import { createDingtalkStreamClient, type DingtalkStreamClient, type DingtalkStreamStatus } from './streamClient';
@@ -1422,6 +1422,7 @@ export function createDingtalkBotBridge(deps: {
         aborts.add(abort);
         armWatchdog(true);
         let replyOpen = false;
+        let channelTracked = false;
         try {
             reader = await deps.backend.openSessionReader(sender.accountId, sessionId);
             // Single chat only: pictures and files go into the session before the text that refers to them.
@@ -1443,6 +1444,9 @@ export function createDingtalkBotBridge(deps: {
                 }
             }
             const turnText = text || BOT_MEDIA_ONLY_TEXT;
+            // Usage reported from here on came through the robot (single chat or group chat).
+            setActiveBotTurnChannel(sessionId, inbound.isGroup ? 'dingtalk_group' : 'dingtalk_dm');
+            channelTracked = true;
             // Usage reported from here on belongs to the speaker, not to the host account.
             if (speaker) {
                 setActiveBotTurnAttribution(sessionId, {
@@ -1533,6 +1537,10 @@ export function createDingtalkBotBridge(deps: {
             unsubscribe();
             reader?.close();
             if (speaker) markBotTurnAttributionEnded(sessionId);
+            if (channelTracked) {
+                if (replyOpen) markBotTurnChannelEnded(sessionId);
+                else clearActiveBotTurnChannel(sessionId);
+            }
         }
     }
 

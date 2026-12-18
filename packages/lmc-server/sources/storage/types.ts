@@ -19,6 +19,11 @@ declare global {
                 [key: string]: number;
             };
             /**
+             * Channel the turn that produced this usage came through, decided by the server when the
+             * report is first stored and never changed afterwards. Absent on reports stored before it existed.
+             */
+            channel?: import('lmc-wire').UsageChannel;
+            /**
              * Who caused this usage when it ran in a shared robot session hosted by another account
              * (unified DingTalk group sessions). Absent everywhere else.
              */

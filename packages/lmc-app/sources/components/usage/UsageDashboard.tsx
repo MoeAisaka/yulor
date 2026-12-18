@@ -27,10 +27,11 @@ import {
 import type { UsageAnalyticsState, UsageQueryScope } from '@/sync/useUsageAnalytics';
 import type { UsageOverviewMetricsResponse } from '@/sync/apiUsage';
 import { formatTraffic } from '@/utils/lmc/aiTraffic';
-import { emptyUsage, usageTotal, type AccountQuotaSnapshot } from 'lmc-wire';
+import { emptyUsage, usageTotal, type AccountQuotaSnapshot, type UsageChannel } from 'lmc-wire';
 import { UsageSessionDetails } from './UsageSessionDetails';
 import { AiTrafficCard, type AiTrafficMachine } from './AiTrafficCard';
 import { UsageCalendar } from './UsageCalendar';
+import { ChannelUsageChartCard } from './ChannelUsageChartCard';
 import { DeviceStatusPanel } from './DeviceStatusPanel';
 import type { MachineDispatchState } from './MachineDispatchSection';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
@@ -212,7 +213,7 @@ function webTransition(duration: number, ...properties: string[]): ViewStyle | n
 }
 
 /** Compact 30-minute activity sparkline embedded directly inside the Live Rate KPI card. */
-function MiniPulseSparkline({ buckets, activeColor, emptyColor }: { buckets: UsageBucket[]; activeColor: string; emptyColor: string }) {
+function MiniPulseSparkline({ buckets, activeColor, emptyColor }: { buckets: Array<Pick<UsageBucket, 'at' | 'tokens' | 'count'>>; activeColor: string; emptyColor: string }) {
     const max = Math.max(1, ...buckets.map(b => usageTotal(b.tokens)));
     const count = Math.max(1, buckets.length);
     const w = 120, h = 22, gap = 1.2;
@@ -437,6 +438,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [width, setWidth] = React.useState(1000);
     const [devicePickerOpen, setDevicePickerOpen] = React.useState(false);
     const [engine, setEngine] = React.useState('');
+    const [channel, setChannel] = React.useState<UsageChannel | ''>('');
     const [machineId, setMachine] = React.useState('');
     const [sessionId, setSession] = React.useState('');
     const [selectedAt, setSelectedAt] = React.useState<number | null>(null);
@@ -470,15 +472,20 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const stackEngineFilters = width < 480;
     const monthOffset = props.monthOffset ?? 0;
     const window = React.useMemo(() => fiveHourUsageRange(props.quotaSnapshot, engine, props.now), [props.quotaSnapshot, engine, props.now]);
-    const scope = { engine, machineId, sessionId, monthOffset, ...(props.period === '5hours' ? { range: window } : {}) };
+    const scope = { engine, machineId, sessionId, channel, monthOffset, ...(props.period === '5hours' ? { range: window } : {}) };
     const summary = React.useMemo(
         () => summarizeUsage(props.records, props.period, props.now, scope),
-        [props.records, props.period, props.now, engine, machineId, sessionId, monthOffset, window],
+        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window],
     );
     // Unfiltered engine totals (still respects machineId & sessionId) so engine selector pills always display comparable totals.
     const engineSummary = React.useMemo(
         () => (engine ? summarizeUsage(props.records, props.period, props.now, { ...scope, engine: '' }) : summary),
-        [props.records, props.period, props.now, engine, machineId, sessionId, monthOffset, window, summary],
+        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
+    );
+    // Unfiltered channel view (still respects every other filter) so the stacked chart can dim rather than drop channels.
+    const channelSummary = React.useMemo(
+        () => (channel ? summarizeUsage(props.records, props.period, props.now, { ...scope, channel: '' }) : summary),
+        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
     );
 
     React.useEffect(() => { setSelectedAt(null); setSelectedConcIdx(null); }, [engine, machineId, sessionId, props.period, monthOffset, props.viewScope]);
@@ -490,10 +497,10 @@ export function UsageDashboard(props: UsageDashboardProps) {
     );
     const overviewAiTraffic = React.useMemo(
         () => resolveOverviewAiTraffic(
-            !engine && !machineId && !sessionId ? props.overviewMetrics?.traffic : null,
+            !engine && !machineId && !sessionId && !channel ? props.overviewMetrics?.traffic : null,
             summary.records,
         ),
-        [props.overviewMetrics?.traffic, summary.records, engine, machineId, sessionId],
+        [props.overviewMetrics?.traffic, summary.records, engine, machineId, sessionId, channel],
     );
     const trafficSourceLabel = overviewAiTraffic.source === 'measured'
         ? t('lmc.usage.aiTrafficSourceMeasured')
@@ -1041,6 +1048,19 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 </DashboardCard>
                             </View>
 
+                            <ChannelUsageChartCard
+                                buckets={channelSummary.buckets}
+                                totals={channelSummary.channels}
+                                period={props.period}
+                                channel={channel}
+                                onChannel={setChannel}
+                                selectedAt={selectedBucket?.at ?? null}
+                                onSelectAt={setSelectedAt}
+                                ready={ready}
+                                emptyLabel={emptyChartLabel}
+                                style={styles.card}
+                            />
+
                             {/* Hourly Concurrency Distribution Card */}
                             <DashboardCard testID="usage-hourly-concurrency-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
                                 <View style={styles.spread}>
@@ -1097,7 +1117,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 ownedSessionIds={props.ownedSessionIds}
                                 total={usageTotal(breakdown.total)}
                                 ready={ready}
-                                scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${selectedAt}`}
+                                scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${channel}:${selectedAt}`}
                                 onSession={props.onSession}
                                 onFilterSession={id => {
                                     setSession(id);

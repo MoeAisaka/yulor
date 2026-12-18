@@ -89,6 +89,7 @@ function runGit(
             maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
             env: opts.env ?? process.env,
             input: opts.input,
+            windowsHide: true,
         });
         return { ok: true, stdout };
     } catch (error: any) {

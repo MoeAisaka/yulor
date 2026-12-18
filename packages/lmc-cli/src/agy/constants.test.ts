@@ -40,15 +40,23 @@ describe('resolveAgyBin', () => {
     expect(() => resolveAgyBin()).toThrow(/configured Antigravity executable/);
   });
 
-  it('hides the PATH probe so detached Windows daemons do not flash a console', () => {
+  it('hides the POSIX PATH probe', () => {
     delete process.env.HAPPY_AGY_PATH;
 
-    findAgyBin();
+    findAgyBin({ platform: 'linux', home: '/nonexistent-home' });
 
     expect(mockedExecSync).toHaveBeenCalledWith(
-      expect.stringMatching(/^(where|command -v) agy$/),
+      'command -v agy',
       { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, encoding: 'utf8' },
     );
+  });
+
+  it('never spawns `where` (cmd.exe) to probe PATH on Windows', () => {
+    delete process.env.HAPPY_AGY_PATH;
+
+    findAgyBin({ platform: 'win32', home: 'C:\\Users\\Nobody', localAppData: 'C:\\Users\\Nobody\\AppData\\Local', pathEnv: 'C:\\Nope\\bin' });
+
+    expect(mockedExecSync).not.toHaveBeenCalled();
   });
 
   it('uses an explicit multi-day --print-timeout (168h) instead of 0 to avoid agy 30m background-wait fallback', () => {

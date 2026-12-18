@@ -269,7 +269,7 @@ export class ApiMachineClient {
                 const wt = createdWorktree;
                 createdWorktree = null;
                 await new Promise<void>((res) => {
-                    execFile('git', ['worktree', 'remove', '--force', wt.worktreePath], { cwd: directory, timeout: 30_000 }, (err, _stdout, stderr) => {
+                    execFile('git', ['worktree', 'remove', '--force', wt.worktreePath], { cwd: directory, timeout: 30_000, windowsHide: true }, (err, _stdout, stderr) => {
                         if (err) {
                             logger.warn(`[API MACHINE] Failed to remove remote worktree ${wt.worktreePath}: ${stderr?.trim() || err.message}`);
                         }
@@ -278,7 +278,7 @@ export class ApiMachineClient {
                 });
                 if (wt.branchCreated) {
                     await new Promise<void>((res) => {
-                        execFile('git', ['branch', '-D', wt.branch], { cwd: directory, timeout: 15_000 }, (err, _stdout, stderr) => {
+                        execFile('git', ['branch', '-D', wt.branch], { cwd: directory, timeout: 15_000, windowsHide: true }, (err, _stdout, stderr) => {
                             if (err) {
                                 logger.warn(`[API MACHINE] Failed to delete remote worktree branch ${wt.branch}: ${stderr?.trim() || err.message}`);
                             }

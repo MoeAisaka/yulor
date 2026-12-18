@@ -35,7 +35,7 @@ export function sampleMachineCpu(platform = process.platform): MachineCpuSample 
 export async function sampleMachineMemory(platform = process.platform): Promise<MachineMemorySample> {
     const totalBytes = os.totalmem();
     if (platform === 'darwin') {
-        const { stdout } = await execFileAsync('vm_stat', [], { timeout: 5000 });
+        const { stdout } = await execFileAsync('vm_stat', [], { timeout: 5000, windowsHide: true });
         return { totalBytes, availableBytes: Math.min(totalBytes, parseVmStatAvailable(stdout)) };
     }
     if (platform === 'linux') {
@@ -56,12 +56,12 @@ export function parseVmStatAvailable(output: string): number {
 /** Every process on the machine with its parent and resident set, for tree sums. */
 export async function sampleProcessTable(platform = process.platform): Promise<ProcessRecord[]> {
     if (platform === 'win32') {
-        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
             'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Csv -NoTypeInformation'],
         { timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
         return parseWindowsProcessCsv(stdout);
     }
-    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,rss='], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,rss='], { timeout: 10000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     return parsePsTable(stdout);
 }
 

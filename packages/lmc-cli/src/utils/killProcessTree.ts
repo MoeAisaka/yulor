@@ -123,7 +123,7 @@ export async function reapOrphanedPreviewCdpBrowsers(
         try {
             const { stdout } = await execFileAsync(
                 'powershell.exe',
-                ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+                ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
                 { timeout: 15_000, windowsHide: true, encoding: 'utf8' },
             );
             const n = Number(stdout.replace(/^\uFEFF/, '').trim());

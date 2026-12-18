@@ -14,6 +14,7 @@ import { allocateSessionSeqBatch, allocateUserSeq } from "@/storage/seq";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { z } from "zod";
 import { type Fastify } from "../types";
+import { clearActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
 // Pagination contract:
 //   - after_seq=N  → forward sync: messages with seq > N, ordered ASC.
@@ -216,6 +217,8 @@ export function v3SessionRoutes(app: Fastify) {
                 throw error;
             }
         }
+        // A turn sent from the web or the app is never a robot turn, even on a session a robot also answers.
+        if (request.authKind === 'web') clearActiveBotTurnChannel(sessionId);
         const contentByLocalId = new Map(uniqueMessages.map((message) => [message.localId, message.content]));
 
         const txResult = await db.$transaction(async (tx) => {
