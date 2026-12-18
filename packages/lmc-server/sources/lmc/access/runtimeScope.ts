@@ -64,8 +64,9 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     ) return true;
     if (pathname === '/v1/lmc/orchestration/spawn-worker' || pathname === '/v1/lmc/cluster/runs' || /^\/v1\/lmc\/machines\/[^/]+\/runs$/.test(pathname)) return true;
     if (pathname.startsWith('/v1/lmc/agent/')) return true;
-    // The team leaderboard names every member; a public group robot never reads it.
+    // The team leaderboard and feedback board name members; a public group robot never reads them.
     if (pathname === '/v1/lmc/leaderboard' || pathname.startsWith('/v1/lmc/leaderboard/')) return true;
+    if (pathname === '/v1/lmc/feedback' || pathname.startsWith('/v1/lmc/feedback/')) return true;
     return false;
 }
 
@@ -172,6 +173,7 @@ export async function allowsRuntimeHttp(
         return body?.sessionId === scope.sessionId;
     }
 
+    if (method === 'GET' && (pathname === '/v1/lmc/feedback' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname))) return true;
     if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
     if (method === 'POST' && pathname === '/v1/files') {
         if (typeof body?.id !== 'string') return false;

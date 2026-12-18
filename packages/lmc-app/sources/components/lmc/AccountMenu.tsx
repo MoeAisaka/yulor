@@ -1,5 +1,6 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
+import { openFeedback } from '@/components/lmc/FeedbackDialog';
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -251,6 +252,7 @@ export function AccountMenu({
                 {canOpenLeaderboard && (
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
+                <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} />
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />

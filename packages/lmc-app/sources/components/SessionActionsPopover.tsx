@@ -1,7 +1,9 @@
 import { accountMe } from '@/sync/apiAccounts';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { uiTones } from '@/components/ui/tokens';
 import { openResourceSharing, openSessionProjectAssign, removeSessionFromPinnedProject } from '@/components/lmc/lazyDialogs';
 import { matchSessionToPinnedProject, pinnedProjectDraftFromSession } from '@/sync/pinnedProjects';
+import { canViewFullTechnicalDetails } from '@/utils/lmc/technicalViewer';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ScrollView, Modal as RNModal, Platform, View, useWindowDimensions } from 'react-native';
@@ -199,11 +201,12 @@ export function SessionActionsPopover({
     }, [visible, sessionId, session?.shared]);
     const pinnedProjects = useSetting('pinnedProjects');
     const sessionProjectOverrides = useSetting('sessionProjectOverrides');
+    const allowHostProjects = canViewFullTechnicalDetails(useCurrentLmcAccount());
     // Pinned-project actions: shown once a project exists, or when this session has a folder to pin.
     const currentProject = session && pinnedProjects?.length
         ? matchSessionToPinnedProject(session, pinnedProjects, sessionProjectOverrides)
         : null;
-    const projectActionsAvailable = Boolean(session && !session.shared && ((pinnedProjects?.length ?? 0) > 0 || pinnedProjectDraftFromSession(session)));
+    const projectActionsAvailable = Boolean(session && !session.shared && ((pinnedProjects?.length ?? 0) > 0 || pinnedProjectDraftFromSession(session, { allowHost: allowHostProjects })));
     const projectRowCount = projectActionsAvailable ? (currentProject ? 2 : 1) : 0;
     const { actionItems: actions } = useSessionQuickActions(session!, {
         onAfterArchive,

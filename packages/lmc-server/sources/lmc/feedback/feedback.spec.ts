@@ -1,0 +1,435 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AccountRole } from '../access/policy';
+import { registerFeedbackRoutes, resetFeedbackRateLimitsForTests } from './routes';
+import { feedbackStore, SAFE_ATTACHMENT_NAME_RE } from './store';
+
+const VALID_PNG = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+const VALID_WEBP = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00', 'binary');
+
+describe('feedback board store and Fastify routes', () => {
+    const prevDataDir = process.env.DATA_DIR;
+    let tempDir = '';
+    let clock = 1_797_600_000_000;
+
+    const ORIGIN = 'https://yulor.example.test';
+    const TOKENS: Record<string, { userId: string; kind: string; extras?: unknown }> = {
+        'admin-web': { userId: 'acct_admin', kind: 'web' },
+        'coadmin-web': { userId: 'acct_coadmin', kind: 'web' },
+        'member-a-web': { userId: 'acct_a', kind: 'web' },
+        'member-b-web': { userId: 'acct_b', kind: 'web' },
+        'member-a-session': { userId: 'acct_a', kind: 'session' },
+        'group-bot-session': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_grp', machineId: 'mach_1', botMode: 'group' } },
+    };
+    const ACCOUNTS: Record<string, { id: string; role: AccountRole; enabled: boolean }> = {
+        acct_admin: { id: 'acct_admin', role: 'admin', enabled: true },
+        acct_coadmin: { id: 'acct_coadmin', role: 'co_admin', enabled: true },
+        acct_a: { id: 'acct_a', role: 'member', enabled: true },
+        acct_b: { id: 'acct_b', role: 'member', enabled: true },
+    };
+    const MEMBERS = [
+        { id: 'acct_admin', displayName: 'Admin User', department: { topDeptName: 'Platform' } },
+        { id: 'acct_coadmin', displayName: 'CoAdmin User', department: { topDeptName: 'Platform' } },
+        { id: 'acct_a', displayName: 'Alice', department: { topDeptName: 'Product' } },
+        { id: 'acct_b', displayName: 'Bob', department: { topDeptName: 'Design' } },
+    ];
+
+    beforeEach(() => {
+        tempDir = mkdtempSync(join(tmpdir(), 'lmc-feedback-test-'));
+        process.env.DATA_DIR = tempDir;
+        clock = 1_797_600_000_000;
+        resetFeedbackRateLimitsForTests();
+    });
+
+    afterEach(() => {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = prevDataDir;
+        if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    function buildApp() {
+        const app = Fastify();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => MEMBERS,
+            now: () => clock,
+        });
+        return app;
+    }
+
+    it('supports full lifecycle: create with screenshots, list/filter/sort/counts, vote toggle, comments, triage, and delete with attachment cleanup', async () => {
+        const app = buildApp();
+        try {
+            // 1. Create feedback with valid PNG + WEBP screenshots
+            const createRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: {
+                    category: 'bug',
+                    title: 'Mermaid diagram fails to zoom',
+                    description: 'Clicking a rendered diagram does not open fullscreen preview.',
+                    env: { appVersion: '2.10.60', platform: 'web', theme: 'dark', viewport: '1440x900', language: 'zh-Hans' },
+                    attachments: [
+                        { mimeType: 'image/png', base64: VALID_PNG.toString('base64') },
+                        { mimeType: 'image/webp', base64: `data:image/webp;base64,${VALID_WEBP.toString('base64')}` },
+                    ],
+                },
+            });
+            expect(createRes.statusCode).toBe(201);
+            const created = createRes.json().item;
+            expect(created.id).toMatch(/^fb_[a-f0-9]{12}$/);
+            expect(created.authorName).toBe('Alice');
+            expect(created.authorDepartment).toBe('Product');
+            expect(created.status).toBe('open');
+            expect(created.voteCount).toBe(1);
+            expect(created.votedByMe).toBe(true);
+            expect(created.canDelete).toBe(true);
+            expect(typeof created.createdAt).toBe('number');
+            expect(created.statusUpdatedAt).toBeNull();
+            expect(created.voterIds).toBeUndefined();
+            expect(created.attachments).toHaveLength(2);
+            expect(SAFE_ATTACHMENT_NAME_RE.test(created.attachments[0].fileName)).toBe(true);
+
+            // Verify 0600 permissions on stored JSON and image files
+            const jsonMode = statSync(join(tempDir, 'lmc-feedback.json')).mode & 0o777;
+            expect(jsonMode).toBe(0o600);
+            const attPath = join(tempDir, 'lmc-feedback-attachments', created.attachments[0].fileName);
+            expect(existsSync(attPath)).toBe(true);
+            expect(statSync(attPath).mode & 0o777).toBe(0o600);
+
+            // 2. Fetch stored screenshot with security headers
+            const imgRes = await app.inject({
+                method: 'GET',
+                url: created.attachments[0].url,
+                headers: { authorization: 'Bearer member-b-web' },
+            });
+            expect(imgRes.statusCode).toBe(200);
+            expect(imgRes.headers['content-type']).toBe('image/png');
+            expect(imgRes.headers['x-content-type-options']).toBe('nosniff');
+            expect(imgRes.headers['content-security-policy']).toBe('sandbox');
+            expect(imgRes.rawPayload.equals(VALID_PNG)).toBe(true);
+
+            // 3. Create a second feedback by Bob to test filters, search, counts & vote sorting
+            clock += 5_000;
+            const createBRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-b-web' },
+                payload: { category: 'feature', title: 'Export sidebar list', description: 'Nice to have' },
+            });
+            expect(createBRes.statusCode).toBe(201);
+            const itemB = createBRes.json().item;
+
+            // Bob upvotes Alice's bug (Alice's bug now has 2 votes; Bob's feature has 1)
+            const voteRes = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${created.id}/vote`,
+                headers: { authorization: 'Bearer member-b-web' },
+            });
+            expect(voteRes.statusCode).toBe(200);
+            expect(voteRes.json()).toEqual({ id: created.id, votedByMe: true, voteCount: 2 });
+
+            // List sorted by votes vs newest, plus full counts preserved under filters
+            const byVotes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?sort=votes&category=bug',
+                headers: { authorization: 'Bearer member-a-session' },
+            });
+            expect(byVotes.statusCode).toBe(200);
+            expect(byVotes.json().items.map((x: any) => x.id)).toEqual([created.id]);
+            expect(byVotes.json().counts).toEqual({
+                open: 2, confirmed: 0, planned: 0, resolved: 0, wont_fix: 0, total: 2, mine: 1,
+            });
+            expect(byVotes.json().viewer).toEqual({ accountId: 'acct_a', canManage: false });
+
+            // Toggle vote off
+            const unvoteRes = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${created.id}/vote`,
+                headers: { authorization: 'Bearer member-b-web' },
+            });
+            expect(unvoteRes.json()).toEqual({ id: created.id, votedByMe: false, voteCount: 1 });
+
+            // 4. Co-admin adds an official comment -> Alice can no longer self-delete once another user replied
+            clock += 5_000;
+            const commentRes = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${created.id}/comments`,
+                headers: { authorization: 'Bearer coadmin-web' },
+                payload: { body: 'Reproduced and scheduled for v2.10.61.' },
+            });
+            expect(commentRes.statusCode).toBe(201);
+            expect(commentRes.json().comment.isOfficial).toBe(true);
+            expect(commentRes.json().comment.authorName).toBe('CoAdmin User');
+
+            const aliceDeleteBlocked = await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web' },
+            });
+            expect(aliceDeleteBlocked.statusCode).toBe(403);
+
+            // 5. Member triage is 403; admin triage updates status, fixedInVersion & adminNote
+            const memberTriage = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}/triage`,
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: { status: 'resolved' },
+            });
+            expect(memberTriage.statusCode).toBe(403);
+
+            clock += 5_000;
+            const adminTriage = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}/triage`,
+                headers: { authorization: 'Bearer admin-web' },
+                payload: { status: 'resolved', fixedInVersion: '2.10.61', adminNote: 'Fixed ID collision and added zoom viewer.' },
+            });
+            expect(adminTriage.statusCode).toBe(200);
+            const triaged = adminTriage.json().item;
+            expect(triaged.status).toBe('resolved');
+            expect(triaged.fixedInVersion).toBe('2.10.61');
+            expect(triaged.adminNote).toBe('Fixed ID collision and added zoom viewer.');
+            expect(triaged.statusUpdatedAt).toBe(clock);
+            expect(triaged.statusUpdatedByName).toBe('Admin User');
+
+            // 6. Author deletes untouched open item (Bob's feature) -> 200
+            const bobDelete = await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${itemB.id}`,
+                headers: { authorization: 'Bearer member-b-web' },
+            });
+            expect(bobDelete.statusCode).toBe(200);
+
+            // 7. Admin deletes Alice's item -> unlinks attachment files from disk
+            const adminDelete = await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer admin-web' },
+            });
+            expect(adminDelete.statusCode).toBe(200);
+            expect(existsSync(attPath)).toBe(false);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('enforces attachment magic-byte checks, zero orphan files on partial failure, traversal/symlink containment, origin check, group-bot block, and rate limit', async () => {
+        const app = buildApp();
+        try {
+            // Origin mismatch -> 403
+            const badOrigin = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: 'https://evil.example' },
+            });
+            expect(badOrigin.statusCode).toBe(403);
+
+            // Group bot session blocked on list & attachment read -> 403
+            const groupList = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer group-bot-session' },
+            });
+            expect(groupList.statusCode).toBe(403);
+
+            // Spoofed SVG/HTML disguised as image/png fails magic bytes AND leaves zero orphan files from earlier valid item
+            const dir = feedbackStore.ensureAttachmentDir();
+            const spoofedRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: {
+                    category: 'bug',
+                    title: 'Spoofed upload test',
+                    attachments: [
+                        { mimeType: 'image/jpeg', base64: VALID_JPEG.toString('base64') },
+                        { mimeType: 'image/png', base64: Buffer.from('<svg onload=alert(1)>').toString('base64') },
+                    ],
+                },
+            });
+            expect(spoofedRes.statusCode).toBe(400);
+            expect(spoofedRes.json().code).toBe('invalid_attachment');
+            // Neither attachment should have been written to disk
+            expect(feedbackStore.list()).toHaveLength(0);
+
+            // Path traversal & outside symlink escape are rejected
+            const outsideFile = join(tempDir, 'secret.txt');
+            writeFileSync(outsideFile, 'top-secret');
+            const escapedLink = join(dir, 'aaaaaaaaaaaaaaaa.png');
+            symlinkSync(outsideFile, escapedLink);
+            expect(feedbackStore.readAttachmentFile('aaaaaaaaaaaaaaaa.png')).toBeNull();
+            expect(feedbackStore.readAttachmentFile('../lmc-feedback.json')).toBeNull();
+
+            // Session token cannot POST new feedback
+            const sessionPost = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-session' },
+                payload: { category: 'ux', title: 'Session post blocked' },
+            });
+            expect(sessionPost.statusCode).toBe(403);
+
+            // Rate limit: 20 creates/hour succeed, 21st returns 429
+            for (let i = 0; i < 20; i++) {
+                const res = await app.inject({
+                    method: 'POST',
+                    url: '/v1/lmc/feedback',
+                    headers: { authorization: 'Bearer member-b-web' },
+                    payload: { category: 'other', title: `Rate item ${i + 1}` },
+                });
+                expect(res.statusCode).toBe(201);
+            }
+            const throttled = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-b-web' },
+                payload: { category: 'other', title: 'Rate item 21' },
+            });
+            expect(throttled.statusCode).toBe(429);
+
+            // Invalid payload at rate limit still returns 400 (validation precedes rate limit)
+            const invalidAtLimit = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-b-web' },
+                payload: { category: 'other', title: 'x' },
+            });
+            expect(invalidAtLimit.statusCode).toBe(400);
+
+            // Missing token returns 401; >3 attachments & >2MiB attachment return 400
+            const unauth = await app.inject({ method: 'GET', url: '/v1/lmc/feedback' });
+            expect(unauth.statusCode).toBe(401);
+            const tooManyAtts = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: {
+                    category: 'bug',
+                    title: 'Four attachments rejected',
+                    attachments: [1, 2, 3, 4].map(() => ({ mimeType: 'image/png', base64: VALID_PNG.toString('base64') })),
+                },
+            });
+            expect(tooManyAtts.statusCode).toBe(400);
+            const bigPng = Buffer.concat([VALID_PNG, Buffer.alloc(2 * 1024 * 1024 + 64, 1)]);
+            const tooLargeAtt = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: {
+                    category: 'bug',
+                    title: 'Oversized attachment rejected',
+                    attachments: [{ mimeType: 'image/png', base64: bigPng.toString('base64') }],
+                },
+            });
+            expect(tooLargeAtt.statusCode).toBe(400);
+            expect(readdirSync(dir).filter((f) => f !== 'aaaaaaaaaaaaaaaa.png')).toEqual([]);
+
+            // Group-bot attachment GET is 403
+            const groupAtt = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback/attachments/abcdef1234567890.png',
+                headers: { authorization: 'Bearer group-bot-session' },
+            });
+            expect(groupAtt.statusCode).toBe(403);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('prevents lost updates during concurrent comment + create/delete and fails closed on corrupt store JSON', async () => {
+        let releaseSlowMembers!: () => void;
+        let slowNextListMembers = false;
+        const app = Fastify();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => {
+                if (slowNextListMembers) {
+                    slowNextListMembers = false;
+                    await new Promise<void>((resolve) => { releaseSlowMembers = resolve; });
+                }
+                return MEMBERS;
+            },
+            now: () => clock,
+        });
+        try {
+            const first = (await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: { category: 'ux', title: 'Initial item for concurrency check' },
+            })).json().item;
+
+            // Start a slow comment on `first`, then concurrently create `second` before the comment finishes.
+            slowNextListMembers = true;
+            const pendingComment = app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${first.id}/comments`,
+                headers: { authorization: 'Bearer member-b-web' },
+                payload: { body: 'Concurrent reply' },
+            });
+            await new Promise((resolve) => setTimeout(resolve, 15));
+
+            clock += 1_000;
+            const secondRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-b-web' },
+                payload: { category: 'feature', title: 'Created while comment awaits listMembers' },
+            });
+            expect(secondRes.statusCode).toBe(201);
+            const second = secondRes.json().item;
+
+            releaseSlowMembers();
+            const commentRes = await pendingComment;
+            expect(commentRes.statusCode).toBe(201);
+
+            // Both the concurrent item AND the comment survive!
+            const after = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?sort=updated',
+                headers: { authorization: 'Bearer admin-web' },
+            })).json();
+            expect(after.items.map((x: any) => x.id).sort()).toEqual([first.id, second.id].sort());
+            expect(after.items.find((x: any) => x.id === first.id).commentCount).toBe(1);
+
+            // Member A cannot delete Member B's item; co-admin can delete it
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${second.id}`,
+                headers: { authorization: 'Bearer member-a-web' },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${second.id}`,
+                headers: { authorization: 'Bearer coadmin-web' },
+            })).statusCode).toBe(200);
+
+            // Corrupt JSON fails closed (500) and never wipes the store on subsequent write
+            const jsonPath = join(tempDir, 'lmc-feedback.json');
+            writeFileSync(jsonPath, '{corrupt json!!!', { mode: 0o600 });
+            const corruptWrite = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: { category: 'bug', title: 'Should not wipe corrupt board' },
+            });
+            expect(corruptWrite.statusCode).toBe(500);
+            expect(corruptWrite.json().code).toBe('feedback_store_corrupt');
+        } finally {
+            await app.close();
+        }
+    });
+});

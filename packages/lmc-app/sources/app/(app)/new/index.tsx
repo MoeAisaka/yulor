@@ -76,6 +76,7 @@ import { Modal } from '@/modal';
 import { BoundLanWorkspacePill } from '@/components/lmc/BoundLanWorkspacePicker';
 import { setSessionBoundLanWorkspaceWhenReady } from '@/sync/boundLanWorkspace';
 import { pinnedProjectToBoundLanWorkspace } from '@/sync/pinnedProjects';
+import { assignSessionToPinnedProject } from '@/components/lmc/pinnedProjectActions';
 import type { BoundLanWorkspace } from '@/sync/storageTypes';
 import type { Session } from '@/sync/storageTypes';
 import { collectSessionPlaces, collectSessionWorkspaces } from '@/sync/agentSessionPlaces';
@@ -965,12 +966,23 @@ function NewSessionScreen() {
     // links its folder; a host project picks its machine, then (after the machine's default
     // path above has been applied) its folder. Runs once per click, keyed by the nonce.
     const projectPrefillDoneRef = React.useRef<string | null>(null);
+    // A manual category has no folder: the new session is assigned to it right after creation.
+    const pendingManualProjectIdRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        if (!prefillProjectId) return;
+        if (!prefillProjectId) {
+            pendingManualProjectIdRef.current = null;
+            return;
+        }
         const key = `${prefillProjectId}:${prefillNonce ?? ''}`;
         if (projectPrefillDoneRef.current === key) return;
         const project = (pinnedProjects ?? []).find((item) => item.id === prefillProjectId);
         if (!project) return;
+        if (project.kind === 'manual') {
+            pendingManualProjectIdRef.current = project.id;
+            projectPrefillDoneRef.current = key;
+            return;
+        }
+        pendingManualProjectIdRef.current = null;
         if (project.kind === 'lan') {
             const bound = pinnedProjectToBoundLanWorkspace(project);
             if (bound) setBoundLanWorkspace({ ...bound, updatedAt: Date.now() });
@@ -1719,6 +1731,11 @@ function NewSessionScreen() {
                 case 'success':
                     // The idempotency key did its job; the next Start is a new session.
                     completeSpawnRequest();
+                    // Opened from a manual category's "+": the session lands in that category.
+                    if (pendingManualProjectIdRef.current) {
+                        assignSessionToPinnedProject(result.sessionId, pendingManualProjectIdRef.current);
+                        pendingManualProjectIdRef.current = null;
+                    }
                     await sync.refreshSessions();
 
                     const currentEffortKey = currentEffort?.key ?? null;

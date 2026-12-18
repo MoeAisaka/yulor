@@ -1,0 +1,342 @@
+import React from 'react';
+// @ts-expect-error local renderer has no declarations
+import { act, create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+    modalShow: vi.fn(),
+    modalHide: vi.fn(),
+    modalAlert: vi.fn(),
+    modalConfirm: vi.fn(),
+    openImagePreview: vi.fn(),
+    fetchFeedbackList: vi.fn(),
+    toggleFeedbackVote: vi.fn(),
+    createFeedback: vi.fn(),
+    addFeedbackComment: vi.fn(),
+    triageFeedback: vi.fn(),
+    deleteFeedback: vi.fn(),
+    fetchFeedbackAttachmentBlobUrl: vi.fn(),
+    revokeFeedbackAttachmentBlobUrl: vi.fn(),
+    dims: { width: 1200, height: 800 },
+}));
+
+const { theme } = vi.hoisted(() => ({ theme: {
+    dark: false,
+    colors: {
+        surface: 'white', surfacePressed: 'gray', divider: 'silver', text: 'black',
+        textSecondary: 'dimgray', textDestructive: 'red', surfaceHighest: 'whitesmoke',
+    },
+} }));
+
+vi.mock('react-native', () => ({
+    View: 'View',
+    ScrollView: 'ScrollView',
+    TextInput: 'TextInput',
+    Image: 'Image',
+    ActivityIndicator: 'ActivityIndicator',
+    Platform: { OS: 'web' },
+    useWindowDimensions: () => mocks.dims,
+}));
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: { hairlineWidth: 1, create: (fn: any) => (typeof fn === 'function' ? fn(theme) : fn) },
+    useUnistyles: () => ({ theme }),
+}));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.10.61' } } }));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: mocks.openImagePreview }));
+vi.mock('@/modal', () => ({ Modal: { show: mocks.modalShow, hide: mocks.modalHide, alert: mocks.modalAlert, confirm: mocks.modalConfirm } }));
+vi.mock('@/text', () => ({
+    t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+    getCurrentLanguage: () => 'en',
+}));
+vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('./lmcColors', () => ({ lmcColors: () => ({ rowSelected: 'selected', border: 'border', subtle: 'subtle' }) }));
+vi.mock('@/components/ui/tokens', () => {
+    const tone = { fg: 'fg', bg: 'bg', border: 'border' };
+    return {
+        uiDialog: { workspaceWidth: 1100, workspaceHeight: 840, compactWidth: 640, splitWidth: 1420 },
+        uiTones: () => ({ neutral: tone, accent: tone, success: tone, warning: tone, danger: tone }),
+    };
+});
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: (at: number) => (Number.isFinite(at) ? `rel:${at}` : 'NaN') }));
+vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
+vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 't' }) } }));
+vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
+vi.mock('@/sync/apiFeedback', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/apiFeedback')>();
+    return {
+        ...actual,
+        fetchFeedbackList: mocks.fetchFeedbackList,
+        toggleFeedbackVote: mocks.toggleFeedbackVote,
+        createFeedback: mocks.createFeedback,
+        addFeedbackComment: mocks.addFeedbackComment,
+        triageFeedback: mocks.triageFeedback,
+        deleteFeedback: mocks.deleteFeedback,
+        fetchFeedbackAttachmentBlobUrl: mocks.fetchFeedbackAttachmentBlobUrl,
+        revokeFeedbackAttachmentBlobUrl: mocks.revokeFeedbackAttachmentBlobUrl,
+    };
+});
+
+import { FeedbackDialog, openFeedback } from './FeedbackDialog';
+import { FEEDBACK_WIDE_BREAKPOINT, feedbackFilterQuery, feedbackRelativeTime } from './FeedbackPanel';
+import type { FeedbackItemView, FeedbackListResponse } from '@/sync/apiFeedback';
+
+function item(id: string, patch: Partial<FeedbackItemView> = {}): FeedbackItemView {
+    return {
+        id,
+        authorAccountId: 'acc-1',
+        authorName: 'Alice',
+        authorDepartment: 'Product',
+        category: 'bug',
+        status: 'open',
+        title: `Title ${id}`,
+        description: `Description ${id}`,
+        env: { appVersion: '2.10.60', platform: 'web', theme: 'dark', viewport: '1440×900' },
+        attachments: [],
+        comments: [],
+        fixedInVersion: null,
+        adminNote: null,
+        createdAt: 1797588000000,
+        updatedAt: 1797588000000,
+        statusUpdatedAt: null,
+        voteCount: 1,
+        votedByMe: false,
+        commentCount: 0,
+        canDelete: false,
+        statusUpdatedByName: null,
+        ...patch,
+    };
+}
+
+function list(items: FeedbackItemView[], canManage = false): FeedbackListResponse {
+    return {
+        items,
+        counts: { open: items.length, confirmed: 0, planned: 0, resolved: 0, wont_fix: 0, total: items.length, mine: 0 },
+        viewer: { accountId: 'acc-1', canManage },
+    };
+}
+
+const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); });
+};
+const texts = (tree: any): string[] => tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+const byTestId = (tree: any, id: string) => tree.root.findAll((n: any) => n.props?.testID === id && typeof n.type === 'string');
+
+async function mountPanel() {
+    let tree: any;
+    await act(async () => {
+        tree = create(React.createElement(FeedbackDialog, {}));
+    });
+    await flush();
+    return tree;
+}
+
+describe('FeedbackDialog', () => {
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        for (const fn of Object.values(mocks)) if (typeof fn === 'function' && 'mockReset' in fn) (fn as any).mockReset();
+        mocks.dims.width = 1200;
+        mocks.dims.height = 800;
+        mocks.modalShow.mockImplementation(() => `modal-${mocks.modalShow.mock.calls.length}`);
+        mocks.fetchFeedbackList.mockResolvedValue(list([]));
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('renders the feedback board inside a workspace-width UtilityDialog', async () => {
+        const onClose = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(FeedbackDialog, { onClose }));
+        });
+        await flush();
+        const dialog = tree.root.findByType('UtilityDialog');
+        expect(dialog.props.title).toBe('lmc.feedback.dialogTitle');
+        expect(dialog.props.maxWidth).toBe(1100);
+        expect(dialog.props.testID).toBe('feedback-dialog');
+        expect(byTestId(tree, 'feedback-panel')).toHaveLength(1);
+        dialog.props.onClose();
+        expect(onClose).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('deduplicates openFeedback modal instances instead of stacking duplicates', () => {
+        openFeedback();
+        expect(mocks.modalShow).toHaveBeenCalledTimes(1);
+        expect(mocks.modalShow).toHaveBeenLastCalledWith({ component: FeedbackDialog, props: {}, staticWebPresentation: true });
+        openFeedback();
+        expect(mocks.modalHide).toHaveBeenCalledWith('modal-1');
+        expect(mocks.modalShow).toHaveBeenCalledTimes(2);
+    });
+
+    it('formats epoch-millisecond server timestamps (never Date.parse on numbers)', () => {
+        expect(feedbackRelativeTime(1797588000000)).toBe('rel:1797588000000');
+        expect(feedbackRelativeTime('2026-12-18T10:00:00.000Z')).toBe(`rel:${Date.parse('2026-12-18T10:00:00.000Z')}`);
+        expect(feedbackRelativeTime(null)).toBe('');
+        expect(feedbackRelativeTime(Number.NaN)).toBe('');
+    });
+
+    it('maps the header filter tabs to server query parameters', () => {
+        expect(feedbackFilterQuery('all')).toEqual({});
+        expect(feedbackFilterQuery('open')).toEqual({ status: 'open' });
+        expect(feedbackFilterQuery('planned')).toEqual({ status: 'planned' });
+        expect(feedbackFilterQuery('resolved')).toEqual({ status: 'resolved' });
+        expect(feedbackFilterQuery('mine')).toEqual({ mine: true });
+    });
+
+    it('lists cards, refetches on filter and sort changes, and shows an empty state', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a'), item('b', { attachments: [{ id: 'att', fileName: 'x.png', mimeType: 'image/png', size: 10, createdAt: 1797588000000, url: '/v1/lmc/feedback/attachments/x.png' }], commentCount: 2 })]));
+        const tree = await mountPanel();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ category: null, sort: 'newest', q: '' });
+        expect(byTestId(tree, 'feedback-card-a')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-card-b')).toHaveLength(1);
+        expect(texts(tree)).toContain('Title a');
+        expect(texts(tree)).toContain('Alice · Product · rel:1797588000000');
+        expect(texts(tree)).toContain('lmc.feedback.selectHint');
+
+        await act(async () => byTestId(tree, 'feedback-filter-planned')[0].props.onPress());
+        await flush();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ status: 'planned', category: null, sort: 'newest', q: '' });
+
+        await act(async () => byTestId(tree, 'feedback-category-ux')[0].props.onPress());
+        await act(async () => byTestId(tree, 'feedback-sort')[0].props.onPress());
+        await flush();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ status: 'planned', category: 'ux', sort: 'votes', q: '' });
+
+        // Active filter chips use an explicit transparent fallback (Unistyles web active states).
+        const allChip = byTestId(tree, 'feedback-filter-all')[0];
+        const chipStyle = Object.assign({}, ...allChip.props.style);
+        expect(chipStyle.backgroundColor).toBe('transparent');
+
+        mocks.fetchFeedbackList.mockResolvedValue(list([]));
+        await act(async () => byTestId(tree, 'feedback-filter-mine')[0].props.onPress());
+        await flush();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ mine: true, category: 'ux', sort: 'votes', q: '' });
+        expect(texts(tree)).toContain('lmc.feedback.emptyFiltered');
+        await act(async () => tree.unmount());
+    });
+
+    it('toggles upvotes optimistically and reverts when the server rejects', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a', { voteCount: 4, votedByMe: false })]));
+        const tree = await mountPanel();
+        let resolveVote!: (value: unknown) => void;
+        mocks.toggleFeedbackVote.mockReturnValueOnce(new Promise((resolve) => { resolveVote = resolve; }));
+        await act(async () => { void byTestId(tree, 'feedback-vote-a')[0].props.onPress(); });
+        expect(byTestId(tree, 'feedback-vote-a')[0].props.accessibilityState).toEqual({ selected: true });
+        expect(byTestId(tree, 'feedback-vote-a')[0].props.accessibilityLabel).toBe('lmc.feedback.upvoteLabel:{"count":5}');
+        await act(async () => { resolveVote({ id: 'a', votedByMe: true, voteCount: 7 }); });
+        await flush();
+        expect(byTestId(tree, 'feedback-vote-a')[0].props.accessibilityLabel).toBe('lmc.feedback.upvoteLabel:{"count":7}');
+
+        mocks.toggleFeedbackVote.mockRejectedValueOnce(new Error('nope'));
+        await act(async () => byTestId(tree, 'feedback-vote-a')[0].props.onPress());
+        await flush();
+        expect(byTestId(tree, 'feedback-vote-a')[0].props.accessibilityLabel).toBe('lmc.feedback.upvoteLabel:{"count":7}');
+        expect(byTestId(tree, 'feedback-vote-a')[0].props.accessibilityState).toEqual({ selected: true });
+        expect(mocks.modalAlert).toHaveBeenCalledWith('common.error', 'nope');
+        await act(async () => tree.unmount());
+    });
+
+    it('opens details with authenticated screenshots, official replies, and zoomable preview', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a', {
+            attachments: [{ id: 'att-1', fileName: 'abc.png', mimeType: 'image/png', size: 10, createdAt: 1797588000000, url: '/v1/lmc/feedback/attachments/abc.png' }],
+            comments: [{ id: 'c1', authorAccountId: 'adm', authorName: 'Admin', body: 'Thanks', isOfficial: true, createdAt: 1797588000000 }],
+            commentCount: 1,
+            fixedInVersion: '2.10.61',
+            adminNote: 'Shipped',
+        })]));
+        mocks.fetchFeedbackAttachmentBlobUrl.mockResolvedValue('blob:https://yulor.example/1');
+        const tree = await mountPanel();
+        await act(async () => byTestId(tree, 'feedback-card-a')[0].props.onPress());
+        await flush();
+        expect(byTestId(tree, 'feedback-detail')).toHaveLength(1);
+        expect(mocks.fetchFeedbackAttachmentBlobUrl).toHaveBeenCalledWith('/v1/lmc/feedback/attachments/abc.png', expect.anything());
+        expect(byTestId(tree, 'feedback-official-callout')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-official-badge')).toHaveLength(1);
+        expect(texts(tree)).toContain('lmc.feedback.fixedIn:{"version":"2.10.61"}');
+        expect(texts(tree).some((s) => s.includes('v2.10.60 · web · dark · 1440×900'))).toBe(true);
+        // Members without manage rights never see triage or delete.
+        expect(byTestId(tree, 'feedback-triage')).toHaveLength(0);
+        expect(byTestId(tree, 'feedback-delete')).toHaveLength(0);
+
+        await act(async () => byTestId(tree, 'feedback-attachment-att-1')[0].props.onPress());
+        expect(mocks.openImagePreview).toHaveBeenCalledWith('blob:https://yulor.example/1', 'abc.png');
+        await act(async () => tree.unmount());
+        expect(mocks.revokeFeedbackAttachmentBlobUrl).toHaveBeenCalledWith('blob:https://yulor.example/1');
+    });
+
+    it('lets admins triage with status, fixed version, and reply', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a', { canDelete: true })], true));
+        mocks.triageFeedback.mockImplementation(async (_id: string, input: any) => ({ item: item('a', { canDelete: true, status: input.status, fixedInVersion: input.fixedInVersion, adminNote: input.adminNote, updatedAt: 1797588000000 + 3_600_000 }) }));
+        const tree = await mountPanel();
+        await act(async () => byTestId(tree, 'feedback-card-a')[0].props.onPress());
+        await flush();
+        expect(byTestId(tree, 'feedback-triage')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-delete')).toHaveLength(1);
+        await act(async () => byTestId(tree, 'feedback-triage-resolved')[0].props.onPress());
+        await act(async () => byTestId(tree, 'feedback-triage-version')[0].props.onChangeText('v2.10.61'));
+        await act(async () => byTestId(tree, 'feedback-triage-note')[0].props.onChangeText('  Fixed in the next release  '));
+        await act(async () => byTestId(tree, 'feedback-triage-save')[0].props.onPress());
+        await flush();
+        expect(mocks.triageFeedback).toHaveBeenCalledWith('a', { status: 'resolved', fixedInVersion: '2.10.61', adminNote: 'Fixed in the next release' });
+        expect(texts(tree)).toContain('lmc.feedback.fixedIn:{"version":"2.10.61"}');
+
+        await act(async () => byTestId(tree, 'feedback-triage-version')[0].props.onChangeText('2.10/61'));
+        expect(byTestId(tree, 'feedback-triage-save')[0].props.disabled).toBe(true);
+
+        mocks.modalConfirm.mockResolvedValueOnce(true);
+        mocks.deleteFeedback.mockResolvedValueOnce({ ok: true, id: 'a' });
+        await act(async () => byTestId(tree, 'feedback-delete')[0].props.onPress());
+        await flush();
+        expect(mocks.deleteFeedback).toHaveBeenCalledWith('a');
+        expect(byTestId(tree, 'feedback-card-a')).toHaveLength(0);
+        await act(async () => tree.unmount());
+    });
+
+    it('stacks list, composer and detail on narrow widths and submits with an env snapshot', async () => {
+        mocks.dims.width = FEEDBACK_WIDE_BREAKPOINT - 1;
+        mocks.dims.height = 700;
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a')]));
+        mocks.createFeedback.mockImplementation(async (input: any) => ({ item: item('new', { title: input.title }) }));
+        const tree = await mountPanel();
+        expect(byTestId(tree, 'feedback-composer')).toHaveLength(0);
+        await act(async () => byTestId(tree, 'feedback-compose')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-composer')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-card-a')).toHaveLength(0);
+        expect(byTestId(tree, 'feedback-back')).toHaveLength(1);
+
+        await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('x'));
+        await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
+        expect(mocks.createFeedback).not.toHaveBeenCalled();
+        expect(byTestId(tree, 'feedback-composer-notice')[0].children.join('')).toBe('lmc.feedback.titleTooShort');
+
+        await act(async () => byTestId(tree, 'feedback-composer-category-feature')[0].props.onPress());
+        await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('Pin sessions'));
+        await act(async () => byTestId(tree, 'feedback-description-input')[0].props.onChangeText('Would help'));
+        await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
+        await flush();
+        expect(mocks.createFeedback).toHaveBeenCalledWith({
+            category: 'feature',
+            title: 'Pin sessions',
+            description: 'Would help',
+            env: { appVersion: '2.10.61', platform: 'web', theme: 'light', viewport: `${FEEDBACK_WIDE_BREAKPOINT - 1}×700`, language: 'en' },
+            attachments: [],
+        });
+        expect(byTestId(tree, 'feedback-detail')).toHaveLength(1);
+
+        await act(async () => byTestId(tree, 'feedback-back')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-card-new')).toHaveLength(1);
+
+        // Turning the environment toggle off omits it entirely.
+        await act(async () => byTestId(tree, 'feedback-compose')[0].props.onPress());
+        await act(async () => byTestId(tree, 'feedback-include-env')[0].props.onPress());
+        await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('No env'));
+        await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
+        await flush();
+        expect(mocks.createFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'No env', env: null }));
+        await act(async () => tree.unmount());
+    });
+});

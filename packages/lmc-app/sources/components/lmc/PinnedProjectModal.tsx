@@ -9,7 +9,9 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useAllMachines, useSetting } from '@/sync/storage';
 import { isValidBoundFolderPath } from '@/sync/boundLanWorkspace';
-import { pinnedProjectBasename, type PinnedProject, type PinnedProjectDraft } from '@/sync/pinnedProjects';
+import { pinnedProjectBasename, type PinnedProject, type PinnedProjectDraft, type PinnedProjectKind } from '@/sync/pinnedProjects';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { canViewFullTechnicalDetails } from '@/utils/lmc/technicalViewer';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
@@ -17,51 +19,62 @@ import { UtilityDialog } from './UtilityDialog';
 import { openBoundLanWorkspacePicker, usePersonalPcDevices } from './BoundLanWorkspacePicker';
 import { savePinnedProject } from './pinnedProjectActions';
 
-type SourceKind = 'lan' | 'host';
+type SourceKind = PinnedProjectKind;
 
 export interface PinnedProjectModalProps {
     /** The project being edited; omitted when adding. */
     project?: PinnedProject | null;
     /** Prefilled folder when adding from a session's own directory. */
     initialDraft?: PinnedProjectDraft | null;
-    /** Opens straight on the folder step when editing the directory. */
     onSaved?: (project: PinnedProject) => void;
     onClose?: () => void;
 }
 
-/** Adds or edits a fixed-directory project: a folder on a personal PC or on a host machine. */
+/**
+ * Adds or edits a sidebar project. The name always comes first and is enough on
+ * its own (a plain manual category); binding a folder is optional and turns on
+ * automatic grouping of that folder and its subfolders. Regular members bind
+ * only their own personal PC folders; host folders stay with administrators.
+ */
 export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: PinnedProjectModalProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { devices } = usePersonalPcDevices();
-    const machines = useAllMachines();
+    const allMachines = useAllMachines();
     const recentMachinePaths = useSetting('recentMachinePaths') ?? [];
+    const allowHost = canViewFullTechnicalDetails(useCurrentLmcAccount());
     const seed: PinnedProjectDraft | null = project
         ? { kind: project.kind, alias: project.alias, machineId: project.machineId, path: project.path, os: project.os, name: project.name }
         : initialDraft ?? null;
+    const legacyHost = seed?.kind === 'host';
+    // Members never see host machines, unless they are editing a project that already uses one.
+    const machines = allowHost || legacyHost ? allMachines : [];
 
-    const [chosenKind, setChosenKind] = React.useState<SourceKind | null>(seed?.kind ?? null);
+    const [chosenKind, setChosenKind] = React.useState<SourceKind>(seed?.kind ?? 'manual');
     const [lanFolder, setLanFolder] = React.useState<{ alias: string; path: string; os?: string | null } | null>(
-        seed?.kind === 'lan' && seed.alias ? { alias: seed.alias, path: seed.path, os: seed.os ?? null } : null,
+        seed?.kind === 'lan' && seed.alias && seed.path ? { alias: seed.alias, path: seed.path, os: seed.os ?? null } : null,
     );
     const [hostMachineId, setHostMachineId] = React.useState<string | null>(seed?.kind === 'host' ? seed.machineId ?? null : null);
-    const [hostPath, setHostPath] = React.useState(seed?.kind === 'host' ? seed.path : '');
+    const [hostPath, setHostPath] = React.useState(seed?.kind === 'host' ? seed.path ?? '' : '');
     const [name, setName] = React.useState(seed?.name ?? '');
-    const [nameEdited, setNameEdited] = React.useState(Boolean(project));
+    const [nameEdited, setNameEdited] = React.useState(Boolean(project) || Boolean(seed?.name?.trim()));
     const [error, setError] = React.useState<string | null>(null);
 
     const hasLan = devices.length > 0 || seed?.kind === 'lan';
-    const hasHost = machines.length > 0 || seed?.kind === 'host';
-    // Only offer the choice when both kinds exist, so a member with one PC sees no clutter.
-    const kind: SourceKind = chosenKind ?? (hasLan ? 'lan' : hasHost ? 'host' : 'lan');
+    const hasHost = (allowHost && allMachines.length > 0) || legacyHost;
+    const showSegments = allowHost || legacyHost;
+    // Members choose by picking (or clearing) a personal PC folder; admins use the segmented choice.
+    const kind: SourceKind = showSegments
+        ? (chosenKind === 'host' && !hasHost ? 'manual' : chosenKind === 'lan' && !hasLan ? 'manual' : chosenKind)
+        : lanFolder ? 'lan' : 'manual';
     const activeHostId = hostMachineId ?? machines[0]?.id ?? null;
     const activeHost = machines.find((machine) => machine.id === activeHostId) ?? null;
-    const folderPath = kind === 'lan' ? lanFolder?.path ?? '' : hostPath.trim();
+    const folderPath = kind === 'lan' ? lanFolder?.path ?? '' : kind === 'host' ? hostPath.trim() : '';
 
     // The name follows the folder until the person types one of their own.
     React.useEffect(() => {
-        if (nameEdited) return;
-        setName(folderPath ? pinnedProjectBasename(folderPath) : '');
+        if (nameEdited || !folderPath) return;
+        setName(pinnedProjectBasename(folderPath));
     }, [folderPath, nameEdited]);
 
     const hostQuickPaths = React.useMemo(() => {
@@ -83,17 +96,29 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
             onChange: (next) => {
                 if (!next) return;
                 setLanFolder({ alias: next.alias, path: next.path, os: next.os ?? null });
+                setChosenKind('lan');
                 setError(null);
             },
         });
     };
 
-    const canSave = kind === 'lan' ? Boolean(lanFolder) : Boolean(activeHostId && hostPath.trim());
+    const clearFolder = () => {
+        setLanFolder(null);
+        setHostPath('');
+        setChosenKind('manual');
+        setError(null);
+    };
+
+    const canSave = kind === 'manual'
+        ? Boolean(name.trim())
+        : kind === 'lan' ? Boolean(lanFolder) : Boolean(activeHostId && hostPath.trim());
 
     const save = () => {
         if (!canSave) return;
         let draft: PinnedProjectDraft;
-        if (kind === 'lan' && lanFolder) {
+        if (kind === 'manual') {
+            draft = { kind: 'manual', name };
+        } else if (kind === 'lan' && lanFolder) {
             draft = { kind: 'lan', alias: lanFolder.alias, path: lanFolder.path, os: lanFolder.os ?? null, name };
         } else {
             const path = hostPath.trim();
@@ -105,9 +130,13 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
         }
         const result = savePinnedProject(draft, project?.id);
         if (!result.ok) {
-            setError(result.reason === 'duplicate'
-                ? t('lmc.pinnedProjects.duplicate', { name: result.existing.name })
-                : t('lmc.pinnedProjects.invalidPath'));
+            if (result.reason === 'duplicate') {
+                setError(draft.kind === 'manual'
+                    ? t('lmc.pinnedProjects.duplicateName', { name: result.existing.name })
+                    : t('lmc.pinnedProjects.duplicate', { name: result.existing.name }));
+            } else {
+                setError(draft.kind === 'manual' ? t('lmc.pinnedProjects.nameRequired') : t('lmc.pinnedProjects.invalidPath'));
+            }
             return;
         }
         showToast(t('lmc.pinnedProjects.saved'), 'success');
@@ -127,11 +156,108 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
                 onPress={() => { setChosenKind(value); setError(null); }}
                 style={[styles.segment, { backgroundColor: active ? theme.colors.surface : 'transparent', borderColor: active ? theme.colors.divider : 'transparent' }]}
             >
-                <Ionicons name={icon} size={14} color={active ? colors.brandInk : theme.colors.textSecondary} />
+                <Ionicons name={icon} size={14} color={active ? theme.colors.text : theme.colors.textSecondary} />
                 <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
             </Pressable>
         );
     };
+
+    const lanFolderCard = (
+        <View style={styles.folderRow}>
+            <Pressable
+                testID="pinned-project-pick-lan-folder"
+                accessibilityRole="button"
+                accessibilityLabel={lanFolder ? t('lmc.pinnedProjects.changeFolder') : t('lmc.pinnedProjects.pickFolder')}
+                onPress={pickLanFolder}
+                style={({ pressed }) => [styles.folderCard, { borderColor: lanFolder ? colors.brandBorder : theme.colors.divider, backgroundColor: lanFolder ? colors.brandSoft : 'transparent', opacity: pressed ? 0.75 : 1 }]}
+            >
+                <Ionicons name={lanFolder ? 'folder-open-outline' : 'folder-outline'} size={18} color={lanFolder ? colors.brandInk : theme.colors.textSecondary} />
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    {lanFolder ? (
+                        <>
+                            <Text numberOfLines={1} style={[styles.folderTitle, { color: theme.colors.text }]}>{pinnedProjectBasename(lanFolder.path) || lanFolder.path}</Text>
+                            <Text numberOfLines={1} style={[styles.folderMeta, { color: theme.colors.textSecondary }]}>{`${lanFolder.alias} · ${lanFolder.path}`}</Text>
+                        </>
+                    ) : (
+                        <Text numberOfLines={2} style={[styles.folderHint, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.pickFolderOptional')}</Text>
+                    )}
+                </View>
+                <Text style={[styles.linkText, { color: lanFolder ? colors.brandInk : theme.colors.textSecondary }]}>{lanFolder ? t('lmc.pinnedProjects.changeFolder') : t('lmc.pinnedProjects.pickFolder')}</Text>
+            </Pressable>
+            {lanFolder ? (
+                <Pressable
+                    testID="pinned-project-clear-folder"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('lmc.pinnedProjects.clearFolder')}
+                    onPress={clearFolder}
+                    style={({ pressed }) => [styles.clearButton, { borderColor: theme.colors.divider, opacity: pressed ? 0.7 : 1 }]}
+                >
+                    <Text style={[styles.clearText, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.clearFolder')}</Text>
+                </Pressable>
+            ) : null}
+        </View>
+    );
+
+    const hostSection = (
+        <>
+            <View style={styles.section}>
+                <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.hostLabel')}</Text>
+                <View style={styles.chipRow}>
+                    {machines.map((machine) => {
+                        const active = machine.id === activeHostId;
+                        const label = machineDisplayName(machine, machine.id.slice(0, 8));
+                        return (
+                            <Pressable
+                                key={machine.id}
+                                testID={`pinned-project-host-${machine.id}`}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: active }}
+                                accessibilityLabel={label}
+                                onPress={() => { setHostMachineId(machine.id); setError(null); }}
+                                style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
+                            >
+                                <Ionicons name="desktop-outline" size={13} color={active ? colors.brandInk : theme.colors.textSecondary} />
+                                <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{label}</Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+            </View>
+            <View style={styles.section}>
+                <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.folderLabel')}</Text>
+                {hostQuickPaths.length > 0 ? (
+                    <View style={styles.chipRow}>
+                        {hostQuickPaths.map((quick) => {
+                            const active = quick === hostPath.trim();
+                            return (
+                                <Pressable
+                                    key={quick}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={quick}
+                                    onPress={() => { setHostPath(quick); setError(null); }}
+                                    style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
+                                >
+                                    <Ionicons name="folder-outline" size={13} color={theme.colors.textSecondary} />
+                                    <Text numberOfLines={1} style={[styles.chipText, { color: theme.colors.text }]}>{pinnedProjectBasename(quick) || quick}</Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                ) : null}
+                <TextInput
+                    testID="pinned-project-host-path"
+                    accessibilityLabel={t('lmc.pinnedProjects.hostPathPlaceholder')}
+                    value={hostPath}
+                    onChangeText={(next) => { setHostPath(next); setError(null); }}
+                    placeholder={t('lmc.pinnedProjects.hostPathPlaceholder')}
+                    placeholderTextColor={colors.placeholder}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[styles.input, styles.mono, { color: theme.colors.text, borderColor: theme.colors.divider }]}
+                />
+            </View>
+        </>
+    );
 
     return (
         <UtilityDialog
@@ -142,123 +268,53 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
             testID="pinned-project-modal"
         >
             <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-                {!hasLan && !hasHost ? (
-                    <Text testID="pinned-project-no-sources" style={[styles.hint, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.noSources')}</Text>
-                ) : null}
+                <View style={styles.section}>
+                    <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.nameLabel')}</Text>
+                    <TextInput
+                        testID="pinned-project-name"
+                        accessibilityLabel={t('lmc.pinnedProjects.nameLabel')}
+                        value={name}
+                        onChangeText={(next) => { setName(next); setNameEdited(true); setError(null); }}
+                        placeholder={kind === 'manual' ? t('lmc.pinnedProjects.namePlaceholderManual') : t('lmc.pinnedProjects.namePlaceholder')}
+                        placeholderTextColor={colors.placeholder}
+                        maxLength={120}
+                        style={[styles.input, { color: theme.colors.text, borderColor: theme.colors.divider }]}
+                    />
+                </View>
 
-                {hasLan && hasHost ? (
-                    <View accessibilityRole="tablist" style={[styles.segmentTrack, { backgroundColor: colors.subtle }]}>
-                        {sourceOption('lan', t('lmc.pinnedProjects.sourcePersonalPc'), 'laptop-outline')}
-                        {sourceOption('host', t('lmc.pinnedProjects.sourceHost'), 'server-outline')}
-                    </View>
-                ) : null}
-
-                {kind === 'lan' && hasLan ? (
-                    <View style={styles.section}>
-                        <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.folderLabel')}</Text>
-                        <Pressable
-                            testID="pinned-project-pick-lan-folder"
-                            accessibilityRole="button"
-                            accessibilityLabel={lanFolder ? t('lmc.pinnedProjects.changeFolder') : t('lmc.pinnedProjects.pickFolder')}
-                            onPress={pickLanFolder}
-                            style={({ pressed }) => [styles.folderCard, { borderColor: lanFolder ? colors.brandBorder : theme.colors.divider, backgroundColor: lanFolder ? colors.brandSoft : 'transparent', opacity: pressed ? 0.75 : 1 }]}
-                        >
-                            <Ionicons name={lanFolder ? 'folder-open-outline' : 'folder-outline'} size={18} color={lanFolder ? colors.brandInk : theme.colors.textSecondary} />
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                {lanFolder ? (
-                                    <>
-                                        <Text numberOfLines={1} style={[styles.folderTitle, { color: theme.colors.text }]}>{pinnedProjectBasename(lanFolder.path) || lanFolder.path}</Text>
-                                        <Text numberOfLines={1} style={[styles.folderMeta, { color: theme.colors.textSecondary }]}>{`${lanFolder.alias} · ${lanFolder.path}`}</Text>
-                                    </>
-                                ) : (
-                                    <Text numberOfLines={1} style={[styles.folderTitle, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.pickFolder')}</Text>
-                                )}
+                <View style={styles.section} testID="pinned-project-binding">
+                    <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.bindingLabel')}</Text>
+                    {showSegments ? (
+                        <>
+                            <View accessibilityRole="tablist" style={[styles.segmentTrack, { backgroundColor: colors.subtle }]}>
+                                {sourceOption('manual', t('lmc.pinnedProjects.bindingNone'), 'albums-outline')}
+                                {hasLan ? sourceOption('lan', t('lmc.pinnedProjects.bindingPersonalPc'), 'laptop-outline') : null}
+                                {hasHost ? sourceOption('host', t('lmc.pinnedProjects.bindingHost'), 'server-outline') : null}
                             </View>
-                            <Text style={[styles.linkText, { color: colors.brandInk }]}>{lanFolder ? t('lmc.pinnedProjects.changeFolder') : t('lmc.pinnedProjects.pickFolder')}</Text>
-                        </Pressable>
-                    </View>
-                ) : null}
-
-                {kind === 'host' && hasHost ? (
-                    <>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.hostLabel')}</Text>
-                            <View style={styles.chipRow}>
-                                {machines.map((machine) => {
-                                    const active = machine.id === activeHostId;
-                                    const label = machineDisplayName(machine, machine.id.slice(0, 8));
-                                    return (
-                                        <Pressable
-                                            key={machine.id}
-                                            testID={`pinned-project-host-${machine.id}`}
-                                            accessibilityRole="button"
-                                            accessibilityState={{ selected: active }}
-                                            accessibilityLabel={label}
-                                            onPress={() => { setHostMachineId(machine.id); setError(null); }}
-                                            style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
-                                        >
-                                            <Ionicons name="desktop-outline" size={13} color={active ? colors.brandInk : theme.colors.textSecondary} />
-                                            <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{label}</Text>
-                                        </Pressable>
-                                    );
-                                })}
-                            </View>
-                        </View>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.folderLabel')}</Text>
-                            {hostQuickPaths.length > 0 ? (
-                                <View style={styles.chipRow}>
-                                    {hostQuickPaths.map((quick) => {
-                                        const active = quick === hostPath.trim();
-                                        return (
-                                            <Pressable
-                                                key={quick}
-                                                accessibilityRole="button"
-                                                accessibilityLabel={quick}
-                                                onPress={() => { setHostPath(quick); setError(null); }}
-                                                style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
-                                            >
-                                                <Ionicons name="folder-outline" size={13} color={theme.colors.textSecondary} />
-                                                <Text numberOfLines={1} style={[styles.chipText, { color: theme.colors.text }]}>{pinnedProjectBasename(quick) || quick}</Text>
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
+                            {kind === 'lan' ? lanFolderCard : null}
+                            {kind === 'host' ? hostSection : null}
+                            {kind === 'host' && hostPath.trim() ? (
+                                <Pressable
+                                    testID="pinned-project-clear-host"
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.pinnedProjects.clearFolder')}
+                                    onPress={clearFolder}
+                                    style={({ pressed }) => [styles.clearButton, styles.alignStart, { borderColor: theme.colors.divider, opacity: pressed ? 0.7 : 1 }]}
+                                >
+                                    <Text style={[styles.clearText, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.clearFolder')}</Text>
+                                </Pressable>
                             ) : null}
-                            <TextInput
-                                testID="pinned-project-host-path"
-                                accessibilityLabel={t('lmc.pinnedProjects.hostPathPlaceholder')}
-                                value={hostPath}
-                                onChangeText={(next) => { setHostPath(next); setError(null); }}
-                                placeholder={t('lmc.pinnedProjects.hostPathPlaceholder')}
-                                placeholderTextColor={colors.placeholder}
-                                autoCapitalize="none"
-                                autoCorrect={false}
-                                style={[styles.input, styles.mono, { color: theme.colors.text, borderColor: theme.colors.divider }]}
-                            />
-                        </View>
-                    </>
-                ) : null}
-
-                {hasLan || hasHost ? (
-                    <View style={styles.section}>
-                        <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.nameLabel')}</Text>
-                        <TextInput
-                            testID="pinned-project-name"
-                            accessibilityLabel={t('lmc.pinnedProjects.nameLabel')}
-                            value={name}
-                            onChangeText={(next) => { setName(next); setNameEdited(true); }}
-                            placeholder={t('lmc.pinnedProjects.namePlaceholder')}
-                            placeholderTextColor={colors.placeholder}
-                            maxLength={120}
-                            style={[styles.input, { color: theme.colors.text, borderColor: theme.colors.divider }]}
-                        />
-                        <View style={styles.hintRow}>
-                            <Ionicons name="git-branch-outline" size={13} color={colors.tertiary} />
-                            <Text style={[styles.hint, { flex: 1, color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.subdirHint')}</Text>
-                        </View>
+                        </>
+                    ) : hasLan ? lanFolderCard : (
+                        <Text testID="pinned-project-no-pc-hint" style={[styles.hint, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.noPersonalPcHint')}</Text>
+                    )}
+                    <View style={styles.hintRow}>
+                        <Ionicons name={kind === 'manual' ? 'albums-outline' : 'git-branch-outline'} size={13} color={colors.tertiary} />
+                        <Text testID="pinned-project-mode-hint" style={[styles.hint, { flex: 1, color: theme.colors.textSecondary }]}>
+                            {kind === 'manual' ? t('lmc.pinnedProjects.manualHint') : t('lmc.pinnedProjects.subdirHint')}
+                        </Text>
                     </View>
-                ) : null}
+                </View>
 
                 {error ? <Text testID="pinned-project-error" style={[styles.hint, { color: theme.colors.textDestructive }]}>{error}</Text> : null}
             </ScrollView>
@@ -293,10 +349,15 @@ const styles = StyleSheet.create(() => ({
     segmentTrack: { flexDirection: 'row', padding: 3, borderRadius: 10, gap: 2 },
     segment: { flex: 1, minHeight: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1 },
     segmentText: { fontSize: 13, lineHeight: 18, flexShrink: 1, ...Typography.default('semiBold') },
-    folderCard: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1 },
+    folderCard: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1 },
     folderTitle: { fontSize: 14, lineHeight: 19, ...Typography.default('semiBold') },
     folderMeta: { fontSize: 12, lineHeight: 16, ...Typography.mono() },
     linkText: { fontSize: 13, lineHeight: 18, flexShrink: 0, ...Typography.default('semiBold') },
+    folderRow: { flexDirection: 'row', alignItems: 'stretch', gap: 8 },
+    folderHint: { fontSize: 13, lineHeight: 18, ...Typography.default() },
+    clearButton: { minHeight: 36, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+    clearText: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
+    alignStart: { alignSelf: 'flex-start' },
     chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, maxWidth: '100%', paddingHorizontal: 11, borderRadius: 16, borderWidth: 1 },
     chipText: { fontSize: 13, lineHeight: 18, flexShrink: 1, ...Typography.default() },

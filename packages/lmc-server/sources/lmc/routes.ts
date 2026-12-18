@@ -28,6 +28,7 @@ import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
+import { registerFeedbackRoutes } from './feedback/routes';
 import { resolveStoredUsageChannel } from '@/app/api/usageAnalytics';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
@@ -254,6 +255,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 });
             }
             return events;
+        },
+    });
+    registerFeedbackRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccountRole: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return { id: acct.id, role: multiAccountEnabled() ? acct.role : 'admin', enabled: acct.enabled };
+        },
+        listMembers: async () => {
+            const rows = (await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true }, orderBy: { createdAt: 'asc' } })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
+            const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
+            return rows.map((acct) => ({ id: acct.id, displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8), department: departments?.get(acct.id) ? { topDeptName: departments.get(acct.id)!.topDeptName } : null }));
         },
     });
     const loadHostAccount = async (userId: string) => {

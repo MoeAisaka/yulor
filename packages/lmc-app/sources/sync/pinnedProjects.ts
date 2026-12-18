@@ -19,19 +19,30 @@ export const SESSION_LIST_VIEW_MODES = ['auto', 'all', 'projects'] as const;
 export type SessionListViewMode = typeof SESSION_LIST_VIEW_MODES[number];
 export type EffectiveSessionListViewMode = Exclude<SessionListViewMode, 'auto'>;
 
+/**
+ * `manual`: a plain named category with no folder (sessions join only by manual assignment).
+ * `lan`: bound to a folder on one of the person's own PCs. `host`: bound to a host machine folder.
+ */
+export const PINNED_PROJECT_KINDS = ['manual', 'lan', 'host'] as const;
+export type PinnedProjectKind = typeof PINNED_PROJECT_KINDS[number];
+
 export const PinnedProjectSchema = z.object({
     id: z.string().min(1).max(64),
     name: z.string().min(1).max(120),
-    kind: z.enum(['lan', 'host']),
+    kind: z.enum(PINNED_PROJECT_KINDS),
     alias: z.string().min(1).max(64).optional(),
     machineId: z.string().min(1).max(128).optional(),
-    path: z.string().min(1).max(1024),
+    path: z.string().max(1024),
     os: z.string().max(16).optional(),
     collapsed: z.boolean().optional(),
     createdAt: z.number(),
     updatedAt: z.number(),
-}).refine((project) => (project.kind === 'lan' ? Boolean(project.alias) : Boolean(project.machineId)), {
-    message: 'A personal PC project needs an alias; a host project needs a machine id',
+}).refine((project) => {
+    if (project.kind === 'manual') return project.path.trim() === '';
+    if (project.kind === 'lan') return Boolean(project.alias?.trim()) && Boolean(project.path.trim());
+    return Boolean(project.machineId?.trim()) && Boolean(project.path.trim());
+}, {
+    message: 'A manual category has no folder; a personal PC project needs an alias and a folder; a host project needs a machine id and a folder',
 });
 export type PinnedProject = z.infer<typeof PinnedProjectSchema>;
 
@@ -172,6 +183,8 @@ export interface PinnedProjectSessionLike {
 }
 
 function projectMatchesSession(project: PinnedProject, session: PinnedProjectSessionLike): boolean {
+    // Manual categories hold only sessions assigned to them by hand.
+    if (project.kind === 'manual' || !project.path.trim()) return false;
     const metadata = session.metadata;
     if (!metadata) return false;
     if (project.kind === 'lan') {
@@ -261,10 +274,11 @@ export function groupSessionsByPinnedProjects<S extends PinnedProjectSessionLike
 
 export interface PinnedProjectDraft {
     name?: string | null;
-    kind: 'lan' | 'host';
+    kind: PinnedProjectKind;
     alias?: string | null;
     machineId?: string | null;
-    path: string;
+    /** Required for `lan` / `host`; ignored for `manual`. */
+    path?: string | null;
     os?: string | null;
 }
 
@@ -276,6 +290,12 @@ export function createPinnedProjectId(now = Date.now()): string {
 
 /** A valid project from a draft, or null when the draft is missing what its kind needs. */
 export function buildPinnedProject(draft: PinnedProjectDraft, now = Date.now(), id = createPinnedProjectId(now)): PinnedProject | null {
+    if (draft.kind === 'manual') {
+        const manualName = (draft.name ?? '').trim();
+        if (!manualName) return null;
+        const manual = PinnedProjectSchema.safeParse({ id, name: manualName.slice(0, 120), kind: 'manual', path: '', createdAt: now, updatedAt: now });
+        return manual.success ? manual.data : null;
+    }
     const path = (draft.path ?? '').trim();
     if (!path) return null;
     const name = (draft.name ?? '').trim() || pinnedProjectBasename(path) || path;
@@ -295,7 +315,14 @@ export function buildPinnedProject(draft: PinnedProjectDraft, now = Date.now(), 
 
 /** The project already pinned at the same place (same device and same folder), if any. */
 export function findEquivalentPinnedProject(projects: readonly PinnedProject[], draft: PinnedProjectDraft, ignoreId?: string): PinnedProject | null {
+    if (draft.kind === 'manual') {
+        // Manual categories have no folder: only the same name (ignoring case) counts as the same category.
+        const nameKey = (draft.name ?? '').trim().toLowerCase();
+        if (!nameKey) return null;
+        return projects.find((project) => project.id !== ignoreId && project.kind === 'manual' && project.name.trim().toLowerCase() === nameKey) ?? null;
+    }
     const key = projectPathKey(draft.path, draft.os);
+    if (!key) return null;
     return projects.find((project) => {
         if (project.id === ignoreId || project.kind !== draft.kind) return false;
         if (project.kind === 'lan' && normalizeProjectAlias(project.alias) !== normalizeProjectAlias(draft.alias)) return false;
@@ -317,9 +344,18 @@ export function updatePinnedProject(
 ): PinnedProject[] {
     return projects.map((project) => {
         if (project.id !== id) return project;
-        const next = { ...project, ...patch, updatedAt: now };
-        if (next.kind === 'lan') delete next.machineId;
-        else delete next.alias;
+        // Keep the id so manual session assignments survive adding or clearing a folder.
+        const next: PinnedProject = { ...project, ...patch, updatedAt: now };
+        if (next.kind === 'manual') {
+            next.path = '';
+            delete next.alias;
+            delete next.machineId;
+            delete next.os;
+        } else if (next.kind === 'lan') {
+            delete next.machineId;
+        } else {
+            delete next.alias;
+        }
         const parsed = PinnedProjectSchema.safeParse(next);
         return parsed.success ? parsed.data : project;
     });
@@ -338,14 +374,19 @@ export function overridesClearedForProject(overrides: SessionProjectOverrides | 
     return delta;
 }
 
-/** Where a session works, as a project draft: its linked PC folder first, else its host folder. */
-export function pinnedProjectDraftFromSession(session: PinnedProjectSessionLike): PinnedProjectDraft | null {
+/**
+ * Where a session works, as a project draft: its linked PC folder first, else its host folder.
+ * With `allowHost: false` (regular members) only a personal PC folder is ever offered.
+ */
+export function pinnedProjectDraftFromSession(session: PinnedProjectSessionLike, options?: { allowHost?: boolean }): PinnedProjectDraft | null {
+    const allowHost = options?.allowHost ?? true;
     const metadata = session.metadata;
     if (!metadata) return null;
     const bound = metadata.boundLanWorkspace;
     if (bound?.alias && bound.path) {
         return { kind: 'lan', alias: bound.alias, path: bound.path, os: bound.os ?? null };
     }
+    if (!allowHost) return null;
     if (metadata.machineId && metadata.path && metadata.path.trim()) {
         return { kind: 'host', machineId: metadata.machineId, path: metadata.path };
     }

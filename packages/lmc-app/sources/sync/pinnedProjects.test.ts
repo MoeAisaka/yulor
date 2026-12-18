@@ -241,3 +241,78 @@ describe('parsing and editing', () => {
         expect(pinnedProjectToBoundLanWorkspace(hostProject('b', 'm', '/x'))).toBeNull();
     });
 });
+
+describe('manual categories and member-only personal PC binding', () => {
+    const manual = (id: string, name: string): PinnedProject => ({ id, name, kind: 'manual', path: '', createdAt: NOW, updatedAt: NOW });
+
+    it('builds a plain manual category from a name alone and rejects a blank name', () => {
+        expect(buildPinnedProject({ kind: 'manual', name: '  Weekly reports ', path: '/ignored', alias: 'pc', machineId: 'm', os: 'windows' }, NOW, 'pp_1'))
+            .toEqual({ id: 'pp_1', name: 'Weekly reports', kind: 'manual', path: '', createdAt: NOW, updatedAt: NOW });
+        expect(buildPinnedProject({ kind: 'manual', name: '   ' }, NOW, 'pp_2')).toBeNull();
+        expect(buildPinnedProject({ kind: 'manual' }, NOW, 'pp_3')).toBeNull();
+        // lan / host still need their folder.
+        expect(buildPinnedProject({ kind: 'lan', alias: 'pc', path: '' }, NOW, 'x')).toBeNull();
+        expect(buildPinnedProject({ kind: 'host', machineId: 'm', path: null }, NOW, 'x')).toBeNull();
+    });
+
+    it('validates each kind in the schema', () => {
+        expect(parsePinnedProjects([
+            manual('m1', 'A'),
+            { ...manual('m2', 'B'), path: '/not-allowed' },
+            { id: 'l1', name: 'L', kind: 'lan', alias: 'pc', path: '', createdAt: NOW, updatedAt: NOW },
+            { id: 'l2', name: 'L', kind: 'lan', alias: ' ', path: '/x', createdAt: NOW, updatedAt: NOW },
+            { id: 'h1', name: 'H', kind: 'host', machineId: 'm', path: '  ', createdAt: NOW, updatedAt: NOW },
+            lanProject('l3', 'pc', '/ok'),
+            hostProject('h2', 'm', '/ok'),
+        ]).map((project) => project.id)).toEqual(['m1', 'l3', 'h2']);
+    });
+
+    it('treats only the same case-insensitive name as a duplicate manual category', () => {
+        const projects = [manual('m1', 'Reports'), manual('m2', 'Design'), lanProject('l1', 'pc', '/x')];
+        expect(findEquivalentPinnedProject(projects, { kind: 'manual', name: ' reports ' })?.id).toBe('m1');
+        expect(findEquivalentPinnedProject(projects, { kind: 'manual', name: 'Reports' }, 'm1')).toBeNull();
+        expect(findEquivalentPinnedProject(projects, { kind: 'manual', name: 'Ops' })).toBeNull();
+        expect(findEquivalentPinnedProject(projects, { kind: 'manual', name: '' })).toBeNull();
+        // Folder-bound drafts never collide with manual categories through their empty path.
+        expect(findEquivalentPinnedProject(projects, { kind: 'lan', alias: 'pc', path: '' })).toBeNull();
+        expect(findEquivalentPinnedProject([manual('m1', 'x')], { kind: 'host', machineId: 'm', path: '' })).toBeNull();
+    });
+
+    it('never auto-matches sessions into a manual category, but honours manual assignment', () => {
+        const projects = [manual('m1', 'Reports'), lanProject('l1', 'pc', '/work')];
+        const session = lanSession('s1', 'pc', '/work/app');
+        expect(matchSessionToPinnedProject(session, projects)?.id).toBe('l1');
+        expect(matchSessionToPinnedProject({ id: 's2', metadata: { machineId: 'm', path: '' } }, [manual('m1', 'x')])).toBeNull();
+        expect(matchSessionToPinnedProject(session, projects, { s1: 'm1' })?.id).toBe('m1');
+        const grouped = groupSessionsByPinnedProjects([session, lanSession('s3', 'other', '/z')], projects, { overrides: { s3: 'm1' } });
+        expect(grouped.groups.map((group) => group.sessions.map((s) => s.id))).toEqual([['s3'], ['s1']]);
+    });
+
+    it('strips unused fields on kind transitions while keeping the id and overrides', () => {
+        const start = [lanProject('p1', 'pc', '/work', { os: 'windows' })];
+        const cleared = updatePinnedProject(start, 'p1', { kind: 'manual' }, NOW + 1);
+        expect(cleared[0]).toEqual({ id: 'p1', name: 'p1', kind: 'manual', path: '', createdAt: NOW, updatedAt: NOW + 1 });
+        const relinked = updatePinnedProject(cleared, 'p1', { kind: 'lan', alias: 'pc2', path: '/next' }, NOW + 2);
+        expect(relinked[0]).toMatchObject({ id: 'p1', kind: 'lan', alias: 'pc2', path: '/next' });
+        expect(relinked[0].machineId).toBeUndefined();
+        const toHost = updatePinnedProject(relinked, 'p1', { kind: 'host', machineId: 'm', path: '/srv' }, NOW + 3);
+        expect(toHost[0]).toMatchObject({ id: 'p1', kind: 'host', machineId: 'm', path: '/srv' });
+        expect(toHost[0].alias).toBeUndefined();
+        // An invalid transition (lan without a folder) leaves the project untouched.
+        expect(updatePinnedProject(cleared, 'p1', { kind: 'lan', alias: 'pc' }, NOW + 4)[0]).toEqual(cleared[0]);
+        expect(overridesClearedForProject({ s1: 'p1' }, 'p1')).toEqual({ s1: null });
+    });
+
+    it('offers only personal PC folders to regular members (allowHost: false)', () => {
+        const hostOnly: PinnedProjectSessionLike = { id: 's', metadata: { machineId: 'm', path: '/srv/app' } };
+        const lanBound: PinnedProjectSessionLike = { id: 's', metadata: { machineId: 'm', path: '/srv/app', boundLanWorkspace: { alias: 'pc', path: 'C:/work', os: 'windows' } } };
+        expect(pinnedProjectDraftFromSession(hostOnly)).toEqual({ kind: 'host', machineId: 'm', path: '/srv/app' });
+        expect(pinnedProjectDraftFromSession(hostOnly, { allowHost: true })?.kind).toBe('host');
+        expect(pinnedProjectDraftFromSession(hostOnly, { allowHost: false })).toBeNull();
+        expect(pinnedProjectDraftFromSession(lanBound, { allowHost: false })).toEqual({ kind: 'lan', alias: 'pc', path: 'C:/work', os: 'windows' });
+    });
+
+    it('never maps a manual category to a linked folder', () => {
+        expect(pinnedProjectToBoundLanWorkspace(manual('m1', 'x'))).toBeNull();
+    });
+});

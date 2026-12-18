@@ -1,0 +1,219 @@
+import React from 'react';
+// @ts-expect-error local renderer has no declarations
+import { act, create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+    theme: { dark: false, colors: { surface: 'white', divider: 'silver', text: 'black', textSecondary: 'dimgray', textDestructive: 'red' } },
+    account: { loaded: true, accountId: 'member-1' as string | null, isAdmin: false, isCoAdmin: false },
+    devices: [] as Array<{ alias: string }>,
+    machines: [] as Array<{ id: string; metadata?: any }>,
+    settings: {} as Record<string, any>,
+    sessions: {} as Record<string, any>,
+    savePinnedProject: vi.fn(),
+    assignSessionToPinnedProject: vi.fn(),
+    openBoundLanWorkspacePicker: vi.fn(),
+    modalShow: vi.fn(),
+    showToast: vi.fn(),
+}));
+
+vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput', Platform: { OS: 'web' } }));
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: { hairlineWidth: 1, create: (fn: any) => (typeof fn === 'function' ? fn(h.theme) : fn) },
+    useUnistyles: () => ({ theme: h.theme }),
+}));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ navigate: vi.fn() }) }));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/modal', () => ({ Modal: { show: h.modalShow, confirm: vi.fn(), prompt: vi.fn() } }));
+vi.mock('@/text', () => ({ t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) }));
+vi.mock('@/sync/storage', () => ({
+    useAllMachines: () => h.machines,
+    useSetting: (name: string) => h.settings[name],
+    useSession: (id: string) => h.sessions[id] ?? null,
+}));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => h.account }));
+vi.mock('@/sync/boundLanWorkspace', () => ({ isValidBoundFolderPath: (path: string) => path.startsWith('/') && !path.includes('..') }));
+vi.mock('@/utils/lmc/deviceEngineGroups', () => ({ machineDisplayName: (machine: any, fallback: string) => machine.metadata?.displayName ?? fallback }));
+vi.mock('./lmcColors', () => ({
+    lmcColors: () => ({ brand: 'blue', brandInk: 'navy', brandSoft: 'aliceblue', brandBorder: 'lightblue', onBrand: 'white', subtle: 'whitesmoke', tertiary: 'gray', placeholder: 'gray' }),
+}));
+vi.mock('./Toast', () => ({ showToast: h.showToast }));
+vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('./SmoothCollapsible', () => ({ SmoothChevron: 'SmoothChevron', SmoothCollapsible: 'SmoothCollapsible' }));
+vi.mock('./SessionStatusRing', () => ({ SessionStatusRing: 'SessionStatusRing' }));
+vi.mock('./BoundLanWorkspacePicker', () => ({
+    usePersonalPcDevices: () => ({ devices: h.devices, hosts: [] }),
+    openBoundLanWorkspacePicker: h.openBoundLanWorkspacePicker,
+}));
+vi.mock('./pinnedProjectActions', () => ({
+    savePinnedProject: h.savePinnedProject,
+    assignSessionToPinnedProject: h.assignSessionToPinnedProject,
+    deletePinnedProject: vi.fn(),
+    renamePinnedProject: vi.fn(),
+    setPinnedProjectCollapsed: vi.fn(),
+}));
+
+import { PinnedProjectModal } from './PinnedProjectModal';
+import { describePinnedProjectSubtitle, openPinnedProjectActions, openSessionProjectAssign } from './PinnedProjectSection';
+import type { PinnedProject } from '@/sync/pinnedProjects';
+
+const NOW = 1_700_000_000_000;
+const byTestId = (tree: any, id: string) => tree.root.findAll((n: any) => n.props?.testID === id && typeof n.type === 'string');
+const testIdOrder = (tree: any): string[] => tree.root.findAll((n: any) => typeof n.type === 'string' && typeof n.props?.testID === 'string').map((n: any) => n.props.testID);
+
+async function mountModal(props: Record<string, unknown> = {}) {
+    let tree: any;
+    await act(async () => {
+        tree = create(React.createElement(PinnedProjectModal, { onClose: vi.fn(), ...props }));
+    });
+    return tree;
+}
+
+const savedProject = (draft: any): PinnedProject => ({ id: 'pp_new', name: draft.name || 'x', kind: draft.kind, path: draft.path ?? '', createdAt: NOW, updatedAt: NOW });
+
+describe('PinnedProjectModal', () => {
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        h.account = { loaded: true, accountId: 'member-1', isAdmin: false, isCoAdmin: false };
+        h.devices = [];
+        h.machines = [{ id: 'host-1', metadata: { displayName: 'Cloud host' } }];
+        h.settings = { recentMachinePaths: [] };
+        h.savePinnedProject.mockReset();
+        h.savePinnedProject.mockImplementation((draft: any) => ({ ok: true, project: savedProject(draft) }));
+        h.openBoundLanWorkspacePicker.mockReset();
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('lets a member with no personal PC save a plain manual category, never showing hosts', async () => {
+        const tree = await mountModal();
+        const order = testIdOrder(tree);
+        expect(order.indexOf('pinned-project-name')).toBeLessThan(order.indexOf('pinned-project-binding'));
+        expect(byTestId(tree, 'pinned-project-no-pc-hint')).toHaveLength(1);
+        expect(byTestId(tree, 'pinned-project-no-sources')).toHaveLength(0);
+        expect(byTestId(tree, 'pinned-project-source-host')).toHaveLength(0);
+        expect(byTestId(tree, 'pinned-project-host-host-1')).toHaveLength(0);
+        expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(true);
+
+        await act(async () => byTestId(tree, 'pinned-project-name')[0].props.onChangeText('Weekly reports'));
+        expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(false);
+        expect(byTestId(tree, 'pinned-project-mode-hint')[0].children.join('')).toBe('lmc.pinnedProjects.manualHint');
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenCalledWith({ kind: 'manual', name: 'Weekly reports' }, undefined);
+    });
+
+    it('lets a member bind, then clear, an optional personal PC folder', async () => {
+        h.devices = [{ alias: 'my-pc' }];
+        const tree = await mountModal();
+        expect(byTestId(tree, 'pinned-project-source-manual')).toHaveLength(0);
+        expect(byTestId(tree, 'pinned-project-clear-folder')).toHaveLength(0);
+        await act(async () => byTestId(tree, 'pinned-project-pick-lan-folder')[0].props.onPress());
+        const picker = h.openBoundLanWorkspacePicker.mock.calls[0][0];
+        expect(picker.pickOnly).toBe(true);
+        await act(async () => picker.onChange({ alias: 'my-pc', path: 'C:/work/site', os: 'windows' }));
+        // The name follows the picked folder until the person types one.
+        expect(byTestId(tree, 'pinned-project-name')[0].props.value).toBe('site');
+        expect(byTestId(tree, 'pinned-project-mode-hint')[0].children.join('')).toBe('lmc.pinnedProjects.subdirHint');
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'lan', alias: 'my-pc', path: 'C:/work/site', os: 'windows', name: 'site' }, undefined);
+
+        await act(async () => byTestId(tree, 'pinned-project-clear-folder')[0].props.onPress());
+        expect(byTestId(tree, 'pinned-project-clear-folder')).toHaveLength(0);
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'manual', name: 'site' }, undefined);
+    });
+
+    it('gives administrators a None / Personal PC / Host choice', async () => {
+        h.account = { loaded: true, accountId: 'admin-1', isAdmin: true, isCoAdmin: false };
+        h.devices = [{ alias: 'my-pc' }];
+        const tree = await mountModal();
+        const manualTab = byTestId(tree, 'pinned-project-source-manual')[0];
+        const hostTab = byTestId(tree, 'pinned-project-source-host')[0];
+        expect(manualTab.props.accessibilityState).toEqual({ selected: true });
+        expect(byTestId(tree, 'pinned-project-source-lan')).toHaveLength(1);
+        // Inactive segments clear their background explicitly (Unistyles web).
+        expect(Object.assign({}, ...hostTab.props.style).backgroundColor).toBe('transparent');
+
+        await act(async () => hostTab.props.onPress());
+        expect(byTestId(tree, 'pinned-project-host-host-1')).toHaveLength(1);
+        expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(true);
+        await act(async () => byTestId(tree, 'pinned-project-host-path')[0].props.onChangeText('/srv/app'));
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'host', machineId: 'host-1', path: '/srv/app', os: null, name: 'app' }, undefined);
+
+        await act(async () => byTestId(tree, 'pinned-project-clear-host')[0].props.onPress());
+        expect(byTestId(tree, 'pinned-project-source-manual')[0].props.accessibilityState).toEqual({ selected: true });
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'manual', name: 'app' }, undefined);
+    });
+
+    it('keeps the host choice for a member editing a legacy host project', async () => {
+        const legacy: PinnedProject = { id: 'p1', name: 'Legacy', kind: 'host', machineId: 'host-1', path: '/srv', createdAt: NOW, updatedAt: NOW };
+        const tree = await mountModal({ project: legacy });
+        expect(byTestId(tree, 'pinned-project-source-host')[0].props.accessibilityState).toEqual({ selected: true });
+        expect(byTestId(tree, 'pinned-project-host-path')[0].props.value).toBe('/srv');
+    });
+
+    it('shows a localized duplicate-name error for manual categories', async () => {
+        h.savePinnedProject.mockReturnValueOnce({ ok: false, reason: 'duplicate', existing: { id: 'm1', name: 'Reports' } });
+        const tree = await mountModal();
+        await act(async () => byTestId(tree, 'pinned-project-name')[0].props.onChangeText('reports'));
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(byTestId(tree, 'pinned-project-error')[0].children.join('')).toBe('lmc.pinnedProjects.duplicateName:{"name":"Reports"}');
+    });
+});
+
+describe('PinnedProjectSection dialogs', () => {
+    const manualProject: PinnedProject = { id: 'm1', name: 'Reports', kind: 'manual', path: '', createdAt: NOW, updatedAt: NOW };
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        h.modalShow.mockReset();
+        h.machines = [{ id: 'host-1', metadata: { displayName: 'Cloud host' } }];
+        h.settings = { pinnedProjects: [manualProject], sessionProjectOverrides: {} };
+        h.sessions = { s1: { id: 's1', metadata: { machineId: 'host-1', path: '/srv/app' } } };
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    async function mountAssign() {
+        openSessionProjectAssign('s1');
+        const { component, props } = h.modalShow.mock.lastCall![0];
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(component, { ...props, onClose: vi.fn() }));
+        });
+        return tree;
+    }
+
+    it('never offers members to pin a host folder, while admins still can', async () => {
+        h.account = { loaded: true, accountId: 'member-1', isAdmin: false, isCoAdmin: false };
+        const memberTree = await mountAssign();
+        expect(byTestId(memberTree, 'session-project-pin-current')).toHaveLength(0);
+        const labels = memberTree.root.findAllByType('Text').map((n: any) => n.children.join(''));
+        expect(labels).toContain('lmc.pinnedProjects.manualSubtitle');
+        const icon = memberTree.root.findAll((n: any) => n.type === 'Ionicons' && n.props.name === 'albums-outline');
+        expect(icon[0].props.color).toBe('dimgray');
+
+        h.account = { loaded: true, accountId: null, isAdmin: false, isCoAdmin: false };
+        const ownerTree = await mountAssign();
+        expect(byTestId(ownerTree, 'session-project-pin-current')).toHaveLength(1);
+    });
+
+    it('labels the edit action "Edit project" and describes manual subtitles', async () => {
+        openPinnedProjectActions(manualProject);
+        const { component, props } = h.modalShow.mock.lastCall![0];
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(component, { ...props, onClose: vi.fn() }));
+        });
+        expect(byTestId(tree, 'pinned-project-action-edit')[0].props.accessibilityLabel).toBe('lmc.pinnedProjects.editProject');
+        expect(describePinnedProjectSubtitle(manualProject, [])).toBe('lmc.pinnedProjects.manualSubtitle');
+        expect(describePinnedProjectSubtitle({ ...manualProject, kind: 'lan', alias: 'pc', path: '/w' }, [])).toBe('pc · /w');
+    });
+});

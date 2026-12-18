@@ -5,13 +5,14 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, mockCurrentAccount } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openLeaderboard: vi.fn(),
+    openFeedback: vi.fn(),
     openChangelog: vi.fn(),
     openMembers: vi.fn(),
     openResourceSharingList: vi.fn(),
@@ -115,6 +116,7 @@ vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
+vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings }));
@@ -135,6 +137,7 @@ vi.mock('@/text', () => ({
     t: (key: string) => ({
         'lmc.menu.usage': '仪表盘',
         'lmc.leaderboard.tab': '天梯榜',
+        'lmc.feedback.menuTitle': '产品反馈',
         'lmc.menu.settings': '设置',
         'lmc.menu.devices': '设备与 Agent 升级',
         'lmc.menu.profile': '个人资料',
@@ -185,7 +188,7 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', '产品反馈', '能力市场', '设置', '退出登录']);
         // Signed out as far as the sync client knows: no tier request is made.
         expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
@@ -216,6 +219,7 @@ describe('AccountMenu and Settings consolidation', () => {
         const memberLabels = memberMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(memberLabels).not.toContain('仪表盘');
         expect(memberLabels).toContain('天梯榜');
+        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('天梯榜') + 1);
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();
@@ -254,6 +258,14 @@ describe('AccountMenu and Settings consolidation', () => {
         });
         const singleLabels = singleMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(singleLabels).not.toContain('天梯榜');
+        // Product feedback stays reachable in single-account self-hosted mode too.
+        expect(singleLabels).toContain('产品反馈');
+        openFeedback.mockClear();
+        const feedbackBtn = singleMenuTree.root.findAllByType('Pressable').find((b: any) =>
+            b.findAllByType('Text').some((n: any) => n.children.join('') === '产品反馈'),
+        );
+        await act(async () => feedbackBtn.props.onPress());
+        expect(openFeedback).toHaveBeenCalledTimes(1);
         await act(async () => singleMenuTree.unmount());
         vi.unstubAllGlobals();
     });

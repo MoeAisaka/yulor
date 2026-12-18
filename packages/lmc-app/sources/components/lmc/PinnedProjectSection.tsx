@@ -19,6 +19,8 @@ import {
     type PinnedProjectSessionLike,
 } from '@/sync/pinnedProjects';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { canViewFullTechnicalDetails } from '@/utils/lmc/technicalViewer';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
@@ -94,9 +96,15 @@ export const SessionListViewSwitcher = React.memo(function SessionListViewSwitch
 
 function useProjectSubtitle(project: PinnedProject): string {
     const machines = useAllMachines({ includeOffline: true });
+    return describePinnedProjectSubtitle(project, machines);
+}
+
+/** Manual categories have no folder, so they read as such instead of an empty path. */
+export function describePinnedProjectSubtitle(project: PinnedProject, machines: ReadonlyArray<{ id: string; metadata?: any }>): string {
+    if (project.kind === 'manual') return t('lmc.pinnedProjects.manualSubtitle');
     if (project.kind === 'lan') return `${project.alias ?? ''} · ${project.path}`;
     const machine = machines.find((item) => item.id === project.machineId);
-    const device = machine ? machineDisplayName(machine, machine.id.slice(0, 8)) : (project.machineId ?? '').slice(0, 8);
+    const device = machine ? machineDisplayName(machine as any, machine.id.slice(0, 8)) : (project.machineId ?? '').slice(0, 8);
     return `${device} · ${project.path}`;
 }
 
@@ -122,7 +130,12 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
                 <View style={styles.chevronBox}>
                     <SmoothChevron expanded={expanded} mode="forward-down" size={12} color={colors.tertiary} />
                 </View>
-                <Ionicons name={expanded ? 'folder-open-outline' : 'folder-outline'} size={16} color={colors.brandInk} />
+                <Ionicons
+                    testID={`pinned-project-icon-${project.id}`}
+                    name={project.kind === 'manual' ? 'albums-outline' : expanded ? 'folder-open-outline' : 'folder-outline'}
+                    size={16}
+                    color={project.kind === 'manual' ? theme.colors.textSecondary : colors.brandInk}
+                />
                 <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={[styles.projectName, { color: theme.colors.text }]}>{project.name}</Text>
                     <Text numberOfLines={1} style={[styles.projectSubtitle, { color: colors.tertiary }]}>{subtitle}</Text>
@@ -261,7 +274,7 @@ function PinnedProjectActionsDialog({ project, onClose }: { project: PinnedProje
         <UtilityDialog title={project.name} onClose={onClose} maxWidth={360} fitContent testID="pinned-project-actions">
             <View style={styles.actionList}>
                 <ActionRow testID="pinned-project-action-rename" icon="create-outline" label={t('lmc.pinnedProjects.rename')} onPress={() => void rename()} />
-                <ActionRow testID="pinned-project-action-edit" icon="folder-open-outline" label={t('lmc.pinnedProjects.editDirectory')} onPress={editDirectory} />
+                <ActionRow testID="pinned-project-action-edit" icon={project.kind === 'manual' ? 'albums-outline' : 'folder-open-outline'} label={t('lmc.pinnedProjects.editProject')} onPress={editDirectory} />
                 <ActionRow testID="pinned-project-action-remove" icon="trash-outline" label={t('lmc.pinnedProjects.remove')} destructive onPress={() => void remove()} />
             </View>
         </UtilityDialog>
@@ -282,9 +295,12 @@ function SessionProjectAssignDialog({ sessionId, onClose }: { sessionId: string;
     const session = useSession(sessionId);
     const projects = useSetting('pinnedProjects') ?? [];
     const overrides = useSetting('sessionProjectOverrides') ?? {};
+    const machines = useAllMachines({ includeOffline: true });
+    // Regular members are never offered to pin a host machine folder.
+    const allowHost = canViewFullTechnicalDetails(useCurrentLmcAccount());
     if (!session) return null;
     const current = matchSessionToPinnedProject(session, projects, overrides);
-    const draft = pinnedProjectDraftFromSession(session);
+    const draft = pinnedProjectDraftFromSession(session, { allowHost });
     const canPinCurrent = Boolean(draft && !findEquivalentPinnedProject(projects, draft));
 
     const choose = (projectId: string | null) => {
@@ -311,10 +327,14 @@ function SessionProjectAssignDialog({ sessionId, onClose }: { sessionId: string;
                             onPress={() => choose(project.id)}
                             style={({ pressed }) => [styles.actionRow, { backgroundColor: active ? colors.brandSoft : pressed ? colors.subtle : 'transparent' }]}
                         >
-                            <Ionicons name="folder-outline" size={17} color={active ? colors.brandInk : theme.colors.text} />
+                            <Ionicons
+                                name={project.kind === 'manual' ? 'albums-outline' : 'folder-outline'}
+                                size={17}
+                                color={project.kind === 'manual' ? theme.colors.textSecondary : active ? colors.brandInk : theme.colors.text}
+                            />
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text numberOfLines={1} style={[styles.actionLabel, { color: theme.colors.text }]}>{project.name}</Text>
-                                <Text numberOfLines={1} style={[styles.projectSubtitle, { color: colors.tertiary }]}>{project.path}</Text>
+                                <Text numberOfLines={1} style={[styles.projectSubtitle, { color: colors.tertiary }]}>{describePinnedProjectSubtitle(project, machines)}</Text>
                             </View>
                             {active ? <Ionicons name="checkmark" size={17} color={colors.brandInk} /> : null}
                         </Pressable>
