@@ -1267,7 +1267,7 @@ describe('sharedAccountPolicyProxy', () => {
         }
         expect(shared).toMatchObject({ spaceId: 'member-bob', sharedReadOnlySpaceId: 'shared-all', groupSafeReadOnlyNmemMounted: false });
         const userRules = readFileSync(join(shared.userRoot!, 'AGENTS.md'), 'utf8');
-        expect(userRules).toContain('shared company knowledge Space `shared-all`');
+        expect(userRules).toContain('Team shared read-only Space ID: `shared-all`');
         // The member's own route stays pinned to the member Space, and capture keeps writing there.
         const mcp = shared.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
         await fetch(mcp.url, { method: 'POST', headers: { ...mcp.headers, 'X-Nmem-Space-Id': 'shared-all' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
@@ -1579,7 +1579,7 @@ describe('sharedAccountPolicyProxy', () => {
         expect(runtime.env.NMEM_API_URL).toBe(`${runtime.proxyBaseUrl}/denied`);
         expect(nmem.writes()).toEqual([]);
         const rules = readFileSync(join(runtime.userRoot!, 'AGENTS.md'), 'utf8');
-        expect(rules).toContain('### Shared Company Knowledge (Read-Only)');
+        expect(rules).toContain('### Team Shared Knowledge (Read-Only)');
         expect(rules).not.toContain('member-host');
 
         const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
@@ -1729,7 +1729,7 @@ describe('sharedAccountPolicyProxy', () => {
         expect(group.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
         expect(group.isManagedMcpServerCurrent('lmc')).toBe(false);
         const engineRules = join(group.profileHomeDir, '.gemini', 'AGENTS.md');
-        expect(readFileSync(engineRules, 'utf8')).toContain('### Shared Company Knowledge (Read-Only)');
+        expect(readFileSync(engineRules, 'utf8')).toContain('### Team Shared Knowledge (Read-Only)');
         group.syncMarketplaceRules(groupBundle());
         expect(readFileSync(engineRules, 'utf8')).toContain('### Personal Memory (Disabled)');
 

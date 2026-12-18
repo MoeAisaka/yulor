@@ -29,12 +29,17 @@ describe('terminalTools', () => {
         if (!opened.ok) return;
         expect(opened.terminal.status).toBe('awaiting_handoff');
 
-        // Wait briefly for stdout chunk
-        await new Promise((r) => setTimeout(r, 250));
+        // Wait for stdout chunk (bounded poll so slower CI runners never flake)
+        let firstPoll = mgr.poll('term-handoff-1', 0);
+        let joined = firstPoll.ok ? firstPoll.chunks.map((c) => c.data).join('') : '';
+        const deadline = Date.now() + 2000;
+        while ((!firstPoll.ok || !joined.includes('HELLO_SHARED_TERMINAL')) && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 50));
+            firstPoll = mgr.poll('term-handoff-1', 0);
+            joined = firstPoll.ok ? firstPoll.chunks.map((c) => c.data).join('') : '';
+        }
 
-        const firstPoll = mgr.poll('term-handoff-1', 0);
         expect(firstPoll.ok).toBe(true);
-        const joined = firstPoll.chunks.map((c) => c.data).join('');
         expect(joined).toContain('HELLO_SHARED_TERMINAL');
         expect(firstPoll.cursor).toBeGreaterThan(0);
 

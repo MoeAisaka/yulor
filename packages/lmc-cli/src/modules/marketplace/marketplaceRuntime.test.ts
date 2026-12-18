@@ -580,21 +580,21 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             content: { type: 'text', text: '<yulor-system>\nHidden\n</yulor-system>\n\n实际问题' },
         })).toBe('[user] 实际问题');
 
-        // Member global rules enforce host software protection, multi-PC SSH guidance, Hub/Workers, and agent-assisted setup
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install or uninstall system software');
+        // Member global rules enforce product-layer voice, cloud workspace hygiene, multi-PC SSH guidance, Hub/Workers, and agent-assisted setup
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Do NOT install or uninstall OS-level software');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Hub Session + Worker Units');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v3 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v4 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('hardwareHeadroom');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('quotaHeadroom');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('3-Engine Specialization & Cross-Model Review Principles');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Worker-Only CLIs & Models');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerOnlyEngines');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('accountModelPolicy');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively ask first whether they want you to enable or configure it for them directly');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerDispatchCapabilities');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('workerOnlyEngines');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('accountModelPolicy');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively offer to enable, configure, or diagnose it directly via `manage_extensions`');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Proactive Migration of Prior AI Context & Personalized Capabilities');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Personalized Capabilities Migration');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Personalized Capabilities');
     });
 
     it('omits nowledge-mem MCP, agyCapture plugin, and NMEM_SPACE when a member disables default_on nowledge-mem in Marketplace', async () => {
@@ -720,7 +720,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         try {
             const userAgents = readFileSync(join(rtReset.userRoot!, 'AGENTS.md'), 'utf8');
             expect(userAgents).not.toContain(AI_PERSONALIZATION_BEGIN);
-            expect(userAgents).toContain('### Dedicated Memory Space');
+            expect(userAgents).toContain('### Memory Routing (Internal)');
         } finally {
             await rtReset.stop();
         }
