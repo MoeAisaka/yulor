@@ -130,20 +130,31 @@ async function readSmallJson(path: string) {
 
 async function readEffectiveQuotaSettings(): Promise<Record<string, any>> {
     const file = settingsPath();
+    const detected = {
+        agy: hasLocalAgyInstall(),
+        codex: hasLocalCodexAuth(),
+        claude: hasLocalClaudeAuth(),
+    };
     if (existsSync(file)) {
-        return readSmallJson(file);
+        const stored = record(await readSmallJson(file));
+        const storedProviders = record(stored.providers);
+        const mergedProviders: Record<string, unknown> = { ...storedProviders };
+        for (const engine of ['agy', 'codex', 'claude'] as const) {
+            const cfg = record(storedProviders[engine]);
+            if (typeof cfg.enabled !== 'boolean') {
+                mergedProviders[engine] = { ...cfg, enabled: detected[engine] };
+            }
+        }
+        return { ...stored, providers: mergedProviders };
     }
-    const agy = hasLocalAgyInstall();
-    const codex = hasLocalCodexAuth();
-    const claude = hasLocalClaudeAuth();
-    if (!agy && !codex && !claude) {
+    if (!detected.agy && !detected.codex && !detected.claude) {
         throw new Error('Invalid quota configuration');
     }
     return {
         providers: {
-            agy: { enabled: agy },
-            codex: { enabled: codex },
-            claude: { enabled: claude },
+            agy: { enabled: detected.agy },
+            codex: { enabled: detected.codex },
+            claude: { enabled: detected.claude },
         },
     };
 }
@@ -168,20 +179,17 @@ export function createSetQuotaSlotHandler(onChanged?: () => void) {
                 current = {};
             }
         } else {
-            current = {
-                providers: {
-                    agy: { enabled: hasLocalAgyInstall() },
-                    codex: { enabled: hasLocalCodexAuth() },
-                    claude: { enabled: hasLocalClaudeAuth() },
-                },
-            };
+            // Never snapshot-bake `enabled: false` for other engines not logged in yet.
+            current = { providers: {} };
         }
         const providers = record(current.providers);
         const prev = record(providers[engine]);
-        const nextEngine: Record<string, unknown> = {
-            ...prev,
-            enabled: typeof req.enabled === 'boolean' ? req.enabled : (prev.enabled !== false),
-        };
+        const nextEngine: Record<string, unknown> = { ...prev };
+        if (typeof req.enabled === 'boolean') {
+            nextEngine.enabled = req.enabled;
+        } else if (typeof prev.enabled === 'boolean') {
+            nextEngine.enabled = prev.enabled;
+        }
         if ('poolId' in req) {
             const p = safePoolId(req.poolId);
             if (p) nextEngine.poolId = p;

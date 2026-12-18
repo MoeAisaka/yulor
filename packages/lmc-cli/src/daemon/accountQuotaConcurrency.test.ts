@@ -92,4 +92,20 @@ describe('recommended concurrency limit on the CLI account slot', () => {
         const configured = applyQuotaConfiguration({ providers: [provider('agy')] }, { agy: { enabled: true, concurrencyLimit: 500 } });
         expect(configured.providers[0]).not.toHaveProperty('concurrencyLimit');
     });
+
+    it('never snapshot-bakes enabled:false for untouched engines when creating quota-dashboard.json', async () => {
+        rmSync(settingsFile(), { force: true });
+        const set = createSetQuotaSlotHandler();
+        expect(await set({ engine: 'claude', label: 'Primary' })).toEqual({ ok: true, slot: { label: 'Primary' } });
+        const saved = JSON.parse(readFileSync(settingsFile(), 'utf8'));
+        expect(saved.providers.claude).toEqual({ label: 'Primary' });
+        expect(saved.providers.codex).toBeUndefined();
+        expect(saved.providers.agy).toBeUndefined();
+
+        // Explicit enable/disable still persists cleanly when requested
+        expect(await set({ engine: 'codex', enabled: false })).toEqual({ ok: true, slot: undefined });
+        expect(JSON.parse(readFileSync(settingsFile(), 'utf8')).providers.codex).toEqual({ enabled: false });
+        expect(await set({ engine: 'codex', enabled: true })).toEqual({ ok: true, slot: undefined });
+        expect(JSON.parse(readFileSync(settingsFile(), 'utf8')).providers.codex).toEqual({ enabled: true });
+    });
 });

@@ -423,6 +423,85 @@ export interface StoredHostSharedItem {
     updatedAt: number;
 }
 
+export const COMMUNITY_ITEM_STATUSES = ['published', 'pending_review', 'rejected', 'taken_down'] as const;
+export type CommunityItemStatus = (typeof COMMUNITY_ITEM_STATUSES)[number];
+
+/**
+ * A member's personal capability shared with the whole team. It is a sanitized copy of the
+ * author's custom item: it never carries sealed secrets, and a shared MCP keeps only header/env
+ * values that are `${FIELD_KEY}` placeholders, so every subscriber supplies their own credentials.
+ */
+export interface StoredCommunitySharedItem {
+    id: string;
+    /** The author's own custom item this copy is kept in step with. */
+    sourceItemId: string;
+    authorAccountId: string;
+    authorName: string;
+    authorDepartment?: string;
+    kind: MarketplaceKind;
+    name: string;
+    nameEn?: string;
+    description: string;
+    descriptionEn?: string;
+    category: MarketplaceCategory;
+    icon?: string;
+    docsUrl?: string;
+    mcp?: McpSpec;
+    skill?: SkillSpec;
+    workflow?: WorkflowSpec;
+    context?: ContextSpec;
+    status: CommunityItemStatus;
+    rejectReason?: string;
+    /** Set when a manager marks the item as a team recommendation. */
+    promoted?: boolean;
+    promotedAt?: number;
+    reviewedBy?: string;
+    reviewedAt?: number;
+    /** Liker account id -> time of the like. The author can never appear here. */
+    likes: Record<string, number>;
+    createdAt: number;
+    updatedAt: number;
+    publishedAt: number | null;
+}
+
+export const CommunityShareInputSchema = z.object({ shared: z.boolean() }).strict();
+export const CommunityLikeInputSchema = z.object({ liked: z.boolean().optional() }).strict();
+export const ItemInvokeInputSchema = z.object({ source: z.enum(MARKETPLACE_KINDS).optional() }).strict();
+export const COMMUNITY_REVIEW_ACTIONS = ['approve', 'reject', 'takedown', 'promote'] as const;
+export type CommunityReviewAction = (typeof COMMUNITY_REVIEW_ACTIONS)[number];
+export const CommunityReviewInputSchema = z.object({
+    action: z.enum(COMMUNITY_REVIEW_ACTIONS),
+    reason: z.string().trim().max(240).optional(),
+}).strict();
+
+/** Share state of a personal item, shown to its author only. */
+export interface CommunityShareStateView {
+    sharedItemId: string;
+    status: CommunityItemStatus;
+    rejectReason?: string;
+    promoted: boolean;
+    likeCount: number;
+    subscriberCount: number;
+    invocationCount: number;
+    publishedAt: number | null;
+}
+
+export interface CommunityItemMetaView {
+    sharedItemId: string;
+    authorAccountId: string;
+    authorName: string;
+    authorDepartment?: string;
+    status: CommunityItemStatus;
+    rejectReason?: string;
+    promoted: boolean;
+    likeCount: number;
+    likedByMe: boolean;
+    subscriberCount: number;
+    invocationCount: number;
+    isAuthor: boolean;
+    publishedAt: number | null;
+}
+
 export interface StoredMarketplaceFile {
     schemaVersion: 1;
     revision: number;
@@ -430,6 +509,8 @@ export interface StoredMarketplaceFile {
     adminItems: Record<string, StoredCatalogItem>;
     /** Non-secret host-discovered Skills, Workflows, and stateless MCPs published from admin hosts for all members to opt into. */
     sharedHostCatalog?: Record<string, StoredHostSharedItem>;
+    /** Sanitized member-shared capabilities. Absent in files written before team sharing existed. */
+    communityItems?: Record<string, StoredCommunitySharedItem>;
     accounts: Record<string, StoredAccountMarketplaceState>;
 }
 
@@ -447,7 +528,7 @@ export interface FieldConfigurationStatus {
 export interface ResolvedMarketplaceItemView {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local';
+    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local' | 'community';
     name: string;
     nameEn: string;
     description: string;
@@ -473,6 +554,10 @@ export interface ResolvedMarketplaceItemView {
     workflow?: WorkflowSpec;
     context?: ContextSpec;
     estimatedTokens?: number;
+    /** Present on `scope: 'personal'` items: `communityShare` is null until the author shares it. */
+    personal?: { communityShare: CommunityShareStateView | null };
+    /** Present on `scope: 'community'` items. */
+    community?: CommunityItemMetaView;
     updatedAt: number | null;
 }
 
@@ -500,6 +585,8 @@ export interface MarketplaceViewResponse {
     mcpRevision: string;
     isAdmin: boolean;
     items: ResolvedMarketplaceItemView[];
+    /** Shared items waiting for review. Present for managers only. */
+    pendingCommunityCount?: number;
     managedSecrets: ManagedSecretSlotView[];
     summary: {
         mcpActive: number;

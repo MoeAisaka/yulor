@@ -34,6 +34,8 @@ import {
     type MarketplacePolicy,
 } from '@/sync/apiMarketplace';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
+import { CommunityCardMeta, CommunityReviewQueue, CommunitySortRow, CommunityTitleBadge } from './MarketplaceCommunity';
+import { canSubscribeCommunityItem, pendingCommunityItems, sortCommunityItems, type CommunitySort } from '@/sync/marketplaceCommunity';
 import {
     CustomExtensionOverlay,
     InstalledOverviewOverlay,
@@ -48,7 +50,7 @@ import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './Con
 import { useTabPanel } from '@/hooks/useTabPanel';
 
 type KindTab = MarketplaceKind;
-type FilterPill = 'all' | 'enabled' | 'available' | 'locked';
+type FilterPill = 'all' | 'enabled' | 'available' | 'locked' | 'community';
 
 const KIND_ORDER: readonly KindTab[] = ['mcp', 'skill', 'workflow', 'context'];
 
@@ -161,6 +163,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const kindTab = kindTabs.tab;
     const [filterPill, setFilterPill] = React.useState<FilterPill>('all');
     const [query, setQuery] = React.useState('');
+    const [communitySort, setCommunitySort] = React.useState<CommunitySort>('used');
     const [adminMode, setAdminMode] = React.useState(false);
     const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
     const [detailItemId, setDetailItemId] = React.useState<string | null>(null);
@@ -297,6 +300,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         () => items.filter((item) => adminMode || (item.policy !== 'disabled' && item.id !== 'nowledge-mem')),
         [items, adminMode],
     );
+    // Shared MCPs waiting for review, whatever tab is open; only managers receive them.
+    const pendingReviewItems = React.useMemo(() => (isAdmin ? pendingCommunityItems(items) : []), [isAdmin, items]);
 
     const enabledItems = React.useMemo(() => {
         const list = visibleItemsAllKinds.filter((item) => item.enabled);
@@ -388,6 +393,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             if (filterPill === 'locked' && !item.locked) return false;
             if (filterPill === 'enabled' && !item.enabled) return false;
             if (filterPill === 'available' && (item.enabled || item.locked)) return false;
+            if (filterPill === 'community' && item.scope !== 'community') return false;
             if (!q) return true;
             const hay = [
                 item.id,
@@ -399,9 +405,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 item.skill?.slug,
                 item.workflow?.slashCommand,
                 item.context?.slug,
+                item.community?.authorName,
+                item.community?.authorDepartment,
             ].filter(Boolean).join(' ').toLowerCase();
             return hay.includes(q);
         });
+        if (filterPill === 'community') return sortCommunityItems(matched, communitySort);
         // Surface team-curated capabilities first within each tab so newly published
         // company MCPs, Skills, Workflows, and Pinned Contexts are immediately visible.
         return [...matched].sort((a, b) => {
@@ -409,7 +418,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             const bTeam = b.scope === 'team' ? 0 : 1;
             return aTeam - bTeam;
         });
-    }, [visibleItemsAllKinds, kindTab, filterPill, query]);
+    }, [visibleItemsAllKinds, kindTab, filterPill, query, communitySort]);
 
     const enabledMcpIds = React.useMemo(
         () => visibleItemsAllKinds.filter(canProbeMcp).map((item) => item.id),
@@ -434,6 +443,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     const handleToggle = React.useCallback(async (item: MarketplaceItemView, nextEnabled: boolean) => {
         if (item.locked) return;
+        // An author's own shared copy, or one still in review, cannot be switched on from here.
+        if (item.scope === 'community' && nextEnabled && !canSubscribeCommunityItem(item)) return;
         if (nextEnabled && item.kind === 'mcp' && item.missingRequiredFields.length > 0) {
             setDetailItemId(null);
             setConfigItem(item);
@@ -659,13 +670,16 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             );
         }
 
+        const toggleBlocked = item.policy === 'disabled'
+            || (item.scope === 'community' && !item.enabled && !canSubscribeCommunityItem(item));
+
         return (
             <Pressable
                 testID={`marketplace-toggle-${item.id}`}
                 accessibilityRole="switch"
-                accessibilityState={{ checked: item.enabled }}
+                accessibilityState={toggleBlocked ? { checked: item.enabled, disabled: true } : { checked: item.enabled }}
                 accessibilityLabel={item.enabled ? (zh ? '停用' : 'Disable') : (zh ? '开启' : 'Enable')}
-                disabled={item.policy === 'disabled'}
+                disabled={toggleBlocked}
                 hitSlop={6}
                 onPress={(e: any) => {
                     e?.stopPropagation?.();
@@ -678,7 +692,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor: item.enabled ? subtleActiveBg : 'transparent',
-                    opacity: item.policy === 'disabled' ? 0.35 : pressed ? 0.65 : 1,
+                    opacity: toggleBlocked ? 0.35 : pressed ? 0.65 : 1,
                 })}
             >
                 <YulorIcon
@@ -836,6 +850,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 >
                                     {displayTitle}
                                 </Text>
+                                <CommunityTitleBadge item={item} zh={zh} />
                                 {item.scope === 'team' ? (
                                     <View
                                         testID={`marketplace-team-badge-${item.id}`}
@@ -896,6 +911,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 </View>
 
                 {renderProbeRow(item)}
+                <CommunityCardMeta item={item} zh={zh} indent={isCompact ? 58 : 64} />
 
                 {showAdminFooter ? (
                     <View
@@ -1255,6 +1271,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         { key: 'all', label: zh ? '全部' : 'All' },
         { key: 'enabled', label: zh ? '已开启' : 'Enabled' },
         { key: 'available', label: zh ? '可探索' : 'Explore' },
+        { key: 'community', label: zh ? '团队共创' : 'Community' },
         ...(hasLockedInCurrentTab ? [{ key: 'locked' as const, label: zh ? '锁定' : 'Locked' }] : []),
     ];
 
@@ -1604,7 +1621,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         </Pressable>
                     </View>
                 ) : filteredItems.length === 0 ? (
-                    <View style={{ gap: isCompact ? 4 : 6 }}>
+                    <View style={{ gap: isCompact ? 8 : 10 }}>
+                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
                         {isCompact ? (
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
@@ -1621,6 +1639,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     </View>
                 ) : shouldGroupMcp && coreMcps.length > 0 && ecosystemMcps.length > 0 ? (
                     <View style={{ gap: isCompact ? 16 : 16 }}>
+                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
                         <View style={{ gap: isCompact ? 4 : 6 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
@@ -1659,6 +1678,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 {renderFilterTextRow()}
                             </View>
                         ) : null}
+                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
+                        {filterPill === 'community' ? <CommunitySortRow value={communitySort} onChange={setCommunitySort} zh={zh} /> : null}
                         {renderListGrid(filteredItems)}
                     </View>
                 )}

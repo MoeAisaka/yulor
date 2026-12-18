@@ -13,8 +13,12 @@ import {
 import {
     AdminPolicyPatchSchema,
     AiPersonalizationPatchSchema,
+    CommunityLikeInputSchema,
+    CommunityReviewInputSchema,
+    CommunityShareInputSchema,
     CustomItemInputSchema,
     CustomItemPatchSchema,
+    ItemInvokeInputSchema,
     LocalInventoryReportSchema,
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
@@ -39,6 +43,8 @@ export interface MarketplaceRouteDeps {
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     loadAccountIdentity?: (userId: string) => Promise<MarketplaceRuntimeIdentity | null>;
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
+    /** Display name and top-level department shown next to an item the account shares with the team. */
+    loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
     onAdminMutation?: (input: {
         actorId: string;
         targetAccountId?: string;
@@ -282,6 +288,56 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { id } = parse(itemParamsSchema, req.params);
             marketplaceStore.deletePersonalItem(actor.id, id);
             return { success: true };
+        });
+
+        // ── Team-Shared (Community) Capabilities ─────────────────────────────
+
+        // Sharing and likes are deliberate acts of a signed-in person: browser or owner device only.
+        scope.post('/v1/lmc/marketplace/custom/:id/share', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { shared } = parse(CommunityShareInputSchema, req.body);
+            let author: { name: string; department?: string } | null = null;
+            if (shared && deps.loadAuthorProfile) {
+                try {
+                    author = await deps.loadAuthorProfile(actor.id);
+                } catch {
+                    author = null;
+                }
+            }
+            const item = marketplaceStore.shareCustomItem(actor.id, actor.role, id, shared, author ?? { name: '' });
+            return { item };
+        });
+
+        scope.post('/v1/lmc/marketplace/community/:id/like', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { liked } = parse(CommunityLikeInputSchema, req.body ?? {});
+            return marketplaceStore.likeCommunityItem(actor.id, id, liked);
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/invoke', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可上报个人能力调用');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            parse(ItemInvokeInputSchema, req.body ?? {});
+            return marketplaceStore.recordItemInvocation(actor.id, id);
+        });
+
+        scope.post('/v1/lmc/marketplace/admin/community/:id/review', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireMarketplaceManager(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { action, reason } = parse(CommunityReviewInputSchema, req.body);
+            const result = marketplaceStore.reviewCommunityItem(actor.id, id, action, reason);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: result.item.authorAccountId,
+                action: `marketplace.community.${action}`,
+                detail: { sharedItemId: id, status: result.item.status },
+            });
+            return result;
         });
 
         scope.post('/v1/lmc/marketplace/workflows/:id/render', { bodyLimit: 32 * 1024 }, async (req) => {

@@ -17,6 +17,8 @@ import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from '../lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '../elevation';
+import { CommunityDetailSection } from './MarketplaceCommunity';
+import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import {
     createAdminMarketplaceItem,
@@ -1617,6 +1619,13 @@ export function ItemDetailOverlay({
         statusRows.push({ color: '#2563EB', text: zh ? '个人自定义' : 'Personal Custom' });
     } else if (item.scope === 'team') {
         statusRows.push({ color: '#9333EA', text: zh ? '团队发布' : 'Team Published' });
+    } else if (item.scope === 'community') {
+        statusRows.push({
+            color: '#10B981',
+            text: item.community?.isAuthor
+                ? (zh ? '你共享给团队的能力' : 'Shared with the team by you')
+                : (zh ? `团队共创 · ${item.community?.authorName || '团队成员'} 共享` : `Community · shared by ${item.community?.authorName || 'a teammate'}`),
+        });
     }
     if (item.locked) {
         statusRows.push({
@@ -1740,6 +1749,8 @@ export function ItemDetailOverlay({
                     </View>
                 </View>
             ) : null}
+
+            <CommunityDetailSection item={item} zh={zh} canReview={isAdmin} />
 
             <View
                 style={{
@@ -1906,10 +1917,13 @@ export function ItemDetailOverlay({
                                 {zh ? '本机已安装' : 'Installed Locally'}
                             </Text>
                         </View>
-                    ) : (
+                    ) : (() => {
+                        const toggleBlocked = item.policy === 'disabled'
+                            || (item.scope === 'community' && !item.enabled && !canSubscribeCommunityItem(item));
+                        return (
                         <Pressable
                             testID={`marketplace-detail-toggle-${item.id}`}
-                            disabled={busy || item.policy === 'disabled'}
+                            disabled={busy || toggleBlocked}
                             onPress={() => void onToggle(item, !item.enabled)}
                             style={{
                                 paddingHorizontal: 16,
@@ -1918,7 +1932,7 @@ export function ItemDetailOverlay({
                                 backgroundColor: item.enabled
                                     ? (theme.dark ? 'rgba(255,255,255,0.10)' : '#F1F5F9')
                                     : primaryBtnBg,
-                                opacity: item.policy === 'disabled' ? 0.45 : 1,
+                                opacity: toggleBlocked ? 0.45 : 1,
                             }}
                         >
                             <Text
@@ -1931,7 +1945,8 @@ export function ItemDetailOverlay({
                                 {item.enabled ? (zh ? '停用' : 'Disable') : (zh ? '开启能力' : 'Enable')}
                             </Text>
                         </Pressable>
-                    )}
+                        );
+                    })()}
                 </View>
             </View>
         </FloatingBlurShell>

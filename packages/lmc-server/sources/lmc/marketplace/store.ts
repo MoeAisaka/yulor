@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import type { MarketplaceProbeTarget } from './probe';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
+import { communityItemIdFor, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
+import { invocationStore, type ItemInvocationSummary } from './invocations';
 import {
     interpolateSecretTemplates,
     isProtectedEnvKey,
@@ -31,6 +33,11 @@ import {
     type AiPersonalizationPatch,
     type AiPersonalizationViewResponse,
     type BuiltinCatalogItem,
+    type CommunityItemMetaView,
+    type CommunityItemStatus,
+    type CommunityReviewAction,
+    type CommunityShareStateView,
+    COMMUNITY_ITEM_STATUSES,
     type CustomItemInput,
     type CustomItemPatch,
     type FieldConfigurationStatus,
@@ -55,6 +62,7 @@ import {
     type StoredAccountMarketplaceState,
     type StoredAiPersonalization,
     type StoredCatalogItem,
+    type StoredCommunitySharedItem,
     type StoredHostSharedItem,
     type StoredLocalInventory,
     type StoredManagedItemOverride,
@@ -160,11 +168,33 @@ function readState(): StoredMarketplaceFile {
             catalogPolicies: raw.catalogPolicies && typeof raw.catalogPolicies === 'object' ? raw.catalogPolicies : {},
             adminItems: raw.adminItems && typeof raw.adminItems === 'object' ? raw.adminItems : {},
             sharedHostCatalog: raw.sharedHostCatalog && typeof raw.sharedHostCatalog === 'object' ? raw.sharedHostCatalog : {},
+            communityItems: readCommunityItems(raw.communityItems),
             accounts,
         };
     } catch {
         return emptyFile();
     }
+}
+
+function readCommunityItems(raw: unknown): Record<string, StoredCommunitySharedItem> {
+    const out: Record<string, StoredCommunitySharedItem> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [id, value] of Object.entries(raw as Record<string, any>)) {
+        if (!SAFE_ITEM_ID_RE.test(id) || !value || typeof value !== 'object') continue;
+        if (typeof value.authorAccountId !== 'string' || !SAFE_ACCOUNT_ID_RE.test(value.authorAccountId)) continue;
+        if (typeof value.sourceItemId !== 'string' || typeof value.kind !== 'string' || typeof value.name !== 'string') continue;
+        if (!(COMMUNITY_ITEM_STATUSES as readonly string[]).includes(value.status)) continue;
+        const likes: Record<string, number> = {};
+        if (value.likes && typeof value.likes === 'object' && !Array.isArray(value.likes)) {
+            for (const [likerId, at] of Object.entries(value.likes as Record<string, unknown>)) {
+                if (SAFE_ACCOUNT_ID_RE.test(likerId) && likerId !== value.authorAccountId && typeof at === 'number' && Number.isFinite(at)) {
+                    likes[likerId] = at;
+                }
+            }
+        }
+        out[id] = { ...value, id, likes, publishedAt: typeof value.publishedAt === 'number' ? value.publishedAt : null };
+    }
+    return out;
 }
 
 function writeState(state: StoredMarketplaceFile): void {
@@ -454,7 +484,7 @@ const GROUP_SAFE_SHARED_MEMORY_SPACE = 'shared-all';
 interface UnifiedCatalogEntry {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'team' | 'host' | 'personal';
+    scope: 'builtin' | 'team' | 'host' | 'personal' | 'community';
     name: string;
     nameEn: string;
     description: string;
@@ -474,10 +504,18 @@ interface UnifiedCatalogEntry {
     updatedAt: number | null;
 }
 
+/**
+ * `communityMode` decides which team-shared items are listed:
+ * - `subscriber` (default): only published items by other members, i.e. what the account may
+ *   subscribe to, render or run. The author keeps using their own personal item.
+ * - `view`: additionally the account's own shared items in any state, and for managers
+ *   (`includeDisabledForAdmin`) every shared item, so that pending ones can be reviewed.
+ */
 function collectCatalogEntriesForAccount(
     state: StoredMarketplaceFile,
     accountId: string,
     includeDisabledForAdmin: boolean,
+    communityMode: 'subscriber' | 'view' = 'subscriber',
 ): UnifiedCatalogEntry[] {
     const acct = state.accounts[accountId];
     const entries: UnifiedCatalogEntry[] = [];
@@ -581,7 +619,184 @@ function collectCatalogEntriesForAccount(
         }
     }
 
+    // Shared items come last, so on a slug clash every other source wins.
+    for (const shared of Object.values(state.communityItems ?? {})) {
+        const isAuthor = shared.authorAccountId === accountId;
+        const visible = communityMode === 'view'
+            ? (shared.status === 'published' || isAuthor || includeDisabledForAdmin)
+            : (shared.status === 'published' && !isAuthor);
+        if (!visible) continue;
+        entries.push({
+            id: shared.id,
+            kind: shared.kind,
+            scope: 'community',
+            name: shared.name,
+            nameEn: shared.nameEn || shared.name,
+            description: shared.description,
+            descriptionEn: shared.descriptionEn || shared.description,
+            category: shared.category,
+            icon: shared.icon || (shared.kind === 'mcp' ? 'extension-puzzle-outline' : shared.kind === 'skill' ? 'school-outline' : shared.kind === 'context' ? 'document-text-outline' : 'git-network-outline'),
+            docsUrl: shared.docsUrl,
+            policy: 'optional',
+            coreLocked: false,
+            mcp: shared.mcp,
+            skill: shared.skill,
+            workflow: shared.workflow,
+            context: shared.context,
+            updatedAt: shared.updatedAt,
+        });
+    }
+
     return entries;
+}
+
+/** Items written by a member rather than published by a manager: they get the member-level limits. */
+function isMemberAuthoredScope(scope: UnifiedCatalogEntry['scope']): boolean {
+    return scope === 'personal' || scope === 'community';
+}
+
+/** Other accounts that currently have a shared item switched on. */
+function communitySubscribers(
+    state: StoredMarketplaceFile,
+    item: StoredCommunitySharedItem,
+): Array<{ accountId: string; updatedAt: number }> {
+    const out: Array<{ accountId: string; updatedAt: number }> = [];
+    for (const [acctId, acct] of Object.entries(state.accounts)) {
+        if (acctId === item.authorAccountId) continue;
+        const sub = acct.subscriptions?.[item.id];
+        if (sub?.enabled === true) out.push({ accountId: acctId, updatedAt: sub.updatedAt });
+    }
+    return out;
+}
+
+function buildCommunityMeta(
+    state: StoredMarketplaceFile,
+    item: StoredCommunitySharedItem,
+    accountId: string,
+    invocations: ReadonlyMap<string, ItemInvocationSummary>,
+): CommunityItemMetaView {
+    return {
+        sharedItemId: item.id,
+        authorAccountId: item.authorAccountId,
+        authorName: item.authorName,
+        ...(item.authorDepartment ? { authorDepartment: item.authorDepartment } : {}),
+        status: item.status,
+        ...(item.rejectReason ? { rejectReason: item.rejectReason } : {}),
+        promoted: item.promoted === true,
+        likeCount: Object.keys(item.likes).length,
+        likedByMe: Object.hasOwn(item.likes, accountId),
+        subscriberCount: communitySubscribers(state, item).length,
+        invocationCount: invocations.get(item.id)?.total ?? 0,
+        isAuthor: item.authorAccountId === accountId,
+        publishedAt: item.publishedAt,
+    };
+}
+
+function buildCommunityShareState(
+    state: StoredMarketplaceFile,
+    item: StoredCommunitySharedItem,
+    invocations: ReadonlyMap<string, ItemInvocationSummary>,
+): CommunityShareStateView {
+    return {
+        sharedItemId: item.id,
+        status: item.status,
+        ...(item.rejectReason ? { rejectReason: item.rejectReason } : {}),
+        promoted: item.promoted === true,
+        likeCount: Object.keys(item.likes).length,
+        subscriberCount: communitySubscribers(state, item).length,
+        invocationCount: invocations.get(item.id)?.total ?? 0,
+        publishedAt: item.publishedAt,
+    };
+}
+
+/** Adds the sharing facts to personal and shared item views. Mutates `views`. */
+function decorateCommunityViews(
+    state: StoredMarketplaceFile,
+    accountId: string,
+    views: ResolvedMarketplaceItemView[],
+): void {
+    const shared = state.communityItems ?? {};
+    let invocations: ReadonlyMap<string, ItemInvocationSummary> | null = null;
+    const loadInvocations = () => invocations ?? (invocations = Object.keys(shared).length > 0 ? invocationStore.summarize() : new Map());
+    for (const view of views) {
+        if (view.scope === 'personal') {
+            const linked = shared[communityItemIdFor(accountId, view.id)];
+            view.personal = {
+                communityShare: linked && linked.authorAccountId === accountId
+                    ? buildCommunityShareState(state, linked, loadInvocations())
+                    : null,
+            };
+        } else if (view.scope === 'community') {
+            const item = shared[view.id];
+            if (item) view.community = buildCommunityMeta(state, item, accountId, loadInvocations());
+        }
+    }
+}
+
+/** Removes a shared item and every subscription to it. Returns false when it did not exist. */
+function removeCommunityItem(state: StoredMarketplaceFile, sharedItemId: string): boolean {
+    if (!state.communityItems?.[sharedItemId]) return false;
+    delete state.communityItems[sharedItemId];
+    for (const acct of Object.values(state.accounts)) {
+        if (acct.subscriptions?.[sharedItemId]) delete acct.subscriptions[sharedItemId];
+    }
+    return true;
+}
+
+function assertCommunityShareIsClean(custom: StoredMemberCustomItem): void {
+    const findings = scanCommunityShareSecrets(custom);
+    if (findings.length > 0) {
+        throw new AccessError(
+            400,
+            'community_share_secret_detected',
+            '共享内容中检测到疑似密钥、令牌或个人电脑路径，请移除后再共享给团队',
+            { findings },
+        );
+    }
+}
+
+/** The sanitized, team-visible copy of a member's own item (content only, no review state). */
+function communityContentFromCustom(custom: StoredMemberCustomItem): Pick<
+    StoredCommunitySharedItem,
+    'kind' | 'name' | 'nameEn' | 'description' | 'descriptionEn' | 'category' | 'icon' | 'docsUrl' | 'mcp' | 'skill' | 'workflow' | 'context'
+> {
+    return {
+        kind: custom.kind,
+        name: custom.name,
+        ...(custom.nameEn ? { nameEn: custom.nameEn } : {}),
+        description: custom.description,
+        ...(custom.descriptionEn ? { descriptionEn: custom.descriptionEn } : {}),
+        category: custom.category,
+        ...(custom.icon ? { icon: custom.icon } : {}),
+        ...(custom.docsUrl ? { docsUrl: custom.docsUrl } : {}),
+        ...(custom.mcp ? { mcp: sanitizeMcpSpecForCommunity(custom.mcp) } : {}),
+        ...(custom.skill ? { skill: custom.skill } : {}),
+        ...(custom.workflow ? { workflow: custom.workflow } : {}),
+        ...(custom.context ? { context: custom.context } : {}),
+    };
+}
+
+/**
+ * Keeps the shared copy in step after its author edited the personal item. A changed MCP spec
+ * goes back to review; other kinds stay as they are. Throws when the edit introduced a secret.
+ */
+function syncCommunityItemAfterEdit(
+    state: StoredMarketplaceFile,
+    accountId: string,
+    custom: StoredMemberCustomItem,
+): void {
+    const existing = state.communityItems?.[communityItemIdFor(accountId, custom.id)];
+    if (!existing || existing.authorAccountId !== accountId) return;
+    assertCommunityShareIsClean(custom);
+    const content = communityContentFromCustom(custom);
+    const mcpChanged = custom.kind === 'mcp' && JSON.stringify(content.mcp ?? null) !== JSON.stringify(existing.mcp ?? null);
+    const { nameEn: _n, descriptionEn: _d, icon: _i, docsUrl: _u, mcp: _m, skill: _s, workflow: _w, context: _c, ...kept } = existing;
+    const next: StoredCommunitySharedItem = { ...kept, ...content, updatedAt: Date.now() };
+    if (mcpChanged && (existing.status === 'published' || existing.status === 'rejected')) {
+        next.status = 'pending_review';
+        delete next.rejectReason;
+    }
+    state.communityItems![existing.id] = next;
 }
 
 export function detectDirectSqlDialect(raw: string): 'mysql' | 'postgresql' | null {
@@ -600,6 +815,7 @@ export function detectDirectSqlDialect(raw: string): 'mysql' | 'postgresql' | nu
 
 function entrySupportsDirectSqlUrl(entry: Pick<UnifiedCatalogEntry, 'id' | 'scope' | 'mcp'>): boolean {
     if (entry.id === 'sql-readonly') return true;
+    // Shared items never qualify: a direct database address carries credentials.
     return entry.mcp?.transport === 'http' && (entry.scope === 'team' || entry.scope === 'personal');
 }
 
@@ -1129,7 +1345,7 @@ function resolveRuntimeMcpServer(
         } catch {
             return null;
         }
-        if (entry.scope === 'personal' && role !== 'admin' && isRestrictedMarketplaceUrl(resolvedUrl)) {
+        if (isMemberAuthoredScope(entry.scope) && role !== 'admin' && isRestrictedMarketplaceUrl(resolvedUrl)) {
             return null;
         }
 
@@ -1252,9 +1468,9 @@ function resolveRuntimeMcpServer(
         };
     }
 
-    // Stdio transport: personal stdio MCPs are strictly restricted to full administrators
-    // so non-admin accounts can never execute arbitrary host binaries via Marketplace.
-    if (entry.scope === 'personal' && role !== 'admin') {
+    // Stdio transport: personal and member-shared stdio MCPs are strictly restricted to full
+    // administrators so non-admin accounts can never execute arbitrary host binaries via Marketplace.
+    if (isMemberAuthoredScope(entry.scope) && role !== 'admin') {
         return null;
     }
     let command = spec.command?.trim() ?? '';
@@ -1614,7 +1830,7 @@ export const marketplaceStore = {
         const state = readState();
         const isAdmin = canManageTeamCapabilities(role);
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId, isAdmin);
+        const entries = collectCatalogEntriesForAccount(state, accountId, isAdmin, 'view');
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const matchedLocalMcps = new Set<string>();
         const matchedLocalSkills = new Set<string>();
@@ -1812,6 +2028,7 @@ export const marketplaceStore = {
             return 5;
         };
         items.sort((a, b) => rank(a) - rank(b));
+        decorateCommunityViews(state, accountId, items);
 
         const managedSecrets: ManagedSecretSlotView[] = acct
             ? Object.values(acct.managedSecrets)
@@ -1819,10 +2036,13 @@ export const marketplaceStore = {
                 .map(toManagedSecretView)
             : [];
 
-        const mcpItems = items.filter((i) => i.kind === 'mcp' && i.policy !== 'disabled');
-        const skillItems = items.filter((i) => i.kind === 'skill' && i.policy !== 'disabled');
-        const workflowItems = items.filter((i) => i.kind === 'workflow' && i.policy !== 'disabled');
-        const contextItems = items.filter((i) => i.kind === 'context' && i.policy !== 'disabled');
+        // A shared item counts only where the account can actually switch it on.
+        const countable = (i: ResolvedMarketplaceItemView) => i.policy !== 'disabled'
+            && (i.scope !== 'community' || (i.community?.status === 'published' && !i.community.isAuthor));
+        const mcpItems = items.filter((i) => i.kind === 'mcp' && countable(i));
+        const skillItems = items.filter((i) => i.kind === 'skill' && countable(i));
+        const workflowItems = items.filter((i) => i.kind === 'workflow' && countable(i));
+        const contextItems = items.filter((i) => i.kind === 'context' && countable(i));
 
         const revisions = this.getRevisions(accountId, role);
 
@@ -1832,6 +2052,9 @@ export const marketplaceStore = {
             mcpRevision: revisions.mcpRevision,
             isAdmin,
             items,
+            ...(isAdmin
+                ? { pendingCommunityCount: Object.values(state.communityItems ?? {}).filter((i) => i.status === 'pending_review').length }
+                : {}),
             managedSecrets,
             summary: {
                 mcpActive: mcpItems.filter((i) => i.enabled && i.configured).length,
@@ -1983,7 +2206,9 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        return buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId);
+        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId);
+        decorateCommunityViews(state, accountId, [view]);
+        return view;
     },
 
     createPersonalItem(accountId: string, input: CustomItemInput, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
@@ -1998,7 +2223,7 @@ export const marketplaceStore = {
         }
         const id = input.id ?? slugifyId(`my-${input.kind}`, input.name);
         if (!SAFE_ITEM_ID_RE.test(id)) throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');
-        if (BUILTIN_MARKETPLACE_BY_ID.has(id) || state.adminItems[id] || acct.customItems[id]) {
+        if (BUILTIN_MARKETPLACE_BY_ID.has(id) || state.adminItems[id] || acct.customItems[id] || state.communityItems?.[id]) {
             throw new AccessError(409, 'already_exists', '同名能力项已存在');
         }
 
@@ -2064,7 +2289,9 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
-        return buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId);
+        const view = buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId);
+        decorateCommunityViews(state, accountId, [view]);
+        return view;
     },
 
     updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
@@ -2149,12 +2376,16 @@ export const marketplaceStore = {
             ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : { sealedSecretFields: undefined }),
             updatedAt: Date.now(),
         };
+        // A shared item follows its source; an edit that would leak a secret is refused as a whole.
+        syncCommunityItemAfterEdit(state, accountId, acct.customItems[itemId]);
         state.revision += 1;
         writeState(state);
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        return buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        decorateCommunityViews(state, accountId, [view]);
+        return view;
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
@@ -2163,8 +2394,244 @@ export const marketplaceStore = {
         if (!acct.customItems[itemId]) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
         delete acct.customItems[itemId];
         delete acct.subscriptions[itemId];
+        // Deleting the source withdraws its shared copy from everyone.
+        const sharedItemId = communityItemIdFor(accountId, itemId);
+        const wasShared = state.communityItems?.[sharedItemId]?.authorAccountId === accountId
+            && removeCommunityItem(state, sharedItemId);
         state.revision += 1;
         writeState(state);
+        if (wasShared) {
+            try {
+                invocationStore.forgetItem(sharedItemId);
+            } catch {
+                // Counters of a withdrawn item are no longer read; they age out on their own.
+            }
+        }
+    },
+
+    // ── Team-Shared (Community) Capabilities ─────────────────────────────────
+
+    /**
+     * Shares one of the account's own items with the whole team, or withdraws it.
+     * Skills, workflows and contexts are published at once; an MCP waits for a manager's review.
+     * Sharing an item that is already shared refreshes the copy and is otherwise a no-op.
+     */
+    shareCustomItem(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        shared: boolean,
+        author: { name: string; department?: string },
+    ): ResolvedMarketplaceItemView {
+        const state = readState();
+        const acct = ensureAccount(state, accountId);
+        const custom = acct.customItems[itemId];
+        if (!custom) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
+        const sharedItemId = communityItemIdFor(accountId, itemId);
+        const communityItems = state.communityItems ?? (state.communityItems = {});
+        const existing = communityItems[sharedItemId];
+        if (existing && existing.authorAccountId !== accountId) {
+            throw new AccessError(409, 'already_exists', '同名共享能力项已存在');
+        }
+
+        if (!shared) {
+            if (existing?.status === 'taken_down') {
+                throw new AccessError(
+                    409,
+                    'taken_down_locked',
+                    '该共享能力已被管理员下架，无法自行取消并重新发布，如需恢复请联系管理员',
+                );
+            }
+            if (removeCommunityItem(state, sharedItemId)) {
+                state.revision += 1;
+                writeState(state);
+            }
+        } else {
+            assertCommunityShareIsClean(custom);
+            const now = Date.now();
+            const content = communityContentFromCustom(custom);
+            const authorName = author.name.trim().slice(0, 120) || '团队成员';
+            const authorDepartment = author.department?.trim().slice(0, 128) || undefined;
+            let status: CommunityItemStatus;
+            if (!existing) {
+                status = custom.kind === 'mcp' ? 'pending_review' : 'published';
+            } else if (existing.status === 'taken_down') {
+                // Only a manager can bring back something a manager took down.
+                status = 'taken_down';
+            } else if (custom.kind === 'mcp') {
+                const unchanged = JSON.stringify(content.mcp ?? null) === JSON.stringify(existing.mcp ?? null);
+                status = unchanged && existing.status === 'published' ? 'published' : 'pending_review';
+            } else {
+                status = 'published';
+            }
+            communityItems[sharedItemId] = {
+                id: sharedItemId,
+                sourceItemId: itemId,
+                authorAccountId: accountId,
+                authorName,
+                ...(authorDepartment ? { authorDepartment } : {}),
+                ...content,
+                status,
+                ...(status === 'taken_down' && existing?.rejectReason ? { rejectReason: existing.rejectReason } : {}),
+                ...(existing?.promoted && status === 'published'
+                    ? { promoted: true, ...(existing.promotedAt ? { promotedAt: existing.promotedAt } : {}) }
+                    : {}),
+                ...(existing?.reviewedBy ? { reviewedBy: existing.reviewedBy } : {}),
+                ...(existing?.reviewedAt ? { reviewedAt: existing.reviewedAt } : {}),
+                likes: existing?.likes ?? {},
+                createdAt: existing?.createdAt ?? now,
+                updatedAt: now,
+                publishedAt: status === 'published' ? (existing?.publishedAt ?? now) : (existing?.publishedAt ?? null),
+            };
+            state.revision += 1;
+            writeState(state);
+        }
+
+        const entry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === itemId && e.scope === 'personal')!;
+        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        decorateCommunityViews(state, accountId, [view]);
+        return view;
+    },
+
+    /**
+     * Likes or unlikes a published shared item. Without `liked` the like is toggled.
+     * Authors cannot like their own item.
+     */
+    likeCommunityItem(
+        accountId: string,
+        sharedItemId: string,
+        liked?: boolean,
+    ): { sharedItemId: string; liked: boolean; likeCount: number } {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) throw new AccessError(400, 'invalid_account_id', '账号标识无效');
+        const state = readState();
+        const item = state.communityItems?.[sharedItemId];
+        if (!item || item.status !== 'published') throw new AccessError(404, 'not_found', '共享能力项不存在或尚未发布');
+        if (item.authorAccountId === accountId) {
+            throw new AccessError(400, 'self_like_forbidden', '不能给自己共享的能力点赞');
+        }
+        const has = Object.hasOwn(item.likes, accountId);
+        const want = liked ?? !has;
+        if (want !== has) {
+            if (want) item.likes[accountId] = Date.now();
+            else delete item.likes[accountId];
+            // Likes never change what a session loads, so the catalog revision stays put.
+            writeState(state);
+        }
+        return { sharedItemId, liked: want, likeCount: Object.keys(item.likes).length };
+    },
+
+    /**
+     * Counts one use of a shared item by a subscriber. Anything that is not a published shared
+     * item the caller has switched on is answered with `recorded: false` instead of an error, so
+     * runners can report every invocation without first asking where an item came from.
+     */
+    recordItemInvocation(
+        accountId: string,
+        itemId: string,
+    ): { itemId: string; recorded: boolean; reason?: 'not_community' | 'self' | 'not_subscribed' } {
+        const state = readState();
+        const item = state.communityItems?.[itemId];
+        if (!item || item.status !== 'published') return { itemId, recorded: false, reason: 'not_community' };
+        if (item.authorAccountId === accountId) return { itemId, recorded: false, reason: 'self' };
+        if (state.accounts[accountId]?.subscriptions?.[itemId]?.enabled !== true) {
+            return { itemId, recorded: false, reason: 'not_subscribed' };
+        }
+        const res = invocationStore.recordInvocation({
+            itemId,
+            authorAccountId: item.authorAccountId,
+            callerAccountId: accountId,
+        });
+        return { itemId, recorded: res.recorded };
+    },
+
+    /**
+     * Manager decision on a shared item.
+     * - `approve`: publishes a pending, rejected or taken-down item.
+     * - `reject`: turns a pending item down (the author sees `reason`).
+     * - `takedown`: withdraws a published item from everyone.
+     * - `promote`: marks a published item as a team recommendation (publishing a pending one first).
+     */
+    reviewCommunityItem(
+        actorId: string,
+        sharedItemId: string,
+        action: CommunityReviewAction,
+        reason?: string,
+    ): { item: CommunityItemMetaView } {
+        const state = readState();
+        const item = state.communityItems?.[sharedItemId];
+        if (!item) throw new AccessError(404, 'not_found', '共享能力项不存在');
+        const now = Date.now();
+        const before = item.status;
+        const invalid = () => new AccessError(409, 'invalid_community_state', '该共享能力项当前状态不支持此操作');
+        if (action === 'approve') {
+            if (before === 'published') {
+                // Already published: approving again changes nothing.
+            } else {
+                item.status = 'published';
+                item.publishedAt = item.publishedAt ?? now;
+                delete item.rejectReason;
+            }
+        } else if (action === 'reject') {
+            if (before === 'rejected') {
+                // Already rejected.
+            } else if (before !== 'pending_review') {
+                throw invalid();
+            } else {
+                item.status = 'rejected';
+                if (reason) item.rejectReason = reason;
+                else delete item.rejectReason;
+            }
+        } else if (action === 'takedown') {
+            if (before === 'taken_down') {
+                // Already taken down.
+            } else if (before !== 'published') {
+                throw invalid();
+            } else {
+                item.status = 'taken_down';
+                if (reason) item.rejectReason = reason;
+                else delete item.rejectReason;
+                delete item.promoted;
+                delete item.promotedAt;
+            }
+        } else {
+            if (before !== 'published' && before !== 'pending_review') throw invalid();
+            item.status = 'published';
+            item.publishedAt = item.publishedAt ?? now;
+            delete item.rejectReason;
+            if (!item.promoted) {
+                item.promoted = true;
+                item.promotedAt = now;
+            }
+        }
+        item.reviewedBy = actorId;
+        item.reviewedAt = now;
+        if (item.status !== before) state.revision += 1;
+        writeState(state);
+        return { item: buildCommunityMeta(state, item, actorId, invocationStore.summarize()) };
+    },
+
+    /** What the contribution leaderboard needs to know about shared items. No content, no secrets. */
+    listCommunityContributions(): Array<{
+        id: string;
+        authorAccountId: string;
+        status: CommunityItemStatus;
+        publishedAt: number | null;
+        promoted: boolean;
+        promotedAt: number | null;
+        likes: Record<string, number>;
+        subscribers: Array<{ accountId: string; updatedAt: number }>;
+    }> {
+        const state = readState();
+        return Object.values(state.communityItems ?? {}).map((item) => ({
+            id: item.id,
+            authorAccountId: item.authorAccountId,
+            status: item.status,
+            publishedAt: item.publishedAt,
+            promoted: item.promoted === true,
+            promotedAt: item.promotedAt ?? null,
+            likes: { ...item.likes },
+            subscribers: communitySubscribers(state, item),
+        }));
     },
 
     // ── Admin Catalog Management ─────────────────────────────────────────────
@@ -2388,7 +2855,7 @@ export const marketplaceStore = {
         const state = readState();
         const acct = state.accounts[targetAccountId];
         const entries = collectCatalogEntriesForAccount(state, targetAccountId, true)
-            .filter((e) => e.scope !== 'personal');
+            .filter((e) => !isMemberAuthoredScope(e.scope));
         const items = entries.map((entry) => buildResolvedItemView(
             entry,
             acct?.subscriptions[entry.id],
@@ -2421,7 +2888,7 @@ export const marketplaceStore = {
         const state = readState();
         const acct = ensureAccount(state, targetAccountId);
         const entries = collectCatalogEntriesForAccount(state, targetAccountId, true);
-        const entry = entries.find((e) => e.id === itemId && e.scope !== 'personal');
+        const entry = entries.find((e) => e.id === itemId && !isMemberAuthoredScope(e.scope));
         if (!entry) throw new AccessError(404, 'not_found', '能力市场中不存在该公共项目');
 
         const prev = acct.managedItemOverrides[itemId] ?? {
@@ -2657,6 +3124,20 @@ export const marketplaceStore = {
             if (typeof inputs[key] === 'string') return inputs[key].trim();
             return '';
         });
+        if (entry.scope === 'community') {
+            const sharedItem = state.communityItems?.[entry.id];
+            if (sharedItem) {
+                try {
+                    invocationStore.recordInvocation({
+                        itemId: entry.id,
+                        authorAccountId: sharedItem.authorAccountId,
+                        callerAccountId: accountId,
+                    });
+                } catch {
+                    // Usage counting must never fail a render.
+                }
+            }
+        }
         return {
             itemId: entry.id,
             name: entry.name,
@@ -2761,7 +3242,7 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
-        options?: { groupSafeOnly?: boolean },
+        options?: { groupSafeOnly?: boolean; skipCommunityUsage?: boolean },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
         const state = readState();
@@ -2817,7 +3298,7 @@ export const marketplaceStore = {
         for (const entry of entries) {
             if (entry.policy === 'disabled') continue;
             if (groupSafeOnly) {
-                if (entry.scope === 'personal') continue;
+                if (isMemberAuthoredScope(entry.scope)) continue;
                 if (entry.kind === 'mcp') {
                     const isPlatformBuiltin = entry.scope === 'builtin'
                         && entry.mcp?.transport === 'builtin'
@@ -2888,7 +3369,7 @@ export const marketplaceStore = {
                         mcpFingerprintSpecs.push(fpMcp);
                         seenFingerprintServerNames.add(fpMcp.serverName);
                     }
-                    const isRestrictedNonAdminStdio = entry.scope === 'personal' && entry.mcp.transport === 'stdio' && role !== 'admin';
+                    const isRestrictedNonAdminStdio = isMemberAuthoredScope(entry.scope) && entry.mcp.transport === 'stdio' && role !== 'admin';
                     // A group-safe bundle drops what it cannot resolve; that is not a launch failure.
                     if (!groupSafeOnly && view.enabled && !locallyActive && !isRestrictedNonAdminStdio) {
                         const badSpec = !view.configured
@@ -2958,6 +3439,21 @@ export const marketplaceStore = {
                 const remaining = MAX_RUNTIME_CONTEXTS_TOTAL_CHARS - totalContextChars;
                 if (remaining <= 128) continue;
                 seenContextSlugs.add(entry.context.slug);
+                if (entry.scope === 'community' && options?.skipCommunityUsage !== true) {
+                    // A pinned context is injected, not called: count one active day per subscriber.
+                    const sharedItem = state.communityItems?.[entry.id];
+                    if (sharedItem) {
+                        try {
+                            invocationStore.recordActiveUserDay({
+                                itemId: entry.id,
+                                authorAccountId: sharedItem.authorAccountId,
+                                callerAccountId: accountId,
+                            });
+                        } catch {
+                            // Usage counting must never fail a bundle.
+                        }
+                    }
+                }
                 const rawContent = entry.context.content.trim();
                 const boundedContent = rawContent.length > remaining
                     ? `${rawContent.slice(0, remaining - 20).trimEnd()}\n…(truncated)`
@@ -3090,7 +3586,7 @@ export const marketplaceStore = {
         identity?: MarketplaceRuntimeIdentity | null,
         options?: { groupSafeOnly?: boolean },
     ): MarketplaceRevisionsResponse {
-        const bundle = this.resolveRuntimeBundle(accountId, role, identity, options);
+        const bundle = this.resolveRuntimeBundle(accountId, role, identity, { ...options, skipCommunityUsage: true });
         return {
             revision: bundle.revision,
             hotRevision: bundle.hotRevision,
@@ -3103,7 +3599,7 @@ export const marketplaceStore = {
         role: AccountRole,
         preExistingFailedMcpIds: readonly string[] = [],
     ): { ok: boolean; failedMcpIds: string[] } {
-        const bundle = this.resolveRuntimeBundle(accountId, role);
+        const bundle = this.resolveRuntimeBundle(accountId, role, undefined, { skipCommunityUsage: true });
         const baseline = new Set(preExistingFailedMcpIds);
         const failedMcpIds = (bundle.failedPreflightMcpIds ?? []).filter((id) => !baseline.has(id));
         return { ok: failedMcpIds.length === 0, failedMcpIds };

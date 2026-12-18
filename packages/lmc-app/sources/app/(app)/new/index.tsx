@@ -73,6 +73,9 @@ import { AgentInputAttachmentStrip } from '@/components/AgentInputAttachmentStri
 import { useShallow } from 'zustand/react/shallow';
 import type { MultiTextInputHandle } from '@/components/MultiTextInput';
 import { Modal } from '@/modal';
+import { BoundLanWorkspacePill } from '@/components/lmc/BoundLanWorkspacePicker';
+import { setSessionBoundLanWorkspaceWhenReady } from '@/sync/boundLanWorkspace';
+import type { BoundLanWorkspace } from '@/sync/storageTypes';
 import type { Session } from '@/sync/storageTypes';
 import { collectSessionPlaces, collectSessionWorkspaces } from '@/sync/agentSessionPlaces';
 import {
@@ -761,6 +764,10 @@ function NewSessionScreen() {
     const [modelIndex, setModelIndex] = React.useState(0);
     const [effortIndex, setEffortIndex] = React.useState(0);
     const [isSpawning, setIsSpawning] = React.useState(false);
+    // Personal PC folder linked to the conversation being created; saved into its metadata once it exists.
+    const [boundLanWorkspace, setBoundLanWorkspace] = React.useState<BoundLanWorkspace | null>(null);
+    const boundLanWorkspaceRef = React.useRef<BoundLanWorkspace | null>(null);
+    boundLanWorkspaceRef.current = boundLanWorkspace;
     const [uploadSessionId, setUploadSessionId] = React.useState<string>();
     const [activePicker, setActivePicker] = React.useState<PickerType | null>(null);
     const [composerSettingsPage, setComposerSettingsPage] = React.useState<ComposerSettingPickerType | null>(null);
@@ -1709,6 +1716,14 @@ function NewSessionScreen() {
                     draftState.setAttachments([]);
                     clearImages();
 
+                    // Link the chosen personal PC folder before the first turn, so the agent starts in it.
+                    const boundFolder = boundLanWorkspaceRef.current;
+                    if (boundFolder) {
+                        const createdSessionId = result.sessionId;
+                        const linked = await setSessionBoundLanWorkspaceWhenReady(createdSessionId, boundFolder, 8_000);
+                        if (!linked) void setSessionBoundLanWorkspaceWhenReady(createdSessionId, boundFolder);
+                    }
+
                     // Send initial message if provided
                     if (trimmedPrompt || attachments.length > 0) {
                         if (attachments.length) setUploadSessionId(result.sessionId);
@@ -2557,6 +2572,13 @@ function NewSessionScreen() {
             style={[styles.inputBox, isNativeMobile && styles.mobileInputBox]}
         >
             <AgentInputAttachmentStrip sessionId={uploadSessionId} images={selectedImages} onRemove={removeImage} />
+            <BoundLanWorkspacePill
+                testID="new-session-bound-lan-pill"
+                value={boundLanWorkspace}
+                machineId={isClusterSelected ? null : selectedMachineId}
+                onChange={setBoundLanWorkspace}
+                containerStyle={{ flexDirection: 'row', paddingHorizontal: 12, paddingTop: 10 }}
+            />
             <View style={[styles.inputField, isNativeMobile && styles.mobileInputField]}>
                 <PromptInput
                     ref={composerInputRef}

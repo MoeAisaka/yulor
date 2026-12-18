@@ -382,6 +382,49 @@ export function sharedSshHandler(deviceToken?: string) {
             });
         }
 
+        if (action === 'companion-list-dir') {
+            if (typeof value.alias !== 'string' || !value.alias.trim()) {
+                throw new Error('Invalid Companion list-dir payload');
+            }
+            const alias = value.alias.trim();
+            const sshInfo = ensureSharedAccountSsh({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+            });
+            const device = sshInfo.devices.find((d) => d.alias.toLowerCase() === alias.toLowerCase());
+            const defaultWorkspaces = device?.companion?.policy?.defaultWorkspaces ?? [];
+            const res = await browseBoundLanDeviceDirectories({
+                accountId,
+                accountUsername,
+                lmcHomeDir: configuration.lmcHomeDir,
+                alias,
+                path: typeof value.path === 'string' && value.path.trim() ? value.path.trim() : undefined,
+                defaultDownloadDir: defaultWorkspaces[0],
+            });
+            if (!res.ok) {
+                return {
+                    ok: false,
+                    os: device?.os,
+                    quickPaths: defaultWorkspaces,
+                    error: res.error,
+                };
+            }
+            const quickPaths = Array.from(new Set([
+                ...defaultWorkspaces,
+                ...res.quickDirs.map((q) => q.path),
+            ])).slice(0, 12);
+            return {
+                ok: true,
+                path: res.currentPath,
+                parentPath: res.parentPath ?? null,
+                os: device?.os,
+                entries: res.dirs.map((d) => ({ name: d.name, path: d.path, isDir: true })),
+                quickPaths,
+                transport: res.transport,
+            };
+        }
+
         if (action === 'scan-workspace-skills') {
             if (typeof value.alias !== 'string' || !value.alias.trim() || typeof value.path !== 'string' || !value.path.trim()) {
                 throw new Error('Invalid bound device workspace skill scan payload');

@@ -54,6 +54,7 @@ import {
   prepareAgySharedAccountIsolation,
 } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
+import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
 import {
   applyLastKnownGoodMcpSnapshot,
   applyManagedMarketplaceEnv,
@@ -587,6 +588,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       })
     : '';
   let marketplaceCatalogInjected = Boolean(activeConversationId);
+  const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
   const agyIsolation = policyAccountId
     ? prepareAgySharedAccountIsolation({
         accountId: policyAccountId,
@@ -1343,6 +1345,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           if (catalogDeltaNotice) {
             systemBlocks.push(catalogDeltaNotice);
           }
+        }
+        const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
+          allowPromptNotice: !isSlashCommand,
+        });
+        if (boundLanNotice) {
+          systemBlocks.push(boundLanNotice);
         }
         const shouldPrependAutoTitle = Boolean(
           !isSlashCommand

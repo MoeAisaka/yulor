@@ -75,6 +75,7 @@ vi.mock('./MarketplaceSquircleIcon', () => ({
     MarketplaceSquircleIcon: (props: Record<string, unknown>) => React.createElement('MarketplaceSquircleIcon', props),
 }));
 
+vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
 vi.mock('@/sync/apiMarketplace', () => ({
     createAdminMarketplaceItem: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentGoalStatusSchema, AgentStateSchema, MachineMetadataSchema, MetadataSchema } from './storageTypes';
+import { AgentGoalStatusSchema, AgentStateSchema, BoundLanWorkspaceSchema, MachineMetadataSchema, MetadataSchema } from './storageTypes';
 import { rigMetadataFixture } from './__testdata__/rigMetadata';
 
 describe('MetadataSchema', () => {
@@ -33,6 +33,30 @@ describe('MetadataSchema', () => {
         expect(metadata.models).toHaveLength(2);
         expect(metadata.activity?.subagents.queued).toBe(2);
         expect((metadata as any).futureCapability).toEqual({ supported: true });
+    });
+});
+
+describe('MetadataSchema boundLanWorkspace', () => {
+    const base = { path: '/srv/app', host: 'host-1' };
+
+    it('keeps a linked personal PC folder', () => {
+        const parsed = MetadataSchema.parse({
+            ...base,
+            boundLanWorkspace: { alias: 'my-pc', path: 'C:\\Users\\me\\repo', os: 'windows', updatedAt: 42 },
+        });
+        expect(parsed.boundLanWorkspace).toEqual({ alias: 'my-pc', path: 'C:\\Users\\me\\repo', os: 'windows', updatedAt: 42 });
+        expect(MetadataSchema.parse({ ...base, boundLanWorkspace: { alias: 'linux-dev', path: '/home/me/app' } }).boundLanWorkspace)
+            .toEqual({ alias: 'linux-dev', path: '/home/me/app' });
+    });
+
+    it('drops a malformed value instead of failing the whole metadata', () => {
+        expect(MetadataSchema.parse(base).boundLanWorkspace).toBeUndefined();
+        for (const bad of [{ alias: 'bad alias', path: '/x' }, { alias: 'pc', path: '' }, { alias: 'pc', path: '/x', os: 'beos' }, 'nope']) {
+            const parsed = MetadataSchema.parse({ ...base, boundLanWorkspace: bad });
+            expect(parsed.boundLanWorkspace).toBeUndefined();
+            expect(parsed.path).toBe('/srv/app');
+        }
+        expect(BoundLanWorkspaceSchema.safeParse({ alias: 'pc', path: 'x'.repeat(513) }).success).toBe(false);
     });
 });
 

@@ -28,6 +28,15 @@ describe('scoped runtime socket boundary', () => {
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/items/github/probe')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/custom')).toBe(true);
         expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/workflows/daily-recap/render')).toBe(true);
+        // Shared-capability usage counting and the read-only leaderboard; sharing/likes/review stay browser-only.
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/items/community-abc123/invoke')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/leaderboard')).toBe(true);
+        expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/leaderboard/knowledge-snapshot')).toBe(false);
+        // Browsing folders on the personal computer is a browser action; a session never does it.
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/machines/machine-one/ssh/my-pc/companion/list-dir', { path: '/' })).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/custom/item-1/share')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/community/community-abc123/like')).toBe(false);
+        expect(await allowsRuntimeHttp(scope, 'POST', '/v1/lmc/marketplace/admin/community/community-abc123/review')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/marketplace/admin/members')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/marketplace/admin/items/github/policy')).toBe(false);
         expect(await allowsRuntimeHttp(scope, 'PUT', '/v1/lmc/accounts/acct_1/marketplace-managed/items/yulor-desktop')).toBe(false);
@@ -169,6 +178,8 @@ describe('group-chat robot session isolation', () => {
             ['PATCH', '/v1/lmc/marketplace/custom/item-1'],
             ['DELETE', '/v1/lmc/marketplace/custom/item-1'],
             ['POST', '/v1/lmc/marketplace/workflows/daily-recap/render'],
+            ['POST', '/v1/lmc/marketplace/items/community-abc123/invoke'],
+            ['GET', '/v1/lmc/leaderboard'],
             ['POST', '/v1/lmc/orchestration/spawn-worker', { hubSessionId: 'session-one' }],
             ['POST', '/v1/lmc/cluster/runs', { hubSessionId: 'session-one' }],
             ['POST', '/v1/lmc/machines/machine-one/runs', { hubSessionId: 'session-one' }],

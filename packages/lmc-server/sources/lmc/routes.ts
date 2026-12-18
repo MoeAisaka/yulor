@@ -27,6 +27,8 @@ import { memberPolicyStore } from './access/memberPolicies';
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { registerMarketplaceRoutes } from './marketplace/routes';
+import { registerLeaderboardRoutes } from './leaderboard/routes';
+import { resolveStoredUsageChannel } from '@/app/api/usageAnalytics';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
@@ -48,7 +50,7 @@ import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
-import { listKnownDepartments, prismaDepartmentStore, syncMemberDepartment } from './access/dingtalk/departments';
+import { listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, syncMemberDepartment } from './access/dingtalk/departments';
 import { createPersonalBotManager, installPersonalBotManager, personalBotStore, uninstallPersonalBotManager } from './access/dingtalk/personalBots';
 import { resolveDingtalkBotAccess } from './access/memberPolicies';
 import type { AccountRole } from './access/policy';
@@ -165,6 +167,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 dingtalkOffboarded: dtBinding ? dtBinding.offboardedAt !== null : false,
             };
         },
+        loadAuthorProfile: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, username: true } });
+            if (!acct) return null;
+            const department = (await resolveAccountDepartments([acct.id]).catch(() => null))?.get(acct.id) ?? null;
+            return {
+                name: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || '',
+                ...(department ? { department: department.topDeptName } : {}),
+            };
+        },
         listTeamAccounts: async () => {
             const rows = await db.account.findMany({
                 select: { id: true, username: true, role: true, enabled: true, createdAt: true },
@@ -198,6 +209,51 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     notifyAccountAccessChanged([actorId, targetAccountId]);
                 }
             }
+        },
+    });
+    registerLeaderboardRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccountRole: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return { id: acct.id, role: multiAccountEnabled() ? acct.role : 'admin', enabled: acct.enabled };
+        },
+        listMembers: async () => {
+            const rows = (await db.account.findMany({
+                where: { enabled: true },
+                select: { id: true, username: true },
+                orderBy: { createdAt: 'asc' },
+            })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
+            const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
+            return rows.map((acct) => {
+                const department = departments?.get(acct.id) ?? null;
+                return {
+                    id: acct.id,
+                    displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8),
+                    department: department ? { topDeptId: department.topDeptId, topDeptName: department.topDeptName } : null,
+                };
+            });
+        },
+        loadUsageEvents: async (window) => {
+            const reports = await db.usageReport.findMany({
+                where: window.sinceMs !== null ? { createdAt: { gte: new Date(window.sinceMs) } } : {},
+                select: { accountId: true, createdAt: true, data: true },
+            });
+            const events: Array<{ accountId: string; timestampMs: number; tokens: number; channel: string }> = [];
+            for (const report of reports) {
+                const data = report.data as PrismaJson.UsageReportData;
+                // Usage in a shared robot session belongs to whoever spoke, not to the hosting account.
+                const accountId = data.attribution ? data.attribution.speakerAccountId : report.accountId;
+                if (!accountId) continue;
+                events.push({
+                    accountId,
+                    timestampMs: report.createdAt.getTime(),
+                    tokens: typeof data.tokens?.total === 'number' ? data.tokens.total : 0,
+                    channel: resolveStoredUsageChannel(data),
+                });
+            }
+            return events;
         },
     });
     const loadHostAccount = async (userId: string) => {

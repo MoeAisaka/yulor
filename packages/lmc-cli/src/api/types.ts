@@ -490,6 +490,13 @@ export type Metadata = {
   sharedDevice?: boolean;
   /** Agent-to-agent mail; on unless this is explicitly false. */
   agentMail?: boolean;
+  /** Optional personal PC folder bound to this session (e.g. via Companion picker). */
+  boundLanWorkspace?: {
+    alias: string;
+    path: string;
+    os?: 'windows' | 'macos' | 'linux';
+    updatedAt?: number;
+  };
   /** Recipient receipts; encrypted and retained across refreshes and engine switches. */
   agentMailInbox?: AgentMailInbox;
   /** Permission / model / effort picks, mirrored for every device's model panel (#1492); the runner records what it was started with. */

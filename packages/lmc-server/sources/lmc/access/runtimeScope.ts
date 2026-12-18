@@ -64,6 +64,8 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     ) return true;
     if (pathname === '/v1/lmc/orchestration/spawn-worker' || pathname === '/v1/lmc/cluster/runs' || /^\/v1\/lmc\/machines\/[^/]+\/runs$/.test(pathname)) return true;
     if (pathname.startsWith('/v1/lmc/agent/')) return true;
+    // The team leaderboard names every member; a public group robot never reads it.
+    if (pathname === '/v1/lmc/leaderboard' || pathname.startsWith('/v1/lmc/leaderboard/')) return true;
     return false;
 }
 
@@ -133,6 +135,10 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/probe$/.test(pathname)) return true;
     if (['PATCH', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/custom\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
+    // Usage counting for team-shared capabilities, and the read-only team contribution leaderboard.
+    // Sharing, likes and reviews stay browser-only.
+    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/invoke$/.test(pathname)) return true;
+    if (method === 'GET' && pathname === '/v1/lmc/leaderboard') return true;
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;

@@ -1,0 +1,273 @@
+import type { ItemInvocationSummary } from '../marketplace/invocations';
+import type { StoredKnowledgeSnapshot } from './knowledgeStore';
+import {
+    computeActivity,
+    LEADERBOARD_TIERS,
+    scoreMember,
+    type EcosystemScoreInput,
+    type KnowledgeScoreInput,
+    type MemberScore,
+    type UsageScoreInput,
+} from './scoring';
+
+/**
+ * Builds the team contribution leaderboard from plain inputs (members, usage events, shared
+ * capabilities, knowledge counts). Pure: the route supplies the data and the viewer.
+ */
+
+export const LEADERBOARD_PERIODS = ['week', 'month', 'all'] as const;
+export type LeaderboardPeriod = (typeof LEADERBOARD_PERIODS)[number];
+export const UNASSIGNED_TOP_DEPT_ID = '__unassigned__';
+const DAY_MS = 86_400_000;
+
+export interface LeaderboardMember {
+    id: string;
+    displayName: string;
+    department: { topDeptId: string; topDeptName: string } | null;
+}
+
+export interface LeaderboardUsageEvent {
+    accountId: string;
+    timestampMs: number;
+    tokens: number;
+    channel: string;
+}
+
+export interface LeaderboardCommunityItem {
+    id: string;
+    authorAccountId: string;
+    status: string;
+    publishedAt: number | null;
+    promoted: boolean;
+    promotedAt: number | null;
+    likes: Record<string, number>;
+    subscribers: Array<{ accountId: string; updatedAt: number }>;
+}
+
+export interface LeaderboardWindow {
+    /** Inclusive start; null for the whole history. */
+    sinceMs: number | null;
+    /** Exclusive end. */
+    untilMs: number;
+}
+
+/**
+ * `week` is today plus the six local days before it, `month` today plus the 29 before it,
+ * `all` has no start. `tzOffsetMinutes` follows `Date#getTimezoneOffset()`.
+ */
+export function resolveLeaderboardWindow(period: LeaderboardPeriod, nowMs: number, tzOffsetMinutes: number): LeaderboardWindow {
+    if (period === 'all') return { sinceMs: null, untilMs: nowMs + 1 };
+    const shiftMs = tzOffsetMinutes * 60_000;
+    const todayStart = Math.floor((nowMs - shiftMs) / DAY_MS) * DAY_MS + shiftMs;
+    const daysBack = period === 'week' ? 6 : 29;
+    return { sinceMs: todayStart - daysBack * DAY_MS, untilMs: nowMs + 1 };
+}
+
+export interface LeaderboardInputs {
+    usage: UsageScoreInput;
+    knowledge: KnowledgeScoreInput;
+    ecosystem: EcosystemScoreInput;
+}
+
+export interface LeaderboardBoardEntry extends MemberScore {
+    accountId: string;
+    displayName: string;
+    department: { topDeptId: string; topDeptName: string } | null;
+    /** Position in the whole team; members with equal points share a rank. */
+    rank: number;
+    inputs: LeaderboardInputs;
+}
+
+export interface LeaderboardBoard {
+    period: LeaderboardPeriod;
+    tzOffsetMinutes: number;
+    generatedAt: number;
+    window: LeaderboardWindow;
+    knowledgeSnapshotAt: number | null;
+    entries: LeaderboardBoardEntry[];
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+function assignRanks<T extends { totalPoints: number; rank: number }>(sorted: T[]): void {
+    for (let i = 0; i < sorted.length; i += 1) {
+        sorted[i].rank = i > 0 && sorted[i].totalPoints === sorted[i - 1].totalPoints ? sorted[i - 1].rank : i + 1;
+    }
+}
+
+export function buildLeaderboardBoard(input: {
+    period: LeaderboardPeriod;
+    tzOffsetMinutes: number;
+    nowMs: number;
+    members: readonly LeaderboardMember[];
+    usageEvents: readonly LeaderboardUsageEvent[];
+    communityItems: readonly LeaderboardCommunityItem[];
+    /** Per shared item, already limited to the same window. */
+    invocations: ReadonlyMap<string, ItemInvocationSummary>;
+    knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
+}): LeaderboardBoard {
+    const window = resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
+    const inWindow = (ts: number | null | undefined): boolean =>
+        typeof ts === 'number' && (window.sinceMs === null || ts >= window.sinceMs) && ts < window.untilMs;
+    const memberIds = new Set(input.members.map((m) => m.id));
+
+    const usageByAccount = new Map<string, { stamps: number[]; tokens: number; channels: Set<string> }>();
+    for (const event of input.usageEvents) {
+        if (!memberIds.has(event.accountId) || !inWindow(event.timestampMs)) continue;
+        const bucket = usageByAccount.get(event.accountId) ?? { stamps: [], tokens: 0, channels: new Set<string>() };
+        bucket.stamps.push(event.timestampMs);
+        bucket.tokens += Number.isFinite(event.tokens) && event.tokens > 0 ? event.tokens : 0;
+        bucket.channels.add(event.channel);
+        usageByAccount.set(event.accountId, bucket);
+    }
+
+    const ecosystemByAuthor = new Map<string, EcosystemScoreInput & { subscriberIds: Set<string> }>();
+    for (const item of input.communityItems) {
+        // Only what the team can use right now counts; likes and subscribers must be current members.
+        if (item.status !== 'published' || !memberIds.has(item.authorAccountId)) continue;
+        const bucket = ecosystemByAuthor.get(item.authorAccountId) ?? {
+            publishedSharedCount: 0,
+            promotedCount: 0,
+            uniqueSubscribers: 0,
+            effectiveInvocations: 0,
+            receivedLikes: 0,
+            subscriberIds: new Set<string>(),
+        };
+        if (inWindow(item.publishedAt)) bucket.publishedSharedCount += 1;
+        if (item.promoted && inWindow(item.promotedAt ?? item.publishedAt)) bucket.promotedCount += 1;
+        for (const sub of item.subscribers) {
+            if (sub.accountId !== item.authorAccountId && memberIds.has(sub.accountId) && inWindow(sub.updatedAt)) {
+                bucket.subscriberIds.add(sub.accountId);
+            }
+        }
+        for (const [likerId, at] of Object.entries(item.likes)) {
+            if (likerId !== item.authorAccountId && memberIds.has(likerId) && inWindow(at)) bucket.receivedLikes += 1;
+        }
+        bucket.effectiveInvocations += input.invocations.get(item.id)?.effective ?? 0;
+        bucket.uniqueSubscribers = bucket.subscriberIds.size;
+        ecosystemByAuthor.set(item.authorAccountId, bucket);
+    }
+
+    const entries: LeaderboardBoardEntry[] = input.members.map((member) => {
+        const usageRaw = usageByAccount.get(member.id);
+        const activity = usageRaw ? computeActivity(usageRaw.stamps, input.tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
+        const usage: UsageScoreInput = {
+            activeDays: activity.activeDays,
+            netActiveHours: activity.netActiveHours,
+            requests: usageRaw?.stamps.length ?? 0,
+            totalTokens: usageRaw?.tokens ?? 0,
+            activeChannels: usageRaw?.channels.size ?? 0,
+        };
+        const snapshot = input.knowledge.accounts[member.id];
+        const knowledge: KnowledgeScoreInput = {
+            businessMemories: snapshot?.businessMemories ?? 0,
+            purityRatio: snapshot?.purityRatio ?? 0,
+            sharedAllContributions: snapshot?.sharedAllContributions ?? 0,
+        };
+        const eco = ecosystemByAuthor.get(member.id);
+        const ecosystem: EcosystemScoreInput = {
+            publishedSharedCount: eco?.publishedSharedCount ?? 0,
+            promotedCount: eco?.promotedCount ?? 0,
+            uniqueSubscribers: eco?.uniqueSubscribers ?? 0,
+            effectiveInvocations: eco?.effectiveInvocations ?? 0,
+            receivedLikes: eco?.receivedLikes ?? 0,
+        };
+        // Points come from the exact values; only the displayed hours and ratio are rounded.
+        const score = scoreMember({ usage, knowledge, ecosystem });
+        return {
+            ...score,
+            accountId: member.id,
+            displayName: member.displayName,
+            department: member.department,
+            rank: 0,
+            inputs: {
+                usage: { ...usage, netActiveHours: round2(usage.netActiveHours) },
+                knowledge: { ...knowledge, purityRatio: round2(knowledge.purityRatio) },
+                ecosystem,
+            },
+        };
+    });
+    entries.sort((a, b) => b.totalPoints - a.totalPoints
+        || b.usagePoints - a.usagePoints
+        || a.displayName.localeCompare(b.displayName)
+        || a.accountId.localeCompare(b.accountId));
+    assignRanks(entries);
+
+    return {
+        period: input.period,
+        tzOffsetMinutes: input.tzOffsetMinutes,
+        generatedAt: input.nowMs,
+        window,
+        knowledgeSnapshotAt: input.knowledge.updatedAt,
+        entries,
+    };
+}
+
+export interface LeaderboardEntryView extends MemberScore {
+    /** Position in the returned list (the whole team, or the chosen department). */
+    rank: number;
+    accountId: string;
+    displayName: string;
+    department: { topDeptId: string; topDeptName: string } | null;
+    isMe: boolean;
+    /** The raw numbers behind the points. Present on the viewer's own entry, and on every entry for managers. */
+    inputs?: LeaderboardInputs;
+}
+
+export interface LeaderboardResponse {
+    period: LeaderboardPeriod;
+    tzOffsetMinutes: number;
+    generatedAt: number;
+    window: LeaderboardWindow;
+    /** The department filter applied, or null for the whole team. */
+    topDeptId: string | null;
+    knowledgeSnapshotAt: number | null;
+    tiers: Array<{ level: number; key: string; minPoints: number }>;
+    /** Every top-level department on the board, for the filter. */
+    departments: Array<{ topDeptId: string; topDeptName: string | null; memberCount: number }>;
+    totalMembers: number;
+    entries: LeaderboardEntryView[];
+    /** The viewer's own entry with their whole-team rank, whatever the filter. Null when the viewer is not on the board. */
+    me: LeaderboardEntryView | null;
+}
+
+/** Shapes a board for one viewer: department filter, `isMe`, and who may see raw inputs. */
+export function presentLeaderboard(
+    board: LeaderboardBoard,
+    viewer: { accountId: string; canSeeAllInputs: boolean },
+    topDeptId: string | null,
+): LeaderboardResponse {
+    const deptIdOf = (entry: LeaderboardBoardEntry): string => entry.department?.topDeptId ?? UNASSIGNED_TOP_DEPT_ID;
+    const toView = (entry: LeaderboardBoardEntry, rank: number): LeaderboardEntryView => {
+        const { inputs, rank: _teamRank, ...rest } = entry;
+        const isMe = entry.accountId === viewer.accountId;
+        return { ...rest, rank, isMe, ...(isMe || viewer.canSeeAllInputs ? { inputs } : {}) };
+    };
+
+    const departments = new Map<string, { topDeptId: string; topDeptName: string | null; memberCount: number }>();
+    for (const entry of board.entries) {
+        const id = deptIdOf(entry);
+        const row = departments.get(id) ?? { topDeptId: id, topDeptName: entry.department?.topDeptName ?? null, memberCount: 0 };
+        row.memberCount += 1;
+        departments.set(id, row);
+    }
+
+    const filtered = topDeptId ? board.entries.filter((entry) => deptIdOf(entry) === topDeptId) : board.entries;
+    const ranked = filtered.map((entry) => ({ entry, totalPoints: entry.totalPoints, rank: 0 }));
+    assignRanks(ranked);
+    const mine = board.entries.find((entry) => entry.accountId === viewer.accountId);
+
+    return {
+        period: board.period,
+        tzOffsetMinutes: board.tzOffsetMinutes,
+        generatedAt: board.generatedAt,
+        window: board.window,
+        topDeptId,
+        knowledgeSnapshotAt: board.knowledgeSnapshotAt,
+        tiers: LEADERBOARD_TIERS.map((tier) => ({ ...tier })),
+        departments: [...departments.values()].sort((a, b) => b.memberCount - a.memberCount || a.topDeptId.localeCompare(b.topDeptId)),
+        totalMembers: board.entries.length,
+        entries: ranked.map(({ entry, rank }) => toView(entry, rank)),
+        me: mine ? toView(mine, mine.rank) : null,
+    };
+}

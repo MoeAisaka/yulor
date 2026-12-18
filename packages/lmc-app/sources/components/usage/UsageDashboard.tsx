@@ -38,7 +38,7 @@ import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
 
-export type UsageDashboardTab = 'overview' | 'members' | 'details' | 'resources' | 'devices';
+export type UsageDashboardTab = 'overview' | 'leaderboard' | 'members' | 'details' | 'resources' | 'devices';
 
 const palette = { input: '#0060F0', output: '#DE7358', cacheWrite: '#9981CF', cacheRead: '#4D9C78' };
 const ENGINE_COLORS: Record<string, string> = {
@@ -425,6 +425,8 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     aiTraffic?: AiTrafficMachine[];
     /** Admin-only per-user analytics breakdown section. */
     teamBreakdown?: React.ReactNode;
+    /** Team contribution leaderboard, open to every member of a multi-account team; omitted hides the tab. */
+    leaderboard?: React.ReactNode;
     /** Range and refresh tick for the machine-dispatch section of the Devices tab (admin / co-admin only). */
     dispatchRange?: { start: number; end: number };
     dispatchState?: MachineDispatchState;
@@ -453,11 +455,13 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const filterCardMotion = webTransition(motionDuration(motion, 200), 'background-color', 'border-color', 'opacity');
 
     const hasMembersTab = Boolean(props.teamBreakdown);
+    const hasLeaderboardTab = Boolean(props.leaderboard);
     const hasResourcesTab = props.aiTraffic !== undefined;
     const hasDevicesTab = props.aiTraffic !== undefined;
     const rawTab = props.activeTab ?? internalTab;
     const activeTab: UsageDashboardTab = (
         (rawTab === 'members' && !hasMembersTab)
+        || (rawTab === 'leaderboard' && !hasLeaderboardTab)
         || (rawTab === 'resources' && !hasResourcesTab)
         || (rawTab === 'devices' && !hasDevicesTab)
             ? 'overview'
@@ -550,6 +554,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
 
     const tabs: Array<{ id: UsageDashboardTab; label: string }> = [
         { id: 'overview', label: t('lmc.usage.tabOverview') },
+        ...(hasLeaderboardTab ? [{ id: 'leaderboard' as const, label: t('lmc.leaderboard.tab') }] : []),
         ...(hasMembersTab ? [{ id: 'members' as const, label: t('lmc.usage.tabMembers') }] : []),
         { id: 'details', label: t('lmc.usage.tabDetails') },
         ...(hasResourcesTab ? [{ id: 'resources' as const, label: t('lmc.usage.tabResources') }] : []),
@@ -1099,6 +1104,10 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     )}
 
                     {/* Tab 2: Members (Admin-only, flat card — no double-border accordion) */}
+                    {activeTab === 'leaderboard' && hasLeaderboardTab && (
+                        <View testID="usage-leaderboard-tab">{props.leaderboard}</View>
+                    )}
+
                     {activeTab === 'members' && props.teamBreakdown && (
                         <View testID="usage-team-breakdown-section">
                             {props.teamBreakdown}

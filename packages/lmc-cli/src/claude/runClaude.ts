@@ -77,6 +77,7 @@ import {
 } from '@/daemon/claudeCredentialSync';
 import { migrateClaudeSessionIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
+import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
 import {
     applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
@@ -1135,6 +1136,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         session.trackAttachmentDownload(downloadPromise);
     });
 
+    const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
+
     session.onUserMessage(async (message) => {
         hadUserInteraction = true;
         if (currentSession?.nativeComputer && /^\s*\//.test(message.content.text) && !/^\s*\/goal(?:\s|$)/.test(message.content.text)) {
@@ -1289,6 +1292,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
         if (specialCommand.type === 'clear') {
             logger.debug('[start] Detected /clear command');
+            boundLanWorkspaceTracker.reset();
             messageQueue.pushIsolateAndClear(specialCommand.originalMessage || message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: message.localKey });
             logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
@@ -1595,9 +1599,19 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         hookSettingsPath,
         jsRuntime: options.jsRuntime,
         marketplaceCatalogPrompt: ownerMarketplaceCatalogPrompt,
-        checkMarketplaceDelta: marketplaceFreshness
-            ? (deltaOpts) => marketplaceFreshness.checkForTurnDelta(deltaOpts)
-            : undefined,
+        checkMarketplaceDelta: async (deltaOpts) => {
+            const blocks: string[] = [];
+            const catalogDelta = marketplaceFreshness
+                ? await marketplaceFreshness.checkForTurnDelta(deltaOpts)
+                : null;
+            if (catalogDelta) blocks.push(catalogDelta);
+            const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(
+                session.getMetadata()?.boundLanWorkspace,
+                deltaOpts,
+            );
+            if (boundLanNotice) blocks.push(boundLanNotice);
+            return blocks.length > 0 ? blocks.join('\n\n') : null;
+        },
         isSharedAccount: effectiveIsolatedSharedAccount,
         onRefreshHandoff: () => { refreshHandoff = true; },
     });

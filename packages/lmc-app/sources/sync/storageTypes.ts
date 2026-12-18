@@ -47,7 +47,17 @@ const SpawnRequestSchema = z.object({
 });
 export type SpawnRequest = z.infer<typeof SpawnRequestSchema>;
 
+/** A folder on one of the user's own PCs that this conversation works in. Mirrors the agent's schema. */
+export const BoundLanWorkspaceSchema = z.object({
+    alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+    path: z.string().min(1).max(512),
+    os: z.enum(['windows', 'macos', 'linux']).optional(),
+    updatedAt: z.number().optional(),
+});
+export type BoundLanWorkspace = z.infer<typeof BoundLanWorkspaceSchema>;
+
 export const MetadataSchema = z.object({
+    boundLanWorkspace: BoundLanWorkspaceSchema.optional().catch(undefined),
     sharedDevice: z.boolean().optional(),
     modelCatalogs: ModelCatalogsSchema.optional().catch(undefined),
     agentBuild: z.string().optional(),

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
+import { LeaderboardPanel } from './LeaderboardPanel';
 import { UsageDashboard, type UsageDashboardTab } from '@/components/usage/UsageDashboard';
 import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSection';
 import { useTeamBreakdown } from '@/components/usage/useTeamBreakdown';
@@ -123,6 +124,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         dispatchRange={canViewDispatch ? teamRange : undefined}
         dispatchState={canViewDispatch ? machineDispatch : undefined}
         refreshTick={data.updatedAt ?? 0}
+        leaderboard={currentAccount.accountId !== null ? <LeaderboardPanel /> : undefined}
         teamBreakdown={currentAccount.canViewTeamUsage ? (
             <TeamUserAnalyticsSection
                 range={teamRange}

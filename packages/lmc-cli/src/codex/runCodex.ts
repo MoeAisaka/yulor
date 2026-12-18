@@ -91,6 +91,7 @@ import {
 } from '@/daemon/sharedAccountPolicyProxy';
 import { migrateCodexThreadIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
+import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
 import {
     applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
@@ -160,6 +161,49 @@ export const DEFAULT_CODEX_EFFORT: ReasoningEffort = 'medium';
 export function resolveDefaultCodexModel(): string {
     return cachedDefaultModel('codex', DEFAULT_CODEX_MODEL);
 }
+
+export interface LiveCodexModelRow {
+    model: string;
+    isDefault?: boolean;
+    hidden?: boolean;
+    defaultReasoningEffort?: string;
+    supportedReasoningEfforts?: Array<{ reasoningEffort: string }>;
+}
+
+/**
+ * When a Codex session started with an implicit fallback model (before the local
+ * model catalog cache was populated), reconcile it against the live account catalog
+ * returned by `codex app-server` so stale fallback names never fail the first turn.
+ * Explicit user-selected models are NEVER passed here.
+ */
+export function reconcileImplicitDefaultCodexModel(
+    currentModel: string | undefined,
+    currentEffort: ReasoningEffort | undefined,
+    liveRows: readonly unknown[],
+): { model: string; effort: ReasoningEffort | undefined } | null {
+    const rows = liveRows.filter((row): row is LiveCodexModelRow =>
+        Boolean(row) && typeof row === 'object' && typeof (row as { model?: unknown }).model === 'string' && (row as { model: string }).model.trim().length > 0,
+    );
+    if (rows.length === 0) return null;
+    if (currentModel && rows.some((r) => r.model === currentModel)) return null;
+    const picked = rows.find((r) => r.isDefault && !r.hidden)
+        ?? rows.find((r) => !r.hidden)
+        ?? rows.find((r) => r.isDefault)
+        ?? rows[0];
+    const supported = (picked.supportedReasoningEfforts ?? [])
+        .map((e) => e.reasoningEffort)
+        .filter((e): e is ReasoningEffort => typeof e === 'string' && e.length > 0);
+    let nextEffort: ReasoningEffort | undefined = currentEffort;
+    if (supported.length > 0) {
+        if (!nextEffort || !supported.includes(nextEffort)) {
+            const def = picked.defaultReasoningEffort as ReasoningEffort | undefined;
+            nextEffort = (def && supported.includes(def))
+                ? def
+                : (supported.includes(DEFAULT_CODEX_EFFORT) ? DEFAULT_CODEX_EFFORT : supported[0]);
+        }
+    }
+    return { model: picked.model, effort: nextEffort };
+}
 // Codex's app-server protocol requires a concrete approval policy and sandbox
 // on every turn, so unlike Claude there is no "send nothing" here. This is the
 // closest honest equivalent: `auto` is Codex's own shipped default preset
@@ -183,9 +227,11 @@ export async function runCodex(opts: {
 }): Promise<'stopped' | 'refresh-handoff'> {
     let serviceTier = validateCodexServiceTier(opts.codexServiceTier);
     let contextLimits = validateCodexContextLimits(opts.codexContextLimits);
+    const modelWasImplicitDefault = !opts.model;
     const initialModel = opts.model ?? resolveDefaultCodexModel();
     const initialEffort = opts.effort ?? cachedDefaultEffort('codex', initialModel, DEFAULT_CODEX_EFFORT) as ReasoningEffort | undefined;
     assertCodexModelEffort(initialModel, initialEffort);
+    let reconciledImplicitDefault: { model: string; effort: ReasoningEffort | undefined } | null = null;
 
     // Early check: ensure Codex CLI is installed before proceeding
     try {
@@ -1619,6 +1665,7 @@ export async function runCodex(opts: {
     // Inject it once per running thread, independently of browser options text.
     let fileDeliveryInstructionsInjected = false;
     let marketplaceCatalogInjected = false;
+    const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
 
     try {
         logger.debug('[codex]: client.connect begin');
@@ -1667,6 +1714,29 @@ export async function runCodex(opts: {
             saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
         }
         logger.debug('[codex]: client.connect done');
+        if (modelWasImplicitDefault && remoteModeState.currentModel === initialModel) {
+            try {
+                const liveRows = await client.listModels();
+                const reconciled = reconcileImplicitDefaultCodexModel(
+                    remoteModeState.currentModel,
+                    remoteModeState.currentEffort,
+                    liveRows,
+                );
+                if (reconciled) {
+                    reconciledImplicitDefault = reconciled;
+                    remoteModeState.currentModel = reconciled.model;
+                    remoteModeState.currentEffort = reconciled.effort;
+                    session.updateMetadata((m) => ({
+                        ...m,
+                        modelMode: reconciled.model,
+                        effortLevel: reconciled.effort,
+                    }));
+                    logger.debug(`[codex]: Reconciled implicit default model ${initialModel} -> ${reconciled.model} (${reconciled.effort ?? 'default'}) from live account catalog`);
+                }
+            } catch (err) {
+                logger.debug('[codex]: Live default model reconciliation skipped:', err);
+            }
+        }
         void refreshQuota();
         quotaTimer = setInterval(() => { void refreshQuota(); }, 30_000);
         quotaTimer.unref();
@@ -1709,6 +1779,7 @@ export async function runCodex(opts: {
                 appendSystemPromptInjected = false;
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
+                boundLanWorkspaceTracker.reset();
             }
         }
 
@@ -1911,6 +1982,7 @@ export async function runCodex(opts: {
                 appendSystemPromptInjected = false;
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
+                boundLanWorkspaceTracker.reset();
                 thinking = false;
                 session.keepAlive(thinking, 'remote');
                 messageBuffer.addMessage('Context was reset', 'status');
@@ -2020,6 +2092,13 @@ export async function runCodex(opts: {
                     : await marketplaceFreshness?.checkForTurnDelta({
                         allowPromptNotice: !isSlashCommand,
                     });
+                const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
+                    allowPromptNotice: !isSlashCommand,
+                });
+                const combinedPromptParts = [
+                    shouldInjectInitialCatalog ? ownerMarketplaceCatalogPrompt : catalogDeltaNotice,
+                    boundLanNotice,
+                ].filter((part): part is string => Boolean(part && part.trim()));
                 const turnPrompt = buildCodexTurnPrompt({
                     message: message.message,
                     mode: message.mode,
@@ -2029,20 +2108,27 @@ export async function runCodex(opts: {
                         inheritedHandoff: Boolean(inherited),
                     }),
                     includeFileDeliveryInstructions: !fileDeliveryInstructionsInjected,
-                    marketplaceCatalogPrompt: shouldInjectInitialCatalog
-                        ? ownerMarketplaceCatalogPrompt
-                        : (catalogDeltaNotice ?? undefined),
+                    marketplaceCatalogPrompt: combinedPromptParts.length > 0 ? combinedPromptParts.join('\n\n') : undefined,
                 });
 
-                activeTurnModeHash = hashCodexEnhancedMode(message.mode, 'steer');
+                const effectiveTurnModel = reconciledImplicitDefault && message.mode.model === initialModel
+                    ? reconciledImplicitDefault.model
+                    : message.mode.model;
+                const effectiveTurnEffort = reconciledImplicitDefault && message.mode.model === initialModel
+                    ? reconciledImplicitDefault.effort
+                    : message.mode.effort;
+                const effectiveTurnMode = effectiveTurnModel === message.mode.model && effectiveTurnEffort === message.mode.effort
+                    ? message.mode
+                    : { ...message.mode, model: effectiveTurnModel, effort: effectiveTurnEffort };
+                activeTurnModeHash = hashCodexEnhancedMode(effectiveTurnMode, 'steer');
                 progress.setBusy(true);
-                activeTurnMode = { ...message.mode };
+                activeTurnMode = { ...effectiveTurnMode };
                 const result = await client.sendTurnAndWait(turnPrompt, {
-                    model: message.mode.model,
+                    model: effectiveTurnModel,
                     approvalPolicy: executionPolicy.approvalPolicy,
                     sandbox: executionPolicy.sandbox,
-                    effort: message.mode.effort,
-                    ...(message.mode.fastMode !== undefined ? { serviceTier: message.mode.fastMode ? 'fast' : 'default' } : {}),
+                    effort: effectiveTurnEffort,
+                    ...(effectiveTurnMode.fastMode !== undefined ? { serviceTier: effectiveTurnMode.fastMode ? 'fast' : 'default' } : {}),
                     extraInputItems: imageInputs.inputItems,
                     onStarted: () => goalLock.inLock(() => createCodexAutomaticGoal(automaticGoalText, {
                         policy: automaticGoals,

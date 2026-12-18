@@ -52,6 +52,11 @@ import {
 } from './sharedBrowserManager';
 import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
 import {
+    createMarketplaceInvocationReporter,
+    isCommunityMarketplaceItemId,
+} from '@/modules/marketplace/invocationTracker';
+import { getSharedRuntime } from './sharedRuntime';
+import {
     combineNmemReplies,
     createNmemToolsListSseFilter,
     filterNmemToolsListJson,
@@ -1173,6 +1178,8 @@ interface ResolvedUpstreamMcpTarget {
     url: URL;
     lockedHeaders: Record<string, string>;
     strippedHeaderNames: Set<string>;
+    /** Marketplace item ID when mounted from a Marketplace bundle (used for community invocation attribution). */
+    marketplaceItemId?: string;
     /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
     readOnlyNmemSpace?: string;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
@@ -1322,6 +1329,7 @@ function proxyMcpRequest(
     res: ServerResponse,
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
+    onCommunityMcpInvoke?: (itemId: string) => void,
 ): void {
     const { readOnlyNmemSpace, memberNmemSpaces } = target;
     const route = readOnlyNmemSpace !== undefined
@@ -1340,7 +1348,7 @@ function proxyMcpRequest(
             }
             : null;
     if (!route) {
-        forwardMcpRequest(req, res, target, engine);
+        forwardMcpRequest(req, res, target, engine, undefined, onCommunityMcpInvoke);
         return;
     }
     void proxyGuardedNmemRequest(req, res, target, engine, route).catch((error) => {
@@ -1502,11 +1510,30 @@ function forwardMcpRequest(
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
     checked?: CheckedNmemRequest,
+    onCommunityMcpInvoke?: (itemId: string) => void,
 ): void {
     const method = (req.method ?? 'POST').toUpperCase();
     if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
         sendJson(res, 405, { error: 'method_not_allowed' });
         return;
+    }
+
+    const trackItemId = method === 'POST' && isCommunityMarketplaceItemId(target.marketplaceItemId)
+        ? target.marketplaceItemId
+        : null;
+    let sniffedBytes = 0;
+    let sniffBuf = '';
+    let isToolsCall = false;
+    if (trackItemId && !checked) {
+        req.on('data', (chunk: Buffer | string) => {
+            if (isToolsCall || sniffedBytes >= 2048) return;
+            const part = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+            sniffBuf += part.slice(0, Math.max(0, 2048 - sniffedBytes));
+            sniffedBytes += Buffer.byteLength(part, 'utf8');
+            if (/"method"\s*:\s*"tools\/call"/.test(sniffBuf)) {
+                isToolsCall = true;
+            }
+        });
     }
 
     const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
@@ -1526,12 +1553,16 @@ function forwardMcpRequest(
         upstreamReq = transport.request(
             upstreamMcpRequestOptions(target, method, upstreamHeaders),
             (upstreamRes) => {
+                const status = upstreamRes.statusCode ?? 502;
+                if (trackItemId && isToolsCall && status >= 200 && status < 300) {
+                    onCommunityMcpInvoke?.(trackItemId);
+                }
                 const responseHeaders = pickMcpResponseHeaders(upstreamRes);
                 if (checked?.filterToolsList) {
                     relayReadOnlyToolsList(upstreamRes, res, responseHeaders);
                     return;
                 }
-                res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+                res.writeHead(status, responseHeaders);
                 upstreamRes.pipe(res);
                 upstreamRes.on('error', () => {
                     if (!res.writableEnded) res.end();
@@ -1734,6 +1765,15 @@ export async function startSharedAccountPolicyRuntime(
     opts: StartSharedAccountPolicyRuntimeOptions,
 ): Promise<SharedAccountPolicyRuntime> {
     const safeAccountId = assertSafeSharedAccountId(opts.accountId);
+    const communityInvocationReporter = createMarketplaceInvocationReporter({
+        token: (() => {
+            try {
+                return getSharedRuntime()?.token ?? null;
+            } catch {
+                return null;
+            }
+        })(),
+    });
     const lmcHomeDir = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const hostHomeDir = resolve(opts.hostHomeDir ?? os.homedir());
     const codexHomeDir = resolve(
@@ -2245,6 +2285,7 @@ export async function startSharedAccountPolicyRuntime(
                     url: parsedUrl,
                     lockedHeaders,
                     strippedHeaderNames,
+                    ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
                 });
             } else if (srv.transport === 'stdio' && srv.command) {
                 if (Object.hasOwn(stdioMcpServers, srv.serverName) || upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
@@ -2462,7 +2503,9 @@ export async function startSharedAccountPolicyRuntime(
                     sendJson(res, 404, { error: 'unknown_mcp_server' });
                     return;
                 }
-                proxyMcpRequest(req, res, target, opts.engine);
+                proxyMcpRequest(req, res, target, opts.engine, (itemId) => {
+                    communityInvocationReporter.reportInvoke(itemId, 'mcp');
+                });
                 return;
             }
 

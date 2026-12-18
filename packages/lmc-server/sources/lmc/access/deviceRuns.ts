@@ -2879,6 +2879,34 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return result;
         });
 
+        /**
+         * Lists one folder on the member's own bound personal computer, so the app can offer a
+         * folder picker when binding a session to a directory there. Browser and owner-device
+         * credentials only: a running session never browses the personal computer through this route.
+         * The path is forwarded as text to the companion, which decides what it may list.
+         */
+        scope.post('/v1/lmc/machines/:id/ssh/:alias/companion/list-dir', { bodyLimit: 8192 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web', 'device']);
+            const { id: machineId, alias } = z.object({
+                id: z.string().regex(/^[\w-]{1,191}$/),
+                alias: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/),
+            }).parse(req.params);
+            const { path: dirPath } = z.object({
+                path: z.string().max(1024)
+                    // No control characters, and no parent-directory hops: the picker always sends absolute paths.
+                    .refine(v => !/[\u0000-\u001f\u007f]/.test(v) && !v.split(/[\\/]+/).includes('..'), { message: 'invalid path' })
+                    .optional(),
+            }).strict().parse(req.body ?? {});
+            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device');
+            return callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'companion-list-dir', alias, ...(dirPath?.trim() ? { path: dirPath.trim() } : {}) },
+                15_000,
+                actor.kind as 'web' | 'device',
+            );
+        });
+
         scope.delete('/v1/lmc/machines/:id/ssh/:alias/companion', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
             const { id: machineId, alias } = z.object({

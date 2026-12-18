@@ -683,6 +683,28 @@ export const uninstallMachineLanCompanion = (machineId: string, alias: string) =
             signal: AbortSignal.timeout(45_000),
         },
     );
+export type CompanionListDirResponse =
+    | {
+        ok: true;
+        path: string;
+        parentPath: string | null;
+        os?: LanSshDeviceOs;
+        entries: Array<{ name: string; path: string; isDir: boolean }>;
+        quickPaths: string[];
+        transport?: 'companion' | 'ssh';
+    }
+    | { ok: false; os?: LanSshDeviceOs; quickPaths?: string[]; error: string };
+
+/** Lists the folders under `path` on a bound personal PC (its home folder when `path` is omitted). */
+export const listCompanionDirectory = (machineId: string, alias: string, path?: string) =>
+    accountRequest<CompanionListDirResponse>(
+        '/v1/lmc/machines/' + encodeURIComponent(machineId) + '/ssh/' + encodeURIComponent(alias) + '/companion/list-dir',
+        {
+            method: 'POST',
+            signal: AbortSignal.timeout(20_000),
+            body: JSON.stringify(path?.trim() ? { path: path.trim() } : {}),
+        },
+    );
 export const createSharedDeviceSession = (
     machineId: string,
     payload: {

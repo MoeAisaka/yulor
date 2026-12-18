@@ -98,10 +98,41 @@ export interface MarketplaceFieldStatus {
 
 export type LocalCapabilitySource = 'agy' | 'claude' | 'codex' | 'agents';
 
+export type CommunityItemStatus = 'published' | 'pending_review' | 'rejected' | 'taken_down';
+export type CommunityReviewAction = 'approve' | 'reject' | 'takedown' | 'promote';
+
+/** Share state of a personal item, shown to its author only. */
+export interface CommunityShareStateView {
+    sharedItemId: string;
+    status: CommunityItemStatus;
+    rejectReason?: string;
+    promoted: boolean;
+    likeCount: number;
+    subscriberCount: number;
+    invocationCount: number;
+    publishedAt: number | null;
+}
+
+export interface CommunityItemMetaView {
+    sharedItemId: string;
+    authorAccountId: string;
+    authorName: string;
+    authorDepartment?: string;
+    status: CommunityItemStatus;
+    rejectReason?: string;
+    promoted: boolean;
+    likeCount: number;
+    likedByMe: boolean;
+    subscriberCount: number;
+    invocationCount: number;
+    isAuthor: boolean;
+    publishedAt: number | null;
+}
+
 export interface MarketplaceItemView {
     id: string;
     kind: MarketplaceKind;
-    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local';
+    scope: 'builtin' | 'team' | 'host' | 'personal' | 'local' | 'community';
     name: string;
     nameEn: string;
     description: string;
@@ -128,6 +159,10 @@ export interface MarketplaceItemView {
     context?: MarketplaceContextSpec;
     estimatedTokens?: number;
     updatedAt: number | null;
+    /** Present on `scope: 'personal'` items: `communityShare` is null until the author shares it. */
+    personal?: { communityShare: CommunityShareStateView | null };
+    /** Present on `scope: 'community'` items. */
+    community?: CommunityItemMetaView;
 }
 
 export type SecretSlotType = 'api_key' | 'ssh' | 'account' | 'database' | 'custom';
@@ -213,6 +248,8 @@ export interface MarketplaceViewResponse extends MarketplaceRevisions {
     items: MarketplaceItemView[];
     managedSecrets: ManagedSecretSlotView[];
     summary: MarketplaceSummary;
+    /** Shared items waiting for review. Present for managers only. */
+    pendingCommunityCount?: number;
 }
 
 export interface MemberManagedMarketplaceResponse {
@@ -477,6 +514,39 @@ export const deletePersonalMarketplaceItem = (itemId: string) =>
         { method: 'DELETE' },
     ), true);
 
+/** Shares a personal item with the team, or withdraws it (`shared: false`). */
+export const sharePersonalMarketplaceItem = (itemId: string, shared: boolean) =>
+    tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/custom/${encodeURIComponent(itemId)}/share`,
+        { method: 'POST', body: JSON.stringify({ shared }) },
+    ), true);
+
+/** Likes a team-shared item; without `liked` the server toggles the current state. */
+export const toggleCommunityMarketplaceLike = (sharedItemId: string, liked?: boolean) =>
+    accountRequest<{ sharedItemId: string; liked: boolean; likeCount: number }>(
+        `/v1/lmc/marketplace/community/${encodeURIComponent(sharedItemId)}/like`,
+        { method: 'POST', body: JSON.stringify(liked === undefined ? {} : { liked }) },
+    );
+
+export const reviewCommunityMarketplaceItem = (
+    sharedItemId: string,
+    input: { action: CommunityReviewAction; reason?: string },
+) =>
+    tracked(accountRequest<{ item: CommunityItemMetaView } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/admin/community/${encodeURIComponent(sharedItemId)}/review`,
+        {
+            method: 'POST',
+            body: JSON.stringify({ action: input.action, ...(input.reason?.trim() ? { reason: input.reason.trim().slice(0, 240) } : {}) }),
+        },
+    ), true);
+
+/** Reports one use of a team-shared item so its author gets credit. */
+export const reportMarketplaceItemInvoke = (itemId: string, source?: MarketplaceKind) =>
+    accountRequest<{ itemId: string; recorded: boolean; reason?: 'not_community' | 'self' | 'not_subscribed' }>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/invoke`,
+        { method: 'POST', body: JSON.stringify(source ? { source } : {}) },
+    );
+
 export const renderMarketplaceWorkflow = (itemIdOrSlug: string, inputs: Record<string, string> = {}) =>
     accountRequest<WorkflowRenderResponse>(
         `/v1/lmc/marketplace/workflows/${encodeURIComponent(itemIdOrSlug)}/render`,
@@ -615,6 +685,22 @@ function getSnapshot(): MarketplaceStoreState {
 
 export function getMarketplaceStoreSnapshot(): MarketplaceStoreState {
     return storeState;
+}
+
+/** Applies a local change to one loaded item (optimistic like); a no-op before the first load. */
+export function patchMarketplaceStoreItem(itemId: string, patch: (item: MarketplaceItemView) => MarketplaceItemView): void {
+    const data = storeState.data;
+    if (!data) return;
+    let changed = false;
+    const items = data.items.map((item) => {
+        if (item.id !== itemId) return item;
+        const next = patch(item);
+        if (next !== item) changed = true;
+        return next;
+    });
+    if (!changed) return;
+    storeState = { ...storeState, data: { ...data, items } };
+    emit();
 }
 
 export function resetMarketplaceStore(): void {
