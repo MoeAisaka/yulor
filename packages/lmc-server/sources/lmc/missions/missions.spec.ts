@@ -1,0 +1,561 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import Fastify from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { canonicalizeMissionActionDigestInput } from 'lmc-wire';
+import { allowsRuntimeHttp } from '../access/runtimeScope';
+import { registerMissionRoutes } from './routes';
+import { missionStore } from './store';
+
+function sha256Hex(payload: string): string {
+    return createHash('sha256').update(payload).digest('hex');
+}
+
+function walkSourceFiles(dir: string): string[] {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            if (entry.name === 'generated' || entry.name === 'node_modules') continue;
+            out.push(...walkSourceFiles(full));
+        } else if (entry.name.endsWith('.ts') && !/\.(spec|test)\.ts$/.test(entry.name) && entry.name !== 'testkit.ts') {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
+    const prevDataDir = process.env.DATA_DIR;
+    let tempDir = '';
+
+    beforeEach(() => {
+        tempDir = mkdtempSync(join(tmpdir(), 'lmc-missions-test-'));
+        process.env.DATA_DIR = tempDir;
+    });
+
+    afterEach(() => {
+        if (prevDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = prevDataDir;
+        if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('redeems an overnight offline Web approval cleanly after leaseEpoch increments on host wake', () => {
+        const t0 = 1_700_000_000_000;
+        const draft = missionStore.createDraft('acct_a', {
+            title: 'Overnight fix',
+            goal: 'Fix parser and push branch after review',
+            isolationTier: 'tier_a_linux_bwrap',
+            autonomyLevel: 'balanced',
+            engine: 'codex',
+        }, t0);
+        expect(draft.status).toBe('draft');
+
+        const started = missionStore.startMission('acct_a', draft.id, 'acct_a', { now: t0 + 1_000 });
+        expect(started.status).toBe('running');
+        expect(started.startedViaWebAt).toBe(t0 + 1_000);
+
+        // Epoch 1 acquired by host daemon
+        const leased1 = missionStore.acquireLease('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-1',
+            machineId: 'mach-1',
+            leaseTtlMs: 60_000,
+            now: t0 + 2_000,
+        });
+        expect(leased1.lease?.leaseEpoch).toBe(1);
+
+        // Host computes actionDigest WITHOUT leaseEpoch and parks Red-Gate push
+        const approvalId = 'apr_overnight_01';
+        const actionDigest = sha256Hex(canonicalizeMissionActionDigestInput({
+            missionId: draft.id,
+            approvalId,
+            toolName: 'git_push',
+            normalizedArgs: { remote: 'origin', branch: 'feat/fix' },
+            cwd: '/workspace/demo',
+            targetRef: 'origin/feat/fix',
+        }));
+
+        const parked = missionStore.parkForApproval('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-1',
+            expectedEpoch: 1,
+            approvalId,
+            toolName: 'git_push',
+            reason: 'Remote branch push requires human approval',
+            actionDigest,
+            displaySummary: 'git push origin feat/fix (Bearer secret_token_1234567890)',
+            displayArgs: { remote: 'origin', branch: 'feat/fix', apiKey: 'sk-proj-secret123456789012345' },
+            targetRef: 'origin/feat/fix',
+            executionMode: 'control_plane_git',
+        }, t0 + 3_000);
+        expect(parked.status).toBe('awaiting_approval');
+        // Secrets must be scrubbed before server persistence
+        expect(parked.pendingApproval?.displaySummary).not.toContain('secret_token_1234567890');
+        expect(parked.pendingApproval?.displayArgs.apiKey).toBe('[REDACTED]');
+
+        // Laptop sleeps 4 hours: lease epoch 1 is expired when human approves from phone Web!
+        const tMorning = t0 + 4 * 3600_000;
+        const approvedOffline = missionStore.approvePending('acct_a', draft.id, 'acct_a', {
+            approvalId,
+            note: 'Looks good, ship it',
+            now: tMorning,
+        });
+        expect(approvedOffline.pendingApproval?.grantState).toBe('approved');
+        expect(approvedOffline.status).toBe('paused');
+        expect(approvedOffline.pauseReason).toBe('awaiting_host_reconnect');
+
+        // Laptop wakes up with a new daemon instance: acquires epoch 2, automatically resumes to consume approved grant
+        const leased2 = missionStore.acquireLease('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-2',
+            machineId: 'mach-1',
+            leaseTtlMs: 90_000,
+            now: tMorning + 5_000,
+        });
+        expect(leased2.lease?.leaseEpoch).toBe(2);
+        expect(leased2.status).toBe('running');
+        expect(leased2.pendingApproval?.grantState).toBe('approved');
+
+        // Stale epoch 1 daemon is fenced out
+        expect(() => missionStore.beginExecutingGrant('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-1',
+            expectedEpoch: 1,
+            approvalId,
+            actionDigest,
+            now: tMorning + 6_000,
+        })).toThrow(/租约/);
+
+        // Wrong actionDigest is rejected
+        expect(() => missionStore.beginExecutingGrant('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-2',
+            expectedEpoch: 2,
+            approvalId,
+            actionDigest: '0'.repeat(64),
+            now: tMorning + 6_000,
+        })).toThrow(/摘要不一致/);
+
+        // New daemon at epoch 2 redeems the grant cleanly (actionDigest matches across epoch change!)
+        const executing = missionStore.beginExecutingGrant('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-2',
+            expectedEpoch: 2,
+            approvalId,
+            actionDigest,
+            now: tMorning + 6_000,
+        });
+        expect(executing.pendingApproval?.grantState).toBe('executing');
+
+        const consumed = missionStore.completeExecutingGrant('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-2',
+            expectedEpoch: 2,
+            approvalId,
+            remoteCheckNote: 'pushed sha abc1234',
+            now: tMorning + 7_000,
+        });
+        expect(consumed.pendingApproval?.grantState).toBe('consumed');
+
+        // Single-use grant cannot be replayed
+        expect(() => missionStore.beginExecutingGrant('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-2',
+            expectedEpoch: 2,
+            approvalId,
+            actionDigest,
+            now: tMorning + 8_000,
+        })).toThrow(/consumed/);
+    });
+
+    it('never auto-replays a grant interrupted in executing state and forces manual verification on resume', () => {
+        const t0 = 1_700_000_000_000;
+        const m = missionStore.createDraft('acct_a', { title: 'Push task', goal: 'Push safely' }, t0);
+        missionStore.startMission('acct_a', m.id, 'acct_a', { now: t0 + 100 });
+        missionStore.acquireLease('acct_a', m.id, { daemonInstanceId: 'daemon-crash-1', machineId: 'm1', leaseTtlMs: 30_000, now: t0 + 200 });
+        const digest = sha256Hex('test-digest');
+        missionStore.parkForApproval('acct_a', m.id, {
+            daemonInstanceId: 'daemon-crash-1',
+            expectedEpoch: 1,
+            approvalId: 'apr_crash_01',
+            toolName: 'git_push',
+            reason: 'Remote push',
+            actionDigest: digest,
+            displaySummary: 'git push',
+        }, t0 + 300);
+        missionStore.approvePending('acct_a', m.id, 'acct_a', { approvalId: 'apr_crash_01', now: t0 + 400 });
+        missionStore.beginExecutingGrant('acct_a', m.id, {
+            daemonInstanceId: 'daemon-crash-1',
+            expectedEpoch: 1,
+            approvalId: 'apr_crash_01',
+            actionDigest: digest,
+            now: t0 + 500,
+        });
+
+        // Daemon 1 crashes mid-execution; after lease TTL expires, daemon 2 acquires epoch 2
+        const recovered = missionStore.acquireLease('acct_a', m.id, {
+            daemonInstanceId: 'daemon-crash-2',
+            machineId: 'm1',
+            leaseTtlMs: 60_000,
+            now: t0 + 40_000,
+        });
+        expect(recovered.status).toBe('paused');
+        expect(recovered.pauseReason).toBe('unknown_remote_outcome');
+        expect(recovered.pendingApproval?.grantState).toBe('executing');
+
+        // Plain resume without explicit acknowledgement is refused
+        expect(() => missionStore.resumeMission('acct_a', m.id, 'acct_a', { now: t0 + 41_000 }))
+            .toThrow(/远端结果/);
+
+        // Explicit acknowledgement seals the executing grant and resumes safely
+        const resumed = missionStore.resumeMission('acct_a', m.id, 'acct_a', {
+            acknowledgeUnknownOutcome: true,
+            note: 'Verified via git ls-remote',
+            now: t0 + 42_000,
+        });
+        expect(resumed.status).toBe('running');
+        expect(resumed.pendingApproval?.grantState).toBe('consumed');
+    });
+
+    it('enforces Tier-B restrictions, draft non-auto-start, independent handoffSnapshots, and test-file review trigger', () => {
+        const t0 = 1_700_000_000_000;
+        // Tier-B forbids high_autonomy & webhook trigger
+        expect(() => missionStore.createDraft('acct_a', {
+            title: 'Bad tier B',
+            goal: 'Should reject',
+            isolationTier: 'tier_b_process_env',
+            autonomyLevel: 'high_autonomy',
+        }, t0)).toThrow(/high_autonomy/);
+
+        expect(() => missionStore.createDraft('acct_a', {
+            title: 'Bad webhook',
+            goal: 'Should reject',
+            isolationTier: 'tier_b_process_env',
+            schedule: { kind: 'webhook', webhookEnabled: true },
+        }, t0)).toThrow(/Webhook/);
+
+        // Schedules/Webhooks NEVER start a draft mission
+        const draft = missionStore.createDraft('acct_a', {
+            title: 'Draft from DingTalk',
+            goal: 'Wait for web start',
+            isolationTier: 'tier_a_linux_bwrap',
+            createdByChannel: 'dingtalk_dm',
+        }, t0);
+        expect(() => missionStore.wakeScheduledMission('acct_a', draft.id, 'schedule', t0 + 1000))
+            .toThrow(/草稿/);
+
+        // Handoff snapshots stay intact even after 85 journal entries roll over
+        missionStore.startMission('acct_a', draft.id, 'acct_a', { now: t0 + 1000 });
+        missionStore.acquireLease('acct_a', draft.id, { daemonInstanceId: 'daemon-hoff-1', machineId: 'm1', now: t0 + 2000 });
+        missionStore.syncRuntimeProgress('acct_a', draft.id, {
+            daemonInstanceId: 'daemon-hoff-1',
+            expectedEpoch: 1,
+            baselineCheckpointId: 'cp_base_01',
+            handoffSnapshot: {
+                id: 'hoff_01',
+                at: t0 + 2500,
+                fromSessionId: 's1',
+                contextPct: 76,
+                summary: 'Completed phase 1 with token Bearer secret_abc1234567890',
+                completedItems: ['Step 1'],
+                remainingItems: ['Step 2'],
+                modifiedFiles: ['src/a.ts'],
+            },
+            modifiedTestFiles: ['src/a.test.ts'],
+            now: t0 + 2500,
+        });
+        for (let i = 0; i < 85; i++) {
+            missionStore.syncRuntimeProgress('acct_a', draft.id, {
+                daemonInstanceId: 'daemon-hoff-1',
+                expectedEpoch: 1,
+                baselineCheckpointId: 'cp_attempt_overwrite',
+                journalEntry: { kind: 'step', summary: `Turn ${i}` },
+                now: t0 + 3000 + i,
+            });
+        }
+        const final = missionStore.getForAccount('acct_a', draft.id)!;
+        expect(final.baselineCheckpointId).toBe('cp_base_01'); // Immutable once pinned
+        expect(final.journal).toHaveLength(80);
+        expect(final.handoffSnapshots).toHaveLength(1); // Untouched by journal rolling eviction
+        expect(final.handoffSnapshots[0].summary).not.toContain('secret_abc1234567890');
+        expect(final.modifiedTestFiles).toEqual(['src/a.test.ts']);
+        expect(final.requireCrossModelReview).toBe(true);
+    });
+
+    it('enforces strict Web-session-only auth + CSRF Origin checks on all HTTP control & approval endpoints', async () => {
+        const origin = 'https://yulor.example';
+        const app = Fastify();
+        const webToken = 'A'.repeat(43);
+        const deviceToken = 'B'.repeat(43);
+        const sessionToken = 'C'.repeat(43);
+        const groupBotToken = 'D'.repeat(43);
+        const otherWebToken = 'E'.repeat(43);
+
+        const tokenMap: Record<string, { userId: string; kind: string; extras?: any }> = {
+            [webToken]: { userId: 'acct_a', kind: 'web' },
+            [deviceToken]: { userId: 'acct_a', kind: 'device' },
+            [sessionToken]: { userId: 'acct_a', kind: 'session', extras: { sessionId: 's1', machineId: 'm1' } },
+            [groupBotToken]: { userId: 'acct_a', kind: 'session', extras: { sessionId: 's2', machineId: 'm1', botMode: 'group' } },
+            [otherWebToken]: { userId: 'acct_b', kind: 'web' },
+        };
+
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => tokenMap[tok] ?? null,
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+        });
+        await app.ready();
+
+        // 1. Create draft via Web
+        const createdRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/missions',
+            headers: { authorization: `Bearer ${webToken}`, origin },
+            payload: { title: 'Test mission', goal: 'Verify Web auth gate' },
+        });
+        expect(createdRes.statusCode).toBe(200);
+        const missionId = createdRes.json().mission.id as string;
+
+        // 2. Device token (disk access.key), session token, and group-bot MUST get 403 on ALL control endpoints
+        const controlCalls: Array<{ method: 'POST' | 'PATCH'; path: string; payload: Record<string, unknown> }> = [
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/start`, payload: {} },
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/approve`, payload: { approvalId: 'apr_0001' } },
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/reject`, payload: { approvalId: 'apr_0001' } },
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/pause`, payload: {} },
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/resume`, payload: {} },
+            { method: 'PATCH', path: `/v1/lmc/missions/${missionId}/budget`, payload: { maxTurns: 10 } },
+            { method: 'PATCH', path: `/v1/lmc/missions/${missionId}/gate-policy`, payload: { autonomyLevel: 'conservative' } },
+            { method: 'POST', path: `/v1/lmc/missions/${missionId}/cancel`, payload: {} },
+        ];
+        for (const badToken of [deviceToken, sessionToken, groupBotToken]) {
+            for (const call of controlCalls) {
+                const res = await app.inject({
+                    method: call.method,
+                    url: call.path,
+                    headers: { authorization: `Bearer ${badToken}` },
+                    payload: call.payload,
+                });
+                expect(res.statusCode, `${call.path} with token ${badToken[0]}`).toBe(403);
+                expect(res.json().code).toBe('web_required');
+            }
+        }
+
+        // 3. CSRF protections: cross-origin rejected; cookie-only without Origin rejected; cookie + matching Origin allowed
+        const badOriginRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/missions/${missionId}/start`,
+            headers: { authorization: `Bearer ${webToken}`, origin: 'https://evil.example' },
+            payload: {},
+        });
+        expect(badOriginRes.statusCode).toBe(403);
+        expect(badOriginRes.json().code).toBe('invalid_origin');
+
+        const cookieNoOriginRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/missions/${missionId}/start`,
+            headers: { cookie: `lmc_session=${webToken}` },
+            payload: {},
+        });
+        expect(cookieNoOriginRes.statusCode).toBe(403);
+        expect(cookieNoOriginRes.json().code).toBe('csrf_origin_required');
+
+        const cookieWithOriginRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/missions/${missionId}/start`,
+            headers: { cookie: `lmc_session=${webToken}`, origin },
+            payload: {},
+        });
+        expect(cookieWithOriginRes.statusCode).toBe(200);
+        expect(cookieWithOriginRes.json().mission.status).toBe('running');
+
+        // 4. Cross-account IDOR blocked
+        const idorRes = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/missions/${missionId}`,
+            headers: { authorization: `Bearer ${otherWebToken}` },
+        });
+        expect(idorRes.statusCode).toBe(404);
+
+        // 5. Group-bot blocked on runtime endpoints too
+        const groupLeaseRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/missions/${missionId}/lease/acquire`,
+            headers: { authorization: `Bearer ${groupBotToken}` },
+            payload: { daemonInstanceId: 'd-bot', machineId: 'm1' },
+        });
+        expect(groupLeaseRes.statusCode).toBe(403);
+
+        await app.close();
+    });
+
+    it('audits runtimeScope and verifies ONLY interactive login/SSO/setup paths can mint kind:web tokens in lmc-server', async () => {
+        // 1. runtimeScope denies ALL mission routes to group bots, and denies control/approval routes to session tokens
+        const groupScope = { sessionId: 's1', machineId: 'm1', botMode: 'group' as const };
+        const normalScope = { sessionId: 's1', machineId: 'm1' };
+
+        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/missions')).toBe(false);
+        expect(await allowsRuntimeHttp(groupScope, 'POST', '/v1/lmc/missions/mis_1234/lease/acquire')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/start')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/approve')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/reject')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/resume')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'PATCH', '/v1/lmc/missions/mis_1234/budget')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'PATCH', '/v1/lmc/missions/mis_1234/gate-policy')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/cancel')).toBe(false);
+        // Narrow runtime fencing & park endpoints ARE permitted for non-bot session scopes
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/lease/acquire')).toBe(true);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/park-approval')).toBe(true);
+        expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/grant/begin')).toBe(true);
+
+        // 2. Full-repo static audit: enumerate EVERY production site minting `kind: 'web'` tokens
+        const serverSrcRoot = resolve(__dirname, '../..');
+        const files = walkSourceFiles(serverSrcRoot);
+        const webMintSites: string[] = [];
+        const mintRe = /(?:lmcLogin\.create\([^\n]*kind:\s*['"]web['"]|createToken\([^\n]*['"]web['"])/g;
+        for (const file of files) {
+            const content = readFileSync(file, 'utf8');
+            if (mintRe.test(content)) {
+                webMintSites.push(relative(serverSrcRoot, file).replace(/\\/g, '/'));
+            }
+        }
+        expect(webMintSites.sort()).toEqual([
+            'lmc/access/dingtalk/repo.ts',
+            'lmc/access/oidc/repo.ts',
+            'lmc/auth.ts',
+        ]);
+
+        // 3. Verify lmc_session cookie carries HttpOnly + SameSite=Strict
+        const routesSrc = readFileSync(resolve(__dirname, '../routes.ts'), 'utf8');
+        expect(routesSrc).toMatch(/lmc_session=\$\{token\}; Path=\/; HttpOnly; SameSite=Strict/);
+    });
+
+    it('closes all red-team grant/pause/overwrite/binding/concurrency/tier-attestation/validation holes', async () => {
+        const t0 = 1_700_000_000_000;
+        const m = missionStore.createDraft('acct_a', {
+            title: 'Sec checks',
+            goal: 'Verify every red-team edge case',
+            // Self-declared Tier A MUST NOT unlock high_autonomy before host attestation
+            isolationTier: 'tier_a_linux_bwrap',
+            autonomyLevel: 'balanced',
+        }, t0);
+        expect(m.isolationTier).toBe('tier_b_process_env');
+        expect(() => missionStore.updateGatePolicy('acct_a', m.id, { autonomyLevel: 'high_autonomy' }, t0 + 10))
+            .toThrow(/high_autonomy/);
+
+        missionStore.startMission('acct_a', m.id, 'acct_a', { now: t0 + 100 });
+        const leased = missionStore.acquireLease('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-1',
+            machineId: 'mach-1',
+            sessionId: 'sess-1',
+            hostAttestedIsolationTier: 'tier_a_linux_bwrap',
+            leaseTtlMs: 60_000,
+            now: t0 + 200,
+        });
+        expect(leased.hostAttestedIsolationTier).toBe('tier_a_linux_bwrap');
+        // Unrelated session token cannot steal or touch this mission's lease
+        expect(() => missionStore.renewLease('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-1',
+            expectedEpoch: 1,
+            now: t0 + 300,
+        }, { callerMachineId: 'mach-1', callerSessionId: 'sess-evil' })).toThrow(/会话/);
+
+        // Blank / control-char displaySummary rejected 400 BEFORE writing (mission never dropped!)
+        const digestA = sha256Hex('action-a');
+        expect(() => missionStore.parkForApproval('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-1',
+            expectedEpoch: 1,
+            approvalId: 'apr_blank_01',
+            toolName: 'Bash',
+            reason: 'test',
+            actionDigest: digestA,
+            displaySummary: '   \u0007   ',
+        }, t0 + 400)).toThrow(/不能为空/);
+        expect(missionStore.getForAccount('acct_a', m.id)).not.toBeNull();
+
+        // Park A, approve A, pause (user_takeover) -> approved grant revoked & beginExecutingGrant MUST fail!
+        missionStore.parkForApproval('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-1',
+            expectedEpoch: 1,
+            approvalId: 'apr_sec_a',
+            toolName: 'git_push',
+            reason: 'push',
+            actionDigest: digestA,
+            displaySummary: 'git push origin feat/a',
+            expiresInMs: 60_000,
+        }, t0 + 500);
+        missionStore.approvePending('acct_a', m.id, 'acct_a', { approvalId: 'apr_sec_a', now: t0 + 600 });
+
+        // Cannot park B while A is approved
+        expect(() => missionStore.parkForApproval('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-1',
+            expectedEpoch: 1,
+            approvalId: 'apr_sec_b',
+            toolName: 'git_push',
+            reason: 'push b',
+            actionDigest: sha256Hex('action-b'),
+            displaySummary: 'git push b',
+        }, t0 + 650)).toThrow(/禁止覆盖/);
+
+        // Pausing revokes unused approved grant so host cannot begin executing after user takeover
+        missionStore.pauseMission('acct_a', m.id, 'acct_a', 'user_takeover', t0 + 700);
+        missionStore.acquireLease('acct_a', m.id, { daemonInstanceId: 'daemon-sec-2', machineId: 'mach-1', now: t0 + 800 });
+        expect(() => missionStore.beginExecutingGrant('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-2',
+            expectedEpoch: 2,
+            approvalId: 'apr_sec_a',
+            actionDigest: digestA,
+            now: t0 + 900,
+        })).toThrow(/禁止消费|paused/);
+
+        // Resume + expired grant check + concurrency = 1 on resumeMission
+        missionStore.resumeMission('acct_a', m.id, 'acct_a', { now: t0 + 1_000 });
+        missionStore.parkForApproval('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-2',
+            expectedEpoch: 2,
+            approvalId: 'apr_exp_01',
+            toolName: 'git_push',
+            reason: 'expiring push',
+            actionDigest: digestA,
+            displaySummary: 'git push',
+            expiresInMs: 60_000,
+        }, t0 + 1_100);
+        missionStore.approvePending('acct_a', m.id, 'acct_a', { approvalId: 'apr_exp_01', now: t0 + 1_200 });
+        missionStore.renewLease('acct_a', m.id, { daemonInstanceId: 'daemon-sec-2', expectedEpoch: 2, leaseTtlMs: 300_000, now: t0 + 50_000 });
+        // After grant expires, beginExecutingGrant MUST reject
+        expect(() => missionStore.beginExecutingGrant('acct_a', m.id, {
+            daemonInstanceId: 'daemon-sec-2',
+            expectedEpoch: 2,
+            approvalId: 'apr_exp_01',
+            actionDigest: digestA,
+            now: t0 + 120_000,
+        })).toThrow(/已过期/);
+
+        // Concurrency = 1 enforced in resumeMission too
+        const m2 = missionStore.createDraft('acct_a', { title: 'Second', goal: 'Test cap' }, t0 + 121_000);
+        missionStore.startMission('acct_a', m2.id, 'acct_a', { now: t0 + 122_000 });
+        expect(() => missionStore.resumeMission('acct_a', m.id, 'acct_a', { now: t0 + 123_000 })).toThrow(/同时最多运行/);
+
+        // Cookie draft creation requires matching Origin & device token cannot spoof createdByChannel: 'web'
+        const origin = 'https://yulor.example';
+        const app = Fastify();
+        const webTok = 'W'.repeat(43);
+        const devTok = 'D'.repeat(43);
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => tok === webTok ? { userId: 'acct_a', kind: 'web' } : tok === devTok ? { userId: 'acct_a', kind: 'device' } : null,
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+        });
+        await app.ready();
+        const cookieDraftNoOrigin = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/missions',
+            headers: { cookie: `lmc_session=${webTok}` },
+            payload: { title: 'Cookie draft', goal: 'CSRF check' },
+        });
+        expect(cookieDraftNoOrigin.statusCode).toBe(403);
+        const devDraft = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/missions',
+            headers: { authorization: `Bearer ${devTok}` },
+            payload: { title: 'Device draft', goal: 'Spoof check', createdByChannel: 'web' },
+        });
+        expect(devDraft.statusCode).toBe(200);
+        expect(devDraft.json().mission.createdByChannel).toBe('api');
+        await app.close();
+    });
+});

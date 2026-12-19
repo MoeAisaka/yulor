@@ -43,6 +43,7 @@ export interface BuildAgyAcpArgsOptions {
   permissionMode: PermissionMode;
   /** Directories to expose to agy via repeatable `--add-dir`. */
   addDirs?: string[];
+  missionGated?: boolean;
 }
 
 /**
@@ -50,7 +51,7 @@ export interface BuildAgyAcpArgsOptions {
  */
 export function buildAgyAcpArgs(opts: BuildAgyAcpArgsOptions): string[] {
   const args: string[] = ['acp', '--stdio'];
-  if (isSkipPermissionsMode(opts.permissionMode)) {
+  if (isSkipPermissionsMode(opts.permissionMode) && !opts.missionGated) {
     args.push('--dangerously-skip-permissions');
   } else {
     args.push('--sandbox');
@@ -74,6 +75,7 @@ export interface BuildAgyArgsOptions {
   addDirs?: string[];
   /** Value for `--print-timeout` (e.g. "10m"). */
   printTimeout?: string;
+  missionGated?: boolean;
 }
 
 /**
@@ -89,7 +91,7 @@ export function buildAgyArgs(opts: BuildAgyArgsOptions): string[] {
   if (opts.model && opts.model !== 'default') {
     args.push('--model', opts.model);
   }
-  if (SKIP_PERMISSION_MODES.has(opts.permissionMode)) {
+  if (SKIP_PERMISSION_MODES.has(opts.permissionMode) && !opts.missionGated) {
     args.push('--dangerously-skip-permissions');
   } else {
     args.push('--sandbox');

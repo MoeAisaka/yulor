@@ -479,6 +479,10 @@ export interface AgyAcpSessionOptions {
   groupSafeReadOnlyNmem?: boolean;
   /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
   confirmReadOnlyNmemRoute?: () => boolean;
+  /** True when running under Autopilot Mission deterministic gating: never passes --dangerously-skip-permissions and never auto-approves via skip/safe-yolo. */
+  missionGated?: boolean;
+  /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true (fail-closed if omitted). */
+  onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
 }
 
 export interface CloseProcessOptions {
@@ -945,6 +949,8 @@ export class AgyAcpSession {
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private groupSafeReadOnlyNmem = false;
   private readonly confirmReadOnlyNmemRoute?: () => boolean;
+  private readonly missionGated: boolean;
+  private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   private pendingTurnCancel = false;
   private activeTurn: ActiveTurnState | null = null;
   private lastSettledAttemptTurn: ActiveTurnState | null = null;
@@ -1001,6 +1007,8 @@ export class AgyAcpSession {
     this.closeSigkillMs = opts.closeSigkillMs ?? DEFAULT_CLOSE_SIGKILL_MS;
     this.captureBinaryFingerprintFn = opts.captureBinaryFingerprint ?? captureAgyBinaryFingerprint;
     this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
+    this.missionGated = opts.missionGated === true;
+    this.onMissionPermissionRequest = opts.onMissionPermissionRequest;
     this.setGroupSafeMcpServers(
       opts.groupSafeMcpServers ?? [],
       opts.groupSafeDirectSqlServers,
@@ -2325,8 +2333,9 @@ export class AgyAcpSession {
     const args = buildAgyAcpArgs({
       permissionMode,
       addDirs: [this.cwd],
+      missionGated: this.missionGated,
     });
-    const wantBypass = isSkipPermissionsMode(permissionMode);
+    const wantBypass = isSkipPermissionsMode(permissionMode) && !this.missionGated;
     const agyBin = resolveAgyBin();
     // Snapshot the binary (and any wrapper target) BEFORE spawn so a concurrent update
     // fails safe toward one harmless recycle on the next turn rather than staying stale.
@@ -2805,6 +2814,29 @@ export class AgyAcpSession {
 
       turn.sawAnyTurnStreamEvent = true;
       turn.sawToolActivity = true;
+
+      if (this.missionGated) {
+        const permToolCall = asPlainObject(params.toolCall);
+        const toolCallId = typeof permToolCall.toolCallId === 'string' ? permToolCall.toolCallId : '';
+        const finalize = (allowed: boolean) => {
+          if (this.disposed || this.proc !== proc) return;
+          const outcome = selectAuthorizedPermissionOption(params.options, allowed);
+          this.noteAutoReviewReason(params, toolCallId, !allowed);
+          this.writeJsonRpc(proc, {
+            jsonrpc: '2.0',
+            id: requestId,
+            result: { outcome },
+          });
+        };
+        if (!this.onMissionPermissionRequest) {
+          finalize(false);
+          return;
+        }
+        Promise.resolve(this.onMissionPermissionRequest(params))
+          .then((allowed) => finalize(allowed === true))
+          .catch(() => finalize(false));
+        return;
+      }
 
       const isGroupBotMode =
         this.groupSafeOnly ||

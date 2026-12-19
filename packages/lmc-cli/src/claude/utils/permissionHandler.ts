@@ -10,6 +10,7 @@ import type { CanCallToolOptions, PermissionResult } from "../sdk/types";
 import { Session } from "../session";
 import { EnhancedMode, PermissionMode } from "../loop";
 import { getToolDescriptor } from "./getToolDescriptor";
+import type { MissionGateController } from "@/modules/missions/missionGate";
 import { isClaudeBypassEquivalent, mapToClaudeMode } from "./permissionMode";
 import type { AttentionNotifier } from "@/modules/attention/attentionEvents";
 
@@ -50,6 +51,11 @@ export class PermissionHandler {
     private allowedBashPrefixes = new Set<string>();
     private permissionMode: PermissionMode = 'default';
     private onPermissionRequestCallback?: (toolCallId: string) => void;
+    private missionGateController: MissionGateController | null = null;
+
+    setMissionGateController(controller: MissionGateController | null): void {
+        this.missionGateController = controller;
+    }
     /** Callback to change permission mode on the active query (set by claudeRemote) */
     private setPermissionModeCallback?: (mode: PermissionMode) => Promise<void>;
     private desiredMode: PermissionMode | undefined;
@@ -218,6 +224,32 @@ export class PermissionHandler {
      */
     handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: PermissionCallOptions): Promise<PermissionResult> => {
         const toolCallId = this.getPermissionRequestId(options);
+
+        // Autopilot Mission deterministic gate runs FIRST — before allowedTools, bypassPermissions, or human cards.
+        const meta = this.session.client.getMetadata();
+        if (meta?.missionGated === true && Boolean(meta?.missionId)) {
+            if (!this.missionGateController) {
+                return {
+                    behavior: 'deny',
+                    message: 'Autopilot Mission gate controller is not attached; refusing tool execution fail-closed.',
+                };
+            }
+            const decision = await this.missionGateController.authorize({
+                toolName,
+                args: input,
+                cwd: meta.path,
+                worktreeRoot: meta.path,
+            });
+            if (decision.allowed) {
+                return { behavior: 'allow', updatedInput: (input && typeof input === 'object' ? input : {}) as Record<string, unknown> };
+            }
+            return {
+                behavior: 'deny',
+                message: decision.parked
+                    ? `Action parked for Web Red-Gate approval (${decision.approvalId ?? 'pending'}): ${decision.reason}. Stop this turn and wait for human approval.`
+                    : `Action blocked by Autopilot Mission gate: ${decision.reason}`,
+            };
+        }
 
         // AskUserQuestion requires user interaction — never auto-approve, even in bypassPermissions mode.
         // This mirrors Claude SDK's internal requiresUserInteraction() check.

@@ -67,6 +67,8 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     // The team leaderboard and feedback board name members; a public group robot never reads them.
     if (pathname === '/v1/lmc/leaderboard' || pathname.startsWith('/v1/lmc/leaderboard/')) return true;
     if (pathname === '/v1/lmc/feedback' || pathname.startsWith('/v1/lmc/feedback/')) return true;
+    // Autopilot missions and Red-Gate approvals are strictly forbidden for public group bots.
+    if (pathname === '/v1/lmc/missions' || pathname.startsWith('/v1/lmc/missions/')) return true;
     // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
     if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
@@ -144,6 +146,13 @@ export async function allowsRuntimeHttp(
     // Sharing, likes and reviews stay browser-only.
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/invoke$/.test(pathname)) return true;
     if (method === 'GET' && pathname === '/v1/lmc/leaderboard') return true;
+    // Mission runtime fencing/park/grant-execution endpoints ONLY (never start/approve/reject/resume/budget/gate-policy/cancel).
+    if (
+        method === 'POST'
+        && /^\/v1\/lmc\/missions\/[A-Za-z0-9][A-Za-z0-9._-]{3,63}\/(?:lease\/(?:acquire|renew)|park-approval|grant\/(?:begin|complete)|checkpoint-sync)$/.test(pathname)
+    ) {
+        return true;
+    }
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;

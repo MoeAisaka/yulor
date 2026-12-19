@@ -154,4 +154,43 @@ describe('checkpointTools', () => {
         expect(after).not.toContain('row-2-EDITED');
         expect(after).toContain('row-19-EDITED');
     });
+
+    it('lists, diffs, and restores missionId-scoped checkpoints across sessions while preserving pinned baseline past 30 items', { timeout: 20_000 }, () => {
+        const repo = initGitRepo();
+        const storage = makeTempDir('lmc-cp-mission-');
+        const missionId = 'mis_checkpoint_01';
+
+        const base = createWorkspaceCheckpoint(storage, 'sess-1', repo, {
+            label: 'mission-baseline',
+            pinnedBaseline: true,
+            missionId,
+        });
+        expect(base.ok).toBe(true);
+        if (!base.ok) return;
+
+        // Create 32 subsequent checkpoints from a rotated second session (`sess-2`)
+        for (let i = 0; i < 32; i++) {
+            writeFileSync(join(repo, 'app.txt'), `step-${i}\n`, 'utf8');
+            const step = createWorkspaceCheckpoint(storage, 'sess-2', repo, {
+                label: `step-${i}`,
+                missionId,
+            });
+            expect(step.ok).toBe(true);
+        }
+
+        // Pinned baseline MUST survive 30-item pruning and remain readable/diffable/restorable from sess-2
+        const listed = listWorkspaceCheckpoints(storage, 'sess-2', 50, { missionId });
+        expect(listed.some((cp) => cp.id === base.checkpoint.id && cp.pinnedBaseline === true)).toBe(true);
+
+        const diff = diffWorkspaceCheckpoint(storage, 'sess-2', repo, base.checkpoint.id, 16_000, { missionId });
+        expect(diff.ok).toBe(true);
+        if (diff.ok) expect(diff.diff).toContain('step-31');
+
+        const restored = restoreWorkspaceCheckpoint(storage, 'sess-2', repo, base.checkpoint.id, { missionId });
+        expect(restored.ok).toBe(true);
+        if (restored.ok) {
+            expect(restored.localWorkspaceOnly).toBe(true);
+        }
+        expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toContain('line 1');
+    });
 });

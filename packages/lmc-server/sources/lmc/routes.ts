@@ -31,6 +31,7 @@ import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
 import { registerFeedbackRoutes } from './feedback/routes';
+import { registerMissionRoutes } from './missions/routes';
 import { notifyAdminsOfNewFeedback } from './feedback/notify';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
@@ -148,6 +149,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);
     registerClusterRoutes(app, accessDeps);
+    registerMissionRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return {
+                id: acct.id,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                enabled: acct.enabled,
+            };
+        },
+    });
     registerMarketplaceRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),

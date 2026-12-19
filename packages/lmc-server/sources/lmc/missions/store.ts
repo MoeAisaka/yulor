@@ -1,0 +1,921 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+    ACTION_DIGEST_HEX_RE,
+    AutopilotMissionSchema,
+    DEFAULT_MISSION_LEASE_TTL_MS,
+    MAX_MISSION_HANDOFF_SNAPSHOTS,
+    MAX_MISSION_JOURNAL_ENTRIES,
+    MAX_MISSION_LAST_OUTPUT_CHARS,
+    MISSION_ID_RE,
+    MissionAutonomyLevelSchema,
+    MissionBudgetSchema,
+    MissionEngineSchema,
+    MissionHandoffSnapshotSchema,
+    MissionIsolationTierSchema,
+    MissionLeaseSchema,
+    MissionPacingPolicySchema,
+    MissionScheduleConfigSchema,
+    scrubMissionDisplayArgsDetailed,
+    scrubMissionDisplayText,
+    type AutopilotMission,
+    type MissionAutonomyLevel,
+    type MissionBudget,
+    type MissionEngine,
+    type MissionHandoffSnapshot,
+    type MissionIsolationTier,
+    type MissionJournalEntry,
+    type MissionPacingPolicy,
+    type MissionScheduleConfig,
+    type PendingApproval,
+} from 'lmc-wire';
+import { AccessError } from '../access/policy';
+
+interface StoredMissionsState {
+    schemaVersion: 1;
+    missions: Record<string, AutopilotMission>;
+}
+
+const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60_000;
+const ACTIVE_CONCURRENCY_STATUSES = new Set(['running', 'awaiting_approval', 'waiting_quota']);
+
+function storePath(): string {
+    const dataDir = process.env.DATA_DIR || './data';
+    return join(dataDir, 'lmc-missions.json');
+}
+
+/**
+ * Fail-closed state reader: if ANY persisted mission entry fails schema validation,
+ * returns `{ ok: false }` so no mutation can ever silently drop or overwrite a mission.
+ */
+function readStateChecked(): { ok: true; state: StoredMissionsState } | { ok: false } {
+    const fp = storePath();
+    if (!existsSync(fp)) {
+        return { ok: true, state: { schemaVersion: 1, missions: {} } };
+    }
+    try {
+        const raw = JSON.parse(readFileSync(fp, 'utf8'));
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+        if (!raw.missions || typeof raw.missions !== 'object' || Array.isArray(raw.missions)) return { ok: false };
+        const missions: Record<string, AutopilotMission> = {};
+        for (const [id, entry] of Object.entries(raw.missions)) {
+            if (!MISSION_ID_RE.test(id)) return { ok: false };
+            const parsed = AutopilotMissionSchema.safeParse(entry);
+            if (!parsed.success) return { ok: false };
+            missions[id] = parsed.data;
+        }
+        return { ok: true, state: { schemaVersion: 1, missions } };
+    } catch {
+        return { ok: false };
+    }
+}
+
+function readState(): StoredMissionsState {
+    const checked = readStateChecked();
+    return checked.ok ? checked.state : { schemaVersion: 1, missions: {} };
+}
+
+function readStateForMutation(): StoredMissionsState {
+    const checked = readStateChecked();
+    if (!checked.ok) {
+        throw new AccessError(500, 'mission_store_corrupt', '任务状态账本损坏，已拒绝覆盖写入');
+    }
+    return checked.state;
+}
+
+function commitMissionState(state: StoredMissionsState, mutatedId: string): AutopilotMission {
+    const validated = AutopilotMissionSchema.safeParse(state.missions[mutatedId]);
+    if (!validated.success) {
+        throw new AccessError(
+            400,
+            'invalid_mission_state',
+            validated.error.issues[0]?.message || '任务字段校验失败，已拒绝写入',
+        );
+    }
+    state.missions[mutatedId] = validated.data;
+    const fp = storePath();
+    mkdirSync(dirname(fp), { recursive: true, mode: 0o700 });
+    const tmp = `${fp}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, fp);
+    } finally {
+        if (existsSync(tmp)) {
+            try { unlinkSync(tmp); } catch {}
+        }
+    }
+    return validated.data;
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+    if (a.length !== b.length || a.length === 0) return false;
+    return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
+function appendJournal(mission: AutopilotMission, entry: Omit<MissionJournalEntry, 'at'> & { at?: number }): void {
+    const summary = scrubMissionDisplayText(entry.summary, 500) || entry.kind;
+    const next: MissionJournalEntry = {
+        at: entry.at ?? Date.now(),
+        kind: entry.kind.slice(0, 64),
+        summary,
+        ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        ...(entry.checkpointId ? { checkpointId: entry.checkpointId } : {}),
+        ...(entry.approvalId ? { approvalId: entry.approvalId } : {}),
+    };
+    mission.journal = [...mission.journal, next].slice(-MAX_MISSION_JOURNAL_ENTRIES);
+}
+
+function effectiveIsolationTier(mission: Pick<AutopilotMission, 'isolationTier' | 'hostAttestedIsolationTier'>): MissionIsolationTier {
+    // Only a host-attested Linux bwrap tier can unlock Tier-A capabilities; self-declared draft tier stays bounded to Tier B.
+    if (mission.hostAttestedIsolationTier) return mission.hostAttestedIsolationTier;
+    return mission.isolationTier === 'tier_a_linux_bwrap' ? 'tier_b_process_env' : mission.isolationTier;
+}
+
+function enforceIsolationTierPolicy(
+    tier: MissionIsolationTier,
+    autonomyLevel: MissionAutonomyLevel,
+    schedule?: MissionScheduleConfig,
+): void {
+    if (tier !== 'tier_a_linux_bwrap') {
+        if (autonomyLevel === 'high_autonomy') {
+            throw new AccessError(
+                403,
+                'isolation_tier_restricted',
+                '当前宿主机未通过 Linux 属主内核沙箱核验，默认禁用 high_autonomy 档位，请改用 conservative 或 balanced',
+            );
+        }
+        if (schedule?.webhookEnabled === true || schedule?.kind === 'webhook') {
+            throw new AccessError(
+                403,
+                'isolation_tier_restricted',
+                '当前隔离等级默认禁用外部 Webhook 触发',
+            );
+        }
+    }
+}
+
+function assertConcurrencyHeadroom(
+    state: StoredMissionsState,
+    accountId: string,
+    missionId: string,
+    maxConcurrent = 1,
+): void {
+    const cap = Math.max(1, maxConcurrent);
+    const otherActive = Object.values(state.missions).filter(
+        (m) => m.accountId === accountId && m.id !== missionId && ACTIVE_CONCURRENCY_STATUSES.has(m.status),
+    );
+    if (otherActive.length >= cap) {
+        throw new AccessError(
+            409,
+            'mission_concurrency_limit',
+            `当前账号同时最多运行 ${cap} 个自主推进任务，请先暂停或完成当前任务`,
+        );
+    }
+}
+
+function getOwnedMission(state: StoredMissionsState, accountId: string, missionId: string): AutopilotMission {
+    if (!MISSION_ID_RE.test(missionId)) {
+        throw new AccessError(400, 'invalid_mission_id', '任务 ID 格式无效');
+    }
+    const mission = state.missions[missionId];
+    if (!mission || mission.accountId !== accountId) {
+        throw new AccessError(404, 'mission_not_found', '未找到对应自主推进任务');
+    }
+    return mission;
+}
+
+export interface RuntimeCallerBinding {
+    callerMachineId?: string;
+    callerSessionId?: string;
+}
+
+function assertCallerBoundToMission(mission: AutopilotMission, binding?: RuntimeCallerBinding): void {
+    if (!binding) return;
+    if (binding.callerMachineId && mission.machineId && mission.machineId !== binding.callerMachineId) {
+        throw new AccessError(403, 'mission_machine_mismatch', '当前设备与任务绑定宿主机不匹配');
+    }
+    if (binding.callerSessionId && mission.sessionId && mission.sessionId !== binding.callerSessionId) {
+        throw new AccessError(403, 'mission_session_mismatch', '当前会话与任务绑定会话不匹配');
+    }
+    if (binding.callerSessionId && mission.lease?.sessionId && mission.lease.sessionId !== binding.callerSessionId) {
+        throw new AccessError(403, 'mission_session_mismatch', '当前会话无权操作该任务租约');
+    }
+}
+
+function assertActiveFencingLease(
+    mission: AutopilotMission,
+    daemonInstanceId: string,
+    expectedEpoch: number,
+    now: number,
+    binding?: RuntimeCallerBinding,
+): void {
+    assertCallerBoundToMission(mission, binding);
+    const lease = mission.lease;
+    if (
+        !lease
+        || lease.daemonInstanceId !== daemonInstanceId
+        || lease.leaseEpoch !== expectedEpoch
+        || lease.expiresAtServerMs <= now
+    ) {
+        throw new AccessError(
+            409,
+            'lease_stale',
+            '任务租约已过期或已被新运行端接管，请重新抢占租约后再继续',
+        );
+    }
+}
+
+export interface CreateMissionDraftInput {
+    title: string;
+    goal: string;
+    autonomyLevel?: MissionAutonomyLevel;
+    isolationTier?: MissionIsolationTier;
+    engine?: MissionEngine;
+    model?: string;
+    machineId?: string;
+    projectKey?: string;
+    repoPath?: string;
+    branch?: string;
+    budget?: Partial<MissionBudget>;
+    pacing?: Partial<MissionPacingPolicy>;
+    schedule?: Partial<MissionScheduleConfig>;
+    requireCrossModelReview?: boolean;
+    createdByChannel?: 'web' | 'dingtalk_dm' | 'api';
+}
+
+export interface ParkApprovalInput {
+    daemonInstanceId: string;
+    expectedEpoch: number;
+    approvalId: string;
+    toolName: string;
+    reason: string;
+    actionDigest: string;
+    displaySummary: string;
+    displayArgs?: Record<string, unknown>;
+    targetRef?: string;
+    diffPreview?: string;
+    executionMode?: 'control_plane_git' | 'tool_grant';
+    expiresInMs?: number;
+}
+
+export const missionStore = {
+    listForAccount(accountId: string): AutopilotMission[] {
+        const state = readState();
+        return Object.values(state.missions)
+            .filter((m) => m.accountId === accountId)
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+
+    getForAccount(accountId: string, missionId: string): AutopilotMission | null {
+        if (!MISSION_ID_RE.test(missionId)) return null;
+        const mission = readState().missions[missionId];
+        return mission && mission.accountId === accountId ? mission : null;
+    },
+
+    /** Always creates a `draft` mission; never trusts self-declared Tier A for high_autonomy/webhooks. */
+    createDraft(accountId: string, input: CreateMissionDraftInput, now = Date.now()): AutopilotMission {
+        const state = readStateForMutation();
+        const requestedTier = MissionIsolationTierSchema.parse(input.isolationTier ?? 'tier_b_process_env');
+        // Self-declared drafts start capped at tier_b_process_env (or shared_linux_bwrap) until host daemon attests Tier A.
+        const initialTier: MissionIsolationTier = requestedTier === 'shared_linux_bwrap'
+            ? 'shared_linux_bwrap'
+            : 'tier_b_process_env';
+        const autonomyLevel = MissionAutonomyLevelSchema.parse(input.autonomyLevel ?? 'balanced');
+        const engine = MissionEngineSchema.parse(input.engine ?? 'codex');
+        const schedule = MissionScheduleConfigSchema.parse(input.schedule ?? {});
+        enforceIsolationTierPolicy(initialTier, autonomyLevel, schedule);
+
+        const cleanTitle = scrubMissionDisplayText(input.title, 160);
+        const cleanGoal = scrubMissionDisplayText(input.goal, 4000);
+        if (!cleanTitle || !cleanGoal) {
+            throw new AccessError(400, 'invalid_input', '任务标题与目标不能为空');
+        }
+
+        const id = `mis_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const mission = AutopilotMissionSchema.parse({
+            id,
+            accountId,
+            title: cleanTitle,
+            goal: cleanGoal,
+            status: 'draft',
+            autonomyLevel,
+            isolationTier: initialTier,
+            engine,
+            ...(input.model ? { model: input.model.trim().slice(0, 128) } : {}),
+            ...(input.machineId ? { machineId: input.machineId.trim().slice(0, 128) } : {}),
+            ...(input.projectKey ? { projectKey: input.projectKey.trim().slice(0, 64) } : {}),
+            ...(input.repoPath ? { repoPath: input.repoPath.trim().slice(0, 512) } : {}),
+            ...(input.branch ? { branch: input.branch.trim().slice(0, 128) } : {}),
+            lease: null,
+            lastLeaseEpoch: 0,
+            pendingApproval: null,
+            budget: MissionBudgetSchema.parse(input.budget ?? {}),
+            pacing: MissionPacingPolicySchema.parse(input.pacing ?? {}),
+            schedule,
+            journal: [],
+            handoffSnapshots: [],
+            modifiedTestFiles: [],
+            requireCrossModelReview: input.requireCrossModelReview === true,
+            createdByChannel: input.createdByChannel ?? 'web',
+            createdAt: now,
+            updatedAt: now,
+        });
+        appendJournal(mission, { at: now, kind: 'draft_created', summary: `Mission draft created via ${mission.createdByChannel}` });
+        state.missions[id] = mission;
+        return commitMissionState(state, id);
+    },
+
+    /** Web-only: starts a draft/paused/blocked mission, enforcing per-account concurrency = 1. */
+    startMission(
+        accountId: string,
+        missionId: string,
+        actorId: string,
+        opts: { now?: number; maxConcurrentPerAccount?: number } = {},
+    ): AutopilotMission {
+        const now = opts.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        if (mission.status === 'completed' || mission.status === 'cancelled') {
+            throw new AccessError(409, 'mission_terminal', '已结束或已取消的任务不可重新启动');
+        }
+        if (mission.status === 'awaiting_approval' || mission.pendingApproval?.grantState === 'pending') {
+            throw new AccessError(409, 'approval_pending', '任务正等待红灯审批，请先批准、拒绝或暂停后再操作');
+        }
+        if (mission.pendingApproval?.grantState === 'executing') {
+            throw new AccessError(
+                409,
+                'unknown_remote_outcome',
+                '上次受控动作在执行中中断，请先核查远端结果后再手动恢复',
+            );
+        }
+        assertConcurrencyHeadroom(state, accountId, missionId, opts.maxConcurrentPerAccount);
+        enforceIsolationTierPolicy(effectiveIsolationTier(mission), mission.autonomyLevel, mission.schedule);
+
+        mission.status = 'running';
+        mission.pauseReason = undefined;
+        mission.blockedReason = undefined;
+        mission.startedViaWebAt = mission.startedViaWebAt ?? now;
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'started', summary: `Mission started via Web by ${actorId}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Server-clock Fencing Lease acquisition with caller binding, monotonic `leaseEpoch`, host isolation attestation & crash-safe executing detection. */
+    acquireLease(
+        accountId: string,
+        missionId: string,
+        input: {
+            daemonInstanceId: string;
+            machineId: string;
+            sessionId?: string;
+            hostAttestedIsolationTier?: MissionIsolationTier;
+            leaseTtlMs?: number;
+            now?: number;
+        },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const ttlMs = Math.min(300_000, Math.max(15_000, input.leaseTtlMs ?? DEFAULT_MISSION_LEASE_TTL_MS));
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertCallerBoundToMission(mission, binding);
+        if (mission.machineId && mission.machineId !== input.machineId) {
+            throw new AccessError(403, 'mission_machine_mismatch', '宿主机与任务绑定宿主机不匹配');
+        }
+        if (!mission.startedViaWebAt || mission.status === 'draft') {
+            throw new AccessError(403, 'mission_not_started_via_web', '任务尚未通过 Web 登录态启动，拒绝签发执行租约');
+        }
+        if (mission.status === 'completed' || mission.status === 'cancelled') {
+            throw new AccessError(409, 'mission_terminal', '任务已结束，不可签发租约');
+        }
+        const current = mission.lease;
+        if (
+            current
+            && current.daemonInstanceId !== input.daemonInstanceId
+            && current.expiresAtServerMs > now
+        ) {
+            throw new AccessError(409, 'lease_held', '任务当前正由另一活跃运行端持有有效租约');
+        }
+
+        const nextEpoch = mission.lastLeaseEpoch + 1;
+        mission.lastLeaseEpoch = nextEpoch;
+        const boundSessionId = binding?.callerSessionId ?? input.sessionId ?? mission.sessionId;
+        mission.lease = MissionLeaseSchema.parse({
+            daemonInstanceId: input.daemonInstanceId,
+            machineId: input.machineId,
+            ...(boundSessionId ? { sessionId: boundSessionId } : {}),
+            leaseEpoch: nextEpoch,
+            acquiredAtServerMs: now,
+            expiresAtServerMs: now + ttlMs,
+        });
+        mission.machineId = input.machineId;
+        if (boundSessionId && !mission.sessionId) mission.sessionId = boundSessionId;
+        if (input.hostAttestedIsolationTier && !binding?.callerSessionId) {
+            // Only the host daemon (not a session-scoped token) may attest host OS isolation capability.
+            const attested = MissionIsolationTierSchema.parse(input.hostAttestedIsolationTier);
+            mission.hostAttestedIsolationTier = attested;
+            mission.isolationTier = attested;
+        }
+        mission.updatedAt = now;
+
+        if (mission.pendingApproval?.grantState === 'executing') {
+            mission.status = 'paused';
+            mission.pauseReason = 'unknown_remote_outcome';
+            appendJournal(mission, {
+                at: now,
+                kind: 'executing_crash_detected',
+                summary: `Lease epoch ${nextEpoch} detected interrupted executing grant ${mission.pendingApproval.approvalId}; paused without replay`,
+                approvalId: mission.pendingApproval.approvalId,
+            });
+        } else if (
+            mission.status === 'paused'
+            && mission.pauseReason === 'awaiting_host_reconnect'
+            && mission.pendingApproval?.grantState === 'approved'
+        ) {
+            if (now > mission.pendingApproval.expiresAt) {
+                mission.pendingApproval.grantState = 'expired';
+                mission.pauseReason = 'approval_expired';
+                appendJournal(mission, {
+                    at: now,
+                    kind: 'approval_expired',
+                    summary: `Approved grant ${mission.pendingApproval.approvalId} expired before host reconnect`,
+                    approvalId: mission.pendingApproval.approvalId,
+                });
+            } else {
+                assertConcurrencyHeadroom(state, accountId, missionId);
+                mission.status = 'running';
+                mission.pauseReason = undefined;
+                appendJournal(mission, {
+                    at: now,
+                    kind: 'reconnect_resume_approved_grant',
+                    summary: `Host reconnected at lease epoch ${nextEpoch}; resuming to consume approved grant ${mission.pendingApproval.approvalId}`,
+                    approvalId: mission.pendingApproval.approvalId,
+                });
+            }
+        } else {
+            appendJournal(mission, {
+                at: now,
+                kind: 'lease_acquired',
+                summary: `Lease epoch ${nextEpoch} acquired by ${input.machineId}`,
+            });
+        }
+
+        return commitMissionState(state, missionId);
+    },
+
+    /** Extends an active Fencing Lease using server monotonic time. */
+    renewLease(
+        accountId: string,
+        missionId: string,
+        input: { daemonInstanceId: string; expectedEpoch: number; leaseTtlMs?: number; now?: number },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const ttlMs = Math.min(300_000, Math.max(15_000, input.leaseTtlMs ?? DEFAULT_MISSION_LEASE_TTL_MS));
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+        mission.lease!.expiresAtServerMs = now + ttlMs;
+        mission.updatedAt = now;
+        return commitMissionState(state, missionId);
+    },
+
+    /** Reject-and-Park: refuses to overwrite any pending/approved/executing grant; validates scrubbed fields before write. */
+    parkForApproval(
+        accountId: string,
+        missionId: string,
+        input: ParkApprovalInput,
+        now = Date.now(),
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        if (!MISSION_ID_RE.test(input.approvalId)) {
+            throw new AccessError(400, 'invalid_approval_id', '审批 ID 格式无效');
+        }
+        if (!ACTION_DIGEST_HEX_RE.test(input.actionDigest)) {
+            throw new AccessError(400, 'invalid_action_digest', '动作摘要格式无效');
+        }
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+        if (mission.status !== 'running') {
+            throw new AccessError(409, 'mission_not_running', '仅运行中的任务可提交红灯停放审批');
+        }
+        const existing = mission.pendingApproval;
+        if (existing && (existing.grantState === 'executing' || existing.grantState === 'approved' || existing.grantState === 'pending')) {
+            throw new AccessError(
+                409,
+                'approval_in_progress',
+                `当前已有状态为 ${existing.grantState} 的红灯授权，禁止覆盖`,
+            );
+        }
+
+        const cleanTool = scrubMissionDisplayText(input.toolName, 128);
+        const cleanReason = scrubMissionDisplayText(input.reason, 500);
+        const cleanSummary = scrubMissionDisplayText(input.displaySummary, 512);
+        if (!cleanTool || !cleanReason || !cleanSummary) {
+            throw new AccessError(400, 'invalid_approval_display', '审批工具名、原因与展示摘要不能为空');
+        }
+        const scrubbedArgs = scrubMissionDisplayArgsDetailed(input.displayArgs ?? {});
+        const ttlMs = Math.min(7 * 24 * 3600_000, Math.max(60_000, input.expiresInMs ?? DEFAULT_APPROVAL_TTL_MS));
+        const pending: PendingApproval = {
+            approvalId: input.approvalId,
+            missionId,
+            toolName: cleanTool,
+            gateTier: 'red',
+            reason: cleanReason,
+            actionDigest: input.actionDigest,
+            displaySummary: cleanSummary,
+            displayArgs: scrubbedArgs.args,
+            ...(scrubbedArgs.truncated ? { displayArgsTruncated: true } : {}),
+            ...(input.targetRef ? { targetRef: scrubMissionDisplayText(input.targetRef, 256) } : {}),
+            ...(input.diffPreview ? { diffPreview: scrubMissionDisplayText(input.diffPreview, 2048) } : {}),
+            executionMode: input.executionMode ?? 'tool_grant',
+            grantState: 'pending',
+            createdAt: now,
+            expiresAt: now + ttlMs,
+        };
+        mission.pendingApproval = pending;
+        mission.status = 'awaiting_approval';
+        mission.pauseReason = undefined;
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'parked_for_approval',
+            summary: `Parked for Red-Gate approval: ${pending.toolName} (${pending.displaySummary.slice(0, 120)})`,
+            approvalId: pending.approvalId,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only human approval with offline-host preservation and concurrency enforcement. */
+    approvePending(
+        accountId: string,
+        missionId: string,
+        actorId: string,
+        input: { approvalId: string; note?: string; now?: number },
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        const pending = mission.pendingApproval;
+        if (mission.status !== 'awaiting_approval' || !pending || pending.approvalId !== input.approvalId) {
+            throw new AccessError(409, 'approval_not_pending', '当前没有匹配的待审批红灯动作');
+        }
+        if (pending.grantState !== 'pending') {
+            throw new AccessError(409, 'approval_already_decided', '该审批动作已处理');
+        }
+        if (now > pending.expiresAt) {
+            pending.grantState = 'expired';
+            mission.status = 'paused';
+            mission.pauseReason = 'approval_expired';
+            mission.updatedAt = now;
+            appendJournal(mission, { at: now, kind: 'approval_expired', summary: 'Approval grant expired before decision', approvalId: pending.approvalId });
+            commitMissionState(state, missionId);
+            throw new AccessError(409, 'approval_expired', '审批已过期，任务已自动暂停');
+        }
+
+        pending.grantState = 'approved';
+        pending.decidedAt = now;
+        pending.decidedBy = actorId;
+        if (input.note) pending.decisionNote = scrubMissionDisplayText(input.note, 500);
+
+        const hostLeaseActive = Boolean(mission.lease && mission.lease.expiresAtServerMs > now);
+        if (hostLeaseActive) {
+            assertConcurrencyHeadroom(state, accountId, missionId);
+            mission.status = 'running';
+            mission.pauseReason = undefined;
+            appendJournal(mission, {
+                at: now,
+                kind: 'approval_granted',
+                summary: `Approved ${pending.toolName} via Web; host online`,
+                approvalId: pending.approvalId,
+            });
+        } else {
+            mission.status = 'paused';
+            mission.pauseReason = 'awaiting_host_reconnect';
+            appendJournal(mission, {
+                at: now,
+                kind: 'approval_granted_offline',
+                summary: `Approved ${pending.toolName} via Web while host offline; awaiting host reconnect`,
+                approvalId: pending.approvalId,
+            });
+        }
+        mission.updatedAt = now;
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only human rejection. */
+    rejectPending(
+        accountId: string,
+        missionId: string,
+        actorId: string,
+        input: { approvalId: string; note?: string; now?: number },
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        const pending = mission.pendingApproval;
+        if (mission.status !== 'awaiting_approval' || !pending || pending.approvalId !== input.approvalId) {
+            throw new AccessError(409, 'approval_not_pending', '当前没有匹配的待审批红灯动作');
+        }
+        if (pending.grantState !== 'pending') {
+            throw new AccessError(409, 'approval_already_decided', '该审批动作已处理');
+        }
+        pending.grantState = 'rejected';
+        pending.decidedAt = now;
+        pending.decidedBy = actorId;
+        if (input.note) pending.decisionNote = scrubMissionDisplayText(input.note, 500);
+        mission.status = 'paused';
+        mission.pauseReason = 'approval_rejected';
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'approval_rejected',
+            summary: `Rejected ${pending.toolName} via Web`,
+            approvalId: pending.approvalId,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /**
+     * Atomically transitions `approved -> executing` BEFORE side effects run.
+     * Strictly requires `mission.status === 'running'`, unexpired grant, matching `expectedEpoch`,
+     * matching `approvalId`, and exact `actionDigest`.
+     */
+    beginExecutingGrant(
+        accountId: string,
+        missionId: string,
+        input: { daemonInstanceId: string; expectedEpoch: number; approvalId: string; actionDigest: string; now?: number },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+        if (mission.status !== 'running') {
+            throw new AccessError(409, 'mission_not_running', `任务当前状态为 ${mission.status}，禁止消费红灯授权`);
+        }
+        const pending = mission.pendingApproval;
+        if (!pending || pending.approvalId !== input.approvalId) {
+            throw new AccessError(409, 'grant_mismatch', '审批授权不存在或不匹配');
+        }
+        if (pending.grantState !== 'approved') {
+            throw new AccessError(409, 'grant_not_approved', `当前授权状态为 ${pending.grantState}，拒绝重复或非法执行`);
+        }
+        if (now > pending.expiresAt) {
+            pending.grantState = 'expired';
+            mission.status = 'paused';
+            mission.pauseReason = 'approval_expired';
+            mission.updatedAt = now;
+            appendJournal(mission, { at: now, kind: 'approval_expired', summary: 'Grant expired before execution began', approvalId: pending.approvalId });
+            commitMissionState(state, missionId);
+            throw new AccessError(409, 'approval_expired', '红灯授权已过期，拒绝执行');
+        }
+        if (!safeHexEqual(pending.actionDigest, input.actionDigest)) {
+            throw new AccessError(403, 'action_digest_mismatch', '执行参数与已批准动作摘要不一致，已拦截');
+        }
+        pending.grantState = 'executing';
+        pending.executingStartedAt = now;
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'grant_executing',
+            summary: `Executing single-use grant ${pending.approvalId} (${pending.toolName}) at epoch ${input.expectedEpoch}`,
+            approvalId: pending.approvalId,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Atomically seals a single-use grant `executing -> consumed` after execution finishes. */
+    completeExecutingGrant(
+        accountId: string,
+        missionId: string,
+        input: { daemonInstanceId: string; expectedEpoch: number; approvalId: string; remoteCheckNote?: string; now?: number },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+        const pending = mission.pendingApproval;
+        if (!pending || pending.approvalId !== input.approvalId || pending.grantState !== 'executing') {
+            throw new AccessError(409, 'grant_not_executing', '当前授权不处于执行态');
+        }
+        pending.grantState = 'consumed';
+        pending.consumedAt = now;
+        if (input.remoteCheckNote) {
+            pending.remoteCheckNote = scrubMissionDisplayText(input.remoteCheckNote, 1024);
+        }
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'grant_consumed',
+            summary: `Consumed single-use grant ${pending.approvalId} (${pending.toolName})`,
+            approvalId: pending.approvalId,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: pause a mission, clearing active lease AND revoking any unused approved grant so takeover stops everything cleanly. */
+    pauseMission(
+        accountId: string,
+        missionId: string,
+        actorId: string,
+        reason: 'user_paused' | 'user_takeover' = 'user_paused',
+        now = Date.now(),
+    ): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        if (mission.status === 'completed' || mission.status === 'cancelled') {
+            throw new AccessError(409, 'mission_terminal', '已结束任务不可暂停');
+        }
+        if (mission.pendingApproval && (mission.pendingApproval.grantState === 'approved' || mission.pendingApproval.grantState === 'pending')) {
+            mission.pendingApproval.grantState = 'expired';
+            mission.pendingApproval.decisionNote = `Revoked on ${reason}`;
+        }
+        mission.status = 'paused';
+        mission.pauseReason = reason;
+        mission.lease = null;
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'paused', summary: `Paused (${reason}) via Web by ${actorId}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: resume a paused or blocked mission, enforcing concurrency cap and unknown-outcome confirmation. */
+    resumeMission(
+        accountId: string,
+        missionId: string,
+        actorId: string,
+        opts: { note?: string; acknowledgeUnknownOutcome?: boolean; now?: number; maxConcurrentPerAccount?: number } = {},
+    ): AutopilotMission {
+        const now = opts.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        if (mission.status !== 'paused' && mission.status !== 'blocked') {
+            throw new AccessError(409, 'mission_not_resumable', '仅暂停或阻塞状态的任务可恢复');
+        }
+        assertConcurrencyHeadroom(state, accountId, missionId, opts.maxConcurrentPerAccount);
+        if (mission.pauseReason === 'unknown_remote_outcome') {
+            if (opts.acknowledgeUnknownOutcome !== true) {
+                throw new AccessError(409, 'acknowledge_unknown_outcome_required', '请先确认已核查上次中断动作的远端结果后再恢复');
+            }
+            if (mission.pendingApproval?.grantState === 'executing') {
+                mission.pendingApproval.grantState = 'consumed';
+                mission.pendingApproval.consumedAt = now;
+                mission.pendingApproval.remoteCheckNote = scrubMissionDisplayText(opts.note || 'Confirmed manually via Web', 1024);
+            }
+        }
+        mission.status = 'running';
+        mission.pauseReason = undefined;
+        mission.blockedReason = undefined;
+        mission.startedViaWebAt = mission.startedViaWebAt ?? now;
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'resumed',
+            summary: `Resumed via Web by ${actorId}${opts.note ? `: ${opts.note}` : ''}`,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: update budgets safely. */
+    updateBudget(accountId: string, missionId: string, patch: Partial<Pick<MissionBudget, 'maxTurns' | 'maxTotalTokens' | 'maxActiveWallMinutes'>>, now = Date.now()): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        mission.budget = MissionBudgetSchema.parse({ ...mission.budget, ...patch });
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'budget_updated', summary: `Updated budget: turns=${mission.budget.maxTurns}, tokens=${mission.budget.maxTotalTokens}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: update autonomy/gate policy, enforcing host-attested isolation tier boundaries. */
+    updateGatePolicy(
+        accountId: string,
+        missionId: string,
+        patch: { autonomyLevel?: MissionAutonomyLevel; requireCrossModelReview?: boolean; pacing?: Partial<MissionPacingPolicy> },
+        now = Date.now(),
+    ): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        const nextAutonomy = patch.autonomyLevel ? MissionAutonomyLevelSchema.parse(patch.autonomyLevel) : mission.autonomyLevel;
+        enforceIsolationTierPolicy(effectiveIsolationTier(mission), nextAutonomy, mission.schedule);
+        mission.autonomyLevel = nextAutonomy;
+        if (typeof patch.requireCrossModelReview === 'boolean') {
+            mission.requireCrossModelReview = patch.requireCrossModelReview;
+        }
+        if (patch.pacing) {
+            mission.pacing = MissionPacingPolicySchema.parse({ ...mission.pacing, ...patch.pacing });
+        }
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'gate_policy_updated', summary: `Gate policy updated: autonomy=${mission.autonomyLevel}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: cancel a mission permanently. */
+    cancelMission(accountId: string, missionId: string, actorId: string, now = Date.now()): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        mission.status = 'cancelled';
+        mission.lease = null;
+        if (mission.pendingApproval && (mission.pendingApproval.grantState === 'pending' || mission.pendingApproval.grantState === 'approved')) {
+            mission.pendingApproval.grantState = 'rejected';
+            mission.pendingApproval.decidedAt = now;
+            mission.pendingApproval.decidedBy = actorId;
+        }
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'cancelled', summary: `Cancelled via Web by ${actorId}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Daemon-only (fenced): syncs baseline/latest checkpoint, scrubbed lastOutput, budget usage, modifiedTestFiles, and handoff snapshots. */
+    syncRuntimeProgress(
+        accountId: string,
+        missionId: string,
+        input: {
+            daemonInstanceId: string;
+            expectedEpoch: number;
+            sessionId?: string;
+            worktreePath?: string;
+            branch?: string;
+            baselineCheckpointId?: string;
+            lastCheckpointId?: string;
+            lastOutput?: string;
+            deltaTurns?: number;
+            deltaTokens?: number;
+            deltaActiveWallMs?: number;
+            modifiedTestFiles?: string[];
+            handoffSnapshot?: MissionHandoffSnapshot;
+            journalEntry?: Omit<MissionJournalEntry, 'at'>;
+            now?: number;
+        },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+
+        if (input.sessionId) mission.sessionId = input.sessionId.slice(0, 128);
+        if (input.worktreePath) mission.worktreePath = input.worktreePath.slice(0, 512);
+        if (input.branch) mission.branch = input.branch.slice(0, 128);
+        if (input.baselineCheckpointId && !mission.baselineCheckpointId) {
+            mission.baselineCheckpointId = input.baselineCheckpointId.slice(0, 128);
+        }
+        if (input.lastCheckpointId) mission.lastCheckpointId = input.lastCheckpointId.slice(0, 128);
+        if (typeof input.lastOutput === 'string') {
+            mission.lastOutput = scrubMissionDisplayText(input.lastOutput, MAX_MISSION_LAST_OUTPUT_CHARS);
+        }
+        if (typeof input.deltaTurns === 'number' && input.deltaTurns > 0) {
+            mission.budget.usedTurns += Math.floor(input.deltaTurns);
+        }
+        if (typeof input.deltaTokens === 'number' && input.deltaTokens > 0) {
+            mission.budget.usedTotalTokens += Math.floor(input.deltaTokens);
+        }
+        if (typeof input.deltaActiveWallMs === 'number' && input.deltaActiveWallMs > 0) {
+            mission.budget.usedActiveWallMs += Math.floor(input.deltaActiveWallMs);
+        }
+        if (Array.isArray(input.modifiedTestFiles) && input.modifiedTestFiles.length > 0) {
+            const merged = new Set([...mission.modifiedTestFiles, ...input.modifiedTestFiles.map((f) => f.trim()).filter(Boolean)]);
+            mission.modifiedTestFiles = [...merged].slice(0, 200);
+            mission.requireCrossModelReview = true;
+        }
+        if (input.handoffSnapshot) {
+            const parsedSnap = MissionHandoffSnapshotSchema.parse({
+                ...input.handoffSnapshot,
+                summary: scrubMissionDisplayText(input.handoffSnapshot.summary, 2048),
+            });
+            mission.handoffSnapshots = [...mission.handoffSnapshots, parsedSnap].slice(-MAX_MISSION_HANDOFF_SNAPSHOTS);
+        }
+        if (input.journalEntry) {
+            appendJournal(mission, { ...input.journalEntry, at: now });
+        }
+        mission.updatedAt = now;
+        return commitMissionState(state, missionId);
+    },
+
+    /** Schedules & webhooks can ONLY wake a mission previously started via Web (`waiting_schedule` -> `running`). Never starts `draft`! */
+    wakeScheduledMission(accountId: string, missionId: string, source: 'schedule' | 'webhook', now = Date.now()): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        if (!mission.startedViaWebAt || mission.status === 'draft') {
+            throw new AccessError(403, 'draft_requires_web_start', '草稿任务必须先由登录 Web 手动启动，定时或 Webhook 不可直接启动');
+        }
+        assertConcurrencyHeadroom(state, accountId, missionId);
+        if (source === 'webhook') {
+            enforceIsolationTierPolicy(effectiveIsolationTier(mission), mission.autonomyLevel, { ...mission.schedule, webhookEnabled: true });
+            if (!mission.schedule.webhookEnabled) {
+                throw new AccessError(403, 'webhook_not_enabled', '该任务未启用 Webhook 触发');
+            }
+            mission.autonomyLevel = 'conservative';
+        }
+        if (mission.status !== 'waiting_schedule' && mission.status !== 'waiting_quota') {
+            throw new AccessError(409, 'mission_not_waiting', '任务当前不处于等待唤醒态');
+        }
+        mission.status = 'running';
+        mission.pauseReason = undefined;
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: `woken_by_${source}`, summary: `Mission woken by ${source}` });
+        return commitMissionState(state, missionId);
+    },
+};

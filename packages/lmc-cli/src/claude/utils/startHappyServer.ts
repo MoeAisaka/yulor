@@ -131,6 +131,8 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'preview_status',
     'preview_inspect',
     'run_workflow',
+    'update_mission_progress',
+    'request_mission_completion',
 ]);
 
 function safeBearerTokenMatch(authHeader: string | string[] | undefined, expectedToken: string): boolean {

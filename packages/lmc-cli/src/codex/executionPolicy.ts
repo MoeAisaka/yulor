@@ -18,7 +18,9 @@ export function resolveCodexExecutionPolicy(
     permissionMode: PermissionMode,
     sandboxManagedByLmc: boolean,
     hubGuarded = false,
+    missionGated = false,
 ): { approvalPolicy: ApprovalPolicy; sandbox: SandboxMode } {
+    if (missionGated) return { approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
     if (hubGuarded) return { approvalPolicy: 'never', sandbox: 'read-only' };
     if (sandboxManagedByLmc) {
         return {
@@ -66,7 +68,9 @@ export function shouldAutoApproveCodexApproval(
     permissionMode: PermissionMode,
     sandboxManagedByLmc: boolean,
     hubGuarded = false,
+    missionGated = false,
 ): boolean {
+    if (missionGated) return false;
     if (hubGuarded) return false;
     if (sandboxManagedByLmc) {
         return true;
@@ -84,8 +88,9 @@ export function shouldAutoApproveCodexApproval(
 export function resolveCodexApprovalDecision(
     permissionMode: PermissionMode,
     sandboxManagedByLmc: boolean,
-    { hubGuarded = false, latestPermissionMode }: { hubGuarded?: boolean; latestPermissionMode?: PermissionMode } = {},
+    { hubGuarded = false, missionGated = false, latestPermissionMode }: { hubGuarded?: boolean; missionGated?: boolean; latestPermissionMode?: PermissionMode } = {},
 ): 'approved' | 'denied' | undefined {
+    if (missionGated) return undefined;
     if (hubGuarded) return 'denied';
     if (shouldAutoApproveCodexApproval(latestPermissionMode ?? permissionMode, sandboxManagedByLmc)) {
         return 'approved';

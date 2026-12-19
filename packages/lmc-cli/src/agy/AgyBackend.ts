@@ -156,6 +156,10 @@ export interface AgyBackendOptions {
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
   /** True when running in DingTalk group-bot sandbox (`groupSafeOnly`). */
   groupSafeOnly?: boolean;
+  /** True when running under Autopilot Mission deterministic gating. */
+  missionGated?: boolean;
+  /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true. */
+  onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
   groupSafeMcpServers?: Iterable<string>;
   /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools. */
@@ -297,10 +301,12 @@ export class AgyBackend implements AgentBackend {
   private activePrompts = 0;
   private cancelRetryWait: (() => void) | null = null;
   private promptChain: Promise<void> = Promise.resolve();
+  private readonly missionGated: boolean;
 
   constructor(opts: AgyBackendOptions) {
     this.cwd = opts.cwd;
     this.permissionMode = opts.permissionMode;
+    this.missionGated = opts.missionGated === true;
     this.model = opts.model;
     this.transport = resolveAgyTransport(opts.transport);
     this.hasExplicitPrintTimeout =
@@ -356,6 +362,8 @@ export class AgyBackend implements AgentBackend {
             groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,
             groupSafeReadOnlyNmem: opts.groupSafeReadOnlyNmem,
             confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
+            missionGated: opts.missionGated,
+            onMissionPermissionRequest: opts.onMissionPermissionRequest,
           })
         : null;
   }
@@ -896,6 +904,7 @@ export class AgyBackend implements AgentBackend {
       permissionMode: this.permissionMode,
       addDirs: [this.cwd],
       printTimeout: this.printTimeout,
+      missionGated: this.missionGated,
     });
 
     return new Promise<AttemptOutcome>((resolve) => {

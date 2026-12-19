@@ -31,6 +31,8 @@ export interface WorkspaceCheckpointRecord {
     fileCount: number;
     changedSummary: string[];
     autoBackup?: boolean;
+    /** Baselines are retained even when the rolling checkpoint cap is exceeded. */
+    pinnedBaseline?: boolean;
 }
 
 export interface CheckpointLedger {
@@ -107,16 +109,18 @@ function resolveGitRoot(cwd: string): string | null {
     return root ? canonicalPath(root) : null;
 }
 
-function ledgerPath(storageRoot: string, sessionId: string): string {
+function ledgerPath(storageRoot: string, sessionId: string, missionId?: string): string {
+    if (missionId) return join(storageRoot, 'checkpoints', 'missions', sanitizeSlug(missionId), 'ledger.json');
     return join(storageRoot, 'checkpoints', sanitizeSlug(sessionId), 'ledger.json');
 }
 
-function fsSnapshotDir(storageRoot: string, sessionId: string, checkpointId: string): string {
+function fsSnapshotDir(storageRoot: string, sessionId: string, checkpointId: string, missionId?: string): string {
+    if (missionId) return join(storageRoot, 'checkpoints', 'missions', sanitizeSlug(missionId), 'snapshots', checkpointId);
     return join(storageRoot, 'checkpoints', sanitizeSlug(sessionId), 'snapshots', checkpointId);
 }
 
-function readLedger(storageRoot: string, sessionId: string): CheckpointLedger {
-    const fp = ledgerPath(storageRoot, sessionId);
+function readLedger(storageRoot: string, sessionId: string, missionId?: string): CheckpointLedger {
+    const fp = ledgerPath(storageRoot, sessionId, missionId);
     if (!existsSync(fp)) {
         return { version: 1, sessionId, checkpoints: [] };
     }
@@ -129,21 +133,26 @@ function readLedger(storageRoot: string, sessionId: string): CheckpointLedger {
     return { version: 1, sessionId, checkpoints: [] };
 }
 
-function writeLedger(storageRoot: string, sessionId: string, ledger: CheckpointLedger): void {
-    const fp = ledgerPath(storageRoot, sessionId);
+function writeLedger(storageRoot: string, sessionId: string, ledger: CheckpointLedger, missionId?: string): void {
+    const fp = ledgerPath(storageRoot, sessionId, missionId);
     mkdirSync(dirname(fp), { recursive: true });
     writeFileSync(fp, JSON.stringify(ledger, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
-function pruneOldCheckpoints(storageRoot: string, sessionId: string, ledger: CheckpointLedger): void {
-    if (ledger.checkpoints.length <= MAX_CHECKPOINTS_PER_SESSION) return;
-    const overflow = ledger.checkpoints.splice(MAX_CHECKPOINTS_PER_SESSION);
+function pruneOldCheckpoints(storageRoot: string, sessionId: string, ledger: CheckpointLedger, missionId?: string): void {
+    const pinned = ledger.checkpoints.filter((cp) => cp.pinnedBaseline);
+    const normal = ledger.checkpoints.filter((cp) => !cp.pinnedBaseline);
+    // Permanently preserve every pinned baseline (never drop the oldest mission baseline!).
+    const normalAllowance = Math.max(0, MAX_CHECKPOINTS_PER_SESSION);
+    if (normal.length <= normalAllowance) return;
+    const overflow = normal.slice(normalAllowance);
+    ledger.checkpoints = [...pinned, ...normal.slice(0, normalAllowance)].sort((a, b) => b.createdAt - a.createdAt);
     for (const cp of overflow) {
         if (cp.mode === 'git' && cp.refName && existsSync(cp.rootPath)) {
             runGit(['update-ref', '-d', cp.refName], cp.rootPath);
         } else if (cp.mode === 'fs') {
             try {
-                rmSync(fsSnapshotDir(storageRoot, sessionId, cp.id), { recursive: true, force: true });
+                rmSync(fsSnapshotDir(storageRoot, sessionId, cp.id, missionId), { recursive: true, force: true });
             } catch {}
         }
     }
@@ -231,7 +240,7 @@ export function createWorkspaceCheckpoint(
     storageRoot: string,
     sessionId: string,
     cwd: string,
-    args: { label?: string; reason?: string; autoBackup?: boolean } = {},
+    args: { label?: string; reason?: string; autoBackup?: boolean; pinnedBaseline?: boolean; missionId?: string } = {},
 ): { ok: true; checkpoint: WorkspaceCheckpointRecord } | { ok: false; error: string } {
     const absCwd = canonicalPath(cwd);
     if (!existsSync(absCwd)) {
@@ -289,19 +298,19 @@ export function createWorkspaceCheckpoint(
             refName,
             fileCount: treeRes.fileCount,
             changedSummary,
-            ...(args.autoBackup ? { autoBackup: true } : {}),
+            ...(args.autoBackup ? { autoBackup: true } : {}), ...(args.pinnedBaseline ? { pinnedBaseline: true } : {}),
         };
 
-        const ledger = readLedger(storageRoot, sessionId);
+        const ledger = readLedger(storageRoot, sessionId, args.missionId);
         ledger.checkpoints.unshift(record);
-        pruneOldCheckpoints(storageRoot, sessionId, ledger);
-        writeLedger(storageRoot, sessionId, ledger);
+        pruneOldCheckpoints(storageRoot, sessionId, ledger, args.missionId);
+        writeLedger(storageRoot, sessionId, ledger, args.missionId);
         return { ok: true, checkpoint: record };
     }
 
     // Non-Git directory fallback
     const files = collectFsFiles(absCwd);
-    const snapDir = fsSnapshotDir(storageRoot, sessionId, id);
+    const snapDir = fsSnapshotDir(storageRoot, sessionId, id, args.missionId);
     const filesRoot = join(snapDir, 'files');
     mkdirSync(filesRoot, { recursive: true });
     const manifest: Record<string, { sha256: string; size: number }> = {};
@@ -323,12 +332,12 @@ export function createWorkspaceCheckpoint(
         rootPath: absCwd,
         fileCount: files.length,
         changedSummary: files.slice(0, 15).map((f) => f.rel),
-        ...(args.autoBackup ? { autoBackup: true } : {}),
+        ...(args.autoBackup ? { autoBackup: true } : {}), ...(args.pinnedBaseline ? { pinnedBaseline: true } : {}),
     };
-    const ledger = readLedger(storageRoot, sessionId);
+    const ledger = readLedger(storageRoot, sessionId, args.missionId);
     ledger.checkpoints.unshift(record);
-    pruneOldCheckpoints(storageRoot, sessionId, ledger);
-    writeLedger(storageRoot, sessionId, ledger);
+    pruneOldCheckpoints(storageRoot, sessionId, ledger, args.missionId);
+    writeLedger(storageRoot, sessionId, ledger, args.missionId);
     return { ok: true, checkpoint: record };
 }
 
@@ -336,9 +345,10 @@ export function listWorkspaceCheckpoints(
     storageRoot: string,
     sessionId: string,
     limit = 20,
+    options: { missionId?: string } = {},
 ): WorkspaceCheckpointRecord[] {
-    const ledger = readLedger(storageRoot, sessionId);
-    const cap = Math.max(1, Math.min(50, limit));
+    const ledger = readLedger(storageRoot, sessionId, options.missionId);
+    const cap = Math.max(1, Math.min(100, limit));
     return ledger.checkpoints.slice(0, cap);
 }
 
@@ -348,10 +358,11 @@ export function diffWorkspaceCheckpoint(
     cwd: string,
     checkpointId: string,
     maxChars = 24_000,
+    options: { missionId?: string } = {},
 ): { ok: true; checkpoint: WorkspaceCheckpointRecord; stat: string; diff: string; truncated: boolean } | { ok: false; error: string } {
-    const ledger = readLedger(storageRoot, sessionId);
+    const ledger = readLedger(storageRoot, sessionId, options.missionId);
     const cp = ledger.checkpoints.find((c) => c.id === checkpointId);
-    if (!cp) return { ok: false, error: `Checkpoint "${checkpointId}" not found for this session.` };
+    if (!cp) return { ok: false, error: `Checkpoint "${checkpointId}" not found for this ${options.missionId ? 'mission' : 'session'}.` };
     const cap = Math.max(1000, Math.min(64_000, maxChars));
 
     if (cp.mode === 'git') {
@@ -375,7 +386,7 @@ export function diffWorkspaceCheckpoint(
     }
 
     // Non-Git diff summary
-    const snapDir = fsSnapshotDir(storageRoot, sessionId, cp.id);
+    const snapDir = fsSnapshotDir(storageRoot, sessionId, cp.id, options.missionId);
     const manifestPath = join(snapDir, 'manifest.json');
     if (!existsSync(manifestPath)) return { ok: false, error: `Snapshot files for "${checkpointId}" are missing.` };
     const snapManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, { sha256: string; size: number }>;
@@ -419,17 +430,18 @@ export function restoreWorkspaceCheckpoint(
     sessionId: string,
     cwd: string,
     checkpointId: string,
-    options: { backupCurrent?: boolean } = {},
+    options: { backupCurrent?: boolean; missionId?: string } = {},
 ): {
     ok: true;
     restoredCheckpoint: WorkspaceCheckpointRecord;
     backupCheckpoint?: WorkspaceCheckpointRecord;
     restoredFiles: number;
     removedFiles: number;
+    localWorkspaceOnly: true;
 } | { ok: false; error: string } {
-    const ledger = readLedger(storageRoot, sessionId);
+    const ledger = readLedger(storageRoot, sessionId, options.missionId);
     const cp = ledger.checkpoints.find((c) => c.id === checkpointId);
-    if (!cp) return { ok: false, error: `Checkpoint "${checkpointId}" not found for this session.` };
+    if (!cp) return { ok: false, error: `Checkpoint "${checkpointId}" not found for this ${options.missionId ? 'mission' : 'session'}.` };
 
     let backupCheckpoint: WorkspaceCheckpointRecord | undefined;
     if (options.backupCurrent !== false) {
@@ -437,6 +449,7 @@ export function restoreWorkspaceCheckpoint(
             label: `Auto-backup before restore (${cp.id})`,
             reason: `Automatic safety snapshot created before restoring checkpoint "${cp.label}"`,
             autoBackup: true,
+            ...(options.missionId ? { missionId: options.missionId } : {}),
         });
         if (!backup.ok) {
             return { ok: false, error: `Aborted restore because safety backup failed: ${backup.error}` };
@@ -499,11 +512,12 @@ export function restoreWorkspaceCheckpoint(
             ...(backupCheckpoint ? { backupCheckpoint } : {}),
             restoredFiles: snapFiles.length,
             removedFiles,
+            localWorkspaceOnly: true,
         };
     }
 
     // Non-Git restore
-    const snapDir = fsSnapshotDir(storageRoot, sessionId, cp.id);
+    const snapDir = fsSnapshotDir(storageRoot, sessionId, cp.id, options.missionId);
     const filesRoot = join(snapDir, 'files');
     const manifestPath = join(snapDir, 'manifest.json');
     if (!existsSync(manifestPath)) return { ok: false, error: `Snapshot files for "${checkpointId}" are missing.` };
@@ -537,6 +551,7 @@ export function restoreWorkspaceCheckpoint(
         ...(backupCheckpoint ? { backupCheckpoint } : {}),
         restoredFiles,
         removedFiles,
+        localWorkspaceOnly: true,
     };
 }
 

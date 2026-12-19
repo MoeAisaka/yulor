@@ -43,6 +43,7 @@ import { AutomaticGoalPolicy, automaticGoalStatePath } from '@/utils/automaticGo
 import { AsyncLock } from '@/utils/lock';
 import { createCodexAutomaticGoal } from './codexAutomaticGoal';
 import packageJson from '../../package.json';
+import type { MissionGateController } from '@/modules/missions/missionGate';
 import { MessageQueue2, type PendingAttachment } from '@/utils/MessageQueue2';
 import { attachQueuePublisher, bindQueuedReportConsumer } from '@/utils/sessionQueueControl';
 import { readMessageIntent } from '@/utils/queueControlRequest';
@@ -1277,10 +1278,26 @@ export async function runCodex(opts: {
             ? remoteModeState.currentPermissionMode
             : undefined;
 
+        const isMissionGated = session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId);
         const decision = resolveCodexApprovalDecision(activePermissionMode, client.sandboxEnabled, {
             hubGuarded: hubCodexApprovalDenied(session.getMetadata(), activeTurnIsHub),
             latestPermissionMode,
+            missionGated: isMissionGated,
         });
+        if (isMissionGated) {
+            const gate = (opts as { missionGateController?: MissionGateController }).missionGateController;
+            if (!gate) {
+                logger.debug(`[Codex] Mission gated without controller; denying ${toolName} fail-closed`);
+                return 'denied';
+            }
+            const verdict = await gate.authorize({
+                toolName,
+                args: input,
+                cwd: params.type === 'exec' && params.cwd ? params.cwd : session.getMetadata()?.path,
+                worktreeRoot: session.getMetadata()?.path,
+            });
+            return verdict.allowed ? 'approved' : 'denied';
+        }
         if (decision === 'denied') {
             logger.debug(`[Codex] Hub guard denied ${params.type} approval`);
             // The approval wire carries only a decision. Steer the explanation
@@ -2014,12 +2031,15 @@ export async function runCodex(opts: {
                 // Map permission mode to approval policy and sandbox.
                 // With app-server, these are per-turn — no restart needed on mode change.
                 const sandboxManagedByLmc = client.sandboxEnabled;
+                const missionGated = session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId);
                 activeTurnIsHub = isHub(session.getMetadata());
                 hubDenialSent = false;
                 activeTurnPermissionMode = hubCodexPermissionMode(session.getMetadata(), remoteModeState.currentPermissionMode);
                 const executionPolicy = resolveCodexExecutionPolicy(
                     activeTurnPermissionMode,
                     activeTurnPermissionMode === 'read-only' ? false : sandboxManagedByLmc,
+                    false,
+                    missionGated,
                 );
 
                 // Start thread on first turn (thread persists across mode changes)

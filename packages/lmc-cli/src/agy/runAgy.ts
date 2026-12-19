@@ -87,6 +87,7 @@ import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoA
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
 import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { agyTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
+import { translateAgyAcpPermissionToMissionAction, type MissionGateController } from '@/modules/missions/missionGate';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -715,6 +716,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem,
     // A private chat of the same account shares this profile; its memory route must never be approved here.
     confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
+    missionGated: session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId),
+    onMissionPermissionRequest: async (params) => {
+      const gate = (opts as { missionGateController?: MissionGateController }).missionGateController;
+      if (!gate) return false;
+      const action = translateAgyAcpPermissionToMissionAction(params, process.cwd());
+      const verdict = await gate.authorize(action);
+      return verdict.allowed;
+    },
     log,
   });
 

@@ -30,10 +30,12 @@ export function nativePreToolUseAttention(
 
 export async function nativePermissionHook(session: Session, handler: PermissionHandler, hook: NativeHook, signal: AbortSignal): Promise<object | undefined> {
     if (hook.event !== 'PreToolUse' && hook.event !== 'PermissionRequest') return;
+    // Mission sessions never let Claude's local allowlist bypass the host gate.
+    const missionGated = session.client.getMetadata()?.missionGated === true && Boolean(session.client.getMetadata()?.missionId);
     const worker = session.client.getMetadata()?.orchestration;
     // Independent sessions keep Claude's own question/plan UI. Workers retain
     // the existing live hub policy instead of opening a second human approval.
-    if (hook.event === 'PreToolUse' && (!['AskUserQuestion', 'ExitPlanMode'].includes(hook.toolName ?? '') || worker?.role !== 'worker' || worker.hub.autonomy !== true)) return;
+    if (!missionGated && hook.event === 'PreToolUse' && (!['AskUserQuestion', 'ExitPlanMode'].includes(hook.toolName ?? '') || worker?.role !== 'worker' || worker.hub.autonomy !== true)) return;
     if (!hook.toolName || !hook.requestId) throw new Error('Incomplete native permission request');
     const result = await handler.handleToolCall(hook.toolName, hook.toolInput ?? {}, session.getNativeMode(), {
         signal, toolUseID: hook.toolUseId ?? hook.requestId,

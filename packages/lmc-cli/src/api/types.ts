@@ -487,6 +487,9 @@ export type Orchestration =
   | { role: 'worker', hub: OrchestrationBinding, board?: BoardEntry[] };
 
 export type Metadata = {
+  /** Mission sessions are gated locally before every privileged action. */
+  missionId?: string;
+  missionGated?: boolean;
   sharedDevice?: boolean;
   /** E2EE-safe opaque project attribution key (HMAC-SHA256 of canonical repo root). */
   projectKey?: string;

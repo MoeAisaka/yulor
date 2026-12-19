@@ -1,0 +1,408 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import {
+    ACTION_DIGEST_HEX_RE,
+    MISSION_ID_RE,
+    MissionAutonomyLevelSchema,
+    MissionBudgetSchema,
+    MissionEngineSchema,
+    MissionHandoffSnapshotSchema,
+    MissionIsolationTierSchema,
+    MissionPacingPolicySchema,
+    MissionScheduleConfigSchema,
+} from 'lmc-wire';
+import { AccessError } from '../access/policy';
+import { isPendingApprovalBlocked } from '../access/pendingApproval';
+import { readSessionCookies } from '../sessionCookies';
+import { missionStore } from './store';
+
+export interface MissionRouteDeps {
+    origin: string;
+    verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: any } | null>;
+    loadAccount: (userId: string) => Promise<{ id: string; role: string; enabled: boolean } | null>;
+}
+
+const createDraftBodySchema = z.object({
+    title: z.string().min(1).max(160),
+    goal: z.string().min(1).max(4000),
+    autonomyLevel: MissionAutonomyLevelSchema.optional(),
+    isolationTier: MissionIsolationTierSchema.optional(),
+    engine: MissionEngineSchema.optional(),
+    model: z.string().max(128).optional(),
+    machineId: z.string().max(128).optional(),
+    projectKey: z.string().max(64).optional(),
+    repoPath: z.string().max(512).optional(),
+    branch: z.string().max(128).optional(),
+    budget: MissionBudgetSchema.partial().optional(),
+    pacing: MissionPacingPolicySchema.partial().optional(),
+    schedule: MissionScheduleConfigSchema.partial().optional(),
+    requireCrossModelReview: z.boolean().optional(),
+    createdByChannel: z.enum(['web', 'dingtalk_dm', 'api']).optional(),
+}).strict();
+
+const approveRejectBodySchema = z.object({
+    approvalId: z.string().regex(MISSION_ID_RE),
+    note: z.string().max(500).optional(),
+}).strict();
+
+const pauseBodySchema = z.object({
+    reason: z.enum(['user_paused', 'user_takeover']).optional(),
+}).strict();
+
+const resumeBodySchema = z.object({
+    note: z.string().max(500).optional(),
+    acknowledgeUnknownOutcome: z.boolean().optional(),
+}).strict();
+
+const budgetPatchBodySchema = z.object({
+    maxTurns: z.number().int().min(1).max(500).optional(),
+    maxTotalTokens: z.number().int().min(10_000).max(50_000_000).optional(),
+    maxActiveWallMinutes: z.number().int().min(5).max(1_440).optional(),
+}).strict();
+
+const gatePolicyPatchBodySchema = z.object({
+    autonomyLevel: MissionAutonomyLevelSchema.optional(),
+    requireCrossModelReview: z.boolean().optional(),
+    pacing: MissionPacingPolicySchema.partial().optional(),
+}).strict();
+
+const leaseAcquireBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    machineId: z.string().min(1).max(128),
+    sessionId: z.string().min(1).max(128).optional(),
+    hostAttestedIsolationTier: MissionIsolationTierSchema.optional(),
+    leaseTtlMs: z.number().int().min(15_000).max(300_000).optional(),
+}).strict();
+
+const leaseRenewBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    leaseTtlMs: z.number().int().min(15_000).max(300_000).optional(),
+}).strict();
+
+const parkApprovalBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    approvalId: z.string().regex(MISSION_ID_RE),
+    toolName: z.string().min(1).max(128),
+    reason: z.string().min(1).max(500),
+    actionDigest: z.string().regex(ACTION_DIGEST_HEX_RE),
+    displaySummary: z.string().min(1).max(512),
+    displayArgs: z.record(z.string(), z.unknown()).optional(),
+    targetRef: z.string().max(256).optional(),
+    diffPreview: z.string().max(2048).optional(),
+    executionMode: z.enum(['control_plane_git', 'tool_grant']).optional(),
+    expiresInMs: z.number().int().min(60_000).max(7 * 24 * 3600_000).optional(),
+}).strict();
+
+const grantBeginBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    approvalId: z.string().regex(MISSION_ID_RE),
+    actionDigest: z.string().regex(ACTION_DIGEST_HEX_RE),
+}).strict();
+
+const grantCompleteBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    approvalId: z.string().regex(MISSION_ID_RE),
+    remoteCheckNote: z.string().max(1024).optional(),
+}).strict();
+
+const checkpointSyncBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    sessionId: z.string().max(128).optional(),
+    worktreePath: z.string().max(512).optional(),
+    branch: z.string().max(128).optional(),
+    baselineCheckpointId: z.string().max(128).optional(),
+    lastCheckpointId: z.string().max(128).optional(),
+    lastOutput: z.string().max(4096).optional(),
+    deltaTurns: z.number().int().nonnegative().max(100).optional(),
+    deltaTokens: z.number().int().nonnegative().max(10_000_000).optional(),
+    deltaActiveWallMs: z.number().int().nonnegative().max(86_400_000).optional(),
+    modifiedTestFiles: z.array(z.string().max(300)).max(200).optional(),
+    handoffSnapshot: MissionHandoffSnapshotSchema.optional(),
+    journalEntry: z.object({
+        kind: z.string().min(1).max(64),
+        summary: z.string().max(500),
+        sessionId: z.string().max(128).optional(),
+        checkpointId: z.string().max(128).optional(),
+        approvalId: z.string().max(128).optional(),
+    }).strict().optional(),
+}).strict();
+
+function bearerToken(req: FastifyRequest): string {
+    const auth = req.headers.authorization;
+    return typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
+
+function isGroupBotToken(verified: { kind: string; extras?: any }): boolean {
+    return verified.kind === 'session' && verified.extras?.botMode === 'group';
+}
+
+export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, deps: MissionRouteDeps): void {
+    app.register(async (scope) => {
+        scope.setErrorHandler((error, _req, reply) => {
+            if (error instanceof AccessError) {
+                return reply.code(error.status).send({ error: error.message, code: error.code });
+            }
+            if (error instanceof z.ZodError) {
+                return reply.code(400).send({
+                    error: error.issues[0]?.message || '任务参数格式无效',
+                    code: 'invalid_input',
+                });
+            }
+            return reply.code(500).send({ error: '任务控制面操作失败', code: 'mission_error' });
+        });
+
+        /**
+         * CSRF + Web-session-only gate for all human mission control & Red-Gate approval endpoints.
+         * Explicitly rejects `device` tokens (disk `access.key`), `session-scoped` tokens, group bots,
+         * and any cross-origin or cookie-without-Origin requests.
+         */
+        const requireWebControlAuth = async (req: FastifyRequest) => {
+            const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+            if (reqOrigin && reqOrigin !== deps.origin) {
+                throw new AccessError(403, 'invalid_origin', '请求来源与控制面源站不匹配');
+            }
+
+            let rawToken = bearerToken(req);
+            let usedCookie = false;
+            if (!rawToken) {
+                const cookies = readSessionCookies(req.headers.cookie);
+                if (cookies.length > 0) {
+                    // Cookie-authenticated state-changing requests MUST present an exact matching Origin header.
+                    if (reqOrigin !== deps.origin) {
+                        throw new AccessError(403, 'csrf_origin_required', '浏览器会话控制操作需要同源 Origin 校验');
+                    }
+                    rawToken = cookies[cookies.length - 1];
+                    usedCookie = true;
+                }
+            }
+
+            const verified = await deps.verifyToken(rawToken);
+            if (!verified) {
+                throw new AccessError(401, 'unauthorized', '请先登录 Yulor 网页账号');
+            }
+            if (verified.kind !== 'web') {
+                throw new AccessError(403, 'web_required', '自主任务启动与红灯审批仅限已登录的 Yulor 网页会话执行');
+            }
+            const account = await deps.loadAccount(verified.userId);
+            if (!account || !account.enabled) {
+                throw new AccessError(401, 'account_unavailable', '账号不可用或登录已失效');
+            }
+            if (await isPendingApprovalBlocked(account.id, async () => account.role)) {
+                throw new AccessError(403, 'account_pending_approval', '账号待管理员审批');
+            }
+            return { account, usedCookie };
+        };
+
+        /** Read & draft-creation auth (`web` or `device` only — never group bot or session-scoped). */
+        const requireOwnerOrWebAuth = async (req: FastifyRequest, requireOriginOnCookie = false) => {
+            const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+            if (reqOrigin && reqOrigin !== deps.origin) {
+                throw new AccessError(403, 'invalid_origin', '请求来源无效');
+            }
+            let rawToken = bearerToken(req);
+            if (!rawToken) {
+                const cookies = readSessionCookies(req.headers.cookie);
+                if (cookies.length > 0) {
+                    if (requireOriginOnCookie && reqOrigin !== deps.origin) {
+                        throw new AccessError(403, 'csrf_origin_required', '浏览器会话写入操作需要同源 Origin 校验');
+                    }
+                    rawToken = cookies[cookies.length - 1];
+                }
+            }
+            const verified = await deps.verifyToken(rawToken);
+            if (!verified) {
+                throw new AccessError(401, 'unauthorized', '请先登录');
+            }
+            if (isGroupBotToken(verified) || (verified.kind !== 'web' && verified.kind !== 'device')) {
+                throw new AccessError(403, 'forbidden_token_kind', '当前令牌类型无权访问自主任务列表或创建草稿');
+            }
+            const account = await deps.loadAccount(verified.userId);
+            if (!account || !account.enabled) {
+                throw new AccessError(401, 'account_unavailable', '账号不可用');
+            }
+            if (await isPendingApprovalBlocked(account.id, async () => account.role)) {
+                throw new AccessError(403, 'account_pending_approval', '账号待管理员审批');
+            }
+            return { account, tokenKind: verified.kind };
+        };
+
+        /** Host daemon / mission-bound session runtime auth (never group bots; never grants approval power). */
+        const requireRuntimeAuth = async (req: FastifyRequest) => {
+            const rawToken = bearerToken(req);
+            const verified = await deps.verifyToken(rawToken);
+            if (!verified) {
+                throw new AccessError(401, 'unauthorized', '设备或会话授权无效');
+            }
+            if (isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止访问自主任务接口');
+            }
+            if (verified.kind !== 'device' && verified.kind !== 'session') {
+                throw new AccessError(403, 'runtime_token_required', '该接口仅限宿主机运行端调用');
+            }
+            const account = await deps.loadAccount(verified.userId);
+            if (!account || !account.enabled) {
+                throw new AccessError(401, 'account_unavailable', '账号不可用');
+            }
+            if (await isPendingApprovalBlocked(account.id, async () => account.role)) {
+                throw new AccessError(403, 'account_pending_approval', '账号待管理员审批');
+            }
+            return { account, tokenKind: verified.kind, extras: verified.extras };
+        };
+
+        // --- Read & Draft creation ---
+        scope.get('/v1/lmc/missions', async (req) => {
+            const { account } = await requireOwnerOrWebAuth(req);
+            return { ok: true, missions: missionStore.listForAccount(account.id) };
+        });
+
+        scope.get('/v1/lmc/missions/:id', async (req) => {
+            const { account } = await requireOwnerOrWebAuth(req);
+            const { id } = req.params as { id: string };
+            const mission = missionStore.getForAccount(account.id, id);
+            if (!mission) throw new AccessError(404, 'mission_not_found', '未找到对应任务');
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions', { bodyLimit: 64 * 1024 }, async (req) => {
+            const { account, tokenKind } = await requireOwnerOrWebAuth(req, true);
+            const body = createDraftBodySchema.parse(req.body ?? {});
+            const channel: 'web' | 'dingtalk_dm' | 'api' = tokenKind === 'web'
+                ? 'web'
+                : (body.createdByChannel === 'dingtalk_dm' ? 'dingtalk_dm' : 'api');
+            const mission = missionStore.createDraft(account.id, {
+                ...body,
+                createdByChannel: channel,
+            });
+            return { ok: true, mission };
+        });
+
+        // --- Strict Web-Session-Only Human Control & Red-Gate Approval Endpoints ---
+        scope.post('/v1/lmc/missions/:id/start', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const mission = missionStore.startMission(account.id, id, account.id);
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/approve', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = approveRejectBodySchema.parse(req.body ?? {});
+            const mission = missionStore.approvePending(account.id, id, account.id, body);
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/reject', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = approveRejectBodySchema.parse(req.body ?? {});
+            const mission = missionStore.rejectPending(account.id, id, account.id, body);
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/pause', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = pauseBodySchema.parse(req.body ?? {});
+            const mission = missionStore.pauseMission(account.id, id, account.id, body.reason ?? 'user_paused');
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/resume', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = resumeBodySchema.parse(req.body ?? {});
+            const mission = missionStore.resumeMission(account.id, id, account.id, body);
+            return { ok: true, mission };
+        });
+
+        scope.patch('/v1/lmc/missions/:id/budget', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = budgetPatchBodySchema.parse(req.body ?? {});
+            const mission = missionStore.updateBudget(account.id, id, body);
+            return { ok: true, mission };
+        });
+
+        scope.patch('/v1/lmc/missions/:id/gate-policy', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = gatePolicyPatchBodySchema.parse(req.body ?? {});
+            const mission = missionStore.updateGatePolicy(account.id, id, body);
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/cancel', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const mission = missionStore.cancelMission(account.id, id, account.id);
+            return { ok: true, mission };
+        });
+
+        const runtimeBinding = (tokenKind: string, extras: any) => (
+            tokenKind === 'session'
+                ? {
+                    callerMachineId: typeof extras?.machineId === 'string' ? extras.machineId : undefined,
+                    callerSessionId: typeof extras?.sessionId === 'string' ? extras.sessionId : undefined,
+                }
+                : undefined
+        );
+
+        // --- Host Daemon / Runtime Lease, Reject-and-Park & Single-Use Grant Execution Endpoints ---
+        scope.post('/v1/lmc/missions/:id/lease/acquire', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = leaseAcquireBodySchema.parse(req.body ?? {});
+            if (tokenKind === 'session' && extras?.machineId && body.machineId !== extras.machineId) {
+                throw new AccessError(403, 'machine_scope_mismatch', '会话令牌不可跨机器抢占任务租约');
+            }
+            const mission = missionStore.acquireLease(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission, serverNowMs: Date.now() };
+        });
+
+        scope.post('/v1/lmc/missions/:id/lease/renew', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = leaseRenewBodySchema.parse(req.body ?? {});
+            const mission = missionStore.renewLease(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission, serverNowMs: Date.now() };
+        });
+
+        scope.post('/v1/lmc/missions/:id/park-approval', { bodyLimit: 32 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = parkApprovalBodySchema.parse(req.body ?? {});
+            const mission = missionStore.parkForApproval(account.id, id, body, Date.now(), runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/grant/begin', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = grantBeginBodySchema.parse(req.body ?? {});
+            const mission = missionStore.beginExecutingGrant(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/grant/complete', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = grantCompleteBodySchema.parse(req.body ?? {});
+            const mission = missionStore.completeExecutingGrant(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/checkpoint-sync', { bodyLimit: 64 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = checkpointSyncBodySchema.parse(req.body ?? {});
+            const mission = missionStore.syncRuntimeProgress(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+    });
+}
