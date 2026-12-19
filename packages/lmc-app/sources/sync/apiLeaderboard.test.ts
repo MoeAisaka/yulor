@@ -1,20 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const accountRequest = vi.hoisted(() => vi.fn());
-vi.mock('./apiAccounts', () => ({ accountRequest }));
+const { accountRequest, getAccountRequestScopeKey } = vi.hoisted(() => ({
+    accountRequest: vi.fn(),
+    getAccountRequestScopeKey: vi.fn<() => string | null>(() => null),
+}));
+vi.mock('./apiAccounts', () => ({ accountRequest, getAccountRequestScopeKey }));
 
 import {
     applyCheerResult,
     applyOptimisticCheer,
+    clearLeaderboardClientCache,
     deriveAchievementShelf,
+    getCachedLeaderboard,
     LEADERBOARD_SHELF,
     normalizeDailyHeat,
     normalizeRankDelta,
     resolveFallbackNextSettlementMs,
     resolveNextSettlementMs,
+    setCachedLeaderboard,
     splitCountdown,
     streakFlameDays,
     toggleLeaderboardCheer,
+    updateCachedLeaderboard,
     axisMetric,
     boardPoints,
     chaseGap,
@@ -35,6 +42,7 @@ import {
     type LeaderboardAxesMap,
     type LeaderboardAxisKey,
     type LeaderboardEntryView,
+    type LeaderboardResponse,
 } from './apiLeaderboard';
 
 function axes(scores: Partial<Record<LeaderboardAxisKey, number>>, raws: Partial<Record<LeaderboardAxisKey, number>> = {}): LeaderboardAxesMap {
@@ -386,5 +394,59 @@ describe('leaderboard v3 helpers', () => {
         expect(streakFlameDays({ streakDays: 1 })).toBeNull();
         expect(streakFlameDays({ streakDays: 6.7 })).toBe(6);
         expect(streakFlameDays({})).toBeNull();
+    });
+
+    it('isolates the client SWR cache by account scope, expires after 5 minutes, and mirrors local updates', async () => {
+        clearLeaderboardClientCache();
+        const sample: LeaderboardResponse = {
+            period: 'week',
+            tzOffsetMinutes: -480,
+            generatedAt: 1000,
+            window: { sinceMs: 0, untilMs: 1001 },
+            topDeptId: null,
+            knowledgeSnapshotAt: null,
+            tiers: [],
+            departments: [],
+            totalMembers: 1,
+            entries: [entry('a', 100, 0, 0, 1)],
+            me: entry('a', 100, 0, 0, 1),
+        };
+
+        // Without an active scope (signed out / test harness), cache stays inactive.
+        getAccountRequestScopeKey.mockReturnValue(null);
+        setCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, sample, 10_000);
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, 10_000)).toBeNull();
+
+        // With an active scope, fetchLeaderboard populates cache and updateCachedLeaderboard mutates it.
+        getAccountRequestScopeKey.mockReturnValue('https://server-a|token-1');
+        accountRequest.mockResolvedValueOnce(sample);
+        await fetchLeaderboard({ period: 'week', tzOffsetMinutes: -480 });
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 })).toEqual(sample);
+
+        updateCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, (prev) => ({ ...prev, totalMembers: 9 }));
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 })?.totalMembers).toBe(9);
+
+        // Switching accounts/servers immediately clears the previous account's cache (zero cross-viewer leak).
+        getAccountRequestScopeKey.mockReturnValue('https://server-a|token-2');
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 })).toBeNull();
+
+        // TTL expiry after 5 minutes.
+        setCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, sample, 100_000);
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, 100_000 + 299_000)).toEqual(sample);
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, 100_000 + 300_000)).toBeNull();
+
+        // In-flight GET that resolves after a local cache mutation (cheer) must NOT overwrite the mutated cache.
+        getAccountRequestScopeKey.mockReturnValue('https://server-a|token-3');
+        setCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, sample);
+        let resolveSlowGet!: (value: LeaderboardResponse) => void;
+        accountRequest.mockImplementationOnce(() => new Promise<LeaderboardResponse>((r) => { resolveSlowGet = r; }));
+        const slowFetch = fetchLeaderboard({ period: 'week', tzOffsetMinutes: -480 });
+        updateCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 }, (prev) => ({ ...prev, totalMembers: 42 }));
+        resolveSlowGet(sample);
+        await slowFetch;
+        expect(getCachedLeaderboard({ period: 'week', tzOffsetMinutes: -480 })?.totalMembers).toBe(42);
+
+        clearLeaderboardClientCache();
+        getAccountRequestScopeKey.mockReturnValue(null);
     });
 });

@@ -1,4 +1,5 @@
-import { accountRequest } from './apiAccounts';
+import * as apiAccounts from './apiAccounts';
+const { accountRequest } = apiAccounts;
 
 /**
  * Team contribution leaderboard: wire types (kept identical to the server's board) and the
@@ -150,10 +151,99 @@ export function buildLeaderboardQuery(input: {
     return params.join('&');
 }
 
-export const fetchLeaderboard = (input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number }) =>
-    accountRequest<LeaderboardResponse>(`/v1/lmc/leaderboard?${buildLeaderboardQuery(input)}`, {
+const LEADERBOARD_CLIENT_CACHE_TTL_MS = 5 * 60_000;
+const LEADERBOARD_CLIENT_CACHE_MAX = 16;
+let clientCacheScope: string | null = null;
+const clientCacheMutationByKey = new Map<string, number>();
+const clientLeaderboardCache = new Map<string, { at: number; data: LeaderboardResponse }>();
+
+function resolveClientCacheScope(): string | null {
+    try {
+        const fn = apiAccounts.getAccountRequestScopeKey;
+        if (typeof fn !== 'function') return null;
+        return fn() || null;
+    } catch {
+        return null;
+    }
+}
+
+function clientCacheKey(input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number }): string | null {
+    const scope = resolveClientCacheScope();
+    if (!scope) {
+        if (clientCacheScope !== null) {
+            clientCacheScope = null;
+            clientCacheMutationByKey.clear();
+            clientLeaderboardCache.clear();
+        }
+        return null;
+    }
+    if (clientCacheScope !== scope) {
+        clientCacheScope = scope;
+        clientCacheMutationByKey.clear();
+        clientLeaderboardCache.clear();
+    }
+    return buildLeaderboardQuery(input);
+}
+
+export function getCachedLeaderboard(
+    input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number },
+    nowMs = Date.now(),
+): LeaderboardResponse | null {
+    const key = clientCacheKey(input);
+    if (!key) return null;
+    const hit = clientLeaderboardCache.get(key);
+    if (!hit) return null;
+    if (nowMs - hit.at >= LEADERBOARD_CLIENT_CACHE_TTL_MS) {
+        clientLeaderboardCache.delete(key);
+        return null;
+    }
+    return hit.data;
+}
+
+export function setCachedLeaderboard(
+    input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number },
+    data: LeaderboardResponse,
+    nowMs = Date.now(),
+): void {
+    const key = clientCacheKey(input);
+    if (!key) return;
+    if (clientLeaderboardCache.size >= LEADERBOARD_CLIENT_CACHE_MAX && !clientLeaderboardCache.has(key)) {
+        const oldestKey = clientLeaderboardCache.keys().next().value;
+        if (oldestKey !== undefined) clientLeaderboardCache.delete(oldestKey);
+    }
+    clientLeaderboardCache.set(key, { at: nowMs, data });
+}
+
+export function updateCachedLeaderboard(
+    input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number },
+    fn: (data: LeaderboardResponse) => LeaderboardResponse,
+): void {
+    const key = clientCacheKey(input);
+    if (!key) return;
+    clientCacheMutationByKey.set(key, (clientCacheMutationByKey.get(key) ?? 0) + 1);
+    const hit = clientLeaderboardCache.get(key);
+    if (!hit) return;
+    clientLeaderboardCache.set(key, { at: hit.at, data: fn(hit.data) });
+}
+
+export function clearLeaderboardClientCache(): void {
+    clientCacheScope = null;
+    clientCacheMutationByKey.clear();
+    clientLeaderboardCache.clear();
+}
+
+export async function fetchLeaderboard(input: { period: LeaderboardPeriod; topDeptId?: string | null; tzOffsetMinutes?: number }): Promise<LeaderboardResponse> {
+    const scopeBefore = resolveClientCacheScope();
+    const key = buildLeaderboardQuery(input);
+    const mutBefore = clientCacheMutationByKey.get(key) ?? 0;
+    const data = await accountRequest<LeaderboardResponse>(`/v1/lmc/leaderboard?${key}`, {
         signal: AbortSignal.timeout(20_000),
     });
+    if (scopeBefore && resolveClientCacheScope() === scopeBefore && (clientCacheMutationByKey.get(key) ?? 0) === mutBefore) {
+        setCachedLeaderboard(input, data);
+    }
+    return data;
+}
 
 export const LEADERBOARD_BOARDS = ['total', ...LEADERBOARD_AXES] as const;
 export type LeaderboardBoardKey = (typeof LEADERBOARD_BOARDS)[number];

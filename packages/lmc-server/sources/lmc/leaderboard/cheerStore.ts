@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { LeaderboardWindow } from './board';
@@ -39,14 +39,26 @@ export function resolveCheerWeekKey(nowMs: number, tzOffsetMinutes: number): str
     return new Date(monday * DAY_MS).toISOString().slice(0, 10);
 }
 
+let cachedCheerFile: { path: string; mtimeMs: number; size: number; data: CheerFile } | null = null;
+
 function readStrict(): CheerFile {
     const path = filePath();
-    if (!existsSync(path)) return { version: 1, updatedAt: 0, records: [] };
+    if (!existsSync(path)) {
+        cachedCheerFile = null;
+        return { version: 1, updatedAt: 0, records: [] };
+    }
+    const st = statSync(path);
+    if (cachedCheerFile && cachedCheerFile.path === path && cachedCheerFile.mtimeMs === st.mtimeMs && cachedCheerFile.size === st.size) {
+        return cachedCheerFile.data;
+    }
     const parsed = JSON.parse(readFileSync(path, 'utf8'));
     if (parsed?.version !== 1 || !Array.isArray(parsed.records)) {
+        cachedCheerFile = null;
         throw new Error('Invalid leaderboard cheers store');
     }
-    return parsed as CheerFile;
+    const data = parsed as CheerFile;
+    cachedCheerFile = { path, mtimeMs: st.mtimeMs, size: st.size, data };
+    return data;
 }
 
 function readForDisplay(): CheerFile {
@@ -65,7 +77,10 @@ function writeAtomic(state: CheerFile): void {
     try {
         writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
         renameSync(tmp, path);
+        const st = statSync(path);
+        cachedCheerFile = { path, mtimeMs: st.mtimeMs, size: st.size, data: state };
     } catch (err) {
+        cachedCheerFile = null;
         try {
             if (existsSync(tmp)) unlinkSync(tmp);
         } catch {
@@ -85,7 +100,12 @@ export function toggleCheer(input: {
     weekKey: string;
     nowMs: number;
 }): boolean {
-    const state = readStrict();
+    const existing = readStrict();
+    const state: CheerFile = {
+        version: 1,
+        updatedAt: existing.updatedAt,
+        records: [...existing.records],
+    };
     const index = state.records.findIndex(
         (r) =>
             r.fromAccountId === input.fromAccountId
@@ -149,6 +169,7 @@ export function summarizeCheers(input: {
 }
 
 export function resetCheerStoreForTests(): void {
+    cachedCheerFile = null;
     const p = filePath();
     try {
         if (existsSync(p)) unlinkSync(p);

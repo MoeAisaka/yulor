@@ -8,6 +8,8 @@ import { deleteSessionAttachments } from "@/storage/files";
 import { multiAccountEnabled } from '@/lmc/access/features';
 import { notifySessionAccessChanged } from '@/lmc/access/sessionNotifications';
 import { deleteClusterVault } from '@/lmc/access/clusterSessionSync';
+import { invalidateLeaderboardBoardCache } from '@/lmc/leaderboard/routes';
+import { invalidateLeaderboardUsageCache } from '@/lmc/leaderboard/usageBucketLoader';
 
 /**
  * Delete a session and all its related data.
@@ -123,6 +125,11 @@ export async function sessionDelete(ctx: Context, sessionId: string): Promise<bo
                 deleteClusterVault(sessionId);
             } catch {
                 // Best-effort cleanup (non-fatal)
+            }
+
+            if (deletedReports.count > 0) {
+                invalidateLeaderboardUsageCache();
+                invalidateLeaderboardBoardCache();
             }
         });
 

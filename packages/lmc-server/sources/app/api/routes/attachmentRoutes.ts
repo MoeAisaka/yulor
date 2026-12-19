@@ -22,9 +22,39 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB: LMC delivers arbitrary files to
 const PRESIGNED_TTL_SECONDS = 15 * 60; // 15 minutes (design spec)
 // Route body limit: the file plus slack for framing. The global API limit is far lower.
 export const ATTACHMENT_BODY_LIMIT = MAX_FILE_SIZE + 1024;
-// Per-session local-storage quota, so one session cannot fill the server's disk.
-export const MAX_SESSION_ATTACHMENT_FILES = 200;
-export const MAX_SESSION_ATTACHMENT_BYTES = 256 * 1024 * 1024;
+// Per-session local-storage quota, so one session cannot fill the server's disk
+// while still giving long-lived interactive sessions plenty of headroom.
+export const MAX_SESSION_ATTACHMENT_FILES = 5_000;
+export const MAX_SESSION_ATTACHMENT_BYTES = 4 * 1024 * 1024 * 1024;
+const MIN_SESSION_ATTACHMENT_FILES = 200;
+const UPPER_SESSION_ATTACHMENT_FILES = 100_000;
+const MIN_SESSION_ATTACHMENT_BYTES = 256 * 1024 * 1024;
+const UPPER_SESSION_ATTACHMENT_BYTES = 64 * 1024 * 1024 * 1024;
+
+function parseBoundedEnvInt(name: string, fallback: number, min: number, max: number): number {
+    const raw = process.env[name]?.trim();
+    if (!raw || !/^\d+$/.test(raw)) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
+}
+
+export function resolveSessionAttachmentQuota(): { maxFiles: number; maxBytes: number } {
+    return {
+        maxFiles: parseBoundedEnvInt(
+            'LMC_MAX_SESSION_ATTACHMENT_FILES',
+            MAX_SESSION_ATTACHMENT_FILES,
+            MIN_SESSION_ATTACHMENT_FILES,
+            UPPER_SESSION_ATTACHMENT_FILES,
+        ),
+        maxBytes: parseBoundedEnvInt(
+            'LMC_MAX_SESSION_ATTACHMENT_BYTES',
+            MAX_SESSION_ATTACHMENT_BYTES,
+            MIN_SESSION_ATTACHMENT_BYTES,
+            UPPER_SESSION_ATTACHMENT_BYTES,
+        ),
+    };
+}
 
 // Serializes quota check + write per session inside this process, so two parallel uploads
 // cannot both pass the quota check and together exceed it.
@@ -116,7 +146,7 @@ export function attachmentRoutes(app: Fastify) {
             }),
             body: z.object({
                 filename: z.string(),
-                size: z.number().max(MAX_FILE_SIZE),
+                size: z.number().max(ATTACHMENT_BODY_LIMIT),
             }),
             response: {
                 200: z.object({
@@ -146,7 +176,7 @@ export function attachmentRoutes(app: Fastify) {
             return reply.code(404).send({ error: 'Session not found' });
         }
 
-        if (size > MAX_FILE_SIZE) {
+        if (size > ATTACHMENT_BODY_LIMIT) {
             return reply.code(413).send({ error: 'File too large (max 50MB)' });
         }
 
@@ -171,7 +201,7 @@ export function attachmentRoutes(app: Fastify) {
             policy.setBucket(s3bucket);
             policy.setKey(ref);
             policy.setExpires(new Date(Date.now() + PRESIGNED_TTL_SECONDS * 1000));
-            policy.setContentLengthRange(0, MAX_FILE_SIZE);
+            policy.setContentLengthRange(0, ATTACHMENT_BODY_LIMIT);
             const { postURL, formData } = await s3client.presignedPostPolicy(policy);
             return reply.send({
                 ref,
@@ -201,9 +231,10 @@ export function attachmentRoutes(app: Fastify) {
             },
         },
         // Refuse an oversize declared body before any of it is read.
+        // Ciphertext includes a small encryption framing overhead above MAX_FILE_SIZE.
         onRequest: async (request, reply) => {
             const declared = request.headers['content-length'];
-            if (typeof declared === 'string' && /^\d+$/.test(declared) && Number(declared) > MAX_FILE_SIZE) {
+            if (typeof declared === 'string' && /^\d+$/.test(declared) && Number(declared) > ATTACHMENT_BODY_LIMIT) {
                 return reply.code(413).send({ error: 'File too large (max 50MB)' });
             }
         },
@@ -228,12 +259,13 @@ export function attachmentRoutes(app: Fastify) {
         }
 
         const body = request.body as Buffer;
-        if (body.length > MAX_FILE_SIZE) {
+        if (body.length > ATTACHMENT_BODY_LIMIT) {
             return reply.code(413).send({ error: 'File too large (max 50MB)' });
         }
 
         const dir = `sessions/${sessionId}/attachments`;
         const ref = `${dir}/${attachmentFile}`;
+        const quota = resolveSessionAttachmentQuota();
         // A retry of an upload that already landed (same bytes) stays idempotent;
         // any other write to an existing name is an overwrite attempt and is refused.
         const sameAsStored = async (): Promise<boolean> => {
@@ -242,7 +274,7 @@ export function attachmentRoutes(app: Fastify) {
         };
         const outcome = await withSessionUploadLock(sessionId, async (): Promise<'ok' | 'quota' | 'conflict'> => {
             const usage = await localDirUsage(dir);
-            if (usage.files >= MAX_SESSION_ATTACHMENT_FILES || usage.bytes + body.length > MAX_SESSION_ATTACHMENT_BYTES) {
+            if (usage.files >= quota.maxFiles || usage.bytes + body.length > quota.maxBytes) {
                 return (await sameAsStored()) ? 'ok' : 'quota';
             }
             try {
@@ -360,7 +392,7 @@ export function attachmentRoutes(app: Fastify) {
                     const chunks: Buffer[] = []; let length = 0;
                     for await (const chunk of stream) {
                         const part = Buffer.from(chunk); length += part.length;
-                        if (length > MAX_FILE_SIZE) { stream.destroy(); return reply.code(413).send({ error: 'Attachment too large' }); }
+                        if (length > ATTACHMENT_BODY_LIMIT) { stream.destroy(); return reply.code(413).send({ error: 'Attachment too large' }); }
                         chunks.push(part);
                     }
                     bytes = Buffer.concat(chunks);

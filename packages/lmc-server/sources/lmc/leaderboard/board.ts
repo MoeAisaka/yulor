@@ -301,12 +301,27 @@ export function buildLeaderboardBoard(input: {
     const memberIds = new Set(input.members.map((m) => m.id));
     const memberById = new Map(input.members.map((m) => [m.id, m]));
 
+    // Pre-filter usage events to the scoring horizon (current + up to 3 previous weekly windows)
+    // so scoreMembersForWindow does not rescan all 90–365 days of history up to 4 times.
+    const scoringFloorMs = window.sinceMs === null
+        ? null
+        : input.period === 'week'
+            ? window.sinceMs - 3 * 7 * DAY_MS
+            : window.sinceMs - 30 * DAY_MS;
+    const scoringUsageEvents = scoringFloorMs === null
+        ? input.usageEvents
+        : input.usageEvents.filter((ev) => {
+            if (!memberIds.has(ev.accountId)) return false;
+            const end = Math.max(ev.timestampMs, ev.endTimestampMs ?? ev.timestampMs);
+            return ev.timestampMs < window.untilMs && end >= scoringFloorMs;
+        });
+
     const scoredCurrent = scoreMembersForWindow({
         window,
         tzOffsetMinutes: input.tzOffsetMinutes,
         members: input.members,
         memberIds,
-        usageEvents: input.usageEvents,
+        usageEvents: scoringUsageEvents,
         communityItems: input.communityItems,
         invocations: input.invocations,
         knowledge: input.knowledge,
@@ -382,7 +397,7 @@ export function buildLeaderboardBoard(input: {
             tzOffsetMinutes: input.tzOffsetMinutes,
             members: input.members,
             memberIds,
-            usageEvents: input.usageEvents,
+            usageEvents: scoringUsageEvents,
             communityItems: input.communityItems,
             invocations: input.previousInvocations ?? new Map(),
             knowledge: input.knowledge,
@@ -404,7 +419,7 @@ export function buildLeaderboardBoard(input: {
                     tzOffsetMinutes: input.tzOffsetMinutes,
                     members: input.members,
                     memberIds,
-                    usageEvents: input.usageEvents,
+                    usageEvents: scoringUsageEvents,
                     communityItems: input.communityItems,
                     invocations: emptyInv,
                     knowledge: input.knowledge,

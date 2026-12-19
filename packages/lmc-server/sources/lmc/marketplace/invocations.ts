@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { SAFE_ACCOUNT_ID_RE, SAFE_ITEM_ID_RE } from './types';
@@ -58,10 +58,19 @@ function dayKeyToMs(day: string): number {
     return Date.parse(`${day}T00:00:00.000Z`);
 }
 
+let cachedInvocationFile: { path: string; mtimeMs: number; size: number; data: StoredInvocationFile } | null = null;
+
 function readFile(): StoredInvocationFile {
     const filePath = storePath();
-    if (!existsSync(filePath)) return { schemaVersion: 1, days: {} };
+    if (!existsSync(filePath)) {
+        cachedInvocationFile = null;
+        return { schemaVersion: 1, days: {} };
+    }
     try {
+        const st = statSync(filePath);
+        if (cachedInvocationFile && cachedInvocationFile.path === filePath && cachedInvocationFile.mtimeMs === st.mtimeMs && cachedInvocationFile.size === st.size) {
+            return cachedInvocationFile.data;
+        }
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
         const days: InvocationDays = {};
         if (raw && typeof raw === 'object' && raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days)) {
@@ -81,8 +90,11 @@ function readFile(): StoredInvocationFile {
                 if (Object.keys(items).length > 0) days[day] = items;
             }
         }
-        return { schemaVersion: 1, days };
+        const parsed: StoredInvocationFile = { schemaVersion: 1, days };
+        cachedInvocationFile = { path: filePath, mtimeMs: st.mtimeMs, size: st.size, data: parsed };
+        return parsed;
     } catch {
+        cachedInvocationFile = null;
         return { schemaVersion: 1, days: {} };
     }
 }
@@ -94,6 +106,11 @@ function writeFile(state: StoredInvocationFile): void {
     try {
         writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
+        const st = statSync(filePath);
+        cachedInvocationFile = { path: filePath, mtimeMs: st.mtimeMs, size: st.size, data: state };
+    } catch (error) {
+        cachedInvocationFile = null;
+        throw error;
     } finally {
         if (existsSync(tmp)) {
             try {
@@ -136,6 +153,7 @@ export const invocationStore = {
             return { recorded: false, countToday: 0, effectiveToday: 0 };
         }
         const state = readFile();
+        cachedInvocationFile = null;
         const day = invocationDayKey(nowMs);
         const items = state.days[day] ?? (state.days[day] = {});
         const callers = items[input.itemId] ?? (items[input.itemId] = {});
@@ -172,6 +190,7 @@ export const invocationStore = {
         const callers = items[input.itemId] ?? (items[input.itemId] = {});
         const already = (callers[input.callerAccountId] ?? 0) > 0;
         if (!already) {
+            cachedInvocationFile = null;
             callers[input.callerAccountId] = 1;
             pruneOldDays(state, nowMs);
             writeFile(state);
@@ -213,6 +232,7 @@ export const invocationStore = {
         let changed = false;
         for (const [day, items] of Object.entries(state.days)) {
             if (items[itemId]) {
+                cachedInvocationFile = null;
                 delete items[itemId];
                 changed = true;
                 if (Object.keys(items).length === 0) delete state.days[day];
@@ -223,5 +243,6 @@ export const invocationStore = {
 
     resetMemoForTests(): void {
         activeDayMemo.clear();
+        cachedInvocationFile = null;
     },
 };

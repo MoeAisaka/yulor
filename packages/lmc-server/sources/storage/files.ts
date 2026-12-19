@@ -182,16 +182,24 @@ export async function localDirUsage(dirPath: string): Promise<{ files: number; b
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: 0, bytes: 0 };
             throw error;
         }
+        const candidates = entries.filter((entry) => entry.isFile() && !entry.name.endsWith('.tmp'));
         let files = 0;
         let bytes = 0;
-        for (const entry of entries) {
-            if (!entry.isFile() || entry.name.endsWith('.tmp')) continue;
-            try {
-                const stat = await fs.stat(path.join(fullDir, entry.name));
+        const STAT_BATCH = 32;
+        for (let i = 0; i < candidates.length; i += STAT_BATCH) {
+            const batch = candidates.slice(i, i + STAT_BATCH);
+            const stats = await Promise.all(batch.map(async (entry) => {
+                try {
+                    return await fs.stat(path.join(fullDir, entry.name));
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+                    throw error;
+                }
+            }));
+            for (const stat of stats) {
+                if (!stat) continue;
                 files += 1;
                 bytes += stat.size;
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             }
         }
         return { files, bytes };

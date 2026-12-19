@@ -138,6 +138,13 @@ function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
     return { ...headers };
 }
 
+/** Opaque per-(server, signed-in token) key for isolating client-side in-memory SWR caches. */
+export function getAccountRequestScopeKey(): string | null {
+    const credentials = sync.getCredentials();
+    if (!credentials?.token) return null;
+    return `${getServerUrl()}|${credentials.token}`;
+}
+
 export async function accountRequest<T>(path: string, options?: RequestInit): Promise<T> {
     const credentials = sync.getCredentials();
     if (!credentials) throw new Error(t('lmc.sharing.signInRequired'));

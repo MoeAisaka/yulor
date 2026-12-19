@@ -20,6 +20,7 @@ import {
     entryMedals,
     fetchLeaderboard,
     formatLeaderboardNumber,
+    getCachedLeaderboard,
     LEADERBOARD_PERIODS,
     rankLeaderboardEntries,
     resolveAxes,
@@ -27,6 +28,7 @@ import {
     resolveNextSettlementMs,
     toggleLeaderboardCheer,
     UNASSIGNED_TOP_DEPT_ID,
+    updateCachedLeaderboard,
     type LeaderboardAxesMap,
     type LeaderboardBoardKey,
     type LeaderboardEntryView,
@@ -88,17 +90,39 @@ function useDimensionColors() {
  * a new one loads, and a failed load is retried a few times before the quiet retry row shows.
  */
 function useLeaderboard(period: LeaderboardPeriod, topDeptId: string | null) {
-    const [state, setState] = React.useState<{ data: LeaderboardResponse | null; loading: boolean; failed: boolean }>({
-        data: null, loading: true, failed: false,
+    const [state, setState] = React.useState<{ data: LeaderboardResponse | null; loading: boolean; failed: boolean }>(() => {
+        const cached = getCachedLeaderboard({ period, topDeptId });
+        return { data: cached, loading: !cached, failed: false };
     });
     const [nonce, setNonce] = React.useState(0);
+    const scopeKey = `${period}|${topDeptId ?? ''}`;
+    const mutationSeqByScopeRef = React.useRef(new Map<string, number>());
     React.useEffect(() => {
         let alive = true;
         let timer: ReturnType<typeof setTimeout> | null = null;
+        const cached = getCachedLeaderboard({ period, topDeptId });
         const load = (attempt: number) => {
-            setState((prev) => ({ ...prev, loading: true, failed: false }));
+            const startedMutationSeq = mutationSeqByScopeRef.current.get(scopeKey) ?? 0;
+            setState((prev) => ({
+                data: attempt === 0 && cached ? cached : prev.data,
+                loading: true,
+                failed: false,
+            }));
             fetchLeaderboard({ period, topDeptId })
-                .then((data) => { if (alive) setState({ data, loading: false, failed: false }); })
+                .then((data) => {
+                    if (!alive) return;
+                    const mutatedSameScope = (mutationSeqByScopeRef.current.get(scopeKey) ?? 0) !== startedMutationSeq;
+                    setState((prev) => {
+                        // Only keep prev.data over a stale pre-cheer GET when prev.data already matches the active (period, topDeptId) scope.
+                        const prevMatchesScope = prev.data !== null
+                            && prev.data.period === period
+                            && (prev.data.topDeptId ?? null) === topDeptId;
+                        if (mutatedSameScope && prevMatchesScope) {
+                            return { ...prev, loading: false, failed: false };
+                        }
+                        return { data, loading: false, failed: false };
+                    });
+                })
                 .catch(() => {
                     if (!alive) return;
                     const delay = RETRY_DELAYS_MS[attempt];
@@ -114,12 +138,19 @@ function useLeaderboard(period: LeaderboardPeriod, topDeptId: string | null) {
             alive = false;
             if (timer) clearTimeout(timer);
         };
-    }, [period, topDeptId, nonce]);
+    }, [period, topDeptId, scopeKey, nonce]);
     const retry = React.useCallback(() => setNonce((n) => n + 1), []);
-    /** Local edits (optimistic cheers) on the last good answer. */
+    /** Local edits (optimistic cheers) on the last good answer, mirrored into the SWR cache. */
     const update = React.useCallback((fn: (data: LeaderboardResponse) => LeaderboardResponse) => {
-        setState((prev) => (prev.data ? { ...prev, data: fn(prev.data) } : prev));
-    }, []);
+        mutationSeqByScopeRef.current.set(scopeKey, (mutationSeqByScopeRef.current.get(scopeKey) ?? 0) + 1);
+        updateCachedLeaderboard({ period, topDeptId }, fn);
+        setState((prev) => {
+            if (!prev.data || prev.data.period !== period || (prev.data.topDeptId ?? null) !== topDeptId) {
+                return prev;
+            }
+            return { ...prev, data: fn(prev.data) };
+        });
+    }, [period, topDeptId, scopeKey]);
     return { ...state, retry, update };
 }
 
@@ -397,20 +428,31 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
             const next = applyOptimisticCheer(prev.entries, prev.me, accountId);
             return { ...prev, entries: next.entries, me: next.me };
         });
+        const cheerScope = { period, topDeptId };
         toggleLeaderboardCheer({ targetAccountId: accountId, period })
             .then((result) => {
-                if (!mountedRef.current) return;
-                update((prev) => (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, result) } : prev));
+                const applyConfirmed = (prev: LeaderboardResponse) =>
+                    (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, result) } : prev);
+                if (!mountedRef.current) {
+                    updateCachedLeaderboard(cheerScope, applyConfirmed);
+                    return;
+                }
+                update(applyConfirmed);
             })
             .catch(() => {
-                if (!mountedRef.current) return;
-                update((prev) => (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, { targetAccountId: accountId, ...before }) } : prev));
+                const applyRollback = (prev: LeaderboardResponse) =>
+                    (prev.period === period ? { ...prev, entries: applyCheerResult(prev.entries, { targetAccountId: accountId, ...before }) } : prev);
+                if (!mountedRef.current) {
+                    updateCachedLeaderboard(cheerScope, applyRollback);
+                    return;
+                }
+                update(applyRollback);
             })
             .finally(() => {
                 cheerPendingRef.current.delete(accountId);
                 if (mountedRef.current) setCheerPending(new Set(cheerPendingRef.current));
             });
-    }, [entries, period, update]);
+    }, [entries, period, topDeptId, update]);
 
     const me = data?.me ?? null;
     const myInList = me ? entries.find((entry) => entry.accountId === me.accountId) ?? null : null;

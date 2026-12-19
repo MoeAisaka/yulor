@@ -333,4 +333,38 @@ describe('LeaderboardPanel', () => {
         expect(arcDash(100, 0.25)).toEqual({ strokeDasharray: '100.00 200.00', strokeDashoffset: 75 });
         expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorProgressFill === 'true').length).toBeGreaterThan(6);
     });
+
+    it('shows the newly selected period when a prior-period cheer settles mid-switch', async () => {
+        const tree = await render();
+        const cheerBtn = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-cheer-a')[0];
+
+        let resolveCheer!: (v: unknown) => void;
+        let resolveMonthGet!: (v: unknown) => void;
+        mocks.accountRequest
+            .mockImplementationOnce(() => new Promise((r) => { resolveCheer = r; }))
+            .mockImplementationOnce(() => new Promise((r) => { resolveMonthGet = r; }));
+
+        // 1) User cheers on week, then switches to month before the cheer POST returns.
+        await act(async () => { cheerBtn().props.onPress({ stopPropagation: () => {} }); });
+        await act(async () => { tree.root.findByProps({ testID: 'leaderboard-period-month' }).props.onPress(); });
+
+        // 2) Cheer POST settles while month GET is still in flight.
+        await act(async () => {
+            resolveCheer({ targetAccountId: 'a', cheeredByMe: true, cheerCount: 5 });
+            await flush();
+        });
+
+        // 3) Month GET lands with distinct month rankings — panel MUST display month, never stale week.
+        const monthEntries = [
+            member('m1', 'MonthLeader', 900, 0, 0, 1),
+            member('b', 'Bo', 60, 50, 10, 2, true),
+        ];
+        await act(async () => {
+            resolveMonthGet({ ...board(), period: 'month', entries: monthEntries, totalMembers: 2, me: monthEntries[1] });
+            await flush();
+        });
+
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-row-m1' }).length).toBeGreaterThan(0);
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-row-a' })).toHaveLength(0);
+    });
 });

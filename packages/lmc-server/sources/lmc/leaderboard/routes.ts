@@ -43,6 +43,10 @@ const CHEER_RATE_WINDOW_MS = 60_000;
 const CHEER_RATE_LIMIT = 30;
 const cheerRateBuckets = new Map<string, number[]>();
 
+export function invalidateLeaderboardBoardCache(): void {
+    boardCache.clear();
+}
+
 export function resetLeaderboardCacheForTests(): void {
     boardCache.clear();
 }

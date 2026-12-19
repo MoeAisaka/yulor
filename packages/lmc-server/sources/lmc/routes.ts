@@ -29,9 +29,9 @@ import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
+import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
 import { registerFeedbackRoutes } from './feedback/routes';
 import { notifyAdminsOfNewFeedback } from './feedback/notify';
-import { resolveStoredUsageChannel } from '@/app/api/usageAnalytics';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
@@ -221,6 +221,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
         },
     });
+    const leaderboardUsageLoader = createLeaderboardUsageBucketLoader({ db });
+    const allowWarmup = process.env.NODE_ENV !== 'test' && !process.env.VITEST;
+    let cancelPendingWarmup: (() => void) | null = null;
+    setLeaderboardUsageCacheInvalidator(() => {
+        leaderboardUsageLoader.invalidate();
+        if (allowWarmup) {
+            cancelPendingWarmup?.();
+            cancelPendingWarmup = leaderboardUsageLoader.scheduleWarmup(250);
+        }
+    });
+    if (allowWarmup) {
+        cancelPendingWarmup = leaderboardUsageLoader.scheduleWarmup(3_000);
+    }
     registerLeaderboardRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
@@ -246,26 +259,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 };
             });
         },
-        loadUsageEvents: async (window) => {
-            const reports = await db.usageReport.findMany({
-                where: window.sinceMs !== null ? { createdAt: { gte: new Date(window.sinceMs) } } : {},
-                select: { accountId: true, createdAt: true, data: true },
-            });
-            const events: Array<{ accountId: string; timestampMs: number; tokens: number; channel: string }> = [];
-            for (const report of reports) {
-                const data = report.data as PrismaJson.UsageReportData;
-                // Usage in a shared robot session belongs to whoever spoke, not to the hosting account.
-                const accountId = data.attribution ? data.attribution.speakerAccountId : report.accountId;
-                if (!accountId) continue;
-                events.push({
-                    accountId,
-                    timestampMs: report.createdAt.getTime(),
-                    tokens: typeof data.tokens?.total === 'number' ? data.tokens.total : 0,
-                    channel: resolveStoredUsageChannel(data),
-                });
-            }
-            return events;
-        },
+        loadUsageEvents: (window) => leaderboardUsageLoader.loadWindow(window),
     });
     const loadHostAccount = async (userId: string) => {
         const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });

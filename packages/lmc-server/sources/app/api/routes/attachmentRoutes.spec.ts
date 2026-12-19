@@ -254,7 +254,7 @@ describe("attachmentRoutes — request-upload", () => {
         expect(body.method).toBe("POST");
         expect(body.uploadUrl).toBe("https://s3.test/post-url");
         expect(body.formFields).toBeDefined();
-        expect(state.s3PolicyMaxLength).toBe(50 * 1024 * 1024);
+        expect(state.s3PolicyMaxLength).toBe(50 * 1024 * 1024 + 1024);
     });
 
     it("returns 404 when the requesting user is not the session owner", async () => {
@@ -290,7 +290,7 @@ describe("attachmentRoutes — request-upload", () => {
             method: "POST",
             url: "/v1/sessions/s1/attachments/request-upload",
             headers: { "x-user-id": "u1" },
-            payload: { filename: "huge.bin", size: 50 * 1024 * 1024 + 1 },
+            payload: { filename: "huge.bin", size: 50 * 1024 * 1024 + 1025 },
         });
         // Zod schema rejects size > 50MB at validation stage with 400.
         expect([400, 413]).toContain(res.statusCode);
@@ -389,7 +389,7 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
         expect(state.uploads.get("sessions/s1/attachments/dup.enc")).toEqual(Buffer.from("first"));
     });
 
-    it("rejects a declared Content-Length above 50MB with 413 before reading the body", async () => {
+    it("rejects a declared Content-Length above 50MB + framing overhead with 413 before reading the body", async () => {
         seedSession("s1", "u1");
         app = await createApp();
         const res = await app.inject({
@@ -398,7 +398,7 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
             headers: {
                 "x-user-id": "u1",
                 "content-type": "application/octet-stream",
-                "content-length": String(50 * 1024 * 1024 + 1),
+                "content-length": String(50 * 1024 * 1024 + 1025),
             },
             payload: Buffer.from("x"),
         });
@@ -407,7 +407,7 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
         expect(state.uploads.has("sessions/s1/attachments/big.enc")).toBe(false);
     });
 
-    it("accepts a body above the global API limit (route-level bodyLimit) and enforces the 50MB cap", async () => {
+    it("accepts a body above the global API limit (and 50MB ciphertext with encryption overhead) while enforcing the cap", async () => {
         seedSession("s1", "u1");
         app = await createApp();
         const fiveMb = Buffer.alloc(5 * 1024 * 1024, 1);
@@ -418,6 +418,30 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
             payload: fiveMb,
         });
         expect(ok.statusCode).toBe(200);
+        // 50 MiB plaintext + 64-byte encryption framing fits end-to-end across both request-upload and PUT.
+        const encryptedMaxSize = 50 * 1024 * 1024 + 64;
+        const reqOk = await app.inject({
+            method: "POST",
+            url: "/v1/sessions/s1/attachments/request-upload",
+            headers: { "x-user-id": "u1" },
+            payload: { filename: "exact50m.bin", size: encryptedMaxSize },
+        });
+        expect(reqOk.statusCode).toBe(200);
+        const exactWithOverhead = Buffer.alloc(encryptedMaxSize, 1);
+        const okMax = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/max-enc.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: exactWithOverhead,
+        });
+        expect(okMax.statusCode).toBe(200);
+        const reqTooBig = await app.inject({
+            method: "POST",
+            url: "/v1/sessions/s1/attachments/request-upload",
+            headers: { "x-user-id": "u1" },
+            payload: { filename: "over50m.bin", size: 50 * 1024 * 1024 + 1025 },
+        });
+        expect([400, 413]).toContain(reqTooBig.statusCode);
         const tooBig = await app.inject({
             method: "PUT",
             url: "/v1/sessions/s1/attachments/huge.enc",
@@ -428,37 +452,53 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
         expect(state.uploads.has("sessions/s1/attachments/huge.enc")).toBe(false);
     });
 
-    it("enforces the per-session file-count quota (200 files) with 413", async () => {
+    it("allows heavy long-lived sessions (>200 files / >256MB) by default and enforces the per-session file-count quota with 413", async () => {
         seedSession("s1", "u1");
         seedSession("s2", "u1");
         app = await createApp();
-        for (let i = 0; i < 200; i += 1) {
+        // Long-lived session with 860 files / 700 MiB must succeed under default 5000 files / 4 GiB quota.
+        for (let i = 0; i < 860; i += 1) {
             state.uploads.set(`sessions/s1/attachments/seed-${i}.enc`, Buffer.from("x"));
         }
-        const res = await app.inject({
+        const heavy = await app.inject({
             method: "PUT",
-            url: "/v1/sessions/s1/attachments/one-more.enc",
+            url: "/v1/sessions/s1/attachments/still-ok.enc",
             headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
             payload: Buffer.from("y"),
         });
-        expect(res.statusCode).toBe(413);
-        expect(state.uploads.has("sessions/s1/attachments/one-more.enc")).toBe(false);
-        // Quota is per session: another session is unaffected.
-        const other = await app.inject({
-            method: "PUT",
-            url: "/v1/sessions/s2/attachments/first.enc",
-            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
-            payload: Buffer.from("z"),
-        });
-        expect(other.statusCode).toBe(200);
+        expect(heavy.statusCode).toBe(200);
+
+        // Reaching the configured file-count cap returns 413 while leaving other sessions unaffected.
+        const prevLimit = process.env.LMC_MAX_SESSION_ATTACHMENT_FILES;
+        process.env.LMC_MAX_SESSION_ATTACHMENT_FILES = "200";
+        try {
+            const blocked = await app.inject({
+                method: "PUT",
+                url: "/v1/sessions/s1/attachments/one-more.enc",
+                headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+                payload: Buffer.from("y"),
+            });
+            expect(blocked.statusCode).toBe(413);
+            expect(state.uploads.has("sessions/s1/attachments/one-more.enc")).toBe(false);
+            const other = await app.inject({
+                method: "PUT",
+                url: "/v1/sessions/s2/attachments/first.enc",
+                headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+                payload: Buffer.from("z"),
+            });
+            expect(other.statusCode).toBe(200);
+        } finally {
+            if (prevLimit === undefined) delete process.env.LMC_MAX_SESSION_ATTACHMENT_FILES;
+            else process.env.LMC_MAX_SESSION_ATTACHMENT_FILES = prevLimit;
+        }
     });
 
-    it("enforces the per-session byte quota (256MB) with 413", async () => {
+    it("enforces the per-session byte quota (default 4 GiB) with 413", async () => {
         seedSession("s1", "u1");
         app = await createApp();
-        // Simulated stored usage just under the cap (the mock only reads lengths).
+        // Simulated stored usage just under the 4 GiB cap (the mock only reads lengths).
         const big = Buffer.alloc(1);
-        Object.defineProperty(big, 'length', { value: 256 * 1024 * 1024 - 4 });
+        Object.defineProperty(big, 'length', { value: 4 * 1024 * 1024 * 1024 - 4 });
         state.uploads.set("sessions/s1/attachments/existing.enc", big);
         const res = await app.inject({
             method: "PUT",
