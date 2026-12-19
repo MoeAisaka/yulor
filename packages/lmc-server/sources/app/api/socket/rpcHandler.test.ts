@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Server, Socket } from 'socket.io';
+import { MIGRATION_TRANSFER_RPC_TIMEOUT_MS, SESSION_START_RPC_TIMEOUT_MS } from 'lmc-wire';
 import { createRpcCallBucket, RPC_CALL_BUCKET_CAPACITY, rpcHandler, selectRpcTarget } from './rpcHandler';
 
 /**
@@ -21,11 +22,15 @@ interface FakeSocket {
 function createWorld() {
     const sockets = new Map<string, FakeSocket>();
     const remoteLeaves: Array<{ id: string; room: string }> = [];
+    const observedTimeouts: Array<{ id: string; timeoutMs: number }> = [];
     const remoteView = (s: FakeSocket) => ({
         id: s.id,
         data: s.data,
         leave: (room: string) => { remoteLeaves.push({ id: s.id, room }); s.rooms.delete(room); },
-        timeout: () => ({ emitWithAck: s.ack }),
+        timeout: (timeoutMs: number) => {
+            observedTimeouts.push({ id: s.id, timeoutMs });
+            return { emitWithAck: s.ack };
+        },
     });
     const io = {
         in: (room: string) => ({
@@ -57,7 +62,7 @@ function createWorld() {
         return fake;
     };
 
-    return { connect, remoteLeaves };
+    return { connect, remoteLeaves, observedTimeouts };
 }
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -157,6 +162,33 @@ describe('rpc-call target selection', () => {
 
         expect(self.ack).not.toHaveBeenCalled();
         expect(callback).toHaveBeenCalledWith({ ok: false, error: 'Cannot call RPC on the same socket' });
+    });
+
+    it('applies dedicated timeout budgets for migration transfer, session startup, and ordinary RPCs', async () => {
+        const { connect, observedTimeouts } = createWorld();
+        const daemon = connect('daemon');
+        const caller = connect('caller');
+        const methods = [
+            'machine-1:export-migration-session',
+            'machine-1:adopt-session',
+            'machine-1:spawn-lmc-session',
+            'machine-1:bash',
+        ];
+        for (const m of methods) daemon.handlers.get('rpc-register')!({ method: m });
+        await flush();
+
+        for (const m of methods) {
+            const cb = vi.fn();
+            await caller.handlers.get('rpc-call')!({ method: m, params: {} }, cb);
+            expect(cb).toHaveBeenCalledWith({ ok: true, result: 'handled-by-daemon' });
+        }
+
+        expect(observedTimeouts.map((entry) => entry.timeoutMs)).toEqual([
+            MIGRATION_TRANSFER_RPC_TIMEOUT_MS,
+            MIGRATION_TRANSFER_RPC_TIMEOUT_MS,
+            SESSION_START_RPC_TIMEOUT_MS,
+            30_000,
+        ]);
     });
 });
 

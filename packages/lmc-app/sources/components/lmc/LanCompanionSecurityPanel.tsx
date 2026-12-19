@@ -48,6 +48,33 @@ export const MIN_LOCAL_PORT = 1024;
 export const MAX_LOCAL_PORT = 65535;
 export const MAX_DEFAULT_WORKSPACES = 8;
 export const MAX_WORKSPACE_PATH_LENGTH = 300;
+export const MAX_ALLOWED_EXEC_BINARIES = 32;
+const SAFE_EXEC_BINARY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+
+/**
+ * Parses a comma/space/semicolon separated list of extra executable names for
+ * Companion `argv-allowlist` mode. Strips trailing `.exe/.cmd/.bat`, lowercases,
+ * deduplicates, and caps at 32 entries.
+ */
+export function parseExecBinaryList(raw: string): { binaries: string[]; ignored: string[] } {
+    const binaries: string[] = [];
+    const ignored: string[] = [];
+    for (const token of raw.split(/[\s,;，、]+/)) {
+        if (!token) continue;
+        const clean = token.trim().toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+        if (!clean || !SAFE_EXEC_BINARY_RE.test(clean)) {
+            ignored.push(token);
+            continue;
+        }
+        if (binaries.includes(clean)) continue;
+        if (binaries.length >= MAX_ALLOWED_EXEC_BINARIES) {
+            ignored.push(token);
+            continue;
+        }
+        binaries.push(clean);
+    }
+    return { binaries, ignored };
+}
 
 /**
  * Parses a comma/space/semicolon separated port list. Keeps first-seen order,
@@ -100,6 +127,8 @@ function buildPresetPolicy(
         return {
             preset: 'unrestricted',
             allowExec: true,
+            execMode: 'shell',
+            allowedExecBinaries: prev.allowedExecBinaries ?? [],
             blockDangerousCommands: false,
             allowFsWrite: true,
             allowDesktop: true,
@@ -117,6 +146,8 @@ function buildPresetPolicy(
         return {
             preset: 'readonly',
             allowExec: false,
+            execMode: prev.execMode ?? 'shell',
+            allowedExecBinaries: prev.allowedExecBinaries ?? [],
             blockDangerousCommands: true,
             allowFsWrite: false,
             allowDesktop: false,
@@ -133,6 +164,8 @@ function buildPresetPolicy(
     return {
         preset: 'strict',
         allowExec: true,
+        execMode: 'shell',
+        allowedExecBinaries: prev.allowedExecBinaries ?? [],
         blockDangerousCommands: true,
         allowFsWrite: true,
         allowDesktop: true,
@@ -200,6 +233,7 @@ export function LanCompanionSecurityPanel({
     const [allowText, setAllowText] = React.useState(() => basePolicy.customAllowPatterns.join('\n'));
     const [workspacesText, setWorkspacesText] = React.useState(() => basePolicy.defaultWorkspaces.join('\n'));
     const [portsText, setPortsText] = React.useState(() => basePolicy.allowedLocalPorts.join(', '));
+    const [binariesText, setBinariesText] = React.useState(() => (basePolicy.allowedExecBinaries ?? []).join(', '));
     const [saving, setSaving] = React.useState(false);
     const [syncingLive, setSyncingLive] = React.useState(false);
     const [saveFeedback, setSaveFeedback] = React.useState<{ ok: boolean; message: string } | null>(null);
@@ -212,17 +246,24 @@ export function LanCompanionSecurityPanel({
     const [auditLogPath, setAuditLogPath] = React.useState<string>(comp?.auditLogPath || '');
     const [auditEnabled, setAuditEnabled] = React.useState<boolean>(true);
 
-    const policyKey = JSON.stringify(basePolicy);
+    const policyKey = JSON.stringify({
+        ...basePolicy,
+        execMode: basePolicy.execMode ?? 'shell',
+        allowedExecBinaries: basePolicy.allowedExecBinaries ?? [],
+    });
+    const binariesParse = React.useMemo(() => parseExecBinaryList(binariesText), [binariesText]);
     const normalizedDraft: LanCompanionSecurityPolicy = React.useMemo(
         () => ({
             ...draft,
+            execMode: draft.execMode ?? 'shell',
+            allowedExecBinaries: binariesParse.binaries,
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
             allowedLocalPorts: parsePortList(portsText).ports,
             defaultWorkspaces: parseWorkspaceLines(workspacesText).paths,
         }),
-        [allowText, denyText, draft, portsText, rootsText, workspacesText],
+        [allowText, binariesParse.binaries, denyText, draft, portsText, rootsText, workspacesText],
     );
     const portsParse = React.useMemo(() => parsePortList(portsText), [portsText]);
     const workspacesParse = React.useMemo(() => parseWorkspaceLines(workspacesText), [workspacesText]);
@@ -244,6 +285,7 @@ export function LanCompanionSecurityPanel({
         setAllowText(basePolicy.customAllowPatterns.join('\n'));
         setWorkspacesText(basePolicy.defaultWorkspaces.join('\n'));
         setPortsText(basePolicy.allowedLocalPorts.join(', '));
+        setBinariesText((basePolicy.allowedExecBinaries ?? []).join(', '));
     }, [device.alias, policyKey]);
 
     // Quietly hydrate live `~/.yulor-companion/policy.json` from the PC when opening
@@ -274,6 +316,7 @@ export function LanCompanionSecurityPanel({
                     setAllowText(merged.customAllowPatterns.join('\n'));
                     setWorkspacesText(merged.defaultWorkspaces.join('\n'));
                     setPortsText(merged.allowedLocalPorts.join(', '));
+                    setBinariesText((merged.allowedExecBinaries ?? []).join(', '));
                 }
             })
             .catch(() => {})
@@ -314,6 +357,7 @@ export function LanCompanionSecurityPanel({
     const handleSelectPreset = (nextPreset: Exclude<LanCompanionSecurityPreset, 'custom'>) => {
         const next = buildPresetPolicy(nextPreset, {
             ...draft,
+            allowedExecBinaries: parseExecBinaryList(binariesText).binaries,
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
@@ -341,6 +385,8 @@ export function LanCompanionSecurityPanel({
         if (!machineId || saving) return;
         const payload: LanCompanionSecurityPolicy = {
             ...draft,
+            execMode: draft.execMode ?? 'shell',
+            allowedExecBinaries: parseExecBinaryList(binariesText).binaries,
             allowedRoots: parseLines(rootsText, 20),
             customDenyPatterns: parseLines(denyText, 40),
             customAllowPatterns: parseLines(allowText, 40),
@@ -356,7 +402,7 @@ export function LanCompanionSecurityPanel({
             }
             if (res.ok) {
                 if (res.policy) {
-                    // Older servers omit the v1.6.0 fields: fall back to empty lists.
+                    // Older servers omit newer fields: fall back to defaults.
                     const saved: LanCompanionSecurityPolicy = { ...DEFAULT_LAN_COMPANION_SECURITY_POLICY, ...res.policy };
                     setDraft(saved);
                     setRootsText(saved.allowedRoots.join('\n'));
@@ -364,6 +410,7 @@ export function LanCompanionSecurityPanel({
                     setAllowText(saved.customAllowPatterns.join('\n'));
                     setWorkspacesText(saved.defaultWorkspaces.join('\n'));
                     setPortsText(saved.allowedLocalPorts.join(', '));
+                    setBinariesText((saved.allowedExecBinaries ?? []).join(', '));
                 }
                 setSaveFeedback({
                     ok: true,
@@ -708,6 +755,82 @@ export function LanCompanionSecurityPanel({
                     );
                 })}
             </View>
+
+            {/* Command execution engine selector (v1.7.0) */}
+            {draft.allowExec && (
+                <View style={{ gap: 8, paddingTop: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {zh ? '命令执行引擎' : 'Command Execution Engine'}
+                            </Text>
+                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {(draft.execMode ?? 'shell') === 'argv-allowlist'
+                                    ? (zh
+                                        ? '无 Shell 直跑模式：仅直接启动白名单内的开发程序，禁止管道、重定向与命令替换（解释器如 node/python 自身仍可执行传入脚本，需增强组件 v1.7.0+）。'
+                                        : 'Shell-free mode: spawns only allowlisted tools directly with pipes and shell operators blocked (interpreters like node/python can still run scripts; requires Companion v1.7.0+).')
+                                    : (zh
+                                        ? '标准 Shell 模式（默认）：完整兼容管道与脚本，同时自动识别反混淆与 Base64 编码命令。'
+                                        : 'Standard shell mode (default): full pipe & script compatibility with anti-obfuscation & encoded-command inspection.')}
+                            </Text>
+                        </View>
+                        <SettingsSegmentedControl
+                            value={(draft.execMode ?? 'shell') as 'shell' | 'argv-allowlist'}
+                            options={[
+                                { value: 'shell' as const, label: zh ? '标准 Shell' : 'Shell' },
+                                { value: 'argv-allowlist' as const, label: zh ? '白名单直跑' : 'Argv Allowlist' },
+                            ]}
+                            onChange={(nextMode) => {
+                                setDraft((prev) => ({
+                                    ...prev,
+                                    preset: nextMode === 'argv-allowlist' ? 'custom' : prev.preset,
+                                    execMode: nextMode,
+                                }));
+                                setSaveFeedback(null);
+                            }}
+                            disabled={saving || policyLocked}
+                            size="sm"
+                            testIDPrefix={`lan-companion-exec-mode-${device.alias}`}
+                        />
+                    </View>
+
+                    {(draft.execMode ?? 'shell') === 'argv-allowlist' && (
+                        <View style={{ gap: 4 }}>
+                            <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? '额外允许的可执行程序（可选，逗号或空格分隔）' : 'Extra allowed binaries (optional, comma or space separated)'}
+                            </Text>
+                            <TextInput
+                                testID="companion-allowed-exec-binaries-input"
+                                accessibilityLabel={zh ? '额外允许的可执行程序' : 'Extra allowed binaries'}
+                                value={binariesText}
+                                onChangeText={(txt) => {
+                                    setBinariesText(txt);
+                                    setDraft((p) => ({ ...p, preset: 'custom' }));
+                                    setSaveFeedback(null);
+                                }}
+                                editable={!saving && !policyLocked}
+                                placeholder="ffmpeg, pandoc, magick"
+                                placeholderTextColor={theme.colors.textSecondary}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                style={{ ...textAreaStyle, minHeight: 36, textAlignVertical: 'center' as const }}
+                            />
+                            <Text style={{ fontSize: 11, lineHeight: 15.5, color: theme.colors.textSecondary }}>
+                                {zh
+                                    ? '已内置 git、node、npm、pnpm、yarn、python、uv、pytest、go、cargo、rg 等常见开发工具；此处可补充最多 32 个额外程序名。'
+                                    : 'Common dev tools (git, node, npm, pnpm, python, uv, pytest, go, cargo, rg, etc.) are built in; add up to 32 extra binary names here.'}
+                            </Text>
+                            {binariesParse.ignored.length > 0 && (
+                                <Text testID="companion-allowed-exec-binaries-note" style={{ fontSize: 11, lineHeight: 15.5, color: tokens.tones.warning.fg }}>
+                                    {zh
+                                        ? `已忽略无效程序名：${binariesParse.ignored.slice(0, 6).join('、')}${binariesParse.ignored.length > 6 ? '…' : ''}`
+                                        : `Ignored invalid binary names: ${binariesParse.ignored.slice(0, 6).join(', ')}${binariesParse.ignored.length > 6 ? '…' : ''}`}
+                                </Text>
+                            )}
+                        </View>
+                    )}
+                </View>
+            )}
 
             {/* Directory whitelist & custom command patterns */}
             <View style={{ gap: 10 }}>

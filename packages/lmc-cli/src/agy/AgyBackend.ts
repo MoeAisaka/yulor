@@ -1,4 +1,5 @@
 import { buildSessionChildEnvironment } from '@/daemon/sessionEnvironment';
+import { createSharedLinuxSandboxSpawn } from '@/daemon/linuxSandbox';
 /**
  * Agy AgentBackend Implementation
  *
@@ -311,7 +312,7 @@ export class AgyBackend implements AgentBackend {
     this.printCloseSigtermMs = opts.acpCloseSigtermMs ?? DEFAULT_PRINT_CLOSE_SIGTERM_MS;
     this.printCloseSigkillMs = opts.acpCloseSigkillMs ?? DEFAULT_PRINT_CLOSE_SIGKILL_MS;
     this.log = opts.log ?? (() => {});
-    this.spawnFn = opts.spawnFn ?? spawn;
+    this.spawnFn = opts.spawnFn ?? createSharedLinuxSandboxSpawn(spawn);
     this.conversationId = opts.conversationId ?? null;
     this.onConversationId = opts.onConversationId;
     this.env = opts.env;

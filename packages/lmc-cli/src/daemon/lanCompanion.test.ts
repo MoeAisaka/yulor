@@ -21,9 +21,10 @@ import {
     isCompanionTransportError,
     isSafeRetryCompanionAction,
     sanitizeLocalWinNodeAsset,
+    updateLanCompanionPolicyViaSsh,
     YULOR_COMPANION_VERSION,
 } from './lanCompanion';
-import { sanitizeLanDevicesForClient, writeSharedLanDevices } from './sharedUserEnv';
+import { ensureSharedAccountSsh, sanitizeLanDevicesForClient, writeSharedLanDevices } from './sharedUserEnv';
 
 function getFreePort(): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -1007,7 +1008,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.6.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.7.0');
         const generated = buildYulorCompanionScript();
         // Verify cross-platform non-intrusive primitives exist in generated script
         expect(generated).toContain('PrintWindow');
@@ -1989,7 +1990,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.6.0');
+        expect(health.data?.version).toBe('1.7.0');
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2155,4 +2156,211 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(linuxInstall.indexOf('systemctl --user stop yulor-companion.service')).toBeLessThan(linuxInstall.indexOf('\nstop_old_companion\n'));
         expect(linuxInstall).toContain('systemctl --user restart yulor-companion.service');
     }, 20_000);
+
+    it('enforces v1.7.0 anti-obfuscation, resolved BASE_DIR self-tamper protection, env scrubbing, and optional shell-free argv-allowlist mode', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-v170-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'custom-secret-dir');
+        const workspaceDir = join(root, 'work');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+
+        const port = await getFreePort();
+        const token = randomBytes(32).toString('hex');
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                schemaVersion: 2,
+                alias: 'v170-test-pc',
+                port,
+                bindHost: '127.0.0.1',
+                allowedHosts: ['127.0.0.1'],
+                members: {
+                    'acct-1': { accountId: 'acct-1', alias: 'v170-test-pc', tokenHash, allowDesktop: false, allowBrowser: false },
+                },
+            }),
+            'utf8',
+        );
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+
+        const child = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(child);
+        await new Promise<void>((resolveReady, rejectReady) => {
+            const timer = setTimeout(() => rejectReady(new Error('Companion v1.7.0 start timeout')), 8000);
+            child.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolveReady();
+                }
+            });
+            child.once('exit', (code) => {
+                clearTimeout(timer);
+                rejectReady(new Error(`Companion v1.7.0 exited early: ${code}`));
+            });
+        });
+
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const rpc = async (endpoint: string, body: Record<string, unknown>) => {
+            const res = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+            });
+            return res.json() as Promise<any>;
+        };
+
+        // 1. Default shell mode keeps normal pipelines, git lock cleanup, and markdown backticks working,
+        //    scrubs YULOR_COMPANION_* env vars, and inspects large commands in linear time.
+        const pipeRes = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: 'echo hello_v170 | tr a-z A-Z',
+        });
+        expect(pipeRes.ok).toBe(true);
+        expect(String(pipeRes.stdout).trim()).toBe('HELLO_V170');
+
+        const gitLockRes = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: 'rm -f .git/config.lock',
+        });
+        expect(gitLockRes.ok).toBe(true);
+        expect(gitLockRes.blocked).toBeUndefined();
+
+        const markdownBacktickRes = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: 'echo "fix: \\`shutdown\\` hook"',
+        });
+        expect(markdownBacktickRes.ok).toBe(true);
+        expect(markdownBacktickRes.blocked).toBeUndefined();
+
+        const hugeStarted = Date.now();
+        const hugeRes = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: `node -e "console.log('ok')" # ${'a'.repeat(120_000)}`,
+        });
+        expect(hugeRes.ok).toBe(true);
+        expect(Date.now() - hugeStarted).toBeLessThan(3000);
+
+        const envCheck = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: 'node -e "console.log(JSON.stringify(Object.keys(process.env).filter(k => k.toUpperCase().startsWith(\'YULOR_COMP\'))))"',
+        });
+        expect(envCheck.ok).toBe(true);
+        expect(JSON.parse(String(envCheck.stdout).trim())).toEqual([]);
+
+        // 2. Anti-obfuscation blocks quote-split dangerous commands, caret escapes, custom BASE_DIR path, cwd=BASE_DIR, and PowerShell -EncodedCommand.
+        const obfuscatedRm = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'r""m -rf /' });
+        expect(obfuscatedRm.ok).toBe(false);
+        expect(obfuscatedRm.blocked).toBe(true);
+        expect(obfuscatedRm.ruleId).toBe('destructive_rm');
+
+        const customDirTamper = await rpc('/rpc/exec', { cwd: workspaceDir, command: `cat "${join(compHome, 'config.json')}"` });
+        expect(customDirTamper.ok).toBe(false);
+        expect(customDirTamper.blocked).toBe(true);
+        expect(customDirTamper.ruleId).toBe('companion_self_protection');
+
+        const cwdTamper = await rpc('/rpc/exec', { cwd: compHome, command: 'ls' });
+        expect(cwdTamper.ok).toBe(false);
+        expect(cwdTamper.blocked).toBe(true);
+        expect(cwdTamper.ruleId).toBe('companion_self_protection');
+
+        const caretTamper = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'cat ~/.yulor^-companion/policy.json' });
+        expect(caretTamper.ok).toBe(false);
+        expect(caretTamper.blocked).toBe(true);
+        expect(caretTamper.ruleId).toBe('companion_self_protection');
+
+        const psPayload = Buffer.from('Remove-Item -Recurse -Force C:\\', 'utf16le').toString('base64');
+        const encodedPs = await rpc('/rpc/exec', { cwd: workspaceDir, command: `powershell.exe -NoProfile -enc ${psPayload}` });
+        expect(encodedPs.ok).toBe(false);
+        expect(encodedPs.blocked).toBe(true);
+        expect(encodedPs.ruleId).toBe('destructive_rm');
+
+        // 3. Opt-in shell-free argv-allowlist mode runs allowlisted dev tools directly and blocks shell operators & non-allowlisted binaries.
+        const polUpdate = await rpc('/rpc/policy/update', {
+            policy: { execMode: 'argv-allowlist', allowedExecBinaries: ['true'] },
+        });
+        expect(polUpdate.ok).toBe(true);
+        expect(polUpdate.policy.execMode).toBe('argv-allowlist');
+        expect(polUpdate.policy.allowedExecBinaries).toEqual(['true']);
+
+        const argvNode = await rpc('/rpc/exec', {
+            cwd: workspaceDir,
+            command: 'node -e "console.log(1 + 2)"',
+        });
+        expect(argvNode.ok).toBe(true);
+        expect(String(argvNode.stdout).trim()).toBe('3');
+
+        const argvCustomBin = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'true' });
+        expect(argvCustomBin.ok).toBe(true);
+
+        const argvPipeBlocked = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'echo a | cat' });
+        expect(argvPipeBlocked.ok).toBe(false);
+        expect(argvPipeBlocked.blocked).toBe(true);
+        expect(argvPipeBlocked.ruleId).toBe('argv_syntax_blocked');
+
+        const argvUnlistedBlocked = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'sh -c "echo pwn"' });
+        expect(argvUnlistedBlocked.ok).toBe(false);
+        expect(argvUnlistedBlocked.blocked).toBe(true);
+        expect(argvUnlistedBlocked.ruleId).toBe('argv_binary_not_allowed');
+
+        const argvEnvBlocked = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'env sh -c "echo pwn"' });
+        expect(argvEnvBlocked.ok).toBe(false);
+        expect(argvEnvBlocked.blocked).toBe(true);
+        expect(argvEnvBlocked.ruleId).toBe('argv_binary_not_allowed');
+
+        const argvFindExecBlocked = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'find . -exec sh -c "id" +' });
+        expect(argvFindExecBlocked.ok).toBe(false);
+        expect(argvFindExecBlocked.blocked).toBe(true);
+        expect(argvFindExecBlocked.ruleId).toBe('argv_syntax_blocked');
+
+        // Background /rpc/exec/start enforces the exact same argv-allowlist rules.
+        const bgBlocked = await rpc('/rpc/exec/start', { cwd: workspaceDir, command: 'echo a && echo b' });
+        expect(bgBlocked.ok).toBe(false);
+        expect(bgBlocked.blocked).toBe(true);
+        expect(bgBlocked.ruleId).toBe('argv_syntax_blocked');
+
+        const bgAllowed = await rpc('/rpc/exec/start', { cwd: workspaceDir, command: 'node -e "console.log(42)"' });
+        expect(bgAllowed.ok).toBe(true);
+        expect(typeof bgAllowed.jobId).toBe('string');
+
+        // 4. updateLanCompanionPolicyViaSsh rejects enabling argv-allowlist against pre-1.7.0 Companions (409).
+        const lmcHome = join(root, 'lmc-home');
+        const hostHome = join(root, 'host-home');
+        mkdirSync(lmcHome, { recursive: true });
+        mkdirSync(hostHome, { recursive: true });
+        const sshInfo = ensureSharedAccountSsh({ accountId: 'acct-v160', lmcHomeDir: lmcHome, hostHomeDir: hostHome, skipKeygen: true });
+        writeSharedLanDevices(sshInfo.devicesPath, [
+            {
+                alias: 'old-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'alice',
+                os: 'linux',
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: '1.6.0',
+                    port,
+                    transport: 'direct',
+                    authToken: token,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+        const oldReject = await updateLanCompanionPolicyViaSsh({
+            accountId: 'acct-v160',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            alias: 'old-pc',
+            policy: { execMode: 'argv-allowlist' },
+        });
+        expect(oldReject.ok).toBe(false);
+        expect(oldReject.statusCode).toBe(409);
+        expect(oldReject.error).toContain('1.7.0');
+    }, 25_000);
 });

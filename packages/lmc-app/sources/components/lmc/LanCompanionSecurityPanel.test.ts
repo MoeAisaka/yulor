@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     defaults: {
         preset: 'strict',
         allowExec: true,
+        execMode: 'shell' as const,
+        allowedExecBinaries: [] as string[],
         blockDangerousCommands: true,
         allowFsWrite: true,
         allowDesktop: true,
@@ -59,11 +61,13 @@ vi.mock('./settings/settingsPrimitives', () => ({
     useSettingsTokens: () => ({
         inputBg: '#fff', borderStrong: '#999', border: '#ddd', codeBg: '#eee', cardElevatedBg: '#fff', accentInk: '#06f',
         radius: { control: 8 },
+        tones: { warning: { fg: '#B45309' }, danger: { fg: '#DC2626', border: '#FCA5A5' } },
     }),
 }));
 
 import {
     LanCompanionSecurityPanel,
+    parseExecBinaryList,
     parsePortList,
     parseWorkspaceLines,
 } from './LanCompanionSecurityPanel';
@@ -245,6 +249,30 @@ describe('LanCompanionSecurityPanel v1.6.0 policy fields', () => {
         });
         expect(find(tree, PORTS)[0].props.value).toBe('5555');
         expect(saveButton(tree).props.disabled).toBe(false);
+        await act(async () => tree.unmount());
+    });
+
+    it('supports v1.7.0 execMode switch and allowedExecBinaries parsing & save', async () => {
+        expect(parseExecBinaryList('FFMPEG.exe, pandoc ffmpeg; ../evil /bin/sh')).toEqual({
+            binaries: ['ffmpeg', 'pandoc'],
+            ignored: ['../evil', '/bin/sh'],
+        });
+
+        mocks.updatePolicy.mockResolvedValue({ ok: true });
+        const tree = await mount();
+        // Default shell mode keeps extra binaries input hidden.
+        expect(find(tree, 'companion-allowed-exec-binaries-input')).toHaveLength(0);
+
+        const modeSeg = tree.root.findAll((n: any) => n.type === 'SettingsSegmentedControl'
+            && String(n.props.testIDPrefix).startsWith('lan-companion-exec-mode-'))[0];
+        expect(modeSeg.props.value).toBe('shell');
+        await act(async () => { modeSeg.props.onChange('argv-allowlist'); });
+        expect(find(tree, 'companion-allowed-exec-binaries-input')).toHaveLength(1);
+        await type(tree, 'companion-allowed-exec-binaries-input', 'ffmpeg, pandoc');
+        await act(async () => { await saveButton(tree).props.onPress(); });
+        const payload = mocks.updatePolicy.mock.calls[0][2];
+        expect(payload.execMode).toBe('argv-allowlist');
+        expect(payload.allowedExecBinaries).toEqual(['ffmpeg', 'pandoc']);
         await act(async () => tree.unmount());
     });
 });

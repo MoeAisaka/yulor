@@ -173,6 +173,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         if (draft.kind === 'cron') {
             if (!parseCronExpression(draft.cronExpression)) return false;
             if (!isValidTimeZone(draft.timezone)) return false;
+        } else if (draft.kind === 'daily' || draft.kind === 'weekdays') {
+            if (!isValidTimeZone(draft.timezone)) return false;
         }
         return true;
     }, [draft]);

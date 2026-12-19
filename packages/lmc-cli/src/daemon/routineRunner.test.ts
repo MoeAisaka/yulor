@@ -232,4 +232,109 @@ describe('daemon routineRunner', () => {
         expect(dispatchLocal).toHaveBeenCalledTimes(1);
         expect(dispatchRemote).not.toHaveBeenCalled();
     });
+
+    it('honors routine.timezone for daily and weekdays routines regardless of host timezone', async () => {
+        const kv = createMemoryKv();
+        // 03:30 Asia/Shanghai == 19:30 UTC of the previous calendar day.
+        const dailyRoutine: ScheduledRoutine = {
+            id: 'rt-daily-bjt',
+            title: 'BJT 03:30 Distillation',
+            sessionId: 'sess-ops',
+            prompt: 'Run distillation',
+            scheduleKind: 'daily',
+            timeOfDay: '03:30',
+            timezone: 'Asia/Shanghai',
+            createdAt: Date.UTC(2026, 11, 18, 18, 0, 0),
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [dailyRoutine] }), -1);
+
+        // At 03:30 UTC (= 11:30 Asia/Shanghai), MUST NOT fire (this was the UTC-host drift bug).
+        const wrongUtcTime = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 19, 3, 30, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(wrongUtcTime).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+
+        // At 19:32 UTC on 2026-12-18 (= 2026-12-19 03:32 Asia/Shanghai), fires once on the Shanghai bucket.
+        const exactBjtTime = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 18, 19, 32, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(exactBjtTime).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value);
+        expect(saved.routines[0].lastBucket).toBe('daily:2026-12-19@03:30@Asia/Shanghai');
+
+        // Weekdays check across UTC/Shanghai weekend boundary:
+        // 2026-12-18 19:35 UTC is Saturday 03:35 in Asia/Shanghai -> MUST NOT fire even though UTC is Friday!
+        const weekdayRoutine: ScheduledRoutine = {
+            id: 'rt-wk-bjt',
+            title: 'BJT Weekday Check',
+            sessionId: 'sess-ops',
+            prompt: 'Weekday check',
+            scheduleKind: 'weekdays',
+            timeOfDay: '03:30',
+            timezone: 'Asia/Shanghai',
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [weekdayRoutine] }), saved.version ?? 1);
+        const kvReload = await kv.get(ROUTINES_KV_KEY);
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [weekdayRoutine] }), kvReload!.version);
+
+        const satBjtFriUtc = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 18, 19, 35, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(satBjtFriUtc).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+
+        // 2026-12-20 19:35 UTC is Monday 03:35 in Asia/Shanghai -> MUST fire even though UTC is Sunday!
+        const monBjtSunUtc = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 20, 19, 35, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(monBjtSunUtc).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        const savedWk = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value);
+        expect(savedWk.routines[0].lastBucket).toBe('weekdays:2026-12-21@03:30@Asia/Shanghai');
+    });
+
+    it('supports across-midnight catch-up for late-night daily/weekdays routines in target timezone', async () => {
+        const kv = createMemoryKv();
+        // Friday 23:30 Asia/Shanghai (2026-12-18 15:30 UTC), checked at Saturday 00:15 Asia/Shanghai (2026-12-18 16:15 UTC).
+        const routine: ScheduledRoutine = {
+            id: 'rt-midnight-catchup',
+            title: 'Late Friday Check',
+            sessionId: 'sess-ops',
+            prompt: 'Nightly summary',
+            scheduleKind: 'weekdays',
+            timeOfDay: '23:30',
+            timezone: 'Asia/Shanghai',
+            createdAt: Date.UTC(2026, 11, 18, 12, 0, 0),
+            enabled: true,
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const caughtUp = await runRoutineTick({
+            kv,
+            now: () => Date.UTC(2026, 11, 18, 16, 15, 0),
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+        });
+        expect(caughtUp).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value);
+        expect(saved.routines[0].lastBucket).toBe('weekdays:2026-12-18@23:30@Asia/Shanghai');
+    });
 });

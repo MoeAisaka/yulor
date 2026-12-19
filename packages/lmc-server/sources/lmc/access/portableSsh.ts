@@ -9,10 +9,13 @@ const SAFE_USER_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
 export type PortableLanDeviceOs = 'windows' | 'macos' | 'linux';
 
 export type PortableLanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+export type PortableLanCompanionExecMode = 'shell' | 'argv-allowlist';
 
 export interface PortableLanCompanionSecurityPolicy {
     preset: PortableLanCompanionSecurityPreset;
     allowExec: boolean;
+    execMode?: PortableLanCompanionExecMode;
+    allowedExecBinaries?: string[];
     blockDangerousCommands: boolean;
     allowFsWrite: boolean;
     allowDesktop: boolean;
@@ -78,7 +81,7 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
-export const LATEST_PORTABLE_COMPANION_VERSION = '1.6.0';
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.7.0';
 
 export type PortableSshTierId = 'basic' | 'plus' | 'pro';
 
@@ -280,6 +283,23 @@ function normalizePolicyPortList(raw: unknown, maxItems = 16): number[] {
     return out;
 }
 
+const SAFE_EXEC_BINARY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+
+function normalizePolicyBinaryList(raw: unknown, maxItems = 32): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+        if (!clean || !SAFE_EXEC_BINARY_RE.test(clean) || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
+
 function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPolicy | undefined {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const p = raw as Record<string, unknown>;
@@ -287,9 +307,12 @@ function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPol
         p.preset === 'unrestricted' || p.preset === 'readonly' || p.preset === 'custom'
             ? p.preset
             : 'strict';
+    const execMode: PortableLanCompanionExecMode = p.execMode === 'argv-allowlist' ? 'argv-allowlist' : 'shell';
     return {
         preset,
         allowExec: typeof p.allowExec === 'boolean' ? p.allowExec : true,
+        execMode,
+        allowedExecBinaries: normalizePolicyBinaryList(p.allowedExecBinaries, 32),
         blockDangerousCommands: typeof p.blockDangerousCommands === 'boolean' ? p.blockDangerousCommands : true,
         allowFsWrite: typeof p.allowFsWrite === 'boolean' ? p.allowFsWrite : true,
         allowDesktop: typeof p.allowDesktop === 'boolean' ? p.allowDesktop : true,

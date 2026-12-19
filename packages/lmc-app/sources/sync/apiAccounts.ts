@@ -379,9 +379,14 @@ export type SharedMachinesClusterSummary = {
 export type SharedProjectEntry = { name: string; path: string; isDefault?: boolean };
 export type LanSshDeviceOs = 'windows' | 'macos' | 'linux';
 export type LanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+export type LanCompanionExecMode = 'shell' | 'argv-allowlist';
 export type LanCompanionSecurityPolicy = {
     preset: LanCompanionSecurityPreset;
     allowExec: boolean;
+    /** Execution engine: 'shell' (default, full pipes/scripts with anti-obfuscation guard) or 'argv-allowlist' (shell-free direct binary allowlist). */
+    execMode?: LanCompanionExecMode;
+    /** Extra executable names allowed in 'argv-allowlist' mode (up to 32). */
+    allowedExecBinaries?: string[];
     blockDangerousCommands: boolean;
     allowFsWrite: boolean;
     allowDesktop: boolean;
@@ -399,6 +404,8 @@ export type LanCompanionSecurityPolicy = {
 export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy = {
     preset: 'strict',
     allowExec: true,
+    execMode: 'shell',
+    allowedExecBinaries: [],
     blockDangerousCommands: true,
     allowFsWrite: true,
     allowDesktop: true,

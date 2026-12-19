@@ -85,6 +85,8 @@ describe('machineRoles & portableSsh stores', () => {
                             policy: {
                                 preset: 'custom',
                                 allowExec: true,
+                                execMode: 'argv-allowlist',
+                                allowedExecBinaries: ['FFMPEG.exe', 'pandoc', 'ffmpeg', '../bad'],
                                 blockDangerousCommands: false,
                                 allowFsWrite: true,
                                 allowDesktop: false,
@@ -124,6 +126,8 @@ describe('machineRoles & portableSsh stores', () => {
         expect(safe?.devices[0]?.companion?.policy).toEqual({
             preset: 'custom',
             allowExec: true,
+            execMode: 'argv-allowlist',
+            allowedExecBinaries: ['ffmpeg', 'pandoc'],
             blockDangerousCommands: false,
             allowFsWrite: true,
             allowDesktop: false,

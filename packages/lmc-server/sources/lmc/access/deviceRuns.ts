@@ -2751,6 +2751,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         const lanCompanionPolicyPatchSchema = z.object({
             preset: z.enum(['strict', 'unrestricted', 'readonly', 'custom']).optional(),
             allowExec: z.boolean().optional(),
+            execMode: z.enum(['shell', 'argv-allowlist']).optional(),
+            allowedExecBinaries: z.array(z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/)).max(32).optional(),
             blockDangerousCommands: z.boolean().optional(),
             allowFsWrite: z.boolean().optional(),
             allowDesktop: z.boolean().optional(),

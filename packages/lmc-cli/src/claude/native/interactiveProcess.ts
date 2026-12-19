@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { NativeTerminalRelay, nativeComposerReady, type NativeScreen } from './terminalRelay';
 import { spawnHostedPty } from './ptyHost';
+import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 
 const require = createRequire(import.meta.url);
@@ -78,12 +79,17 @@ export async function startNativeInteractiveProcess(options: {
     const relay = new NativeTerminalRelay({ write: data => child.write(data), screen: () => screen });
     const cleanup = async () => { server.close(); terminal.dispose(); await rm(directory, { recursive: true, force: true }); };
     try {
-        const args = [options.resume ? '--resume' : '--session-id', options.sessionId,
+        const rawArgs = [options.resume ? '--resume' : '--session-id', options.sessionId,
             ...options.args ?? [], '--settings', settings, '--ax-screen-reader'];
+        const wrapped = wrapCommandForSharedLinuxSandbox(options.executable, rawArgs, {
+            cwd: options.cwd,
+            env,
+            attachTty: true,
+        });
         const spawnOptions = { cwd: options.cwd, env, cols: 100, rows: 40 };
         child = process.platform === 'win32'
-            ? await spawnHostedPty(options.executable, args, spawnOptions)
-            : pty.spawn(options.executable, args, spawnOptions);
+            ? await spawnHostedPty(options.executable, rawArgs, spawnOptions)
+            : pty.spawn(wrapped.command, wrapped.args, spawnOptions);
     } catch (error) { await cleanup(); throw error; }
     child.onData((data: string) => {
         options.onOutput?.();

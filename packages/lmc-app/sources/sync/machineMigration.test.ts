@@ -18,6 +18,7 @@ vi.mock('./sync', () => ({
     },
 }));
 
+import { MIGRATION_TRANSFER_ACK_TIMEOUT_MS } from 'lmc-wire';
 import {
     canMigrateSession,
     getMigrationTargetMachines,
@@ -26,7 +27,7 @@ import {
     migrateSessionToMachine,
     migrateSharedDeviceSession,
 } from './machineMigration';
-import { clearMigrationInFlight, isMigrationInFlight } from './migrationInFlight';
+import { clearMigrationInFlight, isMigrationInFlight, MIGRATION_IN_FLIGHT_TTL_MS } from './migrationInFlight';
 
 const makeMachine = (id: string, name: string, active: boolean, sessionMigration = true): any => ({
     id,
@@ -50,6 +51,10 @@ const makeSession = (overrides: Record<string, any> = {}): any => ({
 });
 
 describe('machineMigration guards and target discovery', () => {
+    it('keeps migration-in-flight TTL longer than two full migration transfer ack budgets', () => {
+        expect(MIGRATION_IN_FLIGHT_TTL_MS).toBeGreaterThan(MIGRATION_TRANSFER_ACK_TIMEOUT_MS * 2);
+    });
+
     it('allows own non-rig switchable sessions and rejects shared or rig sessions', () => {
         expect(canMigrateSession(makeSession())).toBe(true);
         expect(canMigrateSession(makeSession({ active: false }))).toBe(true);

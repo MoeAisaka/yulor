@@ -1,9 +1,15 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+    shouldEnableSharedLinuxSandbox,
+    wrapCommandForSharedLinuxSandbox,
+} from '@/daemon/linuxSandbox';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import { runtimeRelease, sdkRequire } from '@/runtime/managedRuntime';
+import { logger } from '@/ui/logger';
 /**
  * Query wrapper around official @anthropic-ai/claude-agent-sdk
  * Maps internal QueryOptions to official SDK Options
@@ -181,6 +187,27 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         ensureLocalProxyBypass(env)
     }
     sdkOptions.env = env
+
+    if (shouldEnableSharedLinuxSandbox(env)) {
+        sdkOptions.spawnClaudeCodeProcess = (spawnOpts) => {
+            const wrapped = wrapCommandForSharedLinuxSandbox(spawnOpts.command, spawnOpts.args, {
+                cwd: spawnOpts.cwd ?? opts?.cwd,
+                env: spawnOpts.env,
+            });
+            const child = spawn(wrapped.command, wrapped.args, {
+                cwd: spawnOpts.cwd ?? opts?.cwd,
+                env: spawnOpts.env,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                signal: spawnOpts.signal,
+            });
+            // Drain stderr so custom spawnClaudeCodeProcess never blocks on a full 64 KB pipe buffer.
+            child.stderr?.on('data', (chunk: Buffer | string) => {
+                const text = String(chunk).trim();
+                if (text) logger.debug(`[ClaudeSDK:sandbox:stderr] ${text.slice(0, 500)}`);
+            });
+            return child;
+        };
+    }
 
     // Map canCallTool -> canUseTool
     if (opts?.canCallTool) {

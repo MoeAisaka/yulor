@@ -6,6 +6,7 @@ import {
     detectSessionSchedules,
     evaluateRoutineDueBucket,
     findNextCronRunMs,
+    formatNextRunLabel,
     formatRoutineScheduleSummary,
     parseCronExpression,
 } from './scheduledRoutines';
@@ -121,5 +122,36 @@ describe('scheduledRoutines', () => {
         expect(nextMs).toBe(Date.UTC(2026, 11, 14, 13, 30, 0));
         expect(formatRoutineScheduleSummary(routine)).toContain('Cron 30 13 * * 1-5 (UTC)');
         expect(formatRoutineScheduleSummary(routine)).toContain('一次性');
+    });
+
+    it('honors timezone for daily and weekdays routines in bucket evaluation, summary, and next-run label', () => {
+        const dailyBjt = makeRoutine({
+            scheduleKind: 'daily',
+            timeOfDay: '03:30',
+            timezone: 'Asia/Shanghai',
+        });
+        // 03:30 UTC is 11:30 Asia/Shanghai -> not due
+        expect(evaluateRoutineDueBucket(dailyBjt, Date.UTC(2026, 11, 19, 3, 30, 0))).toBeNull();
+        // 19:35 UTC on Dec 18 is 03:35 Asia/Shanghai on Dec 19 -> due on Shanghai date
+        expect(evaluateRoutineDueBucket(dailyBjt, Date.UTC(2026, 11, 18, 19, 35, 0))).toBe('daily:2026-12-19@03:30@Asia/Shanghai');
+        expect(formatRoutineScheduleSummary(dailyBjt)).toBe('每天 03:30 (Asia/Shanghai)');
+        expect(formatNextRunLabel(dailyBjt, Date.UTC(2026, 11, 18, 18, 0, 0))).not.toBe('时区无效');
+
+        // Weekdays check across UTC/Shanghai weekend boundary:
+        const weekdaysBjt = makeRoutine({
+            scheduleKind: 'weekdays',
+            timeOfDay: '03:30',
+            timezone: 'Asia/Shanghai',
+        });
+        // Friday 19:35 UTC == Saturday 03:35 Shanghai -> skipped
+        expect(computeRoutineBucket(weekdaysBjt, Date.UTC(2026, 11, 18, 19, 35, 0))).toBeNull();
+        // Sunday 19:35 UTC == Monday 03:35 Shanghai -> fires
+        expect(computeRoutineBucket(weekdaysBjt, Date.UTC(2026, 11, 20, 19, 35, 0))).toBe('weekdays:2026-12-21@03:30@Asia/Shanghai');
+        expect(formatRoutineScheduleSummary(weekdaysBjt)).toBe('工作日 03:30 (Asia/Shanghai)');
+
+        // Invalid timezone fails closed
+        const badTz = makeRoutine({ scheduleKind: 'daily', timeOfDay: '09:00', timezone: 'Mars/Olympus' });
+        expect(computeRoutineBucket(badTz, Date.UTC(2026, 11, 19, 9, 0, 0))).toBeNull();
+        expect(formatNextRunLabel(badTz, Date.UTC(2026, 11, 19, 9, 0, 0))).toBe('时区无效');
     });
 });

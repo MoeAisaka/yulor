@@ -1,3 +1,4 @@
+import { MIGRATION_TRANSFER_ACK_TIMEOUT_MS } from 'lmc-wire';
 import { rebalanceClusterSession } from './apiCluster';
 import { apiSocket } from './apiSocket';
 import { compileHandoff, formatHandoffBriefing } from './engineHandoff';
@@ -223,7 +224,7 @@ export async function migrateSessionToMachine(params: {
                         sourcePath,
                     },
                 ),
-                90_000,
+                MIGRATION_TRANSFER_ACK_TIMEOUT_MS,
             );
             if (exported?.ok === true && exported.descriptor) {
                 nativeBundle = exported.descriptor;

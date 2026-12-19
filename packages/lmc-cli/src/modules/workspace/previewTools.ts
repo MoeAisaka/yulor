@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { killProcessTreeAsync, killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface PreviewViewport {
@@ -710,11 +711,14 @@ export class WorkspacePreviewManager {
             const env = buildPreviewEnv(process.env, this.options.extraEnv, parsed.env);
             // Windows cannot spawn .cmd shims without cmd.exe; the argv was already stripped of every
             // character cmd.exe would interpret, so it is passed as one /c line.
-            const [file, argv] = process.platform === 'win32'
+            const [rawFile, rawArgv] = process.platform === 'win32'
                 // cmd.exe always comes from the host env, never from the child env a command can shape.
                 ? [process.env.ComSpec || process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${[parsed.file, ...parsed.args].map((a) => /\s/.test(a) ? `"${a}"` : a).join(' ')}"`]]
                 : [parsed.file, parsed.args];
-            proc = spawn(file, argv, {
+            const wrappedPreview = process.platform === 'win32'
+                ? { command: rawFile, args: rawArgv }
+                : wrapCommandForSharedLinuxSandbox(rawFile, rawArgv, { cwd: targetCwd, env });
+            proc = spawn(wrappedPreview.command, wrappedPreview.args, {
                 cwd: targetCwd,
                 shell: false,
                 stdio: ['ignore', 'pipe', 'pipe'],

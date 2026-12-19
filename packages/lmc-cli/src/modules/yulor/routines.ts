@@ -46,10 +46,6 @@ function pad2(n: number): string {
     return String(n).padStart(2, '0');
 }
 
-function localDateStamp(d: Date): string {
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-
 export interface ParsedCronExpression {
     minute: Set<number>;
     hour: Set<number>;
@@ -276,21 +272,57 @@ export function computeRoutineDue(routine: ScheduledRoutine, nowMs: number): Rou
             dueAtMs,
         };
     }
-    const d = new Date(nowMs);
-    const day = d.getDay();
-    if (routine.scheduleKind === 'weekdays' && (day === 0 || day === 6)) {
-        return null;
-    }
+    const tz = routine.timezone?.trim() || undefined;
+    if (tz && !isValidTimeZone(tz)) return null;
     const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
-    const nowMinutes = d.getHours() * 60 + d.getMinutes();
+    const nowMinMs = Math.floor(nowMs / 60_000) * 60_000;
+    const createdMinFloor = typeof routine.createdAt === 'number' && routine.createdAt > 0
+        ? Math.floor(routine.createdAt / 60_000) * 60_000
+        : 0;
+    const nowParts = getZonedDateParts(nowMinMs, tz);
+    const nowMinutes = nowParts.hour * 60 + nowParts.minute;
     const targetMinutes = hour * 60 + minute;
-    if (nowMinutes < targetMinutes || nowMinutes > targetMinutes + CATCHUP_WINDOW_MINUTES) {
+
+    let diffMinutes = nowMinutes - targetMinutes;
+    if (diffMinutes < 0) {
+        const acrossMidnight = diffMinutes + 1440;
+        if (acrossMidnight <= CATCHUP_WINDOW_MINUTES) {
+            diffMinutes = acrossMidnight;
+        } else {
+            return null;
+        }
+    } else if (diffMinutes > CATCHUP_WINDOW_MINUTES) {
         return null;
     }
-    const dueDate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute, 0, 0);
+
+    let dueAtMs = nowMinMs - diffMinutes * 60_000;
+    let dueParts = getZonedDateParts(dueAtMs, tz);
+    const actualMinutes = dueParts.hour * 60 + dueParts.minute;
+    if (actualMinutes !== targetMinutes) {
+        let adjust = targetMinutes - actualMinutes;
+        if (adjust > 720) adjust -= 1440;
+        else if (adjust < -720) adjust += 1440;
+        dueAtMs += adjust * 60_000;
+        dueParts = getZonedDateParts(dueAtMs, tz);
+    }
+    if (dueParts.hour !== hour || dueParts.minute !== minute) {
+        return null;
+    }
+    const elapsedMs = nowMs - dueAtMs;
+    if (elapsedMs < 0 || elapsedMs >= (CATCHUP_WINDOW_MINUTES + 1) * 60_000) {
+        return null;
+    }
+    if (createdMinFloor > 0 && dueAtMs < createdMinFloor) {
+        return null;
+    }
+    if (routine.scheduleKind === 'weekdays' && (dueParts.dow === 0 || dueParts.dow === 6)) {
+        return null;
+    }
+    const dateStamp = `${dueParts.year}-${pad2(dueParts.month)}-${pad2(dueParts.day)}`;
+    const tzSuffix = tz ? `@${tz}` : '';
     return {
-        bucket: `${routine.scheduleKind}:${localDateStamp(d)}@${pad2(hour)}:${pad2(minute)}`,
-        dueAtMs: dueDate.getTime(),
+        bucket: `${routine.scheduleKind}:${dateStamp}@${pad2(hour)}:${pad2(minute)}${tzSuffix}`,
+        dueAtMs,
     };
 }
 

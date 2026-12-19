@@ -181,7 +181,7 @@ const BG_JOB_RETENTION_MS = 30 * 60 * 1000;
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.venv', '__pycache__', '.cache']);
 
 const BUILTIN_DANGEROUS_COMMAND_RULES = [
-  { id: 'destructive_rm', label: 'Destructive recursive deletion on root, drive, or home directory', re: /(?:^|[;&|()\\s])(?:rm\\s+(?:-[a-z]*[rf][a-z]*\\s+)+(?:--no-preserve-root\\s+)?(?:\\/|~|\\$HOME|\\$\\{HOME\\}|\\*|\\.\\/?)(?:\\s|$|[;&|])|(?:rmdir|rd)\\s+(?:\\/s|\\/q|\\s)+(?:[a-z]:\\\\|\\\\|~|%userprofile%)|del\\s+(?:\\/[fsq]\\s+)+(?:[a-z]:\\\\|\\\\|%userprofile%)|remove-item\\s+[^\\n]*-recurse[^\\n]*(?:[a-z]:\\\\\\s|[a-z]:\\\\"|~|\\$home|\\$env:userprofile))/i },
+  { id: 'destructive_rm', label: 'Destructive recursive deletion on root, drive, or home directory', re: /(?:^|[;&|()\\s])(?:rm\\s+(?:-[a-z]*[rf][a-z]*\\s+)+(?:--no-preserve-root\\s+)?(?:\\/|~|\\$HOME|\\$\\{HOME\\}|\\*|\\.\\/?)(?:\\s|$|[;&|])|(?:rmdir|rd)\\s+(?:\\/s|\\/q|\\s)+(?:[a-z]:\\\\|\\\\|~|%userprofile%)|del\\s+(?:\\/[fsq]\\s+)+(?:[a-z]:\\\\|\\\\|%userprofile%)|remove-item\\s+[^\\n]*-recurse[^\\n]*(?:[a-z]:\\\\(?:\\s|["';|&]|$)|~|\\$home|\\$env:userprofile))/i },
   { id: 'disk_wipe', label: 'Disk formatting, partition wiping, or raw block-device write', re: /(?:^|[;&|()\\s])(?:mkfs(?:\\.[a-z0-9]+)?\\b|diskpart\\b|fdisk\\b|parted\\b|format\\s+[a-z]:|dd\\s+[^\\n]*\\bof=\\/dev\\/)/i },
   { id: 'power_control', label: 'System shutdown, reboot, or halt command', re: /(?:^|[;&|()\\s])(?:shutdown\\b|reboot\\b|poweroff\\b|halt\\b|stop-computer\\b|restart-computer\\b)/i },
   { id: 'system_tamper', label: 'System registry, boot, service, user/group, or security defender tampering', re: /(?:^|[;&|()\\s])(?:reg\\s+(?:delete|add\\s+hklm)|bcdedit\\b|sc\\s+(?:delete|config)\\b|net\\s+(?:user|localgroup\\s+administrators)\\b|useradd\\b|usermod\\b|passwd\\b|visudo\\b|chmod\\s+-R\\s+777\\s+\\/|set-mppreference\\b|add-mppreference\\b)/i },
@@ -190,6 +190,18 @@ const BUILTIN_DANGEROUS_COMMAND_RULES = [
 ];
 
 const SELF_TAMPER_RE = /(?:\\.yulor-companion(?:[\\\\/]|$)|yulor-companion\\.mjs|YULOR_COMPANION_HOME)/i;
+const SAFE_EXEC_BINARY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+const DEFAULT_ALLOWED_EXEC_BINARIES = new Set([
+  'git', 'rg', 'grep', 'find', 'fd', 'ag', 'tree', 'ls', 'dir', 'cat', 'head', 'tail', 'wc', 'sort', 'uniq', 'diff',
+  'pwd', 'which', 'where', 'stat', 'file', 'echo', 'printf', 'uname', 'whoami', 'date',
+  'node', 'npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx', 'deno', 'tsc', 'tsx', 'vitest', 'jest', 'eslint', 'prettier', 'vite', 'next', 'turbo', 'biome',
+  'python', 'python3', 'py', 'pip', 'pip3', 'uv', 'uvx', 'pytest', 'ruff', 'mypy', 'poetry', 'pdm', 'flake8', 'black',
+  'go', 'cargo', 'rustc', 'rustup', 'make', 'cmake', 'ninja', 'gcc', 'g++', 'clang', 'clang++', 'javac', 'java', 'mvn', 'gradle', 'dotnet', 'swift', 'xcodebuild',
+  'docker', 'kubectl', 'helm', 'terraform', 'gh', 'jq', 'yq', 'sqlite3', 'psql', 'mysql', 'redis-cli', 'curl', 'wget',
+]);
+const FIND_EXEC_FLAGS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+const PS_ENCODED_CMD_RE = /(?:^|[\\s;|&(])(?:powershell(?:\\.exe)?|pwsh(?:\\.exe)?)\\b[^\\n;|&]{0,512}\\s-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+['"]?([A-Za-z0-9+/=]{8,32768})['"]?/gi;
+const ARGV_WIN_CMD_METACHAR_RE = /[%&|<>^"()!\\r\\n\\0]/;
 
 function killTree(pid, detached) {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
@@ -503,9 +515,30 @@ function sanitizePolicyPorts(raw, maxItems) {
   return out;
 }
 
+function sanitizePolicyBinaries(raw, maxItems = 32) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase().replace(/\\.(?:exe|cmd|bat)$/i, '');
+    if (!clean || !SAFE_EXEC_BINARY_RE.test(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 function normalizePolicy(raw, baseConfig) {
   const obj = raw && typeof raw === 'object' ? raw : {};
   const allowExec = typeof obj.allowExec === 'boolean' ? obj.allowExec : true;
+  const execMode = obj.execMode === 'argv-allowlist'
+    ? 'argv-allowlist'
+    : (obj.execMode === 'shell' ? 'shell' : (baseConfig?.execMode === 'argv-allowlist' ? 'argv-allowlist' : 'shell'));
+  const allowedExecBinaries = obj.allowedExecBinaries !== undefined
+    ? sanitizePolicyBinaries(obj.allowedExecBinaries, 32)
+    : sanitizePolicyBinaries(baseConfig?.allowedExecBinaries, 32);
   const blockDangerousCommands = typeof obj.blockDangerousCommands === 'boolean' ? obj.blockDangerousCommands : true;
   const allowFsWrite = typeof obj.allowFsWrite === 'boolean' ? obj.allowFsWrite : true;
   const allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : (baseConfig ? baseConfig.allowDesktop !== false : true);
@@ -525,8 +558,8 @@ function normalizePolicy(raw, baseConfig) {
   const customDenyPatterns = sanitizePolicyStrings(obj.customDenyPatterns, 40, 200);
   const customAllowPatterns = sanitizePolicyStrings(obj.customAllowPatterns, 40, 200);
   let preset = ['strict', 'unrestricted', 'readonly', 'custom'].includes(obj.preset) ? obj.preset : 'strict';
-  const matchesStrict = allowExec && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
-  const matchesUnrestricted = allowExec && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
+  const matchesStrict = allowExec && execMode === 'shell' && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
+  const matchesUnrestricted = allowExec && execMode === 'shell' && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
   const matchesReadonly = !allowExec && !allowFsWrite && !allowDesktop && !allowClipboard && allowBrowser;
   if (preset === 'strict' && !matchesStrict) preset = 'custom';
   else if (preset === 'unrestricted' && !matchesUnrestricted) preset = 'custom';
@@ -534,6 +567,8 @@ function normalizePolicy(raw, baseConfig) {
   return {
     preset,
     allowExec,
+    execMode,
+    allowedExecBinaries,
     blockDangerousCommands,
     allowFsWrite,
     allowDesktop,
@@ -585,7 +620,217 @@ function matchesUserPattern(command, rawPattern) {
   return command.toLowerCase().includes(pat.toLowerCase());
 }
 
-function evaluateExecPolicy(command, policy) {
+function deobfuscateForInspection(raw) {
+  const s = String(raw || '').slice(0, 65536);
+  // Strip empty quote splices (r""m, r''m), quote-spliced path tokens (.yulor'-'companion),
+  // word-internal PowerShell backtick escapes without breaking markdown inline code spans,
+  // and CMD caret escapes inside word/path tokens.
+  const withoutQuotes = s
+    .replace(/""|''/g, '')
+    .replace(/([a-zA-Z0-9._/\\\\-])['"]([a-zA-Z0-9._/\\\\-])/g, '$1$2')
+    .replace(/([a-zA-Z0-9._/\\\\-])['"]([a-zA-Z0-9._/\\\\-])/g, '$1$2')
+    .replace(/([a-zA-Z0-9._-])\`([a-zA-Z0-9._-])/g, '$1$2')
+    .replace(/([a-zA-Z0-9._-])\`([a-zA-Z0-9._-])/g, '$1$2')
+    .replace(/\\^([a-zA-Z0-9._/\\\\-])/g, '$1');
+  // Also create a POSIX-backslash-unescaped view (e.g. r\\m -> rm) while keeping slash-normalized copy.
+  const posixUnescaped = withoutQuotes.replace(/(?<![a-zA-Z]:)\\\\([a-zA-Z0-9._-])/g, '$1');
+  const slashNormalized = withoutQuotes.replace(/\\\\/g, '/');
+  return Array.from(new Set([withoutQuotes, posixUnescaped, slashNormalized]));
+}
+
+function buildInspectionViews(command) {
+  const raw = String(command || '');
+  const views = new Set([raw]);
+  for (const v of deobfuscateForInspection(raw)) {
+    if (v) views.add(v);
+  }
+  // Decode PowerShell -EncodedCommand / -enc / -ec UTF-16LE (and ASCII/UTF-8 fallback) payloads.
+  const candidatesToDecode = Array.from(views);
+  for (const text of candidatesToDecode) {
+    PS_ENCODED_CMD_RE.lastIndex = 0;
+    let match;
+    while ((match = PS_ENCODED_CMD_RE.exec(text)) !== null) {
+      const b64 = match[1];
+      if (!b64 || b64.length > 65536) continue;
+      try {
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length >= 2) {
+          const utf16 = buf.toString('utf16le').replace(/\\0/g, '').trim();
+          if (utf16 && /[a-zA-Z0-9/\\\\._-]/.test(utf16)) {
+            views.add(utf16);
+            for (const dv of deobfuscateForInspection(utf16)) views.add(dv);
+          }
+          const utf8 = buf.toString('utf8').replace(/\\0/g, '').trim();
+          if (utf8 && utf8 !== utf16 && /^[\\x20-\\x7E\\r\\n\\t]+$/.test(utf8)) {
+            views.add(utf8);
+            for (const dv of deobfuscateForInspection(utf8)) views.add(dv);
+          }
+        }
+      } catch {}
+    }
+  }
+  return Array.from(views);
+}
+
+function getResolvedCompanionBaseTokens() {
+  const bases = [path.resolve(BASE_DIR), resolveCanonicalPath(BASE_DIR)];
+  const tokens = new Set();
+  for (const b of bases) {
+    const norm = String(b || '').replace(/\\\\/g, '/').replace(/\\/+$/, '').toLowerCase();
+    // Require at least 2 path segments so a degenerate root never false-positives.
+    if (norm && norm.split('/').filter(Boolean).length >= 2) {
+      tokens.add(norm);
+    }
+  }
+  return Array.from(tokens);
+}
+
+function isSelfTamperView(view) {
+  if (SELF_TAMPER_RE.test(view)) return true;
+  const slashLower = String(view || '').replace(/\\\\/g, '/').toLowerCase();
+  for (const baseToken of getResolvedCompanionBaseTokens()) {
+    const idx = slashLower.indexOf(baseToken);
+    if (idx >= 0) {
+      const nextChar = slashLower[idx + baseToken.length];
+      if (!nextChar || nextChar === '/' || /[\\s'"\\);|&]/.test(nextChar)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function tokenizeArgvCommand(rawCommand) {
+  const s = String(rawCommand || '').trim();
+  if (!s) return { ok: false, error: 'Missing command' };
+  if (/[\\r\\n\\0]/.test(s)) {
+    return { ok: false, error: 'Multiline or control-character commands are not allowed in argv-allowlist mode.' };
+  }
+  const tokens = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let tokenStarted = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') {
+        inDouble = false;
+      } else if (ch === '\\\\' && process.platform !== 'win32' && i + 1 < s.length && ['"', '\\\\', '$', '\`'].includes(s[i + 1])) {
+        cur += s[i + 1];
+        i += 1;
+      } else if (ch === '\`' || (ch === '$' && s[i + 1] === '(')) {
+        return { ok: false, error: 'Shell command substitution is not allowed in argv-allowlist mode.' };
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      tokenStarted = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      tokenStarted = true;
+      continue;
+    }
+    if (/[\\s]/.test(ch)) {
+      if (tokenStarted) {
+        tokens.push(cur);
+        cur = '';
+        tokenStarted = false;
+      }
+      continue;
+    }
+    if ('|&;<>()\`'.includes(ch) || (ch === '$' && (s[i + 1] === '(' || s[i + 1] === '{'))) {
+      return { ok: false, error: 'Shell operators, pipes, redirections, and substitutions are disabled in argv-allowlist mode (switch execMode to shell if needed).' };
+    }
+    if (ch === '\\\\' && process.platform !== 'win32' && i + 1 < s.length) {
+      cur += s[i + 1];
+      i += 1;
+      tokenStarted = true;
+      continue;
+    }
+    cur += ch;
+    tokenStarted = true;
+  }
+  if (inSingle || inDouble) {
+    return { ok: false, error: 'Unclosed quote in command.' };
+  }
+  if (tokenStarted) tokens.push(cur);
+  if (tokens.length === 0) return { ok: false, error: 'Empty command.' };
+  return { ok: true, argv: tokens };
+}
+
+function prepareAllowlistedArgv(command, cwd, policy) {
+  const parsed = tokenizeArgvCommand(command);
+  if (!parsed.ok) {
+    return { ok: false, ruleId: 'argv_syntax_blocked', reason: parsed.error };
+  }
+  const [rawBin, ...restArgs] = parsed.argv;
+  const allowSet = new Set(DEFAULT_ALLOWED_EXEC_BINARIES);
+  for (const extra of policy.allowedExecBinaries || []) {
+    allowSet.add(String(extra).toLowerCase());
+  }
+
+  let execFile = rawBin;
+  let canonicalName = '';
+  const hasSlash = rawBin.includes('/') || rawBin.includes('\\\\');
+  if (hasSlash) {
+    const normBin = rawBin.replace(/\\\\/g, '/');
+    const isLocalProjectBin =
+      /^\\.?\\/?node_modules\\/\\.bin\\/[a-zA-Z0-9._+-]+$/.test(normBin) ||
+      /^\\.?\\/?\\.venv\\/(?:bin|Scripts)\\/[a-zA-Z0-9._+-]+$/.test(normBin);
+    if (!isLocalProjectBin || normBin.includes('..')) {
+      return {
+        ok: false,
+        ruleId: 'argv_binary_not_allowed',
+        reason: 'Arbitrary executable paths are blocked in argv-allowlist mode; use an allowlisted binary name or ./node_modules/.bin/<tool>.',
+      };
+    }
+    const candidatePath = path.resolve(cwd, rawBin);
+    const rel = path.relative(path.resolve(cwd), candidatePath);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      return { ok: false, ruleId: 'argv_binary_not_allowed', reason: 'Local binary path escapes cwd.' };
+    }
+    canonicalName = path.basename(normBin).toLowerCase().replace(/\\.(?:exe|cmd|bat)$/i, '');
+    execFile = candidatePath;
+  } else {
+    canonicalName = rawBin.toLowerCase().replace(/\\.(?:exe|cmd|bat)$/i, '');
+  }
+
+  if (!SAFE_EXEC_BINARY_RE.test(canonicalName) || !allowSet.has(canonicalName)) {
+    return {
+      ok: false,
+      ruleId: 'argv_binary_not_allowed',
+      reason: 'Executable "' + rawBin + '" is not in the argv-allowlist (add it to allowedExecBinaries or switch execMode to shell).',
+    };
+  }
+  if (canonicalName === 'find') {
+    for (const arg of restArgs) {
+      if (FIND_EXEC_FLAGS.has(String(arg).toLowerCase())) {
+        return {
+          ok: false,
+          ruleId: 'argv_syntax_blocked',
+          reason: 'find -exec/-execdir/-ok/-okdir is disabled in argv-allowlist mode.',
+        };
+      }
+    }
+  }
+  return { ok: true, file: execFile, args: restArgs, binaryName: canonicalName };
+}
+
+function evaluateExecPolicy(command, policy, cwd) {
   if (!policy.allowExec) {
     return {
       allowed: false,
@@ -593,39 +838,65 @@ function evaluateExecPolicy(command, policy) {
       reason: 'Shell command execution is disabled by device security policy (enable in Yulor device settings or ~/.yulor-companion/policy.json).',
     };
   }
-  if (SELF_TAMPER_RE.test(command)) {
+  if (cwd && isCompanionInternalPath(cwd)) {
     return {
       allowed: false,
       ruleId: 'companion_self_protection',
-      reason: 'Refused: commands targeting ~/.yulor-companion are blocked to protect local policy, token, and audit integrity.',
+      reason: 'Refused: commands with working directory inside Companion home are blocked to protect local policy, token, and audit integrity.',
     };
   }
-  for (const deny of policy.customDenyPatterns || []) {
-    if (matchesUserPattern(command, deny)) {
+  const views = buildInspectionViews(command);
+  for (const view of views) {
+    if (isSelfTamperView(view)) {
       return {
         allowed: false,
-        ruleId: 'custom_deny',
-        reason: 'Command blocked by member custom deny rule: ' + deny,
+        ruleId: 'companion_self_protection',
+        reason: 'Refused: commands targeting ~/.yulor-companion (or Companion home, policy, lock, or audit files) are blocked to protect local policy, token, and audit integrity.',
       };
     }
   }
-  for (const allow of policy.customAllowPatterns || []) {
-    if (matchesUserPattern(command, allow)) {
-      return { allowed: true, matchedAllow: allow };
-    }
-  }
-  if (policy.blockDangerousCommands) {
-    for (const rule of BUILTIN_DANGEROUS_COMMAND_RULES) {
-      if (rule.re.test(command)) {
+  for (const deny of policy.customDenyPatterns || []) {
+    for (const view of views) {
+      if (matchesUserPattern(view, deny)) {
         return {
           allowed: false,
-          ruleId: rule.id,
-          reason: 'Command blocked by built-in high-risk guard (' + rule.id + ': ' + rule.label + '). Add a custom allow pattern or switch preset if intentional.',
+          ruleId: 'custom_deny',
+          reason: 'Command blocked by member custom deny rule: ' + deny,
         };
       }
     }
   }
-  return { allowed: true };
+  let argvExec = null;
+  if (policy.execMode === 'argv-allowlist') {
+    const prep = prepareAllowlistedArgv(command, cwd || HOME_DIR, policy);
+    if (!prep.ok) {
+      return {
+        allowed: false,
+        ruleId: prep.ruleId,
+        reason: prep.reason,
+      };
+    }
+    argvExec = { file: prep.file, args: prep.args, binaryName: prep.binaryName };
+  }
+  for (const allow of policy.customAllowPatterns || []) {
+    if (matchesUserPattern(command, allow)) {
+      return { allowed: true, matchedAllow: allow, argvExec };
+    }
+  }
+  if (policy.blockDangerousCommands) {
+    for (const view of views) {
+      for (const rule of BUILTIN_DANGEROUS_COMMAND_RULES) {
+        if (rule.re.test(view)) {
+          return {
+            allowed: false,
+            ruleId: rule.id,
+            reason: 'Command blocked by built-in high-risk guard (' + rule.id + ': ' + rule.label + '). Add a custom allow pattern or switch preset if intentional.',
+          };
+        }
+      }
+    }
+  }
+  return { allowed: true, argvExec };
 }
 
 function appendAuditEntry(policy, entry, memberId) {
@@ -1453,8 +1724,104 @@ async function runWinPowerShell(ps, options = {}) {
   }
 }
 
+function buildExecChildEnv(enrichPosixPath = false) {
+  const childEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v !== 'string') continue;
+    if (/^YULOR_COMPANION_/i.test(k)) continue;
+    childEnv[k] = v;
+  }
+  // Launchd / systemd user services often start with a minimal PATH (/usr/bin:/bin).
+  // Append existing common dev-tool directories as fallback for shell-free argv-allowlist runs.
+  if (enrichPosixPath && process.platform !== 'win32') {
+    const existing = String(childEnv.PATH || '').split(path.delimiter).filter(Boolean);
+    const seen = new Set(existing);
+    const extras = [
+      path.dirname(process.execPath),
+      '/opt/homebrew/bin',
+      '/opt/homebrew/sbin',
+      '/usr/local/bin',
+      path.join(HOME_DIR, '.local', 'bin'),
+      path.join(HOME_DIR, '.cargo', 'bin'),
+      path.join(HOME_DIR, '.bun', 'bin'),
+      path.join(HOME_DIR, '.volta', 'bin'),
+      path.join(HOME_DIR, '.npm-global', 'bin'),
+    ];
+    for (const dir of extras) {
+      if (dir && !seen.has(dir) && existsSync(dir)) {
+        existing.push(dir);
+        seen.add(dir);
+      }
+    }
+    childEnv.PATH = existing.join(path.delimiter);
+  }
+  return childEnv;
+}
+
+function resolveWindowsBinaryPath(rawFile) {
+  if (path.isAbsolute(rawFile) || rawFile.includes('\\\\') || rawFile.includes('/')) {
+    return rawFile;
+  }
+  const pathDirs = String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+  const hasExt = /\\.(?:exe|cmd|bat|com)$/i.test(rawFile);
+  const exts = hasExt ? [''] : ['.exe', '.com', '.cmd', '.bat'];
+  for (const dir of pathDirs) {
+    for (const ext of exts) {
+      const cand = path.join(dir, rawFile + ext);
+      try {
+        if (existsSync(cand) && statSync(cand).isFile()) return cand;
+      } catch {}
+    }
+  }
+  return rawFile;
+}
+
+function spawnArgvCommand(argvExec, cwd) {
+  const detached = process.platform !== 'win32';
+  const env = buildExecChildEnv(true);
+  if (process.platform === 'win32') {
+    const resolved = resolveWindowsBinaryPath(argvExec.file);
+    if (/\\.(?:cmd|bat)$/i.test(resolved)) {
+      const allParts = [resolved, ...argvExec.args];
+      for (const part of allParts) {
+        if (ARGV_WIN_CMD_METACHAR_RE.test(part) || (/\\s/.test(part) && part.endsWith('\\\\'))) {
+          throw new Error('Blocked unsafe Windows batch metacharacter in argv-allowlist mode.');
+        }
+      }
+      const quoted = allParts.map((a) => (/\\s/.test(a) ? '"' + a + '"' : a)).join(' ');
+      const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+      const proc = spawn(comspec, ['/d', '/s', '/c', '"' + quoted + '"'], {
+        cwd,
+        env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      });
+      return { proc, detached: false };
+    }
+    const proc = spawn(resolved, argvExec.args, {
+      cwd,
+      env,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    return { proc, detached: false };
+  }
+  const proc = spawn(argvExec.file, argvExec.args, {
+    cwd,
+    env,
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached,
+  });
+  return { proc, detached };
+}
+
 function spawnShellCommand(command, cwd) {
   const detached = process.platform !== 'win32';
+  const env = buildExecChildEnv();
   if (process.platform === 'win32') {
     const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' + command;
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
@@ -1463,6 +1830,7 @@ function spawnShellCommand(command, cwd) {
       : ['-NoProfile', '-NonInteractive', '-Command', psScript];
     const proc = spawn('powershell.exe', psArgs, {
       cwd,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -1471,6 +1839,7 @@ function spawnShellCommand(command, cwd) {
   const sh = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
   const proc = spawn(sh, ['-lc', command], {
     cwd,
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached,
   });
@@ -1482,7 +1851,7 @@ async function handleExec(body, policy, memberId) {
   if (!command.trim()) return { ok: false, error: 'Missing command' };
   const cwd = resolveUserPath(body.cwd);
   assertAllowedClientRoot(policy, cwd);
-  const verdict = evaluateExecPolicy(command, policy);
+  const verdict = evaluateExecPolicy(command, policy, cwd);
   if (!verdict.allowed) {
     appendAuditEntry(policy, {
       endpoint: '/rpc/exec',
@@ -1497,7 +1866,18 @@ async function handleExec(body, policy, memberId) {
   const timeoutMs = Math.min(180_000, Math.max(1000, Number(body.timeoutMs) || 30_000));
   const started = Date.now();
   return new Promise((resolveExec) => {
-    const { proc, detached } = spawnShellCommand(command, cwd);
+    let proc;
+    let detached;
+    try {
+      const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd);
+      proc = spawned.proc;
+      detached = spawned.detached;
+    } catch (spawnErr) {
+      const reason = String(spawnErr?.message || spawnErr);
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'blocked', ruleId: 'argv_spawn_blocked', reason, summary: command.slice(0, 260), cwd }, memberId);
+      resolveExec({ ok: false, blocked: true, ruleId: 'argv_spawn_blocked', cwd, error: reason });
+      return;
+    }
     let stdout = '';
     let stderr = '';
     let truncated = false;
@@ -1567,7 +1947,7 @@ async function handleExecStart(body, policy, memberId) {
   if (!command.trim()) return { ok: false, error: 'Missing command' };
   const cwd = resolveUserPath(body.cwd);
   assertAllowedClientRoot(policy, cwd);
-  const verdict = evaluateExecPolicy(command, policy);
+  const verdict = evaluateExecPolicy(command, policy, cwd);
   if (!verdict.allowed) {
     appendAuditEntry(policy, {
       endpoint: '/rpc/exec/start',
@@ -1588,8 +1968,18 @@ async function handleExecStart(body, policy, memberId) {
   }
   const timeoutMs = Math.min(1_800_000, Math.max(5_000, Number(body.timeoutMs) || 600_000));
   const jobId = 'job-' + randomUUID().slice(0, 12);
+  let proc;
+  let detached;
+  try {
+    const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd);
+    proc = spawned.proc;
+    detached = spawned.detached;
+  } catch (spawnErr) {
+    const reason = String(spawnErr?.message || spawnErr);
+    appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'blocked', ruleId: 'argv_spawn_blocked', reason, summary: command.slice(0, 260), cwd }, memberId);
+    return { ok: false, blocked: true, ruleId: 'argv_spawn_blocked', cwd, error: reason };
+  }
   appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'allow', summary: command.slice(0, 260), cwd }, memberId);
-  const { proc, detached } = spawnShellCommand(command, cwd);
   const job = {
     jobId,
     ownerId: memberId || 'legacy',
@@ -7980,6 +8370,26 @@ export async function updateLanCompanionPolicyViaSsh(opts: {
     }
 
     const normalized = normalizeLanCompanionSecurityPolicy(opts.policy, device.companion.policy);
+    const wantsArgvAllowlist =
+        normalized.execMode === 'argv-allowlist' || (normalized.allowedExecBinaries?.length ?? 0) > 0;
+    const compareCompanionVer = (a: string, b: string): number => {
+        const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+        const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+        for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+            const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+            if (diff !== 0) return diff;
+        }
+        return 0;
+    };
+    if (wantsArgvAllowlist && device.companion.version && compareCompanionVer(device.companion.version, '1.7.0') < 0) {
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: `当前增强组件版本（v${device.companion.version}）尚未支持「白名单直跑（argv-allowlist）」模式；请先点击「更新」升级至 v${YULOR_COMPANION_VERSION} 后重试。`,
+            statusCode: 409,
+        };
+    }
     try {
         const res = await fetch(`${endpoint.baseUrl}/rpc/policy/update`, {
             method: 'POST',
@@ -8020,7 +8430,22 @@ export async function updateLanCompanionPolicyViaSsh(opts: {
             };
         }
 
-        const savedPolicy = normalizeLanCompanionSecurityPolicy(data.policy as Record<string, unknown>);
+        const remotePolicyRaw = data.policy as Record<string, unknown>;
+        if (
+            wantsArgvAllowlist
+            && ((normalized.execMode === 'argv-allowlist' && remotePolicyRaw.execMode !== 'argv-allowlist')
+                || ((normalized.allowedExecBinaries?.length ?? 0) > 0 && !Array.isArray(remotePolicyRaw.allowedExecBinaries)))
+        ) {
+            return {
+                ok: false,
+                alias: device.alias,
+                devices: sanitizeLanDevicesForClient(sshInfo.devices),
+                error: `客户机当前运行的增强组件未确认支持「白名单直跑（argv-allowlist）」模式；请先点击「更新」升级至 v${YULOR_COMPANION_VERSION} 后重试。`,
+                statusCode: 409,
+            };
+        }
+
+        const savedPolicy = normalizeLanCompanionSecurityPolicy(remotePolicyRaw);
         const updated = updateSharedLanDeviceCompanionMeta({
             accountId: opts.accountId,
             accountUsername: opts.accountUsername,

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface ActiveTerminalMeta {
@@ -179,10 +180,16 @@ export class WorkspaceTerminalManager {
 
         if (ptyHost) {
             try {
+                const ptyEnv = { ...process.env, ...isolatedHomeEnv, ...(this.options.extraEnv ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+                const wrappedPty = wrapCommandForSharedLinuxSandbox(invocation.executable, invocation.args, {
+                    cwd,
+                    env: ptyEnv,
+                    attachTty: true,
+                });
                 const helper = fork(ptyHost, [], {
                     cwd,
                     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-                    env: { ...process.env, ...isolatedHomeEnv, ...(this.options.extraEnv ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+                    env: ptyEnv,
                 });
                 entry = {
                     id,
@@ -233,8 +240,8 @@ export class WorkspaceTerminalManager {
                 });
                 helper.send({
                     type: 'start',
-                    executable: invocation.executable,
-                    args: invocation.args,
+                    executable: wrappedPty.command,
+                    args: wrappedPty.args,
                     options: { name: 'xterm-256color', cols, rows, cwd },
                 });
             } catch {
@@ -258,22 +265,27 @@ export class WorkspaceTerminalManager {
         invocation: { executable: string; args: string[] },
         args: { command?: string; reason?: string; awaitingHandoff?: boolean },
     ): ManagedTerminal {
-        const child = spawn(invocation.executable, invocation.args, {
+        const pipeEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            ...(this.options.confinedRoot
+                ? {
+                    HOME: process.env.LMC_SHARED_USER_ROOT?.trim() || resolve(this.options.confinedRoot),
+                    ...(process.platform === 'win32'
+                        ? { USERPROFILE: process.env.LMC_SHARED_USER_ROOT?.trim() || resolve(this.options.confinedRoot) }
+                        : {}),
+                }
+                : {}),
+            ...(this.options.extraEnv ?? {}),
+            TERM: 'xterm-256color',
+        };
+        const wrappedPipe = wrapCommandForSharedLinuxSandbox(invocation.executable, invocation.args, {
+            cwd,
+            env: pipeEnv,
+        });
+        const child = spawn(wrappedPipe.command, wrappedPipe.args, {
             cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: {
-                ...process.env,
-                ...(this.options.confinedRoot
-                    ? {
-                        HOME: process.env.LMC_SHARED_USER_ROOT?.trim() || resolve(this.options.confinedRoot),
-                        ...(process.platform === 'win32'
-                            ? { USERPROFILE: process.env.LMC_SHARED_USER_ROOT?.trim() || resolve(this.options.confinedRoot) }
-                            : {}),
-                    }
-                    : {}),
-                ...(this.options.extraEnv ?? {}),
-                TERM: 'xterm-256color',
-            },
+            env: pipeEnv,
         });
         const entry: ManagedTerminal = {
             id,

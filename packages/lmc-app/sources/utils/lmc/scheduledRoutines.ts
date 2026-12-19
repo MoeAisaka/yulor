@@ -259,18 +259,55 @@ export function computeRoutineBucket(routine: ScheduledRoutine, nowMs: number): 
         const intervalMs = Math.max(5, routine.intervalMinutes ?? 60) * 60_000;
         return `interval:${Math.floor(nowMs / intervalMs)}`;
     }
-    const d = new Date(nowMs);
-    const day = d.getDay();
-    if (routine.scheduleKind === 'weekdays' && (day === 0 || day === 6)) {
-        return null;
-    }
+    const tz = routine.timezone?.trim() || undefined;
+    if (tz && !isValidTimeZone(tz)) return null;
     const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
-    const nowMinutes = d.getHours() * 60 + d.getMinutes();
+    const nowMinMs = Math.floor(nowMs / 60_000) * 60_000;
+    const createdMinFloor = typeof routine.createdAt === 'number' && routine.createdAt > 0
+        ? Math.floor(routine.createdAt / 60_000) * 60_000
+        : 0;
+    const nowParts = getZonedDateParts(nowMinMs, tz);
+    const nowMinutes = nowParts.hour * 60 + nowParts.minute;
     const targetMinutes = hour * 60 + minute;
-    if (nowMinutes < targetMinutes || nowMinutes > targetMinutes + CATCHUP_WINDOW_MINUTES) {
+
+    let diffMinutes = nowMinutes - targetMinutes;
+    if (diffMinutes < 0) {
+        const acrossMidnight = diffMinutes + 1440;
+        if (acrossMidnight <= CATCHUP_WINDOW_MINUTES) {
+            diffMinutes = acrossMidnight;
+        } else {
+            return null;
+        }
+    } else if (diffMinutes > CATCHUP_WINDOW_MINUTES) {
         return null;
     }
-    return `${routine.scheduleKind}:${localDateStamp(d)}@${pad2(hour)}:${pad2(minute)}`;
+
+    let dueAtMs = nowMinMs - diffMinutes * 60_000;
+    let dueParts = getZonedDateParts(dueAtMs, tz);
+    const actualMinutes = dueParts.hour * 60 + dueParts.minute;
+    if (actualMinutes !== targetMinutes) {
+        let adjust = targetMinutes - actualMinutes;
+        if (adjust > 720) adjust -= 1440;
+        else if (adjust < -720) adjust += 1440;
+        dueAtMs += adjust * 60_000;
+        dueParts = getZonedDateParts(dueAtMs, tz);
+    }
+    if (dueParts.hour !== hour || dueParts.minute !== minute) {
+        return null;
+    }
+    const elapsedMs = nowMs - dueAtMs;
+    if (elapsedMs < 0 || elapsedMs >= (CATCHUP_WINDOW_MINUTES + 1) * 60_000) {
+        return null;
+    }
+    if (createdMinFloor > 0 && dueAtMs < createdMinFloor) {
+        return null;
+    }
+    if (routine.scheduleKind === 'weekdays' && (dueParts.dow === 0 || dueParts.dow === 6)) {
+        return null;
+    }
+    const dateStamp = `${dueParts.year}-${pad2(dueParts.month)}-${pad2(dueParts.day)}`;
+    const tzSuffix = tz ? `@${tz}` : '';
+    return `${routine.scheduleKind}:${dateStamp}@${pad2(hour)}:${pad2(minute)}${tzSuffix}`;
 }
 
 /**
@@ -311,7 +348,8 @@ export function formatRoutineScheduleSummary(routine: ScheduledRoutine): string 
     }
     const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
     const time = `${pad2(hour)}:${pad2(minute)}`;
-    return `${routine.scheduleKind === 'weekdays' ? `工作日 ${time}` : `每天 ${time}`}${suffix}`;
+    const tzPart = routine.timezone?.trim() ? ` (${routine.timezone.trim()})` : '';
+    return `${routine.scheduleKind === 'weekdays' ? `工作日 ${time}` : `每天 ${time}`}${tzPart}${suffix}`;
 }
 
 export function formatNextRunLabel(routine: ScheduledRoutine, nowMs: number): string {
@@ -338,6 +376,23 @@ export function formatNextRunLabel(routine: ScheduledRoutine, nowMs: number): st
         return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
     }
     const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
+    const tz = routine.timezone?.trim() || undefined;
+    if (tz) {
+        if (!isValidTimeZone(tz)) return '时区无效';
+        const equivCron = `${minute} ${hour} * * ${routine.scheduleKind === 'weekdays' ? '1-5' : '*'}`;
+        let nextMs = findNextCronRunMs(equivCron, nowMs, tz);
+        if (nextMs && routine.lastBucket && routine.lastBucket === computeRoutineBucket(routine, nextMs)) {
+            nextMs = findNextCronRunMs(equivCron, nextMs, tz);
+        }
+        if (!nextMs) return '表达式无效';
+        const d = new Date(nowMs);
+        const candidate = new Date(nextMs);
+        const time = `${pad2(candidate.getHours())}:${pad2(candidate.getMinutes())}`;
+        if (localDateStamp(candidate) === localDateStamp(d)) return `今天 ${time}`;
+        const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+        if (localDateStamp(candidate) === localDateStamp(tomorrow)) return `明天 ${time}`;
+        return `${candidate.getMonth() + 1}/${candidate.getDate()} ${time}`;
+    }
     const d = new Date(nowMs);
     const candidate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute, 0, 0);
     if (candidate.getTime() <= nowMs || routine.lastBucket === computeRoutineBucket(routine, candidate.getTime())) {

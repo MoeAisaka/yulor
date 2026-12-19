@@ -38,15 +38,18 @@ export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
 export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
 export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
 export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
-export const LATEST_YULOR_COMPANION_VERSION = '1.6.0';
+export const LATEST_YULOR_COMPANION_VERSION = '1.7.0';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
 export type LanCompanionSecurityPreset = 'strict' | 'unrestricted' | 'readonly' | 'custom';
+export type LanCompanionExecMode = 'shell' | 'argv-allowlist';
 
 export interface LanCompanionSecurityPolicy {
     preset: LanCompanionSecurityPreset;
     allowExec: boolean;
+    execMode?: LanCompanionExecMode;
+    allowedExecBinaries?: string[];
     blockDangerousCommands: boolean;
     allowFsWrite: boolean;
     allowDesktop: boolean;
@@ -75,6 +78,8 @@ export interface LanCompanionAuditEntry {
 export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy = {
     preset: 'strict',
     allowExec: true,
+    execMode: 'shell',
+    allowedExecBinaries: [],
     blockDangerousCommands: true,
     allowFsWrite: true,
     allowDesktop: true,
@@ -87,6 +92,23 @@ export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy =
     customDenyPatterns: [],
     customAllowPatterns: [],
 };
+
+const SAFE_EXEC_BINARY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+
+function normalizePolicyBinaryList(raw: unknown, maxItems = 32): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+        if (!clean || !SAFE_EXEC_BINARY_RE.test(clean) || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out;
+}
 
 function normalizePolicyPortList(raw: unknown, maxItems = 16): number[] {
     if (!Array.isArray(raw)) return [];
@@ -135,6 +157,14 @@ export function normalizeLanCompanionSecurityPolicy(
             : base.preset;
 
     let allowExec = typeof obj.allowExec === 'boolean' ? obj.allowExec : base.allowExec;
+    const execMode: LanCompanionExecMode = obj.execMode === 'argv-allowlist'
+        ? 'argv-allowlist'
+        : obj.execMode === 'shell'
+            ? 'shell'
+            : (base.execMode === 'argv-allowlist' ? 'argv-allowlist' : 'shell');
+    const allowedExecBinaries = obj.allowedExecBinaries !== undefined
+        ? normalizePolicyBinaryList(obj.allowedExecBinaries, 32)
+        : normalizePolicyBinaryList(base.allowedExecBinaries, 32);
     let blockDangerousCommands = typeof obj.blockDangerousCommands === 'boolean' ? obj.blockDangerousCommands : base.blockDangerousCommands;
     let allowFsWrite = typeof obj.allowFsWrite === 'boolean' ? obj.allowFsWrite : base.allowFsWrite;
     let allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : base.allowDesktop;
@@ -158,8 +188,8 @@ export function normalizeLanCompanionSecurityPolicy(
         : normalizePolicyStringList(base.customAllowPatterns, 40, 200);
 
     // Derive accurate preset label if flags differ from preset defaults
-    const matchesStrict = allowExec && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
-    const matchesUnrestricted = allowExec && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
+    const matchesStrict = allowExec && execMode === 'shell' && blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser;
+    const matchesUnrestricted = allowExec && execMode === 'shell' && !blockDangerousCommands && allowFsWrite && allowDesktop && allowClipboard && allowBrowser && allowedRoots.length === 0 && customDenyPatterns.length === 0;
     const matchesReadonly = !allowExec && !allowFsWrite && !allowDesktop && !allowClipboard && allowBrowser;
     if (preset === 'strict' && !matchesStrict) preset = 'custom';
     else if (preset === 'unrestricted' && !matchesUnrestricted) preset = 'custom';
@@ -168,6 +198,8 @@ export function normalizeLanCompanionSecurityPolicy(
     return {
         preset,
         allowExec,
+        execMode,
+        allowedExecBinaries,
         blockDangerousCommands,
         allowFsWrite,
         allowDesktop,

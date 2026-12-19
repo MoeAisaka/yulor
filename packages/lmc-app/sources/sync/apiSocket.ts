@@ -1,6 +1,11 @@
 import { isPlatformRestarting, resetPlatformConnection } from './platformNotice';
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
-import { isSessionStartRpc, SESSION_START_ACK_TIMEOUT_MS } from 'lmc-wire';
+import {
+    isMigrationTransferRpc,
+    isSessionStartRpc,
+    MIGRATION_TRANSFER_ACK_TIMEOUT_MS,
+    SESSION_START_ACK_TIMEOUT_MS,
+} from 'lmc-wire';
 import { io, Socket } from 'socket.io-client';
 import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
@@ -210,8 +215,13 @@ class ApiSocket {
         if (!socket) {
             throw new RpcUnavailableError(isPlatformRestarting() ? 'server-updating' : 'not-connected');
         }
+        const ackTimeoutMs = isMigrationTransferRpc(method)
+            ? MIGRATION_TRANSFER_ACK_TIMEOUT_MS
+            : isSessionStartRpc(method)
+                ? SESSION_START_ACK_TIMEOUT_MS
+                : RPC_ACK_TIMEOUT_MS;
         return await socket
-            .timeout(isSessionStartRpc(method) ? SESSION_START_ACK_TIMEOUT_MS : RPC_ACK_TIMEOUT_MS)
+            .timeout(ackTimeoutMs)
             .emitWithAck('rpc-call', { method, params })
             .catch(() => {
                 // With the service itself away, the device never heard the question.

@@ -1,4 +1,9 @@
-import { isSessionStartRpc, SESSION_START_RPC_TIMEOUT_MS } from 'lmc-wire';
+import {
+    isMigrationTransferRpc,
+    isSessionStartRpc,
+    MIGRATION_TRANSFER_RPC_TIMEOUT_MS,
+    SESSION_START_RPC_TIMEOUT_MS,
+} from 'lmc-wire';
 import { log } from "@/utils/log";
 import { Server, Socket } from "socket.io";
 import type { RemoteSocket } from "socket.io";
@@ -311,7 +316,12 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
             //
             // Requires 2 consecutive empty polls before declaring disconnect
             // to avoid false positives from transient Redis/adapter timeouts.
-            const ackPromise = target.timeout(isSessionStartRpc(method) ? SESSION_START_RPC_TIMEOUT_MS : RPC_CALL_TIMEOUT_MS)
+            const rpcTimeoutMs = isMigrationTransferRpc(method)
+                ? MIGRATION_TRANSFER_RPC_TIMEOUT_MS
+                : isSessionStartRpc(method)
+                    ? SESSION_START_RPC_TIMEOUT_MS
+                    : RPC_CALL_TIMEOUT_MS;
+            const ackPromise = target.timeout(rpcTimeoutMs)
                 .emitWithAck('rpc-request', { method, params });
 
             let presenceAlive = true;
