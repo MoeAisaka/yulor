@@ -46,6 +46,8 @@ export const ClusterPoolSchema = z
         id: z.string().regex(CLUSTER_POOL_ID_RE),
         name: z.string().trim().min(1).max(48),
         departmentIds: z.array(z.string().trim().min(1).max(64)).max(64),
+        /** When true, members in this pool may overflow to `default` only if all pool nodes are unavailable. */
+        allowFallbackToDefault: z.boolean().optional(),
         updatedAt: z.string().min(1).max(64),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
@@ -57,6 +59,7 @@ export interface ClusterPoolView {
     name: string;
     isDefault: boolean;
     departmentIds: string[];
+    allowFallbackToDefault: boolean;
     updatedAt: string | null;
 }
 
@@ -65,12 +68,14 @@ export const ClusterPoolCreateSchema = z
         id: z.string().regex(CLUSTER_POOL_ID_RE).optional(),
         name: z.string().trim().min(1).max(48),
         departmentIds: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
+        allowFallbackToDefault: z.boolean().optional(),
     })
     .strict();
 export const ClusterPoolUpdateSchema = z
     .object({
         name: z.string().trim().min(1).max(48).optional(),
         departmentIds: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
+        allowFallbackToDefault: z.boolean().optional(),
     })
     .strict();
 
@@ -135,7 +140,14 @@ function normalizeDepartmentIds(raw: readonly string[] | undefined): string[] {
 }
 
 function poolView(pool: ClusterPool): ClusterPoolView {
-    return { id: pool.id, name: pool.name, isDefault: false, departmentIds: [...pool.departmentIds], updatedAt: pool.updatedAt };
+    return {
+        id: pool.id,
+        name: pool.name,
+        isDefault: false,
+        departmentIds: [...pool.departmentIds],
+        allowFallbackToDefault: pool.allowFallbackToDefault === true,
+        updatedAt: pool.updatedAt,
+    };
 }
 
 const DEFAULT_POOL_VIEW: Readonly<ClusterPoolView> = Object.freeze({
@@ -143,6 +155,7 @@ const DEFAULT_POOL_VIEW: Readonly<ClusterPoolView> = Object.freeze({
     name: DEFAULT_CLUSTER_POOL_NAME,
     isDefault: true,
     departmentIds: [],
+    allowFallbackToDefault: false,
     updatedAt: null,
 });
 
@@ -343,7 +356,7 @@ export const clusterStore = {
         }
         return index;
     },
-    createPool(input: { id?: string; name: string; departmentIds?: readonly string[] }, actorId: string): ClusterPoolView {
+    createPool(input: { id?: string; name: string; departmentIds?: readonly string[]; allowFallbackToDefault?: boolean }, actorId: string): ClusterPoolView {
         const parsed = ClusterPoolCreateSchema.parse(input);
         if (parsed.id === DEFAULT_CLUSTER_POOL_ID) throw new AccessError(409, 'cluster_pool_reserved', '默认算力池为内置池，不能创建或删除');
         const state = readStateForMutation();
@@ -357,6 +370,7 @@ export const clusterStore = {
             id,
             name: parsed.name,
             departmentIds,
+            ...(parsed.allowFallbackToDefault === true ? { allowFallbackToDefault: true } : {}),
             updatedAt: new Date().toISOString(),
             ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
         };
@@ -365,7 +379,7 @@ export const clusterStore = {
         writeState(state);
         return poolView(pool);
     },
-    updatePool(poolId: string, patch: { name?: string; departmentIds?: readonly string[] }, actorId: string): ClusterPoolView {
+    updatePool(poolId: string, patch: { name?: string; departmentIds?: readonly string[]; allowFallbackToDefault?: boolean }, actorId: string): ClusterPoolView {
         if (poolId === DEFAULT_CLUSTER_POOL_ID) throw new AccessError(409, 'cluster_pool_reserved', '默认算力池为内置池，不能修改');
         const parsed = ClusterPoolUpdateSchema.parse(patch);
         const state = readStateForMutation();
@@ -373,10 +387,14 @@ export const clusterStore = {
         if (!prev) throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
         const departmentIds = parsed.departmentIds !== undefined ? normalizeDepartmentIds(parsed.departmentIds) : prev.departmentIds;
         assertDepartmentsFree(state, departmentIds, poolId);
+        const allowFallback = parsed.allowFallbackToDefault !== undefined
+            ? parsed.allowFallbackToDefault
+            : prev.allowFallbackToDefault === true;
         const pool: ClusterPool = {
             id: poolId,
             name: parsed.name ?? prev.name,
             departmentIds,
+            ...(allowFallback ? { allowFallbackToDefault: true } : {}),
             updatedAt: new Date().toISOString(),
             ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
         };

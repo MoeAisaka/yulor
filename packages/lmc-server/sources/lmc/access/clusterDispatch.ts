@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { db } from '@/storage/db';
 import { AccessError, type AccountRole } from './policy';
-import { clusterStore } from './clusterStore';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
 import { clusterBreakers, selectClusterHost, type ClusterEngine } from './clusterScheduler';
 import { readVaultMeta } from './clusterSessionSync';
 import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
-import { resolveAccountClusterPoolId } from './clusterPools';
+import { poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
 import { createAndDispatchSharedWorkerRun, type SharedRunBotContext } from './deviceRuns';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 
@@ -39,6 +39,9 @@ export interface ClusterRunResult {
     machineId: string;
     machineName: string;
     leaseEpoch: number;
+    resolvedPoolId?: string;
+    actualPoolId?: string;
+    fallbackUsed?: boolean;
 }
 
 /** Same request id on retry, a different but stable one per fallback host. */
@@ -107,12 +110,14 @@ export async function createClusterRun(input: {
     }
 
     // v2.10.50: members are scheduled strictly inside their own compute pool; admins across all pools.
+    // v2.10.72: if a custom pool enables `allowFallbackToDefault`, overflow to `default` ONLY when
+    // every primary pool node is unavailable/exhausted/tripped.
     const poolId = input.poolId !== undefined ? input.poolId : await resolveAccountClusterPoolId(actor.userId, actor.role);
-    const nodes = (await loadClusterNodes({ poolId })).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
-    const candidates = await buildClusterCandidates(nodes, body.engine, actor.userId);
+    const primaryNodes = (await loadClusterNodes({ poolId })).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
+    const primaryCandidates = await buildClusterCandidates(primaryNodes, body.engine, actor.userId);
     const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
     const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
-    const selection = selectClusterHost({
+    const selectFrom = (candidates: Awaited<ReturnType<typeof buildClusterCandidates>>) => selectClusterHost({
         engine: body.engine,
         candidates,
         activeBreakers: clusterBreakers.activeKeys(),
@@ -122,6 +127,26 @@ export async function createClusterRun(input: {
         requiredTags: actor.role === 'admin' ? (body.requiredTags ?? null) : null,
         preferredTags: mergedPreferredTags.length > 0 ? mergedPreferredTags : null,
     });
+    const primarySelection = selectFrom(primaryCandidates);
+    let nodes = primaryNodes;
+    let selection = primarySelection;
+    let fallbackUsed = false;
+
+    const canFallback = poolAllowsFallbackToDefault(poolId);
+    if (selection.ranked.length === 0 && canFallback) {
+        const defaultNodes = (await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID }))
+            .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
+        if (defaultNodes.length > 0) {
+            const defaultCandidates = await buildClusterCandidates(defaultNodes, body.engine, actor.userId);
+            const fallbackSelection = selectFrom(defaultCandidates);
+            if (fallbackSelection.ranked.length > 0) {
+                nodes = defaultNodes;
+                selection = fallbackSelection;
+                fallbackUsed = true;
+            }
+        }
+    }
+
     if (selection.ranked.length === 0) {
         const reasons = Object.values(selection.excluded);
         const egressBlocked = reasons.length > 0 && reasons.every((r) => (
@@ -136,8 +161,27 @@ export async function createClusterRun(input: {
             actor.role === 'admin' || actor.role === 'co_admin' ? { excluded: selection.excluded } : undefined,
         );
     }
+
+    const attemptList: Array<{ machineId: string; nodeList: typeof primaryNodes; isFallback: boolean }> = selection.ranked
+        .slice(0, 3)
+        .map((c) => ({ machineId: c.machineId, nodeList: nodes, isFallback: fallbackUsed }));
+
+    if (!fallbackUsed && canFallback) {
+        const defaultNodes = (await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID }))
+            .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
+        if (defaultNodes.length > 0) {
+            const defaultCandidates = await buildClusterCandidates(defaultNodes, body.engine, actor.userId);
+            const fallbackSelection = selectFrom(defaultCandidates);
+            for (const c of fallbackSelection.ranked.slice(0, 2)) {
+                if (!attemptList.some((a) => a.machineId === c.machineId)) {
+                    attemptList.push({ machineId: c.machineId, nodeList: defaultNodes, isFallback: true });
+                }
+            }
+        }
+    }
+
     let lastError: unknown = null;
-    const attempts = selection.ranked.slice(0, 3);
+    const attempts = attemptList.slice(0, 3);
     for (let idx = 0; idx < attempts.length; idx += 1) {
         const choice = attempts[idx];
         try {
@@ -146,7 +190,7 @@ export async function createClusterRun(input: {
                 machineId: choice.machineId,
                 engine: body.engine,
                 requestId: deterministicFallbackRequestId(body.requestId, idx),
-                cluster: { leaseEpoch: 1 },
+                cluster: { leaseEpoch: 1, ...(choice.isFallback ? { overflowFallback: true } : {}) },
                 ...(body.title ? { title: body.title } : {}),
                 ...(body.project ? { project: body.project } : {}),
                 ...(body.modelMode ? { modelMode: body.modelMode } : {}),
@@ -157,8 +201,19 @@ export async function createClusterRun(input: {
                 sessionRole,
                 ...(input.botContext ? { botContext: input.botContext } : {}),
             });
-            const node = nodes.find((n) => n.machineId === choice.machineId);
-            return { sessionId, state: 'active', machineId: choice.machineId, machineName: node?.name ?? choice.machineId, leaseEpoch: 1 };
+            const node = choice.nodeList.find((n) => n.machineId === choice.machineId);
+            const resolvedPoolId = poolId ?? clusterStore.getMachinePoolId(choice.machineId);
+            const actualPoolId = choice.isFallback ? DEFAULT_CLUSTER_POOL_ID : clusterStore.getMachinePoolId(choice.machineId);
+            return {
+                sessionId,
+                state: 'active',
+                machineId: choice.machineId,
+                machineName: node?.name ?? choice.machineId,
+                leaseEpoch: 1,
+                resolvedPoolId,
+                actualPoolId,
+                ...(choice.isFallback ? { fallbackUsed: true } : {}),
+            };
         } catch (error) {
             lastError = error;
             // Policy and idempotency refusals are not node faults: stop immediately without tripping any breaker.

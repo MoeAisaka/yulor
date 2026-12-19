@@ -3,6 +3,13 @@
  * list defensively, naming, and which departments a pool may still bind. Shared by
  * the Devices pane, the per-host pool selector and the member pool override.
  */
+import type {
+    ClusterPoolEngineMetrics,
+    ClusterPoolHardwareSummary,
+    ClusterPoolHealthStatus,
+} from '@/sync/apiCluster';
+import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
+
 export const DEFAULT_CLUSTER_POOL_ID = 'default';
 export const CLUSTER_POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 export const CLUSTER_POOL_NAME_MAX = 48;
@@ -16,6 +23,17 @@ export type ClusterPoolView = {
     departmentIds: string[];
     /** Null when the server did not report it. */
     machineCount: number | null;
+    /** Everything below is live data newer servers add; undefined means "not reported", never zero. */
+    allowFallbackToDefault?: boolean;
+    machineIds?: string[];
+    onlineNodeCount?: number;
+    activeRuns?: number;
+    memberCount?: number;
+    departmentNames?: Array<{ deptId: string; name: string; path: string }>;
+    engines?: Partial<Record<SharedMachineEngine, ClusterPoolEngineMetrics>>;
+    hardware?: ClusterPoolHardwareSummary;
+    activeBreakerCount?: number;
+    health?: ClusterPoolHealthStatus;
 };
 
 type Raw = Record<string, unknown>;
@@ -33,6 +51,66 @@ function readDepartmentIds(value: unknown): string[] {
         if (id && id.length <= 64 && !out.includes(id)) out.push(id);
         if (out.length >= CLUSTER_POOL_DEPARTMENT_LIMIT) break;
     }
+    return out;
+}
+
+const readCount = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
+const readPct = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null;
+const readStrings = (value: unknown): string[] =>
+    Array.isArray(value) ? [...new Set(value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))] : [];
+
+const POOL_HEALTH: readonly ClusterPoolHealthStatus[] = ['healthy', 'degraded', 'offline', 'empty'];
+
+function readPoolEngines(value: unknown): ClusterPoolView['engines'] {
+    if (!isRecord(value)) return undefined;
+    const out: NonNullable<ClusterPoolView['engines']> = {};
+    for (const engine of SHARED_MACHINE_ENGINES) {
+        const raw = value[engine];
+        if (!isRecord(raw)) continue;
+        out[engine] = {
+            readyNodes: readCount(raw.readyNodes) ?? 0,
+            distinctSubscriptionPools: readCount(raw.distinctSubscriptionPools) ?? 0,
+            egressLabels: readStrings(raw.egressLabels),
+            avgFiveHourRemainingPct: readPct(raw.avgFiveHourRemainingPct),
+            avgSevenDayRemainingPct: readPct(raw.avgSevenDayRemainingPct),
+            minFiveHourRemainingPct: readPct(raw.minFiveHourRemainingPct),
+            minSevenDayRemainingPct: readPct(raw.minSevenDayRemainingPct),
+            trippedNodes: readCount(raw.trippedNodes) ?? 0,
+        };
+    }
+    return out;
+}
+
+/** Only the live fields the server actually sent, so an older one yields an empty object. */
+function readPoolLiveFields(entry: Raw): Partial<ClusterPoolView> {
+    const out: Partial<ClusterPoolView> = {};
+    if (typeof entry.allowFallbackToDefault === 'boolean') out.allowFallbackToDefault = entry.allowFallbackToDefault;
+    for (const key of ['onlineNodeCount', 'activeRuns', 'memberCount', 'activeBreakerCount'] as const) {
+        const value = readCount(entry[key]);
+        if (value !== undefined) out[key] = value;
+    }
+    if (Array.isArray(entry.departmentNames)) {
+        out.departmentNames = entry.departmentNames.filter(isRecord).flatMap((row) => {
+            const deptId = typeof row.deptId === 'string' ? row.deptId : '';
+            if (!deptId) return [];
+            const name = typeof row.name === 'string' && row.name ? row.name : deptId;
+            return [{ deptId, name, path: typeof row.path === 'string' && row.path ? row.path : name }];
+        });
+    }
+    const engines = readPoolEngines(entry.engines);
+    if (engines) out.engines = engines;
+    if (isRecord(entry.hardware)) {
+        out.hardware = {
+            avgMemoryAvailablePct: readPct(entry.hardware.avgMemoryAvailablePct),
+            avgCpuUsagePct: readPct(entry.hardware.avgCpuUsagePct),
+            tightNodes: readCount(entry.hardware.tightNodes) ?? 0,
+            busyNodes: readCount(entry.hardware.busyNodes) ?? 0,
+        };
+    }
+    const health = POOL_HEALTH.find((status) => status === entry.health);
+    if (health) out.health = health;
     return out;
 }
 
@@ -63,6 +141,8 @@ export function normalizeClusterPools(raw: unknown): ClusterPoolView[] {
             // The default pool takes everyone no custom pool claims; it never binds departments itself.
             departmentIds: isDefault ? [] : readDepartmentIds(entry.departmentIds),
             machineCount,
+            ...(Array.isArray(entry.machineIds) ? { machineIds: readStrings(entry.machineIds) } : {}),
+            ...readPoolLiveFields(entry),
         });
     }
     if (byId.size === 0) return [];

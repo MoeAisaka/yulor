@@ -22,9 +22,9 @@ export function formatUsageBytes(bytes: number): string {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-const pct = (value: number) => `${(Number.isFinite(value) ? value : 0).toFixed(1)}%`;
+export const pct = (value: number) => `${(Number.isFinite(value) ? value : 0).toFixed(1)}%`;
 
-function Metric({ label, value }: { label: string; value: string }) {
+export function Metric({ label, value }: { label: string; value: string }) {
     const { theme } = useUnistyles();
     return (
         <View style={{ alignItems: 'flex-start', minWidth: 64, maxWidth: '100%' }}>
@@ -35,7 +35,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 /** A quiet name / figures line used for sub-departments and members inside an expanded card. */
-function BreakdownLine({ testID, name, detail, tokens, share }: { testID?: string; name: string; detail: string; tokens: number; share: number }) {
+export function BreakdownLine({ testID, name, detail, tokens, share }: { testID?: string; name: string; detail: string; tokens: number; share: number }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     return (
@@ -53,6 +53,77 @@ function BreakdownLine({ testID, name, detail, tokens, share }: { testID?: strin
                 <View style={{ height: 3, width: `${Math.min(100, Math.max(0, share))}%`, backgroundColor: colors.brand, borderRadius: 2 }} />
             </View>
         </View>
+    );
+}
+
+/** Engines and the heaviest models of one usage bucket; shared by the department and pool cards. */
+export function UsageEngineBreakdown({ engines, models, totalTokens }: {
+    engines: Record<string, { tokens: number; requests: number }>;
+    models: ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>;
+    totalTokens: number;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const sectionTitle = { fontSize: 12, fontWeight: '600' as const, color: theme.colors.textSecondary };
+    const entries = Object.entries(engines).sort((a, b) => b[1].tokens - a[1].tokens);
+    return (
+        <>
+            <View style={{ gap: 6 }}>
+                <Text style={sectionTitle}>{t('lmc.usage.teamCliBreakdown')}</Text>
+                {entries.length === 0 ? (
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>—</Text>
+                ) : (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {entries.map(([engine, info]) => (
+                            <View
+                                key={engine}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 9,
+                                    borderWidth: 1,
+                                    borderColor: colors.border,
+                                    backgroundColor: theme.colors.surface,
+                                }}
+                            >
+                                <ProviderIcon kind={engine} size={13} />
+                                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>{ENGINE_LABELS[engine] ?? engine}</Text>
+                                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
+                                    {compactTokens(info.tokens)} · {info.requests} req
+                                </Text>
+                            </View>
+                        ))}
+                    </View>
+                )}
+            </View>
+
+            {models.length > 0 ? (
+                <View style={{ gap: 6 }}>
+                    <Text style={sectionTitle}>{t('lmc.usage.teamModelBreakdown')}</Text>
+                    {models.slice(0, 6).map((model) => {
+                        const width = Math.min(100, (model.tokens / Math.max(1, totalTokens)) * 100);
+                        return (
+                            <View key={`${model.engine}:${model.model}`} style={{ gap: 4 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                    <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text }}>
+                                        {ENGINE_LABELS[model.engine] ?? model.engine} · {model.model}
+                                    </Text>
+                                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
+                                        {compactTokens(model.tokens)} ({model.requests})
+                                    </Text>
+                                </View>
+                                <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.border }}>
+                                    <View style={{ height: 4, width: `${width}%`, borderRadius: 2, backgroundColor: ENGINE_COLORS[model.engine] ?? colors.brand }} />
+                                </View>
+                            </View>
+                        );
+                    })}
+                </View>
+            ) : null}
+        </>
     );
 }
 
@@ -84,7 +155,6 @@ export function TeamDepartmentUsageView({
         <View style={{ gap: 10 }} testID="team-department-usage-view" accessibilityLabel={t('orgAccess.usage.summaryTitle')}>
             {cards.map((card) => {
                 const expanded = expandedKey === card.key;
-                const engines = Object.entries(card.engines).sort((a, b) => b[1].tokens - a[1].tokens);
                 const members = expanded ? departmentMembers(card, users) : [];
                 return (
                     <View
@@ -140,61 +210,7 @@ export function TeamDepartmentUsageView({
                                     <Metric label={t('orgAccess.usage.cacheWrite')} value={compactTokens(card.totals.cacheWrite)} />
                                 </View>
 
-                                <View style={{ gap: 6 }}>
-                                    <Text style={sectionTitle}>{t('lmc.usage.teamCliBreakdown')}</Text>
-                                    {engines.length === 0 ? (
-                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>—</Text>
-                                    ) : (
-                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                                            {engines.map(([engine, info]) => (
-                                                <View
-                                                    key={engine}
-                                                    style={{
-                                                        flexDirection: 'row',
-                                                        alignItems: 'center',
-                                                        gap: 6,
-                                                        paddingHorizontal: 10,
-                                                        paddingVertical: 5,
-                                                        borderRadius: 9,
-                                                        borderWidth: 1,
-                                                        borderColor: colors.border,
-                                                        backgroundColor: theme.colors.surface,
-                                                    }}
-                                                >
-                                                    <ProviderIcon kind={engine} size={13} />
-                                                    <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>{ENGINE_LABELS[engine] ?? engine}</Text>
-                                                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
-                                                        {compactTokens(info.tokens)} · {info.requests} req
-                                                    </Text>
-                                                </View>
-                                            ))}
-                                        </View>
-                                    )}
-                                </View>
-
-                                {card.models.length > 0 ? (
-                                    <View style={{ gap: 6 }}>
-                                        <Text style={sectionTitle}>{t('lmc.usage.teamModelBreakdown')}</Text>
-                                        {card.models.slice(0, 6).map((model) => {
-                                            const width = Math.min(100, (model.tokens / Math.max(1, card.totals.totalTokens)) * 100);
-                                            return (
-                                                <View key={`${model.engine}:${model.model}`} style={{ gap: 4 }}>
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                                        <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, color: theme.colors.text }}>
-                                                            {ENGINE_LABELS[model.engine] ?? model.engine} · {model.model}
-                                                        </Text>
-                                                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
-                                                            {compactTokens(model.tokens)} ({model.requests})
-                                                        </Text>
-                                                    </View>
-                                                    <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.border }}>
-                                                        <View style={{ height: 4, width: `${width}%`, borderRadius: 2, backgroundColor: ENGINE_COLORS[model.engine] ?? colors.brand }} />
-                                                    </View>
-                                                </View>
-                                            );
-                                        })}
-                                    </View>
-                                ) : null}
+                                <UsageEngineBreakdown engines={card.engines} models={card.models} totalTokens={card.totals.totalTokens} />
 
                                 {card.subDepartments.length > 0 ? (
                                     <View style={{ gap: 8 }}>

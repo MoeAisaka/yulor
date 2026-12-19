@@ -30,6 +30,8 @@ vi.mock('@/lmc/access/machineRoles', () => ({
     resolveEffectiveMachineRole: (explicit: any, hasGrants: boolean) => explicit || (hasGrants ? 'shared' : 'personal'),
 }));
 vi.mock('@/lmc/access/clusterStore', () => ({
+    DEFAULT_CLUSTER_POOL_ID: 'default',
+    DEFAULT_CLUSTER_POOL_NAME: '通用算力池',
     clusterStore: { getMachineMode: mocks.getMachineMode },
 }));
 import {

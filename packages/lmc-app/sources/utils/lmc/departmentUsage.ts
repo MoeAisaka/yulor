@@ -33,9 +33,9 @@ export type DepartmentUsageCard = {
     accountIds: string[];
 };
 
-const TOTAL_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens', 'requests', 'sessions'] as const;
+export const TOTAL_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens', 'requests', 'sessions'] as const;
 
-const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0);
+export const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0);
 
 export const emptyUsageTotals = (): UsageTotals =>
     ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, requests: 0, sessions: 0 });
@@ -330,10 +330,10 @@ export type DepartmentCsvLabels = {
     total: string;
 };
 
-const totalsCells = (totals: UsageTotals) =>
+export const totalsCells = (totals: UsageTotals) =>
     [totals.totalTokens, totals.input, totals.output, totals.cacheRead, totals.cacheWrite, totals.requests, totals.sessions];
 
-const engineSummary = (engines: Record<string, { tokens: number; requests: number }>) =>
+export const engineSummary = (engines: Record<string, { tokens: number; requests: number }>) =>
     Object.entries(engines)
         .sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]))
         .map(([engine, info]) => `${engine}:${Math.round(info.tokens)}`)
@@ -438,7 +438,7 @@ export function buildDepartmentMemberCsv(
     return toCsv([header, ...lines.map((line) => line.cells)]);
 }
 
-const dayStamp = (ms: number) => {
+export const dayStamp = (ms: number) => {
     const date = new Date(ms);
     if (Number.isNaN(date.getTime())) return 'unknown';
     const pad = (value: number) => String(value).padStart(2, '0');

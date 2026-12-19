@@ -54,7 +54,7 @@ import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { sendProactiveDmMarkdown } from './access/dingtalk/botReply';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
-import { listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, syncMemberDepartment } from './access/dingtalk/departments';
+import { listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, syncAllDingtalkDepartments, syncMemberDepartment } from './access/dingtalk/departments';
 import { createPersonalBotManager, installPersonalBotManager, personalBotStore, uninstallPersonalBotManager } from './access/dingtalk/personalBots';
 import { resolveDingtalkBotAccess } from './access/memberPolicies';
 import type { AccountRole } from './access/policy';
@@ -808,6 +808,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
         onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
         syncDepartment: (input) => syncMemberDepartment({ ...input, store: prismaDepartmentStore() }),
+        syncDepartmentTree: (input) => syncAllDingtalkDepartments({ ...input, store: prismaDepartmentStore() }),
         botAccess: (accountId: string, role: AccountRole) => resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)),
         log: (message: string) => console.log(message),
     });

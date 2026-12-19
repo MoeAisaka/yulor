@@ -4,6 +4,9 @@ import { useRouter } from 'expo-router';
 import { LeaderboardPanel } from './LeaderboardPanel';
 import { UsageDashboard, type UsageDashboardTab } from '@/components/usage/UsageDashboard';
 import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSection';
+import { ComputePoolsLivePanel } from '@/components/usage/ComputePoolsLivePanel';
+import { useClusterOverview } from '@/hooks/useClusterOverview';
+import { buildMachinePoolMap } from '@/utils/lmc/computePoolLive';
 import { useTeamBreakdown } from '@/components/usage/useTeamBreakdown';
 import { useMachineDispatch } from '@/components/usage/MachineDispatchSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
@@ -95,6 +98,21 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         canViewDispatch && activeTab === 'devices',
         accountScope,
     );
+    // One read feeds every tab's pool names; it only polls while the pool dashboard is on screen.
+    const clusterOverview = useClusterOverview(currentAccount.canViewTeamUsage, activeTab === 'pools' ? 20_000 : undefined);
+    const clusterView = currentAccount.canViewTeamUsage ? clusterOverview.view : null;
+    const pools = React.useMemo(
+        () => (!currentAccount.canViewTeamUsage ? undefined : clusterView && clusterView.pools.length > 0
+            ? clusterView.pools.map(({ id, name, isDefault }) => ({ id, name, isDefault }))
+            : data.pools),
+        [currentAccount.canViewTeamUsage, clusterView, data.pools],
+    );
+    const machinePools = React.useMemo(() => buildMachinePoolMap(clusterView, data.machinePools), [clusterView, data.machinePools]);
+    const departmentNames = React.useMemo(
+        () => Object.fromEntries((clusterView?.pools ?? []).flatMap((pool) => pool.departmentNames ?? []).map((row) => [row.deptId, row.path])),
+        [clusterView],
+    );
+    const machineNames = Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]));
     const [overviewMetrics, setOverviewMetrics] = React.useState<UsageOverviewMetricsResponse | null>(null);
     React.useEffect(() => {
         let alive = true;
@@ -119,7 +137,12 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         sessionOwners={sessionOwners}
         ownedSessionIds={ownedSessionIds}
         sessionRoles={roles}
-        machineNames={Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]))}
+        machineNames={machineNames}
+        pools={pools}
+        machinePools={machinePools}
+        computePools={currentAccount.canViewTeamUsage && !clusterOverview.unavailable ? (
+            <ComputePoolsLivePanel overview={clusterOverview} canEdit={currentAccount.isAdmin} machineName={id => machineNames[id]} />
+        ) : undefined}
         aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : undefined}
         dispatchRange={canViewDispatch ? teamRange : undefined}
         dispatchState={canViewDispatch ? machineDispatch : undefined}
@@ -131,6 +154,8 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
                 refreshTick={data.updatedAt ?? 0}
                 users={teamBreakdown.users}
                 departments={teamBreakdown.departments}
+                computePools={teamBreakdown.computePools}
+                departmentNames={departmentNames}
                 loading={teamBreakdown.loading}
                 refreshing={teamBreakdown.refreshing}
                 error={teamBreakdown.error}

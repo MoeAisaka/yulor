@@ -60,9 +60,54 @@ export async function resolveAccountClusterPoolIds(
     return out;
 }
 
+export type ClusterPoolAttributionSource = 'admin' | 'override' | 'department' | 'default';
+
+/** Pool + attribution source for an account from data the caller already has (no I/O). */
+export function resolvePoolAttributionFromDepartment(
+    accountId: string,
+    role: string,
+    department: AccountDepartmentInfo | null,
+    departmentPools: ReadonlyMap<string, string> = clusterStore.departmentPoolIndex(),
+): { poolId: string; source: ClusterPoolAttributionSource } {
+    const override = typeof memberPolicyStore?.getClusterAccess === 'function'
+        ? memberPolicyStore.getClusterAccess(accountId).poolId
+        : undefined;
+    const poolExists = (id: string) => (typeof clusterStore?.poolExists === 'function' ? clusterStore.poolExists(id) : false);
+    if (role === 'admin') {
+        if (override && poolExists(override)) return { poolId: override, source: 'override' };
+        for (const deptId of department?.ancestorIds ?? []) {
+            const poolId = departmentPools.get(deptId);
+            if (poolId) return { poolId, source: 'department' };
+        }
+        return { poolId: DEFAULT_CLUSTER_POOL_ID, source: 'admin' };
+    }
+    if (override && poolExists(override)) return { poolId: override, source: 'override' };
+    for (const deptId of department?.ancestorIds ?? []) {
+        const poolId = departmentPools.get(deptId);
+        if (poolId) return { poolId, source: 'department' };
+    }
+    return { poolId: DEFAULT_CLUSTER_POOL_ID, source: 'default' };
+}
+
+/** True when a custom pool explicitly allows emergency overflow onto `default` pool nodes. */
+export function poolAllowsFallbackToDefault(poolId: string | null): boolean {
+    if (!poolId || poolId === DEFAULT_CLUSTER_POOL_ID) return false;
+    return clusterStore.getPool(poolId)?.allowFallbackToDefault === true;
+}
+
 /** True when a machine of `machinePoolId` may serve an account resolved to `accountPoolId` (null = admin). */
-export function isMachineInAccountPool(machineId: string, accountPoolId: string | null): boolean {
-    return accountPoolId === null || clusterStore.getMachinePoolId(machineId) === accountPoolId;
+export function isMachineInAccountPool(
+    machineId: string,
+    accountPoolId: string | null,
+    opts?: { allowFallback?: boolean },
+): boolean {
+    if (accountPoolId === null) return true;
+    const machinePoolId = clusterStore.getMachinePoolId(machineId);
+    if (machinePoolId === accountPoolId) return true;
+    if (opts?.allowFallback && machinePoolId === DEFAULT_CLUSTER_POOL_ID && poolAllowsFallbackToDefault(accountPoolId)) {
+        return true;
+    }
+    return false;
 }
 
 export function clusterPoolForbidden(): AccessError {

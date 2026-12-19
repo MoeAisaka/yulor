@@ -10,7 +10,9 @@ import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollaps
 import { fetchMachineDispatchMetrics, type MachineDispatchMachine, type MachineDispatchResponse, type MachineDispatchSession } from '@/sync/apiUsage';
 import { compactTokens } from '@/sync/usageAnalytics';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
-import { isChineseLanguage } from '@/text';
+import { groupByPool, localizePools } from '@/utils/lmc/computePoolLive';
+import { isChineseLanguage, t } from '@/text';
+import { PoolChip, PoolFilterBar } from './PoolBits';
 
 const MAX_DISPATCH_CACHE_ENTRIES = 8;
 
@@ -122,6 +124,7 @@ export function MachineDispatchSection({
     enabled,
     accountScope = '',
     dispatchState,
+    poolId: controlledPoolId,
     now = Date.now(),
 }: {
     range?: { start: number; end: number };
@@ -130,6 +133,8 @@ export function MachineDispatchSection({
     accountScope?: string;
     /** Optional hoisted state owned by UsageAnalyticsPanel so switching tabs never drops cached data. */
     dispatchState?: MachineDispatchState;
+    /** Pool chosen by a parent's filter bar ('' = all); omit it and the section shows its own bar. */
+    poolId?: string;
     now?: number;
 }) {
     const { theme } = useUnistyles();
@@ -138,7 +143,16 @@ export function MachineDispatchSection({
     const internal = useMachineDispatch(range, refreshTick, enabled && !dispatchState, accountScope);
     const { data, refreshing, unavailable } = dispatchState ?? internal;
     const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
+    const [pickedPoolId, setPickedPoolId] = React.useState('');
     if (!range || unavailable || !data || data.machines.length === 0) return null;
+
+    // Older servers send no pools: one unnamed group, drawn exactly as before.
+    const pools = data.pools && data.pools.length > 1 ? localizePools(data.pools, t('orgAccess.pools.defaultPool')) : [];
+    const requestedPoolId = controlledPoolId ?? pickedPoolId;
+    const poolId = pools.some((pool) => pool.id === requestedPoolId) ? requestedPoolId : '';
+    const groups = pools.length === 0
+        ? [{ pool: null, rows: data.machines }]
+        : groupByPool(data.machines, pools, (machine) => machine.poolId).filter((group) => !poolId || group.pool.id === poolId);
 
     const maxSessions = Math.max(0, ...data.machines.flatMap((m) => m.heatmap.map((h) => h.sessions)));
     const labelStep = data.slotLabels.length > 12 ? 3 : 1;
@@ -158,14 +172,28 @@ export function MachineDispatchSection({
                 </Text>
             </View>
 
+            {controlledPoolId === undefined && pools.length > 0 ? (
+                <PoolFilterBar pools={pools} value={poolId} onChange={setPickedPoolId} testIDPrefix="dispatch-pool-filter" />
+            ) : null}
+            {groups.length === 0 ? (
+                <Text testID="dispatch-pool-empty" style={{ fontSize: 12.5, color: muted }}>{t('orgAccess.poolLive.noHosts')}</Text>
+            ) : null}
+
             {/* Heatmap */}
-            <View testID="machine-dispatch-heatmap" style={card}>
+            {groups.length > 0 ? <View testID="machine-dispatch-heatmap" style={card}>
                 <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
                     {zh ? '动态调度热力图' : 'Dispatch load heatmap'}
                 </Text>
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                     <View style={{ width: LABEL_W, paddingTop: ROW_H + 4, gap: 4 }}>
-                        {data.machines.map((m) => (
+                        {groups.map((group) => (
+                            <React.Fragment key={group.pool?.id ?? 'all'}>
+                            {group.pool ? (
+                                <View testID={`dispatch-heatmap-pool-${group.pool.id}`} style={{ height: ROW_H, justifyContent: 'flex-end' }}>
+                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: muted, ...Typography.default('semiBold') }}>{group.pool.name}</Text>
+                                </View>
+                            ) : null}
+                            {group.rows.map((m) => (
                             <View key={m.machineId} style={{ height: ROW_H, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                 <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: m.online ? '#22C55E' : muted, opacity: m.online ? 1 : 0.5 }} />
                                 <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, color: theme.colors.text }}>{m.machineName}</Text>
@@ -173,6 +201,8 @@ export function MachineDispatchSection({
                                     <Text style={{ fontSize: 10.5, lineHeight: 15, color: muted, fontVariant: ['tabular-nums'] }}>{limitLabel(m, zh)}</Text>
                                 </View>
                             </View>
+                            ))}
+                            </React.Fragment>
                         ))}
                     </View>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 2 }}>
@@ -184,7 +214,11 @@ export function MachineDispatchSection({
                                     </View>
                                 ))}
                             </View>
-                            {data.machines.map((m) => {
+                            {groups.map((group) => (
+                                <React.Fragment key={group.pool?.id ?? 'all'}>
+                                {/* Same height as the pool name beside it, so rows stay level. */}
+                                {group.pool ? <View style={{ height: ROW_H }} /> : null}
+                                {group.rows.map((m) => {
                                 const slotByIndex = new Map(m.heatmap.map((h) => [h.slot, h] as const));
                                 return (
                                     <View key={m.machineId} style={{ flexDirection: 'row', gap: CELL_GAP, height: ROW_H }}>
@@ -206,7 +240,9 @@ export function MachineDispatchSection({
                                         })}
                                     </View>
                                 );
-                            })}
+                                })}
+                                </React.Fragment>
+                            ))}
                         </View>
                     </ScrollView>
                 </View>
@@ -217,14 +253,14 @@ export function MachineDispatchSection({
                     ))}
                     <Text style={{ fontSize: 10.5, color: muted }}>{zh ? '多' : 'More'}</Text>
                 </View>
-            </View>
+            </View> : null}
 
             {/* Live sessions per machine */}
-            <View testID="machine-dispatch-sessions" style={{ gap: 8 }}>
+            {groups.length > 0 ? <View testID="machine-dispatch-sessions" style={{ gap: 8 }}>
                 <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
                     {zh ? '各机器实时会话明细' : 'Live sessions by machine'}
                 </Text>
-                {data.machines.map((m) => {
+                {groups.flatMap((group) => group.rows.map((m) => ({ m, pool: group.pool }))).map(({ m, pool }) => {
                     const open = expanded[m.machineId] === true;
                     const cap = m.concurrency.maxMachineTotal;
                     const pct = cap > 0 ? Math.min(100, (m.concurrency.activeTotal / cap) * 100) : m.concurrency.activeTotal > 0 ? 100 : 0;
@@ -238,7 +274,7 @@ export function MachineDispatchSection({
                                 onPress={() => setExpanded((cur) => ({ ...cur, [m.machineId]: !open }))}
                                 style={({ pressed }) => ({ padding: 12, gap: 8, opacity: pressed ? 0.8 : 1 })}
                             >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                                     <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: m.online ? '#22C55E' : muted, opacity: m.online ? 1 : 0.5 }} />
                                     <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>{m.machineName}</Text>
                                     {mode ? (
@@ -246,6 +282,7 @@ export function MachineDispatchSection({
                                             <Text style={{ fontSize: 11, lineHeight: 17, color: muted, ...Typography.default('semiBold') }}>{mode}</Text>
                                         </View>
                                     ) : null}
+                                    {pool ? <PoolChip testID={`dispatch-machine-pool-${m.machineId}`} icon="layers-outline" label={pool.name} /> : null}
                                     <View style={{ flex: 1 }} />
                                     <Text style={{ fontSize: 12, color: muted, fontVariant: ['tabular-nums'] }}>
                                         {zh ? `运行 ${m.concurrency.running}` : `${m.concurrency.running} running`}
@@ -297,7 +334,7 @@ export function MachineDispatchSection({
                         </View>
                     );
                 })}
-            </View>
+            </View> : null}
         </View>
     );
 }

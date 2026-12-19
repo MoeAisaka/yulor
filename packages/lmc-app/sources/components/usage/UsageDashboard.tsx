@@ -35,10 +35,12 @@ import { ChannelUsageChartCard } from './ChannelUsageChartCard';
 import { DeviceStatusPanel } from './DeviceStatusPanel';
 import type { MachineDispatchState } from './MachineDispatchSection';
 import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
+import { DEFAULT_CLUSTER_POOL_ID } from '@/utils/lmc/clusterPools';
+import { localizePools } from '@/utils/lmc/computePoolLive';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
 
-export type UsageDashboardTab = 'overview' | 'leaderboard' | 'members' | 'details' | 'resources' | 'devices';
+export type UsageDashboardTab = 'overview' | 'leaderboard' | 'members' | 'pools' | 'details' | 'resources' | 'devices';
 
 const palette = { input: '#0060F0', output: '#DE7358', cacheWrite: '#9981CF', cacheRead: '#4D9C78' };
 const ENGINE_COLORS: Record<string, string> = {
@@ -425,6 +427,8 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     aiTraffic?: AiTrafficMachine[];
     /** Admin-only per-user analytics breakdown section. */
     teamBreakdown?: React.ReactNode;
+    /** Live compute-pool dashboard (admin / co-admin of a multi-account team); omitted hides the tab. */
+    computePools?: React.ReactNode;
     /** Team contribution leaderboard, open to every member of a multi-account team; omitted hides the tab. */
     leaderboard?: React.ReactNode;
     /** Range and refresh tick for the machine-dispatch section of the Devices tab (admin / co-admin only). */
@@ -442,6 +446,8 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const [engine, setEngine] = React.useState('');
     const [channel, setChannel] = React.useState<UsageChannel | ''>('');
     const [machineId, setMachine] = React.useState('');
+    const [pickedPoolId, setPool] = React.useState('');
+    const [poolPickerOpen, setPoolPickerOpen] = React.useState(false);
     const [sessionId, setSession] = React.useState('');
     const [selectedAt, setSelectedAt] = React.useState<number | null>(null);
     const [selectedConcIdx, setSelectedConcIdx] = React.useState<number | null>(null);
@@ -455,12 +461,14 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const filterCardMotion = webTransition(motionDuration(motion, 200), 'background-color', 'border-color', 'opacity');
 
     const hasMembersTab = Boolean(props.teamBreakdown);
+    const hasPoolsTab = Boolean(props.computePools);
     const hasLeaderboardTab = Boolean(props.leaderboard);
     const hasResourcesTab = props.aiTraffic !== undefined;
     const hasDevicesTab = props.aiTraffic !== undefined;
     const rawTab = props.activeTab ?? internalTab;
     const activeTab: UsageDashboardTab = (
         (rawTab === 'members' && !hasMembersTab)
+        || (rawTab === 'pools' && !hasPoolsTab)
         || (rawTab === 'leaderboard' && !hasLeaderboardTab)
         || (rawTab === 'resources' && !hasResourcesTab)
         || (rawTab === 'devices' && !hasDevicesTab)
@@ -472,28 +480,46 @@ export function UsageDashboard(props: UsageDashboardProps) {
         props.onActiveTab?.(next);
     }, [props.onActiveTab]);
 
+    const pools = React.useMemo(
+        () => (props.viewScope === 'team' && (props.pools?.length ?? 0) > 1 ? localizePools(props.pools, t('orgAccess.pools.defaultPool')) : []),
+        [props.viewScope, props.pools],
+    );
+    // A pool deleted meanwhile, or a scope without pools, simply stops filtering.
+    const poolId = pools.some(pool => pool.id === pickedPoolId) ? pickedPoolId : '';
+    const inPool = (id: string) => !poolId || (props.machinePools?.[id]?.poolId ?? DEFAULT_CLUSTER_POOL_ID) === poolId;
+    const records = React.useMemo(
+        () => (poolId ? props.records.filter(r => inPool(r.machineId)) : props.records),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [props.records, props.machinePools, poolId],
+    );
+    const choosePool = (id: string) => {
+        setPool(id);
+        setPoolPickerOpen(false);
+        if (id && machineId && (props.machinePools?.[machineId]?.poolId ?? DEFAULT_CLUSTER_POOL_ID) !== id) setMachine('');
+    };
+
     const phone = width < 640, wide = width >= 900;
     const stackEngineFilters = width < 480;
     const monthOffset = props.monthOffset ?? 0;
     const window = React.useMemo(() => fiveHourUsageRange(props.quotaSnapshot, engine, props.now), [props.quotaSnapshot, engine, props.now]);
     const scope = { engine, machineId, sessionId, channel, monthOffset, ...(props.period === '5hours' ? { range: window } : {}) };
     const summary = React.useMemo(
-        () => summarizeUsage(props.records, props.period, props.now, scope),
-        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window],
+        () => summarizeUsage(records, props.period, props.now, scope),
+        [records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window],
     );
     // Unfiltered engine totals (still respects machineId & sessionId) so engine selector pills always display comparable totals.
     const engineSummary = React.useMemo(
-        () => (engine ? summarizeUsage(props.records, props.period, props.now, { ...scope, engine: '' }) : summary),
-        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
+        () => (engine ? summarizeUsage(records, props.period, props.now, { ...scope, engine: '' }) : summary),
+        [records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
     );
     // Unfiltered channel view (still respects every other filter) so the stacked chart can dim rather than drop channels.
     const channelSummary = React.useMemo(
-        () => (channel ? summarizeUsage(props.records, props.period, props.now, { ...scope, channel: '' }) : summary),
-        [props.records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
+        () => (channel ? summarizeUsage(records, props.period, props.now, { ...scope, channel: '' }) : summary),
+        [records, props.period, props.now, engine, machineId, sessionId, channel, monthOffset, window, summary],
     );
 
-    React.useEffect(() => { setSelectedAt(null); setSelectedConcIdx(null); }, [engine, machineId, sessionId, props.period, monthOffset, props.viewScope]);
-    React.useEffect(() => { setSession(''); setShowAllModels(false); }, [props.viewScope]);
+    React.useEffect(() => { setSelectedAt(null); setSelectedConcIdx(null); }, [engine, machineId, poolId, sessionId, props.period, monthOffset, props.viewScope]);
+    React.useEffect(() => { setSession(''); setPool(''); setPoolPickerOpen(false); setShowAllModels(false); }, [props.viewScope]);
 
     const hourlyConcurrency = React.useMemo(
         () => computeHourlyConcurrency(summary.records, props.period, props.now, summary.range, props.sessionAccounts),
@@ -501,10 +527,10 @@ export function UsageDashboard(props: UsageDashboardProps) {
     );
     const overviewAiTraffic = React.useMemo(
         () => resolveOverviewAiTraffic(
-            !engine && !machineId && !sessionId && !channel ? props.overviewMetrics?.traffic : null,
+            !engine && !machineId && !poolId && !sessionId && !channel ? props.overviewMetrics?.traffic : null,
             summary.records,
         ),
-        [props.overviewMetrics?.traffic, summary.records, engine, machineId, sessionId, channel],
+        [props.overviewMetrics?.traffic, summary.records, engine, machineId, poolId, sessionId, channel],
     );
     const trafficSourceLabel = overviewAiTraffic.source === 'measured'
         ? t('lmc.usage.aiTrafficSourceMeasured')
@@ -521,15 +547,17 @@ export function UsageDashboard(props: UsageDashboardProps) {
         return hourlyConcurrency.bars.find(b => b.sessions === hourlyConcurrency.peakSessions) ?? null;
     }, [selectedConcIdx, hourlyConcurrency]);
     const kpiCardWidth = phone ? '47%' : '31%';
-    const runningNow = props.overviewMetrics?.concurrency.running ?? null;
-    const activeSessionsNow = props.overviewMetrics?.concurrency.activeSessions ?? null;
-    const totalSessionsAll = props.overviewMetrics?.concurrency.totalSessions ?? null;
-    const liveMemoryBytesNow = props.overviewMetrics?.memory?.liveBytes ?? null;
+    // The live counters cover the whole team; with a pool chosen the card falls back to its own records.
+    const liveMetrics = poolId ? null : props.overviewMetrics;
+    const runningNow = liveMetrics?.concurrency.running ?? null;
+    const activeSessionsNow = liveMetrics?.concurrency.activeSessions ?? null;
+    const totalSessionsAll = liveMetrics?.concurrency.totalSessions ?? null;
+    const liveMemoryBytesNow = liveMetrics?.memory?.liveBytes ?? null;
 
     const viewScopeBadge = props.viewScope
         ? (props.viewScope === 'team' ? t('lmc.usage.viewScopeTeamBadge') : t('lmc.usage.viewScopeMineBadge'))
         : null;
-    const machines = React.useMemo(() => [...new Set(props.records.map(r => r.machineId))], [props.records]);
+    const machines = React.useMemo(() => [...new Set(records.map(r => r.machineId))], [records]);
     const sessionName = (id: string) => props.sessionNames[id] ?? t('lmc.usage.sessionFallback', { id: id.slice(-8) });
     const total = usageTotal(summary.total);
     const engineTotalSum = Math.max(1, usageTotal(engineSummary.total));
@@ -556,6 +584,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
         { id: 'overview', label: t('lmc.usage.tabOverview') },
         ...(hasLeaderboardTab ? [{ id: 'leaderboard' as const, label: t('lmc.leaderboard.tab') }] : []),
         ...(hasMembersTab ? [{ id: 'members' as const, label: t('lmc.usage.tabMembers') }] : []),
+        ...(hasPoolsTab ? [{ id: 'pools' as const, label: t('orgAccess.poolLive.tab') }] : []),
         { id: 'details', label: t('lmc.usage.tabDetails') },
         ...(hasResourcesTab ? [{ id: 'resources' as const, label: t('lmc.usage.tabResources') }] : []),
         ...(hasDevicesTab ? [{ id: 'devices' as const, label: isChineseLanguage() ? '设备状态' : 'Devices' }] : []),
@@ -576,6 +605,11 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const tabEntrance = Platform.OS === 'web' && motion !== 'off' && tabHistory.current.direction
         ? { dataSet: { 'yulor-tab-panel': 'true', dir: tabHistory.current.direction } }
         : {};
+    const quotaPoolNames = React.useMemo(() => {
+        if ((props.pools?.length ?? 0) < 2 || !props.machinePools) return undefined;
+        const names = new Map(localizePools(props.pools, t('orgAccess.pools.defaultPool')).map(pool => [pool.id, pool.name]));
+        return Object.fromEntries(Object.entries(props.machinePools).map(([id, row]) => [id, names.get(row.poolId) ?? row.poolName]));
+    }, [props.pools, props.machinePools]);
     const { egressByMachine } = useTrafficEgresses(activeTab === 'resources' && Boolean(props.aiTraffic));
 
     return (
@@ -609,12 +643,32 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 })}
                             </View>
                         )}
+                        {pools.length > 1 && (
+                            <Pressable
+                                testID="usage-pool-filter-toggle"
+                                accessibilityRole="button"
+                                accessibilityState={{ expanded: poolPickerOpen }}
+                                onPress={() => { setPoolPickerOpen(v => !v); setDevicePickerOpen(false); }}
+                                style={({ pressed }) => [
+                                    styles.chip,
+                                    { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%' },
+                                    !!poolId && styles.chipActive,
+                                    pressed && { opacity: 0.75 },
+                                ]}
+                            >
+                                <Ionicons name="layers-outline" size={14} color={poolId ? colors.onBrand : theme.colors.textSecondary} />
+                                <Text style={[styles.chipText, { flexShrink: 1 }, !!poolId && styles.chipTextActive]}>
+                                    {t('orgAccess.poolLive.filter', { name: pools.find(pool => pool.id === poolId)?.name ?? t('orgAccess.poolLive.allPools') })}
+                                </Text>
+                                <DashboardChevron expanded={poolPickerOpen} size={13} color={poolId ? colors.onBrand : theme.colors.textSecondary} />
+                            </Pressable>
+                        )}
                         {(machines.length > 1 || !!machineId) && (
                             <Pressable
                                 testID="usage-device-filter-toggle"
                                 accessibilityRole="button"
                                 accessibilityState={{ expanded: devicePickerOpen }}
-                                onPress={() => setDevicePickerOpen(v => !v)}
+                                onPress={() => { setDevicePickerOpen(v => !v); setPoolPickerOpen(false); }}
                                 style={({ pressed }) => [
                                     styles.chip,
                                     { flexDirection: 'row', alignItems: 'center', gap: 5 },
@@ -669,6 +723,14 @@ export function UsageDashboard(props: UsageDashboardProps) {
                         </Pressable>
                     </View>
                 </View>
+
+                {pools.length > 1 && (
+                    <SmoothCollapsible expanded={poolPickerOpen} unmountWhenCollapsed contentStyle={styles.row} testID="usage-pool-filter-list">
+                        {[{ id: '', name: t('orgAccess.poolLive.allPools') }, ...pools].map(pool => (
+                            <Choice key={pool.id || 'all'} label={pool.name} selected={poolId === pool.id} onPress={() => choosePool(pool.id)} />
+                        ))}
+                    </SmoothCollapsible>
+                )}
 
                 {(machines.length > 1 || !!machineId) && (
                     <SmoothCollapsible expanded={devicePickerOpen} unmountWhenCollapsed contentStyle={styles.row} testID="usage-device-filter-list">
@@ -747,7 +809,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     <DashboardCard testID="usage-concurrency-card" style={[styles.kpiCard, { width: kpiCardWidth, flexGrow: 1 }]}>
                         <View style={styles.spread}>
                             <Caption>{t('lmc.usage.concurrencyCardTitle')}</Caption>
-                            <View style={{
+                            {!poolId && <View testID="usage-running-pill" style={{
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 gap: 4,
@@ -772,7 +834,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 }}>
                                     {t('lmc.usage.concurrencyRunningPill', { count: runningNow ?? 0 })}
                                 </Text>
-                            </View>
+                            </View>}
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
@@ -1114,6 +1176,10 @@ export function UsageDashboard(props: UsageDashboardProps) {
                         </View>
                     )}
 
+                    {activeTab === 'pools' && hasPoolsTab && (
+                        <View testID="usage-pools-tab">{props.computePools}</View>
+                    )}
+
                     {/* Tab 3: Unified Details (By Session | By Hub | Call Log) */}
                     {activeTab === 'details' && (
                         <DashboardCard testID="usage-session-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
@@ -1126,7 +1192,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 ownedSessionIds={props.ownedSessionIds}
                                 total={usageTotal(breakdown.total)}
                                 ready={ready}
-                                scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${machineId}:${sessionId}:${channel}:${selectedAt}`}
+                                scopeKey={`${props.viewScope ?? 'mine'}:${props.period}:${monthOffset}:${engine}:${poolId}:${machineId}:${sessionId}:${channel}:${selectedAt}`}
                                 onSession={props.onSession}
                                 onFilterSession={id => {
                                     setSession(id);
@@ -1142,7 +1208,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             {props.aiTraffic && props.period !== '5hours' && props.period !== 'month' && (
                                 <DashboardCard testID="usage-traffic-card" {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.card}>
                                     <AiTrafficCard
-                                        machines={props.aiTraffic}
+                                        machines={poolId ? props.aiTraffic.filter(machine => inPool(machine.id)) : props.aiTraffic}
                                         period={props.period}
                                         now={props.now}
                                         machineId={machineId}
@@ -1152,14 +1218,14 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 </DashboardCard>
                             )}
                             <View testID="usage-efficiency-section">
-                                <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} quotaSnapshot={props.quotaSnapshot} />
+                                <QuotaEfficiencyCard records={props.records} range={summary.range} machineNames={props.machineNames} quotaSnapshot={props.quotaSnapshot} poolNames={quotaPoolNames} />
                             </View>
                         </View>
                     )}
 
                     {/* Tab 5: Device Health & Telemetry (CPU, Memory, Storage, Temperature) */}
                     {activeTab === 'devices' && hasDevicesTab && (
-                        <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} dispatchRange={props.dispatchRange} dispatchState={props.dispatchState} refreshTick={props.refreshTick} />
+                        <DeviceStatusPanel enabled={activeTab === 'devices'} width={width} dispatchRange={props.dispatchRange} dispatchState={props.dispatchState} refreshTick={props.refreshTick} pools={props.pools} machinePools={props.machinePools} />
                     )}
                 </View>
 

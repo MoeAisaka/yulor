@@ -13,7 +13,11 @@ import { useTrafficEgresses } from '@/sync/useTrafficEgresses';
 import { useAllSessions } from '@/sync/storage';
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
-import { isChineseLanguage } from '@/text';
+import { isChineseLanguage, t } from '@/text';
+import type { UsagePoolRef } from '@/sync/apiUsage';
+import { DEFAULT_CLUSTER_POOL_ID } from '@/utils/lmc/clusterPools';
+import { groupByPool, localizePools, type MachinePoolMap } from '@/utils/lmc/computePoolLive';
+import { PoolChip, PoolFilterBar } from '@/components/usage/PoolBits';
 import { MachineDispatchSection, type MachineDispatchState } from '@/components/usage/MachineDispatchSection';
 
 const styles = StyleSheet.create((theme) => ({
@@ -125,6 +129,8 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
     dispatchRange,
     dispatchState,
     refreshTick = 0,
+    pools: knownPools,
+    machinePools,
 }: {
     enabled: boolean;
     width: number;
@@ -133,11 +139,32 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
     /** Hoisted dispatch state owned by UsageAnalyticsPanel so switching tabs preserves cache without cross-account bleed. */
     dispatchState?: MachineDispatchState;
     refreshTick?: number;
+    /** Every compute pool and the pool each host serves; omitted on servers without pools. */
+    pools?: readonly UsagePoolRef[];
+    machinePools?: MachinePoolMap;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage();
-    const { machines, byMachine, refreshing, refresh } = useDeviceMetrics(enabled);
+    const { machines: allMachines, byMachine, refreshing, refresh } = useDeviceMetrics(enabled);
+    const [pickedPoolId, setPickedPoolId] = React.useState('');
+    const dispatchData = dispatchState?.data;
+    const pools = React.useMemo(() => {
+        const source = knownPools && knownPools.length > 0 ? knownPools : dispatchData?.pools;
+        return source && source.length > 1 ? localizePools(source, t('orgAccess.pools.defaultPool')) : [];
+    }, [knownPools, dispatchData?.pools]);
+    const poolIdByMachine = React.useMemo(() => {
+        const out: Record<string, string> = {};
+        for (const row of dispatchData?.machines ?? []) if (row.poolId) out[row.machineId] = row.poolId;
+        for (const [machineId, row] of Object.entries(machinePools ?? {})) out[machineId] = row.poolId;
+        return out;
+    }, [dispatchData?.machines, machinePools]);
+    const poolId = pools.some((pool) => pool.id === pickedPoolId) ? pickedPoolId : '';
+    /** Every figure below counts the hosts of the chosen pool only. */
+    const machines = React.useMemo(
+        () => (poolId ? allMachines.filter((m) => (poolIdByMachine[m.id] ?? DEFAULT_CLUSTER_POOL_ID) === poolId) : allMachines),
+        [allMachines, poolId, poolIdByMachine],
+    );
     const { egressByMachine } = useTrafficEgresses(enabled);
     const sessions = useAllSessions();
     const [platformFilter, setPlatformFilter] = React.useState<'all' | 'online' | 'darwin' | 'linux' | 'win32'>('all');
@@ -191,12 +218,20 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
         };
     }, [sortedMachines, byMachine]);
 
+    const deviceRows = React.useMemo(
+        () => (pools.length === 0
+            ? visibleMachines.map((machine) => ({ machine, pool: null, first: false }))
+            : groupByPool(visibleMachines, pools, (m) => poolIdByMachine[m.id])
+                .flatMap(({ pool, rows }) => rows.map((machine, index) => ({ machine, pool, first: index === 0 })))),
+        [visibleMachines, pools, poolIdByMachine],
+    );
     const twoCol = width >= 780 && visibleMachines.length > 1;
     const cardWidth = twoCol ? '48.8%' : '100%';
 
     return (
         <View style={styles.root} testID="usage-devices-panel">
-            <MachineDispatchSection range={dispatchRange} dispatchState={dispatchState} refreshTick={refreshTick} enabled={enabled && Boolean(dispatchRange)} />
+            <PoolFilterBar pools={pools} value={poolId} onChange={setPickedPoolId} testIDPrefix="device-pool-filter" />
+            <MachineDispatchSection poolId={pools.length > 0 ? poolId : undefined} range={dispatchRange} dispatchState={dispatchState} refreshTick={refreshTick} enabled={enabled && Boolean(dispatchRange)} />
             <View style={styles.headerRow}>
                 <View>
                     <Text style={styles.title}>{zh ? 'Yulor 设备运行状态' : 'Yulor Device Health'}</Text>
@@ -262,7 +297,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
             )}
 
             <View style={styles.grid}>
-                {visibleMachines.map((machine) => {
+                {deviceRows.map(({ machine, pool, first }) => {
                     const name = machineDisplayName(machine, machine.id.slice(-6));
                     const entry = byMachine[machine.id];
                     const snap = entry?.snapshot ?? null;
@@ -273,8 +308,14 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                     const thermalBadge = thermalStateLabel(snap?.thermalState, zh);
 
                     return (
+                        <React.Fragment key={machine.id}>
+                        {first && pool && !poolId ? (
+                            <View testID={`device-pool-header-${pool.id}`} style={{ width: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="layers-outline" size={14} color={theme.colors.textSecondary} />
+                                <Text style={styles.metricLabel}>{pool.name}</Text>
+                            </View>
+                        ) : null}
                         <DashboardCard
-                            key={machine.id}
                             testID={`device-status-card-${machine.id}`}
                             {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})}
                             style={[styles.card, { width: cardWidth, flexGrow: twoCol ? 1 : 0 }]}
@@ -310,6 +351,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
 
                             {/* Basic metadata pills */}
                             <View style={styles.metaRow}>
+                                {pool && <PoolChip testID={`device-pool-${machine.id}`} icon="layers-outline" tone={pool.isDefault ? 'neutral' : 'accent'} label={pool.name} />}
                                 <View style={styles.pill}>
                                     <Text style={styles.pillText}>{platformLabel(snap?.platform ?? machine.metadata?.platform, snap?.arch)}</Text>
                                 </View>
@@ -491,6 +533,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                                 </>
                             )}
                         </DashboardCard>
+                        </React.Fragment>
                     );
                 })}
             </View>

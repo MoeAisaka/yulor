@@ -49,6 +49,10 @@ export type DepartmentParentsLookup =
     | { kind: 'found'; parentIds: string[] }
     | { kind: 'not_found' }
     | { kind: 'unknown' };
+export type SubDepartmentsLookup =
+    | { kind: 'found'; departments: Array<{ deptId: string; name: string; parentId: string | null }> }
+    | { kind: 'not_found' }
+    | { kind: 'unknown' };
 /** errcode documented for "部门不存在". */
 export const DINGTALK_ERRCODE_DEPT_NOT_FOUND = 60003;
 export const DINGTALK_ROOT_DEPT_ID = '1';
@@ -200,7 +204,7 @@ export function createDingtalkClient(options: {
     }
 
     /** Old-style oapi endpoints answer HTTP 200 with errcode; anything else is ambiguous. */
-    async function oapi(path: string, payload: Record<string, string | number>): Promise<{ errcode: number | null; result: Record<string, unknown> | null } | null> {
+    async function oapiRaw(path: string, payload: Record<string, string | number>): Promise<{ errcode: number | null; result: unknown } | null> {
         let token: string;
         try {
             token = await getAppToken();
@@ -218,10 +222,16 @@ export function createDingtalkClient(options: {
         const errcode = typeof record.errcode === 'number' ? record.errcode
             : typeof record.errcode === 'string' && /^-?\d+$/.test(record.errcode) ? Number(record.errcode) : null;
         if (errcode === 40014 || errcode === 42001) appToken = null; // token invalid/expired: refresh next time
-        const result = record.result && typeof record.result === 'object' && !Array.isArray(record.result)
-            ? record.result as Record<string, unknown>
+        return { errcode, result: record.result };
+    }
+
+    async function oapi(path: string, payload: Record<string, string | number>): Promise<{ errcode: number | null; result: Record<string, unknown> | null } | null> {
+        const raw = await oapiRaw(path, payload);
+        if (!raw) return null;
+        const result = raw.result && typeof raw.result === 'object' && !Array.isArray(raw.result)
+            ? raw.result as Record<string, unknown>
             : null;
-        return { errcode, result };
+        return { errcode: raw.errcode, result };
     }
 
     /** DingTalk documents `dept_id` as a number; ids that are not numeric are passed through as they are. */
@@ -298,6 +308,25 @@ export function createDingtalkClient(options: {
             if (res.errcode !== 0 || !res.result) return { kind: 'unknown' };
             const parentIds = normalizeDingtalkDeptIdList(res.result.parent_id_list);
             return parentIds ? { kind: 'found', parentIds } : { kind: 'unknown' };
+        },
+        /** POST /topapi/v2/department/listsub: direct child departments of `deptId` (default root `'1'`). */
+        async listSubDepartments(deptId: string = DINGTALK_ROOT_DEPT_ID): Promise<SubDepartmentsLookup> {
+            if (!DINGTALK_DEPT_ID_RE.test(deptId)) return { kind: 'unknown' };
+            const res = await oapiRaw('/topapi/v2/department/listsub', { dept_id: deptWireId(deptId), language: 'zh_CN' });
+            if (!res) return { kind: 'unknown' };
+            if (res.errcode === DINGTALK_ERRCODE_DEPT_NOT_FOUND) return { kind: 'not_found' };
+            if (res.errcode !== 0 || !Array.isArray(res.result)) return { kind: 'unknown' };
+            const departments: Array<{ deptId: string; name: string; parentId: string | null }> = [];
+            for (const item of res.result) {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+                const recItem = item as Record<string, unknown>;
+                const id = normalizeDingtalkDeptId(recItem.dept_id);
+                const name = sanitizeDingtalkDeptName(recItem.name);
+                if (!id || !name) continue;
+                const parentId = normalizeDingtalkDeptId(recItem.parent_id) ?? (deptId === DINGTALK_ROOT_DEPT_ID ? DINGTALK_ROOT_DEPT_ID : deptId);
+                departments.push({ deptId: id, name, parentId });
+            }
+            return { kind: 'found', departments };
         },
     };
 }

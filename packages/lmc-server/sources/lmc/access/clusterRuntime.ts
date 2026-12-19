@@ -12,8 +12,8 @@ import { computeHostKey } from '../hostPoolPeers';
 import { accessTransaction } from './transaction';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
-import { clusterStore } from './clusterStore';
-import { clusterPoolForbidden, isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
+import { clusterPoolForbidden, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
 import { marketplaceStore } from '../marketplace/store';
 import {
     clusterBreakers,
@@ -726,21 +726,35 @@ export async function rebalanceClusterRun(input: {
     const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member');
     // The session owner's pool bounds every target, whoever asked for the move.
     const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, runAccount?.role ?? 'member');
-    if (input.targetMachineId && !isMachineInAccountPool(input.targetMachineId, ownerPoolId)) {
-        throw clusterPoolForbidden();
-    }
-    const nodes = await loadClusterNodes({ poolId: ownerPoolId });
-    const candidates = await buildClusterCandidates(nodes, engine, run.accountId);
+    const canFallback = poolAllowsFallbackToDefault(ownerPoolId);
+    const primaryNodes = await loadClusterNodes({ poolId: ownerPoolId });
+    let nodes = primaryNodes;
+    const primaryCandidates = await buildClusterCandidates(primaryNodes, engine, run.accountId);
     const settings = clusterStore.getSettings();
     const breakers = clusterBreakers.activeKeys();
     const launchMeta = rec(metadata?.sharedLaunch);
     const resolvedLaunchModes = resolveSharedRuntimeLaunchModes(metadata, launchMeta ?? {});
     const sessionModelMode = resolvedLaunchModes.modelMode ?? null;
+    const currentMachinePoolId = clusterStore.getMachinePoolId(run.machineId);
+    const currentOutsidePrimaryPool = ownerPoolId !== null && currentMachinePoolId !== ownerPoolId;
     let ranked: string[];
     let reason: ClusterRebindResult['reason'];
     if (input.targetMachineId) {
         if (input.targetMachineId === run.machineId) {
             throw new AccessError(409, 'already_on_target', '会话当前已在该节点运行，无需重复迁移');
+        }
+        const inPrimaryPool = isMachineInAccountPool(input.targetMachineId, ownerPoolId);
+        if (!inPrimaryPool) {
+            if (!isMachineInAccountPool(input.targetMachineId, ownerPoolId, { allowFallback: true })) {
+                throw clusterPoolForbidden();
+            }
+            // Emergency overflow target (`default`) is ONLY allowed while primary pool has 0 healthy nodes.
+            const primarySel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+            if (primarySel.ranked.length > 0) {
+                throw clusterPoolForbidden();
+            }
+            const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+            nodes = [...primaryNodes, ...defaultNodes.filter((d) => !primaryNodes.some((p) => p.machineId === d.machineId))];
         }
         const targetNode = nodes.find((n) => n.machineId === input.targetMachineId);
         if (!targetNode) {
@@ -755,13 +769,59 @@ export async function rebalanceClusterRun(input: {
         }
         ranked = [input.targetMachineId];
         reason = 'manual';
+    } else if (currentOutsidePrimaryPool) {
+        // v2.10.72: Historical session sits outside the member's resolved primary pool (department change,
+        // pool reassignment, or prior overflow to `default`). Automatically migrate back into the primary
+        // pool whenever any healthy node is available there.
+        const primarySel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+        if (primarySel.ranked.length > 0) {
+            ranked = primarySel.ranked.map((r) => r.machineId);
+            reason = 'pool_reassigned';
+        } else if (canFallback) {
+            const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+            const defaultCandidates = await buildClusterCandidates(defaultNodes, engine, run.accountId);
+            const fallbackDecision = shouldRebalanceClusterSession({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+            if (fallbackDecision.rebalance && fallbackDecision.target) {
+                nodes = defaultNodes;
+                const sel = selectClusterHost({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                ranked = [fallbackDecision.target.machineId, ...sel.ranked.map((r) => r.machineId).filter((id) => id !== fallbackDecision.target!.machineId && id !== run.machineId)];
+                reason = currentMachinePoolId === DEFAULT_CLUSTER_POOL_ID
+                    ? (fallbackDecision.reason ?? 'score_delta')
+                    : 'pool_reassigned';
+            } else if (input.force) {
+                const best = selectClusterHost({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
+                if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                nodes = defaultNodes;
+                ranked = peers.map((p) => p.machineId);
+                reason = 'manual';
+            } else {
+                return null;
+            }
+        } else if (input.force) {
+            throw new AccessError(409, 'no_cluster_node', '所属算力池内暂无可用的健康节点');
+        } else {
+            return null;
+        }
     } else {
-        // A session left on a machine outside its owner's pool is not among `candidates`, so the decision
-        // below already reads it as unhealthy and moves it into the pool whenever a pool node can take it.
-        const decision = shouldRebalanceClusterSession({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+        const decision = shouldRebalanceClusterSession({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
         if (!decision.rebalance || !decision.target) {
-            if (input.force) {
-                const best = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+            // If current primary host is unhealthy and no healthy primary peer exists, overflow to `default` if permitted.
+            if (decision.currentFailure && canFallback) {
+                const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+                const defaultCandidates = await buildClusterCandidates(defaultNodes, engine, run.accountId);
+                const fallbackSel = selectClusterHost({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+                if (fallbackSel.ranked.length > 0) {
+                    nodes = defaultNodes;
+                    ranked = fallbackSel.ranked.map((r) => r.machineId);
+                    reason = 'current_unhealthy';
+                } else if (input.force) {
+                    throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                } else {
+                    return null;
+                }
+            } else if (input.force) {
+                const best = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
                 const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
                 if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
                 ranked = peers.map((p) => p.machineId);
@@ -770,7 +830,7 @@ export async function rebalanceClusterRun(input: {
                 return null;
             }
         } else {
-            const sel = selectClusterHost({ engine, candidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+            const sel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
             ranked = [decision.target.machineId, ...sel.ranked.map((r) => r.machineId).filter((id) => id !== decision.target!.machineId && id !== run.machineId)];
             reason = decision.reason ?? 'score_delta';
         }

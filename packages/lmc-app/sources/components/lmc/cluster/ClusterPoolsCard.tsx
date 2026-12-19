@@ -3,10 +3,11 @@ import { TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { createClusterPool, deleteClusterPool, updateClusterPool } from '@/sync/apiCluster';
-import { dingtalkDepartments, type DingtalkDepartmentRow } from '@/sync/apiDingtalk';
+import { dingtalkDepartments, syncDingtalkDepartments, type DingtalkDepartmentRow } from '@/sync/apiDingtalk';
 import { t } from '@/text';
 import {
     CLUSTER_POOL_NAME_MAX,
@@ -19,6 +20,7 @@ import {
     type ClusterPoolNameProblem,
     type ClusterPoolView,
 } from '@/utils/lmc/clusterPools';
+import { poolSubscriptionSlots } from '@/utils/lmc/computePoolLive';
 import { usePaneInset } from '../settings/flatSettings';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
 
@@ -31,8 +33,8 @@ type Editing = { kind: 'create' } | { kind: 'rename'; poolId: string } | { kind:
 
 /**
  * Named compute pools in the Devices pane: the default pool plus custom ones, each
- * with its hosts and bound DingTalk departments. Administrators create, rename, bind
- * and delete; co-administrators read.
+ * with its capacity, bound DingTalk departments and emergency overflow. Administrators
+ * create, rename, bind, switch overflow and delete; co-administrators read.
  */
 export function ClusterPoolsCard({
     pools,
@@ -54,12 +56,17 @@ export function ClusterPoolsCard({
     const [departments, setDepartments] = React.useState<DingtalkDepartmentRow[] | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
+    const [syncing, setSyncing] = React.useState(false);
+    /** The overflow choice being saved, shown at once and dropped when the overview answers. */
+    const [pendingOverflow, setPendingOverflow] = React.useState<{ poolId: string; value: boolean } | null>(null);
 
     if (pools.length === 0) return null;
 
     const defaultLabel = t('orgAccess.pools.defaultPool');
-    const deptName = (deptId: string) => {
-        const found = departments?.find((row) => row.deptId === deptId);
+    const toast = (message: string) =>
+        void import('../Toast').then((m) => m.showToast(message, 'info')).catch(() => {});
+    const deptName = (pool: ClusterPoolView, deptId: string) => {
+        const found = departments?.find((row) => row.deptId === deptId) ?? pool.departmentNames?.find((row) => row.deptId === deptId);
         return found ? found.path || found.name : deptId;
     };
     const close = () => { setEditing(null); setName(''); setDraftDepts([]); setError(''); };
@@ -86,6 +93,38 @@ export function ClusterPoolsCard({
         } catch (e) {
             setDepartments([]);
             setError(e instanceof Error ? e.message : t('orgAccess.department.loadFailed'));
+        }
+    };
+
+    /** Re-reads the organization tree; the picker updates in place and the draft selection stays. */
+    const syncDepartments = async () => {
+        setSyncing(true);
+        setError('');
+        try {
+            const res = await syncDingtalkDepartments();
+            if (Array.isArray(res.departments)) setDepartments(res.departments);
+            if (res.syncedCount === 0 && !res.complete) setError(t('orgAccess.pools.syncFailed'));
+            else toast(t(res.complete && !res.truncated ? 'orgAccess.pools.syncDone' : 'orgAccess.pools.syncPartial', { count: res.syncedCount }));
+        } catch (e) {
+            setError(e instanceof Error ? e.message : t('orgAccess.pools.syncFailed'));
+        } finally {
+            setSyncing(false);
+        }
+    };
+
+    const changeOverflow = async (pool: ClusterPoolView, value: boolean) => {
+        setBusy(true);
+        setError('');
+        setPendingOverflow({ poolId: pool.id, value });
+        try {
+            await updateClusterPool(pool.id, { allowFallbackToDefault: value });
+            await onChanged();
+            toast(t('orgAccess.pools.saved'));
+        } catch (e) {
+            setError(e instanceof Error ? e.message : t('orgAccess.pools.saveFailed'));
+        } finally {
+            setPendingOverflow(null);
+            setBusy(false);
         }
     };
 
@@ -188,6 +227,9 @@ export function ClusterPoolsCard({
                 const renaming = editing?.kind === 'rename' && editing.poolId === pool.id;
                 const binding = editing?.kind === 'bind' && editing.poolId === pool.id;
                 const machines = countPoolMachines(pool, nodes);
+                const slots = poolSubscriptionSlots(pool);
+                // Undefined on servers that predate overflow: nothing to show or switch there.
+                const overflow = pendingOverflow?.poolId === pool.id ? pendingOverflow.value : pool.allowFallbackToDefault;
                 return (
                     <View
                         key={pool.id}
@@ -199,7 +241,28 @@ export function ClusterPoolsCard({
                                 <Text numberOfLines={1} style={{ ...body, flexShrink: 1, minWidth: 0, ...Typography.default('semiBold') }}>
                                     {clusterPoolLabel(pool, defaultLabel)}
                                 </Text>
-                                <SettingsBadge label={t('orgAccess.pools.machines', { count: machines })} tone={machines > 0 ? 'accent' : 'neutral'} icon="hardware-chip-outline" />
+                                <SettingsBadge
+                                    testID={`cluster-pool-hosts-${pool.id}`}
+                                    label={pool.onlineNodeCount === undefined
+                                        ? t('orgAccess.pools.machines', { count: machines })
+                                        : t('orgAccess.pools.hostsOnline', { active: pool.onlineNodeCount, total: machines })}
+                                    tone={machines > 0 ? 'accent' : 'neutral'}
+                                    icon="hardware-chip-outline"
+                                />
+                                {pool.memberCount !== undefined ? (
+                                    <SettingsBadge testID={`cluster-pool-members-${pool.id}`} label={t('orgAccess.pools.memberCount', { count: pool.memberCount })} icon="people-outline" />
+                                ) : null}
+                                {slots !== null ? (
+                                    <SettingsBadge testID={`cluster-pool-slots-${pool.id}`} label={t('orgAccess.pools.slots', { count: slots })} icon="card-outline" />
+                                ) : null}
+                                {!pool.isDefault && overflow !== undefined && (overflow || !canEdit) ? (
+                                    <SettingsBadge
+                                        testID={`cluster-pool-overflow-badge-${pool.id}`}
+                                        label={overflow ? t('orgAccess.pools.overflowOn') : t('orgAccess.pools.strict')}
+                                        tone={overflow ? 'accent' : 'neutral'}
+                                        icon={overflow ? 'git-branch-outline' : 'lock-closed-outline'}
+                                    />
+                                ) : null}
                                 <View style={{ flexGrow: 1 }} />
                                 {canEdit && !pool.isDefault ? (
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -244,7 +307,18 @@ export function ClusterPoolsCard({
                             <Text style={note}>{t('orgAccess.pools.defaultHint')}</Text>
                         ) : binding ? (
                             <View style={{ gap: 8 }}>
-                                <Text style={note}>{t('orgAccess.pools.bindHint')}</Text>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                    <Text style={{ ...note, flexShrink: 1 }}>{t('orgAccess.pools.bindHint')}</Text>
+                                    <SettingsButton
+                                        testID={`cluster-pool-sync-departments-${pool.id}`}
+                                        size="sm"
+                                        icon="sync-outline"
+                                        label={t('orgAccess.pools.syncDepartments')}
+                                        loading={syncing}
+                                        disabled={busy || syncing}
+                                        onPress={() => void syncDepartments()}
+                                    />
+                                </View>
                                 {departments === null ? (
                                     <Text style={note}>{t('common.loading')}</Text>
                                 ) : departments.length === 0 ? (
@@ -313,10 +387,26 @@ export function ClusterPoolsCard({
                         ) : (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                                 {pool.departmentIds.map((deptId) => (
-                                    <SettingsBadge key={deptId} label={deptName(deptId)} tone="neutral" icon="people-outline" />
+                                    <SettingsBadge key={deptId} label={deptName(pool, deptId)} tone="neutral" icon="people-outline" />
                                 ))}
                             </View>
                         )}
+
+                        {canEdit && !pool.isDefault && overflow !== undefined ? (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                                <View style={{ flex: 1, minWidth: 0 }}>
+                                    <Text style={body}>{t('orgAccess.pools.overflow')}</Text>
+                                    <Text style={note}>{t('orgAccess.pools.overflowHint')}</Text>
+                                </View>
+                                <Switch
+                                    testID={`cluster-pool-overflow-${pool.id}`}
+                                    accessibilityLabel={t('orgAccess.pools.overflow')}
+                                    value={overflow}
+                                    disabled={busy}
+                                    onValueChange={(value) => void changeOverflow(pool, value)}
+                                />
+                            </View>
+                        ) : null}
                     </View>
                 );
             })}

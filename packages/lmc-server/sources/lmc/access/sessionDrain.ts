@@ -18,7 +18,7 @@ import {
 import { requireSessionAction, sharedActionTarget } from './execution';
 import { botScopeFromSessionMetadata } from './runtimeScope';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
-import { clusterStore } from './clusterStore';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
 import {
     clusterBreakers,
     engineBreakerKey,
@@ -34,7 +34,7 @@ import {
     resolveClusterAllowedEngines,
 } from './clusterRuntime';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
-import { clusterPoolForbidden, isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
+import { clusterPoolForbidden, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
 import { memberPolicyStore } from './memberPolicies';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import { getSessionThinkingDurationMs, isSessionCurrentlyThinking } from './userTelemetry';
@@ -105,6 +105,8 @@ export interface DrainTargetCandidate {
     clusterManaged: boolean;
     isOnline: boolean;
     egressBlocked?: boolean;
+    /** Scheduler-internal flag: true ONLY when target is a `default` pool emergency overflow after primary had 0 healthy nodes. */
+    isOverflowFallback?: boolean;
     tier: 1 | 2 | 3 | 4;
 }
 
@@ -459,8 +461,11 @@ export async function selectAuthorizedDrainTargets(input: {
     const offlineClusterFallbacks: DrainTargetCandidate[] = [];
     if (clusterAllowed.includes(input.engine)) {
         // v2.10.50: only nodes of the account's own compute pool can take over (admins: every pool).
+        // v2.10.72: when primary pool yields zero healthy online targets and `allowFallbackToDefault`
+        // is enabled, evaluate `default` pool nodes as Tier-2 emergency overflow targets.
         const poolId = await resolveAccountClusterPoolId(account.id, account.role);
         const nodes = (await loadClusterNodes({ poolId })).filter((n) => !excluded.has(n.machineId));
+        let primaryOnlineCount = 0;
         if (nodes.length > 0) {
             const candidates = await buildClusterCandidates(nodes, input.engine as ClusterEngine, input.accountId);
             const selection = selectClusterHost({
@@ -474,6 +479,7 @@ export async function selectAuthorizedDrainTargets(input: {
             for (const ranked of selection.ranked) {
                 const node = nodeById.get(ranked.machineId);
                 if (!node) continue;
+                primaryOnlineCount += 1;
                 addCandidate({
                     machineId: node.machineId,
                     hostOwnerId: node.ownerId,
@@ -500,6 +506,33 @@ export async function selectAuthorizedDrainTargets(input: {
                         clusterManaged: true,
                         isOnline: node.active,
                         tier: node.active ? 3 : 4,
+                    });
+                }
+            }
+        }
+        if (primaryOnlineCount === 0 && poolAllowsFallbackToDefault(poolId)) {
+            const defaultNodes = (await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID })).filter((n) => !excluded.has(n.machineId));
+            if (defaultNodes.length > 0) {
+                const defaultCandidates = await buildClusterCandidates(defaultNodes, input.engine as ClusterEngine, input.accountId);
+                const fallbackSel = selectClusterHost({
+                    engine: input.engine as ClusterEngine,
+                    candidates: defaultCandidates,
+                    activeBreakers: clusterBreakers.activeKeys(),
+                    settings: clusterStore.getSettings(),
+                    modelMode: input.sessionModelMode ?? null,
+                });
+                const nodeById = new Map(defaultNodes.map((n) => [n.machineId, n]));
+                for (const ranked of fallbackSel.ranked) {
+                    const node = nodeById.get(ranked.machineId);
+                    if (!node) continue;
+                    addCandidate({
+                        machineId: node.machineId,
+                        hostOwnerId: node.ownerId,
+                        hostName: node.host ?? node.name,
+                        clusterManaged: true,
+                        isOnline: true,
+                        isOverflowFallback: true,
+                        tier: 2,
                     });
                 }
             }
@@ -839,7 +872,9 @@ async function rebindSessionToDrainTarget(input: {
             return false;
         }
         // Fail-closed re-verification of target authorization inside the commit transaction.
-        const targetAccess = await requireMachineExecution(tx, fresh.accountId, input.target.machineId, fresh.engine);
+        const targetAccess = await requireMachineExecution(tx, fresh.accountId, input.target.machineId, fresh.engine, {
+            allowDefaultOverflow: input.target.isOverflowFallback === true,
+        });
         await tx.lmcDeviceRun.update({
             where: { sessionId: input.sessionId },
             data: {
@@ -1545,11 +1580,14 @@ export async function migrateSharedDeviceSession(
     let candidates: DrainTargetCandidate[];
     if (input.targetMachineId) {
         const targetId = input.targetMachineId;
+        let isOverflowFallback = false;
         const targetAccess = await accessTransaction(tx =>
             requireMachineExecution(tx, run.accountId, targetId, engine),
         ).catch(async (error) => {
             // v2.10.50: a manual switch never leaves the session owner's compute pool, whoever asks for it.
-            // Name that reason instead of the generic "no access" the machine gate answers with.
+            // v2.10.72: if the target is a `default`-pool cluster host and the owner's pool enables
+            // `allowFallbackToDefault`, permit overflow ONLY when the owner's primary pool currently has
+            // 0 healthy ranked candidates; reject with `cluster_pool_forbidden` whenever a primary node is healthy.
             if (
                 error instanceof AccessError
                 && error.status === 403
@@ -1558,7 +1596,26 @@ export async function migrateSharedDeviceSession(
             ) {
                 const owner = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
                 const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, owner?.role ?? 'member').catch(() => undefined);
-                if (ownerPoolId !== undefined && !isMachineInAccountPool(targetId, ownerPoolId)) throw clusterPoolForbidden();
+                if (ownerPoolId !== undefined && !isMachineInAccountPool(targetId, ownerPoolId)) {
+                    if (isMachineInAccountPool(targetId, ownerPoolId, { allowFallback: true })) {
+                        const primaryNodes = await loadClusterNodes({ poolId: ownerPoolId });
+                        const primaryCandidates = await buildClusterCandidates(primaryNodes, engine, run.accountId);
+                        const primarySel = selectClusterHost({
+                            engine,
+                            candidates: primaryCandidates,
+                            activeBreakers: clusterBreakers.activeKeys(),
+                            settings: clusterStore.getSettings(),
+                            modelMode: sessionModelMode,
+                        });
+                        if (primarySel.ranked.length === 0) {
+                            isOverflowFallback = true;
+                            return accessTransaction(tx =>
+                                requireMachineExecution(tx, run.accountId, targetId, engine, { allowDefaultOverflow: true }),
+                            );
+                        }
+                    }
+                    throw clusterPoolForbidden();
+                }
             }
             throw error;
         });
@@ -1624,6 +1681,7 @@ export async function migrateSharedDeviceSession(
             clusterManaged: clusterStore.getMachineMode(targetMachine.id) === 'cluster',
             isOnline: true,
             egressBlocked: false,
+            ...(isOverflowFallback ? { isOverflowFallback: true } : {}),
             tier: clusterStore.getMachineMode(targetMachine.id) === 'cluster' ? 1 : 2,
         }];
     } else {

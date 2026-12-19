@@ -149,6 +149,11 @@ export function createDingtalkService(deps: {
         deptIds: readonly string[] | undefined;
         cache?: DepartmentSyncCache;
     }) => Promise<unknown>;
+    /** Full DingTalk department tree walk (best-effort during sync and explicit admin sync). */
+    syncDepartmentTree?: (input: {
+        client: DingtalkClient;
+        corpId: string;
+    }) => Promise<{ syncedCount: number; complete: boolean; truncated: boolean }>;
     /** Robot permissions shown to the member (memberPolicyStore in production); absent ⇒ admins only. */
     botAccess?: (accountId: string, role: AccountRole) => { companyBot: boolean; personalBot: boolean };
     log?: (message: string) => void;
@@ -468,6 +473,9 @@ export function createDingtalkService(deps: {
         try {
             const client = deps.clientFor(runtime.credentials);
             const corpId = runtime.credentials.corpId;
+            if (deps.syncDepartmentTree) {
+                await deps.syncDepartmentTree({ client, corpId }).catch(() => null);
+            }
             const bindings = (await deps.repo.listBindings()).filter((row) => row.account.enabled && row.corpId === corpId);
             const candidates = bindings.filter((row) => row.account.role !== 'admin');
             const activeIds: string[] = [];
@@ -517,6 +525,17 @@ export function createDingtalkService(deps: {
         return runMembershipSync();
     }
 
+    async function adminSyncDepartmentTree(actorId: string) {
+        requireActive();
+        await requireAdmin(actorId);
+        const runtime = deps.runtime();
+        if (!runtime.credentials || !deps.syncDepartmentTree) {
+            return { syncedCount: 0, complete: false, truncated: false };
+        }
+        const client = deps.clientFor(runtime.credentials);
+        return deps.syncDepartmentTree({ client, corpId: runtime.credentials.corpId });
+    }
+
     /** Starts, retunes or stops the periodic check. Inactive feature ⇒ no timer at all. */
     function reconcileScheduler() {
         const runtime = deps.runtime();
@@ -551,6 +570,7 @@ export function createDingtalkService(deps: {
         adminUnbind,
         adminRestore,
         adminRunSync,
+        adminSyncDepartmentTree,
         runMembershipSync,
         reconcileScheduler,
         stopScheduler,

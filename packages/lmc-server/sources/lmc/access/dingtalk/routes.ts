@@ -326,6 +326,20 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             if (role !== 'admin' && role !== 'co_admin') throw new AccessError(403, 'admin_required', '需要管理员或协管员权限');
             return { departments: deps.listDepartments ? await deps.listDepartments() : [] };
         });
+        scope.post('/v1/lmc/dingtalk/departments/sync', { bodyLimit: 1024 }, async (req) => {
+            requireFeature();
+            const { userId } = await webUser(req);
+            if (!allow('dept-sync:' + userId, 20)) throw new AccessError(429, 'rate_limit', '操作过于频繁，请稍后重试');
+            const summary = await deps.service.adminSyncDepartmentTree(userId);
+            const departments = deps.listDepartments ? await deps.listDepartments() : [];
+            await deps.audit({
+                actorId: userId,
+                targetId: 'dingtalk',
+                action: 'dingtalk.departments.sync',
+                after: { syncedCount: summary.syncedCount, complete: summary.complete, truncated: summary.truncated },
+            });
+            return { ...summary, departments };
+        });
 
         // ---- Sign-in ----
         scope.post('/v1/lmc/dingtalk/login/start', { bodyLimit: 2048 }, async (req, reply) => {

@@ -37,9 +37,7 @@ vi.mock('react-native-unistyles', () => ({
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
-vi.mock('@/components/lmc/lmcColors', () => ({
-    lmcColors: () => ({ brand: '#0060F0', brandInk: '#60A5FA', border: '#1F2937' }),
-}));
+vi.mock('@/sync/personalization', () => ({ accentColors: { blue: { light: '#0060f0', dark: '#60a5fa' } }, motionDuration: () => 0 }));
 vi.mock('@/components/lmc/SmoothCollapsible', () => ({
     SmoothChevron: 'SmoothChevron',
     SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null),
@@ -298,6 +296,50 @@ describe('TeamUserAnalyticsSection member remark display', () => {
         expect(texts()).toEqual(expect.arrayContaining(['alice', 'bob', 'carol']));
         expect(tree.root.findAllByProps({ testID: 'team-department-usage-view' })).toHaveLength(0);
 
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('TeamUserAnalyticsSection compute pools', () => {
+    const poolRow = (poolId: string, accountIds: string[]) => ({
+        poolId, poolName: poolId === 'default' ? 'server name' : 'Design', isDefault: poolId === 'default', allowFallbackToDefault: false, departmentIds: [],
+        machineCount: 1, memberCount: accountIds.length, activeMemberCount: accountIds.length,
+        totals: { input: 150, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 150, requests: 2, sessions: 1 },
+        engines: {}, models: [], aiTrafficBytes: 0, sharePct: 50, accountIds,
+    });
+    const users = [
+        makeUserRow({ accountId: 'u1', username: 'one', computePool: { id: 'design', name: 'Design', isDefault: false, source: 'department' } }),
+        makeUserRow({ accountId: 'u2', username: 'two', computePool: { id: 'default', name: 'server name', isDefault: true, source: 'default' } }),
+    ];
+    const render = async (computePools: unknown) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(TeamUserAnalyticsSection, { range: { start: 1, end: 2 }, refreshTick: 1, users, departments: null, computePools } as any));
+        });
+        return tree;
+    };
+
+    it('offers pool, department and member views, leading with pools, and labels each member\u2019s pool', async () => {
+        const tree = await render([poolRow('design', ['u1']), poolRow('default', ['u2'])]);
+        const options = tree.root.findAll((n: any) => n.type === 'Pressable' && String(n.props.testID ?? '').startsWith('team-usage-view-')).map((n: any) => n.props.testID);
+        expect(options).toEqual(['team-usage-view-pool', 'team-usage-view-department', 'team-usage-view-member']);
+        expect(tree.root.findAllByProps({ testID: 'team-pool-usage-view' }).length).toBeGreaterThan(0);
+        expect(tree.root.findByProps({ testID: 'team-usage-export-summary' }).props.accessibilityLabel).toBe('orgAccess.usage.exportPoolSummary');
+        await act(async () => tree.root.findByProps({ testID: 'team-usage-view-member' }).props.onPress());
+        expect(tree.root.findAllByProps({ testID: 'team-pool-usage-view' })).toHaveLength(0);
+        const pill = (id: string) => tree.root.findAllByProps({ testID: `team-member-pool-${id}` })[0].props.label;
+        expect([pill('u1'), pill('u2')]).toEqual(['Design', 'orgAccess.pools.defaultPool']);
+        expect(tree.root.findByProps({ testID: 'team-usage-export-summary' }).props.accessibilityLabel).toBe('orgAccess.usage.exportSummary');
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps the two-way switch when the server sends no pools', async () => {
+        const tree = await render(null);
+        expect(tree.root.findAllByProps({ testID: 'team-usage-view-pool' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'team-member-pool-u1' })).toHaveLength(0);
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

@@ -32,8 +32,31 @@ export type ClusterMachineOverview = {
     tags?: string[];
     /** Compute pool the host serves; servers without pools omit it (`default`). */
     poolId?: string;
+    /** Server-side name of that pool; absent on older servers. */
+    poolName?: string;
     [key: string]: unknown;
 };
+
+/** Live figures of one engine inside a pool. Quota averages count each subscription once. */
+export type ClusterPoolEngineMetrics = {
+    readyNodes: number;
+    distinctSubscriptionPools: number;
+    egressLabels: string[];
+    avgFiveHourRemainingPct: number | null;
+    avgSevenDayRemainingPct: number | null;
+    minFiveHourRemainingPct: number | null;
+    minSevenDayRemainingPct: number | null;
+    trippedNodes: number;
+};
+
+export type ClusterPoolHardwareSummary = {
+    avgMemoryAvailablePct: number | null;
+    avgCpuUsagePct: number | null;
+    tightNodes: number;
+    busyNodes: number;
+};
+
+export type ClusterPoolHealthStatus = 'healthy' | 'degraded' | 'offline' | 'empty';
 
 /** A named compute pool. `default` always exists and cannot be renamed, bound or deleted. */
 export type ClusterPoolOverview = {
@@ -46,6 +69,17 @@ export type ClusterPoolOverview = {
     clusterMachineCount?: number;
     machineCount?: number;
     updatedAt?: string | null;
+    /** Members may overflow onto the default pool once every host here is unavailable. */
+    allowFallbackToDefault?: boolean;
+    /** Live metrics below are absent on older servers. */
+    onlineNodeCount?: number;
+    activeRuns?: number;
+    memberCount?: number;
+    departmentNames?: Array<{ deptId: string; name: string; path: string }>;
+    engines?: Partial<Record<SharedMachineEngine, ClusterPoolEngineMetrics>>;
+    hardware?: ClusterPoolHardwareSummary;
+    activeBreakerCount?: number;
+    health?: ClusterPoolHealthStatus;
 };
 
 export type ClusterOverviewResponse = Partial<SharedMachinesClusterSummary> & {
@@ -117,18 +151,33 @@ export const fetchClusterPools = () =>
     accountRequest<{ pools: ClusterPoolOverview[] }>('/v1/lmc/cluster/pools');
 
 /** Admin only. Omit `id` to let the server derive one from the name. */
-export const createClusterPool = (payload: { id?: string; name: string; departmentIds?: string[] }) =>
+export const createClusterPool = (payload: { id?: string; name: string; departmentIds?: string[]; allowFallbackToDefault?: boolean }) =>
     accountRequest<{ pool: ClusterPoolOverview }>('/v1/lmc/cluster/pools', {
         method: 'POST',
         body: JSON.stringify(payload),
     });
 
-/** Admin only: rename a pool and/or replace its bound departments. */
-export const updateClusterPool = (poolId: string, patch: { name?: string; departmentIds?: string[] }) =>
+/** Admin only: rename a pool, replace its bound departments and/or switch its emergency overflow. */
+export const updateClusterPool = (poolId: string, patch: { name?: string; departmentIds?: string[]; allowFallbackToDefault?: boolean }) =>
     accountRequest<{ pool: ClusterPoolOverview }>('/v1/lmc/cluster/pools/' + encodeURIComponent(poolId), {
         method: 'PUT',
         body: JSON.stringify(patch),
     });
+
+export type ClusterPoolRebalanceResponse = {
+    poolId: string;
+    checked: number;
+    rebalanced: number;
+    skipped: number;
+    failed: number;
+};
+
+/** Admin only: re-places the pool's idle sessions. Running sessions are never touched. */
+export const rebalanceClusterPool = (poolId: string) =>
+    accountRequest<ClusterPoolRebalanceResponse>(
+        '/v1/lmc/cluster/pools/' + encodeURIComponent(poolId) + '/rebalance',
+        { method: 'POST', signal: AbortSignal.timeout(180_000), body: JSON.stringify({}) },
+    );
 
 /** Admin only. Hosts in the deleted pool fall back to the default pool. */
 export const deleteClusterPool = (poolId: string) =>

@@ -12,6 +12,7 @@ import {
     dingtalkBotReconnect,
     dingtalkBotStatus,
     dingtalkDepartments,
+    syncDingtalkDepartments,
     dingtalkMessage,
     isSafeDingtalkAuthorizeUrl,
     personalBotConfigGet,
@@ -93,6 +94,7 @@ describe('DingTalk client helpers', () => {
         await adminPersonalBotGroupsPut('acc1', { allowGroup: false });
         await adminPersonalBotReconnect('acc1');
         await dingtalkDepartments();
+        await syncDingtalkDepartments();
         await putMemberDepartment('acc/1', '42');
         await putMemberDepartment('acc1', null);
         expect(calls).toEqual([
@@ -105,6 +107,7 @@ describe('DingTalk client helpers', () => {
             ['PUT', '/v1/lmc/dingtalk/personal-bots/acc1/groups', { allowGroup: false }],
             ['POST', '/v1/lmc/dingtalk/personal-bots/acc1/reconnect', undefined],
             ['GET', '/v1/lmc/dingtalk/departments', undefined],
+            ['POST', '/v1/lmc/dingtalk/departments/sync', {}],
             ['PUT', '/v1/lmc/access/members/acc%2F1/department', { deptId: '42' }],
             ['PUT', '/v1/lmc/access/members/acc1/department', { deptId: null }],
         ]);

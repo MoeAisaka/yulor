@@ -37,6 +37,14 @@ export type ClusterNodeView = {
     tags: string[];
     /** Compute pool this host serves; `default` when unset or unsupported. */
     poolId: string;
+    poolName?: string;
+    platform?: string;
+    /** Concurrent sessions the host accepts; 0 means unlimited. */
+    sessionCap?: number;
+    cpuUsagePct?: number;
+    memoryUsedPct?: number;
+    /** The subscription behind each engine on this host, as the breaker keys name it. */
+    subscriptions?: Partial<Record<SharedMachineEngine, string>>;
 };
 
 export type ClusterBreakerView = {
@@ -145,6 +153,39 @@ export function parseClusterBreakerKey(key: string): Pick<ClusterBreakerView, 's
     return null;
 }
 
+const pctOf = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined;
+
+/** Host figures for the pool dashboard; a field the server did not send stays absent. */
+function readNodeLiveFields(raw: Raw): Partial<ClusterNodeView> {
+    const out: Partial<ClusterNodeView> = {};
+    const poolName = text(raw.poolName);
+    if (poolName) out.poolName = poolName;
+    const platform = text(raw.platform);
+    if (platform) out.platform = platform;
+    const cap = isRecord(raw.concurrencyLimits) ? raw.concurrencyLimits.machineTotalLimit : undefined;
+    if (typeof cap === 'number' && Number.isFinite(cap)) out.sessionCap = Math.max(0, cap);
+    const cpu = isRecord(raw.cpu) ? pctOf(raw.cpu.usagePct) : undefined;
+    if (cpu !== undefined) out.cpuUsagePct = cpu;
+    if (isRecord(raw.memory)) {
+        const { totalBytes, availableBytes } = raw.memory;
+        if (typeof totalBytes === 'number' && totalBytes > 0 && typeof availableBytes === 'number') {
+            const used = pctOf((1 - availableBytes / totalBytes) * 100);
+            if (used !== undefined) out.memoryUsedPct = used;
+        }
+    }
+    if (isRecord(raw.pools)) {
+        const subscriptions: Partial<Record<SharedMachineEngine, string>> = {};
+        for (const engine of SHARED_MACHINE_ENGINES) {
+            const entry = raw.pools[engine];
+            const id = isRecord(entry) ? text(entry.poolId) : null;
+            if (id) subscriptions[engine] = id;
+        }
+        if (Object.keys(subscriptions).length > 0) out.subscriptions = subscriptions;
+    }
+    return out;
+}
+
 function readNode(raw: unknown): ClusterNodeView | null {
     if (!isRecord(raw)) return null;
     const machineId = text(raw.machineId) ?? text(raw.id);
@@ -162,6 +203,7 @@ function readNode(raw: unknown): ClusterNodeView | null {
         egress: readNodeEgress(raw.egress),
         tags: readTags(raw.tags),
         poolId: readClusterPoolId(raw.poolId) ?? DEFAULT_CLUSTER_POOL_ID,
+        ...readNodeLiveFields(raw),
     };
 }
 

@@ -18,7 +18,9 @@ const styles=StyleSheet.create(theme=>({
     chip:{paddingHorizontal:12,paddingVertical:8,borderRadius:10,backgroundColor:lmcColors(theme).subtle},
     active:{backgroundColor:lmcColors(theme).brand},cell:{width:140,padding:10,color:theme.colors.text,fontSize:13,lineHeight:20},
 }));
-export function QuotaEfficiencyCard({records,range,machineNames,quotaSnapshot}:{records:UsageRecord[];range:{start:number;end:number};machineNames:Record<string,string>;quotaSnapshot?:AccountQuotaSnapshot|null}){
+export function QuotaEfficiencyCard({records,range,machineNames,quotaSnapshot,poolNames}:{records:UsageRecord[];range:{start:number;end:number};machineNames:Record<string,string>;quotaSnapshot?:AccountQuotaSnapshot|null;
+    /** Compute pool name of each host; omitted where there is only one pool to speak of. */
+    poolNames?:Readonly<Record<string,string>>}){
     const history=useQuotaHistory(range.start,range.end);
     const [source,setSource]=React.useState('');const [engine,setEngine]=React.useState('agy');
     const [pool,setPool]=React.useState('gemini');const [window,setWindow]=React.useState('five_hour');const [allMachines,setAllMachines]=React.useState(false);
@@ -42,7 +44,7 @@ export function QuotaEfficiencyCard({records,range,machineNames,quotaSnapshot}:{
     const formatSourceLabel=(id:string)=>{
         const name=machineNames[id]??t('lmc.usage.deviceFallback',{id:id.slice(-6)});
         const meta=poolInfoByMachine.get(id);
-        return meta?.label?`${meta.label} · ${name}`:name;
+        return [meta?.label,poolNames?.[id],name].filter(Boolean).join(' · ');
     };
     return <DashboardCard testID="quota-efficiency" style={styles.card}>
         <Text style={styles.title}>{t('lmc.usage.efficiencyTitle')}</Text>

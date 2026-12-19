@@ -42,7 +42,7 @@ import {
     SHARED_PERMISSION_MODES,
 } from './launchModes';
 export { resolveSharedRuntimeLaunchModes };
-import { clusterStore } from './clusterStore';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { parseClusterEgress, parseClusterPools, rebalanceClusterRun } from './clusterRuntime';
 import { isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
@@ -359,6 +359,7 @@ export async function requireMachineExecution(
     actorId: string,
     machineId: string,
     engine?: string,
+    opts?: { allowDefaultOverflow?: boolean },
 ) {
     if (!multiAccountEnabled()) throw new AccessError(404, 'not_enabled', '多账号功能尚未启用');
     const [actor, machine, policy] = await Promise.all([
@@ -376,7 +377,12 @@ export async function requireMachineExecution(
     );
     if (actor?.enabled && machine && !isOwner && !hasExplicitGrant) {
         // v2.9.0 cluster fallback: admin-owned `cluster` machines serve cluster-enabled members.
-        const clusterEngines = await resolveClusterMachineEngines(tx, { id: actorId, enabled: actor.enabled, role: actor.role }, machine);
+        const clusterEngines = await resolveClusterMachineEngines(
+            tx,
+            { id: actorId, enabled: actor.enabled, role: actor.role },
+            machine,
+            { allowDefaultOverflow: opts?.allowDefaultOverflow === true },
+        );
         if (clusterEngines) {
             if (engine && !clusterEngines.includes(engine as SharedMachineEngine)) {
                 throw new AccessError(403, 'engine_forbidden', '你没有在动态算力集群上使用该 CLI 引擎的权限');
@@ -409,7 +415,7 @@ export async function resolveClusterMachineEngines(
     actor: { id: string; enabled: boolean; role: string },
     machine: { id: string; accountId: string; dataEncryptionKey: unknown },
     /** The actor's compute pool when the caller already resolved it (lists); resolved here otherwise. */
-    opts: { poolId?: string | null } = {},
+    opts: { poolId?: string | null; allowDefaultOverflow?: boolean } = {},
 ): Promise<SharedMachineEngine[] | null> {
     if (!actor.enabled) return null;
     if (machine.accountId === actor.id || machine.dataEncryptionKey == null) return null;
@@ -420,11 +426,12 @@ export async function resolveClusterMachineEngines(
     if (memberPolicyStore.isApprovalPending(actor.id)) return null;
     const access = resolveEffectiveMemberPolicy(actor.id, actor.role as AccountRole).clusterAccess;
     if (!access.enabled || access.engines.length === 0) return null;
-    // v2.10.50: a member only ever runs on machines of their own compute pool (zero cross-pool spillover).
+    // v2.10.50: strict pool isolation by default. v2.10.72: emergency overflow to `default` is
+    // ONLY granted when a scheduler/existing-overflow caller explicitly sets `allowDefaultOverflow`.
     const poolId = opts.poolId !== undefined
         ? opts.poolId
         : await resolveAccountClusterPoolId(actor.id, actor.role, prismaDepartmentStore(tx));
-    if (!isMachineInAccountPool(machine.id, poolId)) return null;
+    if (!isMachineInAccountPool(machine.id, poolId, { allowFallback: opts.allowDefaultOverflow === true })) return null;
     return SHARED_MACHINE_ENGINES.filter((eng) => access.engines.includes(eng));
 }
 
@@ -448,8 +455,12 @@ export async function authorizeDeviceRun(
     // policy version bump (e.g. granting another member) must not brick existing
     // authorized member sessions.
     let access;
+    const existingDefaultOverflow = clusterStore.getMachineMode(run.machineId) === 'cluster'
+        && clusterStore.getMachinePoolId(run.machineId) === DEFAULT_CLUSTER_POOL_ID;
     try {
-        access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+        access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine, {
+            allowDefaultOverflow: existingDefaultOverflow,
+        });
     } catch (error) {
         if (
             error instanceof AccessError
@@ -1073,8 +1084,8 @@ export async function createAndDispatchSharedWorkerRun(input: {
     /** Orchestration hub; omitted for standalone (e.g. compute-cluster) sessions. */
     hubSessionId?: string;
     requestId: string;
-    /** v2.9.0: stamp the session as compute-cluster managed. */
-    cluster?: { leaseEpoch: number };
+    /** v2.9.0: stamp the session as compute-cluster managed; `overflowFallback` is scheduler-internal only. */
+    cluster?: { leaseEpoch: number; overflowFallback?: boolean };
     fastMode?: boolean;
     /** Authoritative session role (`'worker'` only when invoked by a verified Hub session/device token). */
     sessionRole?: PolicySessionRole;
@@ -1087,7 +1098,10 @@ export async function createAndDispatchSharedWorkerRun(input: {
     const effectiveSessionRole: PolicySessionRole = (input.sessionRole === 'worker' && Boolean(input.hubSessionId))
         ? 'worker'
         : 'interactive';
-    const access = await accessTransaction(tx => requireMachineExecution(tx, input.actorId, input.machineId, input.engine));
+    const allowDefaultOverflow = input.cluster?.overflowFallback === true;
+    const access = await accessTransaction(tx =>
+        requireMachineExecution(tx, input.actorId, input.machineId, input.engine, { allowDefaultOverflow }),
+    );
     const actorAccount = await db.account.findUnique({ where: { id: input.actorId }, select: { role: true } });
     const actorRole = actorAccount?.role ?? 'member';
     assertModelSelectionAllowed({
@@ -1111,7 +1125,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
     // A robot run without a readable marker would start as an ordinary, unrestricted session: refuse it.
     if (input.botContext && !botContext) throw new AccessError(400, 'invalid_input', '输入无效');
     const created = await accessTransaction(async tx => {
-        const current = await requireMachineExecution(tx, input.actorId, input.machineId, input.engine);
+        const current = await requireMachineExecution(tx, input.actorId, input.machineId, input.engine, { allowDefaultOverflow });
         const parentSession = input.hubSessionId
             ? await tx.session.findFirst({
                 where: { id: input.hubSessionId, accountId: input.actorId },
@@ -1537,7 +1551,11 @@ export async function resumeSessionForActor(input: { actorId: string; sessionId:
             const run = await tx.lmcDeviceRun.findUnique({ where: { sessionId } });
             if (!run) throw new AccessError(404, 'not_found', '共享设备会话不存在');
             const sessionRow = await tx.session.findUnique({ where: { id: sessionId }, select: { active: true } });
-            const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine);
+            const existingDefaultOverflow = clusterStore.getMachineMode(run.machineId) === 'cluster'
+                && clusterStore.getMachinePoolId(run.machineId) === DEFAULT_CLUSTER_POOL_ID;
+            const access = await requireMachineExecution(tx, run.accountId, run.machineId, run.engine, {
+                allowDefaultOverflow: existingDefaultOverflow,
+            });
             if (access.machine.accountId !== run.hostOwnerId) throw new AccessError(409, 'device_changed', '设备归属已变化');
             if (['pending', 'claimed'].includes(run.state) && Date.now() - run.updatedAt.getTime() < 120_000) throw new AccessError(409, 'start_in_progress', '设备仍在启动此会话，请稍后再试；不会重复创建');
             const ownerAccount = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });

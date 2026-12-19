@@ -529,7 +529,7 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
     return { best: ranked[0] ?? null, ranked, excluded };
 }
 
-export type ClusterRebalanceReason = 'current_unhealthy' | 'hardware_pressure' | 'egress_degraded' | 'quota_pressure' | 'score_delta' | null;
+export type ClusterRebalanceReason = 'pool_reassigned' | 'current_unhealthy' | 'hardware_pressure' | 'egress_degraded' | 'quota_pressure' | 'score_delta' | null;
 
 export interface ClusterRebalanceDecision {
     rebalance: boolean;

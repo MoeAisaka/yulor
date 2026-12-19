@@ -27,6 +27,7 @@ vi.mock('@/text', () => ({
 }));
 
 import {
+    readUsagePools,
     resetUsageAnalyticsCache,
     useUsageAnalytics,
     type UsageAnalyticsState,
@@ -124,6 +125,19 @@ describe('useUsageAnalytics scope isolation', () => {
 
         await act(async () => {
             tree.unmount();
+        });
+    });
+});
+
+describe('readUsagePools', () => {
+    it('reads the team-scope pool extras, drops malformed rows and reports older servers as null', () => {
+        expect(readUsagePools({})).toBeNull();
+        expect(readUsagePools({
+            pools: [{ id: 'default', name: 'Default', isDefault: true }, { id: 'design' }, { id: 'design', name: 'dup' }, { name: 'no id' }, null],
+            machinePools: { m1: { poolId: 'design', poolName: 'Design' }, m2: { poolId: 'default' }, m3: null, m4: { poolId: 7 } },
+        })).toEqual({
+            pools: [{ id: 'default', name: 'Default', isDefault: true }, { id: 'design', name: 'design', isDefault: false }],
+            machinePools: { m1: { poolId: 'design', poolName: 'Design' }, m2: { poolId: 'default', poolName: 'default' } },
         });
     });
 });

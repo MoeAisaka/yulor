@@ -9,7 +9,7 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { compactTokens, type UsageTimeRange } from '@/sync/usageAnalytics';
 import type { UsageQueryScope } from '@/sync/useUsageAnalytics';
-import type { TeamDepartmentUsageRow, TeamUserUsageRow } from '@/sync/apiUsage';
+import type { TeamComputePoolUsageRow, TeamDepartmentUsageRow, TeamUserUsageRow } from '@/sync/apiUsage';
 import { uiSegmented, uiSegmentedColors } from '@/components/ui/tokens';
 import {
     buildDepartmentCards,
@@ -22,6 +22,16 @@ import {
     type DepartmentCsvLabels,
     type DepartmentUsageDepth,
 } from '@/utils/lmc/departmentUsage';
+import {
+    buildPoolMemberCsv,
+    buildPoolSummaryCsv,
+    departmentNameIndex,
+    poolCsvFilename,
+    resolvePoolRows,
+} from '@/utils/lmc/poolUsage';
+import { clusterPoolLabel } from '@/utils/lmc/clusterPools';
+import { PoolChip } from './PoolBits';
+import { TeamComputePoolUsageView } from './TeamComputePoolUsageView';
 import { TeamDepartmentUsageView } from './TeamDepartmentUsageView';
 import { useTeamBreakdown } from './useTeamBreakdown';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
@@ -120,7 +130,7 @@ function formatTeamTrafficSummary(traffic: TeamUserUsageRow['traffic'], zh: bool
     };
 }
 
-export type TeamUsageView = 'department' | 'member';
+export type TeamUsageView = 'pool' | 'department' | 'member';
 
 /** Column headings of both CSV exports, in the reader's language. */
 export function departmentCsvLabels(): DepartmentCsvLabels {
@@ -209,6 +219,8 @@ export function TeamUserAnalyticsSection({
     onSwitchToTeamOverview,
     users: controlledUsers,
     departments: controlledDepartments,
+    computePools: controlledPools,
+    departmentNames,
     loading: controlledLoading,
     refreshing: controlledRefreshing,
     error: controlledError,
@@ -224,6 +236,10 @@ export function TeamUserAnalyticsSection({
     users?: TeamUserUsageRow[] | null;
     /** The server's department rollup for `users`; omitted or null derives it from the member rows. */
     departments?: TeamDepartmentUsageRow[] | null;
+    /** The server's compute pool rollup for `users`; omitted or null hides the pool view. */
+    computePools?: TeamComputePoolUsageRow[] | null;
+    /** Department names by id from the synced tree, for departments no member row names. */
+    departmentNames?: Readonly<Record<string, string>>;
     loading?: boolean;
     refreshing?: boolean;
     error?: string;
@@ -245,7 +261,13 @@ export function TeamUserAnalyticsSection({
     const [pickedView, setPickedView] = React.useState<TeamUsageView | null>(null);
     const [depth, setDepth] = React.useState<DepartmentUsageDepth>('top');
     const departmentsAvailable = React.useMemo(() => hasDepartmentData(users, serverDepartments), [users, serverDepartments]);
-    const view: TeamUsageView = pickedView ?? (departmentsAvailable ? 'department' : 'member');
+    const defaultPoolLabel = t('orgAccess.pools.defaultPool');
+    const serverPools = controlled ? controlledPools : internal.computePools;
+    const poolRows = React.useMemo(() => resolvePoolRows(serverPools, defaultPoolLabel), [serverPools, defaultPoolLabel]);
+    const deptNames = React.useMemo(() => departmentNameIndex(users, departmentNames), [users, departmentNames]);
+    // Pools lead once there is more than the default one; a picked view the data no longer backs is ignored.
+    const defaultView: TeamUsageView = poolRows.length > 1 ? 'pool' : departmentsAvailable ? 'department' : 'member';
+    const view: TeamUsageView = pickedView && (pickedView !== 'pool' || poolRows.length > 0) ? pickedView : defaultView;
     const departmentRows = React.useMemo(
         () => resolveDepartmentRows(users, serverDepartments, t('orgAccess.department.unassigned')),
         [users, serverDepartments],
@@ -311,6 +333,21 @@ export function TeamUserAnalyticsSection({
         || formatMemberUsernameWithNote(user.username, user.adminNote || user.displayName);
     const roleLabel = (role: TeamUserUsageRow['role']) =>
         role === 'admin' ? t('lmc.sharing.roleAdmin') : role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : t('lmc.sharing.roleMember');
+    const finishExport = (saved: boolean) =>
+        void import('@/components/lmc/Toast')
+            .then((m) => m.showToast(saved ? t('orgAccess.usage.exported') : t('orgAccess.usage.exportUnavailable'), saved ? 'info' : 'error'))
+            .catch(() => {});
+    const exportPoolCsv = (kind: 'summary' | 'members') => {
+        const labels = {
+            ...departmentCsvLabels(),
+            pool: t('orgAccess.usage.csvPool'),
+            hosts: t('orgAccess.usage.csvHosts'),
+            departments: t('orgAccess.usage.boundDepartments'),
+        };
+        finishExport(downloadCsv(poolCsvFilename(kind, range), kind === 'summary'
+            ? buildPoolSummaryCsv(poolRows, labels, deptNames)
+            : buildPoolMemberCsv(poolRows, users, labels, { defaultLabel: defaultPoolLabel, displayName: memberName, roleLabel })));
+    };
     /** Both files cover exactly the range on screen and the rows on screen. */
     const exportCsv = (kind: 'summary' | 'members') => {
         const labels = departmentCsvLabels();
@@ -321,10 +358,7 @@ export function TeamUserAnalyticsSection({
                 displayName: memberName,
                 roleLabel,
             });
-        const saved = downloadCsv(departmentCsvFilename(kind, range), content);
-        void import('@/components/lmc/Toast')
-            .then((m) => m.showToast(saved ? t('orgAccess.usage.exported') : t('orgAccess.usage.exportUnavailable'), saved ? 'info' : 'error'))
-            .catch(() => {});
+        finishExport(downloadCsv(departmentCsvFilename(kind, range), content));
     };
 
     return (
@@ -389,6 +423,7 @@ export function TeamUserAnalyticsSection({
                         value={view}
                         onChange={setPickedView}
                         options={[
+                            ...(poolRows.length > 0 ? [{ value: 'pool' as const, label: t('orgAccess.usage.viewByPool') }] : []),
                             { value: 'department', label: t('orgAccess.usage.viewByDepartment') },
                             { value: 'member', label: t('orgAccess.usage.viewByMember') },
                         ]}
@@ -409,11 +444,16 @@ export function TeamUserAnalyticsSection({
                             {t('orgAccess.usage.deptCount', { count: departmentCards.length })}
                         </Text>
                     )}
+                    {view === 'pool' && (
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {t('orgAccess.usage.poolCount', { count: poolRows.length })}
+                        </Text>
+                    )}
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                     {([
-                        ['summary', t('orgAccess.usage.exportSummary')],
-                        ['members', t('orgAccess.usage.exportMembers')],
+                        ['summary', view === 'pool' ? t('orgAccess.usage.exportPoolSummary') : t('orgAccess.usage.exportSummary')],
+                        ['members', view === 'pool' ? t('orgAccess.usage.exportPoolMembers') : t('orgAccess.usage.exportMembers')],
                     ] as const).map(([kind, label]) => (
                         <Pressable
                             key={kind}
@@ -421,7 +461,7 @@ export function TeamUserAnalyticsSection({
                             accessibilityRole="button"
                             accessibilityLabel={label}
                             hitSlop={6}
-                            onPress={() => exportCsv(kind)}
+                            onPress={() => (view === 'pool' ? exportPoolCsv(kind) : exportCsv(kind))}
                             style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',
@@ -441,6 +481,15 @@ export function TeamUserAnalyticsSection({
                     ))}
                 </View>
             </View>
+            {view === 'pool' && (
+                <TeamComputePoolUsageView
+                    rows={poolRows}
+                    users={users}
+                    teamTokens={teamSummary.totalTokens}
+                    departmentNames={deptNames}
+                    memberName={memberName}
+                />
+            )}
             {view === 'department' && (
                 <TeamDepartmentUsageView
                     cards={departmentCards}
@@ -478,7 +527,7 @@ export function TeamUserAnalyticsSection({
                         >
                             {/* Header row: user identity + core KPI pills */}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 10, columnGap: 12 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 1, minWidth: 0 }}>
                                     <SmoothChevron
                                         expanded={expanded}
                                         mode="forward-down"
@@ -524,6 +573,14 @@ export function TeamUserAnalyticsSection({
                                                     : t('lmc.sharing.roleMember')}
                                         </Text>
                                     </View>
+                                    {user.computePool && poolRows.length > 0 && (
+                                        <PoolChip
+                                            testID={`team-member-pool-${user.accountId}`}
+                                            icon="layers-outline"
+                                            tone={user.computePool.isDefault ? 'neutral' : 'accent'}
+                                            label={clusterPoolLabel(user.computePool, defaultPoolLabel)}
+                                        />
+                                    )}
                                     {!user.enabled && (
                                         <Text style={{ fontSize: 11, color: theme.colors.textDestructive }}>
                                             {t('lmc.sharing.disabledBadge')}

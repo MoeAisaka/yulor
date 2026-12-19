@@ -27,7 +27,7 @@ describe('compute pools', () => {
         const pools = normalizeClusterPools(RAW);
         expect(pools).toEqual([
             { id: 'default', name: '通用算力池', isDefault: true, departmentIds: [], machineCount: null },
-            { id: 'design', name: 'Design', isDefault: false, departmentIds: ['20', '21'], machineCount: 2 },
+            { id: 'design', name: 'Design', isDefault: false, departmentIds: ['20', '21'], machineCount: 2, machineIds: ['m1', 'm2'] },
             { id: 'eng', name: 'eng', isDefault: false, departmentIds: ['30'], machineCount: 3 },
         ]);
         expect(normalizeClusterPools(undefined)).toEqual([]);
@@ -36,6 +36,33 @@ describe('compute pools', () => {
         expect(readClusterPoolId('a_b-1')).toBe('a_b-1');
         expect(readClusterPoolId('-a')).toBeNull();
         expect(readClusterPoolId('a'.repeat(49))).toBeNull();
+    });
+
+    it('keeps the live pool fields it understands, clamps bad figures and invents none for older servers', () => {
+        const [, design, legacy] = normalizeClusterPools([
+            { id: 'default', name: 'x' },
+            {
+                id: 'design', name: 'Design', departmentIds: ['20'], allowFallbackToDefault: true, onlineNodeCount: 1, activeRuns: 4,
+                memberCount: 9, activeBreakerCount: 1, health: 'degraded',
+                departmentNames: [{ deptId: '20', name: 'Design', path: 'Product / Design' }, { deptId: '21' }, null],
+                engines: {
+                    claude: { readyNodes: 1, distinctSubscriptionPools: 2, egressLabels: ['A', 'A', 3], avgFiveHourRemainingPct: 140, avgSevenDayRemainingPct: null, minFiveHourRemainingPct: -4, trippedNodes: 1 },
+                    unknown: { readyNodes: 5 },
+                },
+                hardware: { avgMemoryAvailablePct: 40, avgCpuUsagePct: 'x', tightNodes: 1 },
+            },
+            { id: 'legacy', name: 'Legacy', health: 'weird', memberCount: 'many', engines: null },
+        ]);
+        expect(design).toMatchObject({ allowFallbackToDefault: true, onlineNodeCount: 1, activeRuns: 4, memberCount: 9, activeBreakerCount: 1, health: 'degraded' });
+        expect(design.departmentNames).toEqual([{ deptId: '20', name: 'Design', path: 'Product / Design' }, { deptId: '21', name: '21', path: '21' }]);
+        expect(design.engines).toEqual({
+            claude: {
+                readyNodes: 1, distinctSubscriptionPools: 2, egressLabels: ['A'], avgFiveHourRemainingPct: 100, avgSevenDayRemainingPct: null,
+                minFiveHourRemainingPct: 0, minSevenDayRemainingPct: null, trippedNodes: 1,
+            },
+        });
+        expect(design.hardware).toEqual({ avgMemoryAvailablePct: 40, avgCpuUsagePct: null, tightNodes: 1, busyNodes: 0 });
+        expect(Object.keys(legacy).sort()).toEqual(['departmentIds', 'id', 'isDefault', 'machineCount', 'name']);
     });
 
     it('shows the default pool under a localized label and keeps unknown ids visible', () => {

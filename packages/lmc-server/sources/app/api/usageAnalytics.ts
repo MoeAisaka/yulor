@@ -20,7 +20,22 @@ import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
 import { lmcAuth } from '@/lmc/auth';
 import { decryptResourceJson } from '@/lmc/access/resourceCrypto';
 import { machineRoleStore, resolveEffectiveMachineRole, type MachineDeviceRole } from '@/lmc/access/machineRoles';
-import { clusterStore, type MachineClusterMode } from '@/lmc/access/clusterStore';
+import { clusterStore, type ClusterPoolView, type MachineClusterMode } from '@/lmc/access/clusterStore';
+import { resolvePoolAttributionFromDepartment, type ClusterPoolAttributionSource } from '@/lmc/access/clusterPools';
+
+const USAGE_POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const FALLBACK_DEFAULT_POOL_ID = 'default';
+const FALLBACK_DEFAULT_POOL_NAME = '通用算力池';
+const safeListClusterPools = (): ClusterPoolView[] =>
+    typeof clusterStore?.listPools === 'function'
+        ? clusterStore.listPools()
+        : [{ id: FALLBACK_DEFAULT_POOL_ID, name: FALLBACK_DEFAULT_POOL_NAME, isDefault: true, departmentIds: [], allowFallbackToDefault: false, updatedAt: null }];
+const safeGetMachinePoolId = (machineId: string): string =>
+    typeof clusterStore?.getMachinePoolId === 'function' ? clusterStore.getMachinePoolId(machineId) : FALLBACK_DEFAULT_POOL_ID;
+const safeListMachinePoolIds = (): Record<string, string> =>
+    typeof clusterStore?.listMachinePoolIds === 'function' ? clusterStore.listMachinePoolIds() : {};
+const safeDepartmentPoolIndex = (): Map<string, string> =>
+    typeof clusterStore?.departmentPoolIndex === 'function' ? clusterStore.departmentPoolIndex() : new Map();
 
 export function mergeUsage(previous: UsageRecord, incoming: UsageRecord): UsageRecord {
     // Codex records are immutable cumulative deltas; replay may have a different
@@ -174,6 +189,13 @@ export interface TeamUserUsageRow {
     dingtalkBound?: boolean;
     /** Effective DingTalk department (admin override first, then the synced one); null when unassigned. */
     department?: AccountDepartmentInfo | null;
+    /** Effective compute pool attribution for this account. */
+    computePool?: {
+        id: string;
+        name: string;
+        isDefault: boolean;
+        source: ClusterPoolAttributionSource;
+    };
     role: string;
     enabled: boolean;
     totals: {
@@ -475,6 +497,140 @@ export function buildTeamDepartmentUsage(
     });
 }
 
+export interface TeamComputePoolUsageRow {
+    poolId: string;
+    poolName: string;
+    isDefault: boolean;
+    allowFallbackToDefault: boolean;
+    departmentIds: string[];
+    machineCount: number;
+    memberCount: number;
+    activeMemberCount: number;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+    channels: Record<UsageChannel, { tokens: number; requests: number }>;
+    models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
+    aiTrafficBytes: number;
+    /** 0..100, 1 decimal place */
+    sharePct: number;
+    accountIds: string[];
+}
+
+/**
+ * Rolls team usage up by compute pool (`default` + custom department pools), preserving every
+ * configured pool even when its period usage is 0 so administrators can spot idle capacity.
+ */
+export function buildTeamComputePoolUsage(
+    users: readonly TeamUserUsageRow[],
+    fullModelsByAccount?: ReadonlyMap<string, ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>>,
+    configuredPools: readonly ClusterPoolView[] = safeListClusterPools(),
+    machinePools: Readonly<Record<string, string>> = safeListMachinePoolIds(),
+): TeamComputePoolUsageRow[] {
+    type Bucket = Omit<TeamComputePoolUsageRow, 'models' | 'sharePct'> & {
+        modelMap: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
+    };
+    const machineCountByPool = new Map<string, number>();
+    for (const pid of Object.values(machinePools)) {
+        machineCountByPool.set(pid, (machineCountByPool.get(pid) ?? 0) + 1);
+    }
+
+    const emptyChannels = (): Record<UsageChannel, { tokens: number; requests: number }> => ({
+        yulor_web: { tokens: 0, requests: 0 },
+        dingtalk_dm: { tokens: 0, requests: 0 },
+        dingtalk_group: { tokens: 0, requests: 0 },
+    });
+
+    const buckets = new Map<string, Bucket>();
+    for (const pool of configuredPools) {
+        buckets.set(pool.id, {
+            poolId: pool.id,
+            poolName: pool.name,
+            isDefault: pool.isDefault,
+            allowFallbackToDefault: pool.allowFallbackToDefault,
+            departmentIds: [...pool.departmentIds],
+            machineCount: machineCountByPool.get(pool.id) ?? 0,
+            memberCount: 0,
+            activeMemberCount: 0,
+            totals: emptyUsageTotals(),
+            engines: {},
+            channels: emptyChannels(),
+            aiTrafficBytes: 0,
+            accountIds: [],
+            modelMap: new Map(),
+        });
+    }
+
+    const ensureBucket = (poolId: string, poolName?: string, isDefault?: boolean): Bucket => {
+        let bucket = buckets.get(poolId);
+        if (!bucket) {
+            bucket = {
+                poolId,
+                poolName: poolName ?? (poolId === FALLBACK_DEFAULT_POOL_ID ? FALLBACK_DEFAULT_POOL_NAME : poolId),
+                isDefault: isDefault ?? (poolId === FALLBACK_DEFAULT_POOL_ID),
+                allowFallbackToDefault: false,
+                departmentIds: [],
+                machineCount: machineCountByPool.get(poolId) ?? 0,
+                memberCount: 0,
+                activeMemberCount: 0,
+                totals: emptyUsageTotals(),
+                engines: {},
+                channels: emptyChannels(),
+                aiTrafficBytes: 0,
+                accountIds: [],
+                modelMap: new Map(),
+            };
+            buckets.set(poolId, bucket);
+        }
+        return bucket;
+    };
+
+    for (const user of users) {
+        const pid = user.computePool?.id ?? FALLBACK_DEFAULT_POOL_ID;
+        const bucket = ensureBucket(pid, user.computePool?.name, user.computePool?.isDefault);
+        bucket.memberCount += 1;
+        if (user.totals.totalTokens > 0 || user.totals.requests > 0) bucket.activeMemberCount += 1;
+        bucket.accountIds.push(user.accountId);
+        addUsageTotals(bucket.totals, user.totals);
+        bucket.aiTrafficBytes += user.traffic.effectiveAiBytes ?? user.traffic.totalBytes ?? 0;
+
+        for (const [engine, stat] of Object.entries(user.engines)) {
+            const cur = bucket.engines[engine] ?? { tokens: 0, requests: 0 };
+            cur.tokens += stat.tokens;
+            cur.requests += stat.requests;
+            bucket.engines[engine] = cur;
+        }
+        for (const channel of USAGE_CHANNELS) {
+            const stat = user.channels?.[channel];
+            if (!stat) continue;
+            bucket.channels[channel].tokens += stat.tokens;
+            bucket.channels[channel].requests += stat.requests;
+        }
+        const models = fullModelsByAccount?.get(user.accountId) ?? user.models;
+        for (const m of models) {
+            const key = `${m.engine}:${m.model}`;
+            const cur = bucket.modelMap.get(key) ?? { model: m.model, engine: m.engine, tokens: 0, requests: 0 };
+            cur.tokens += m.tokens;
+            cur.requests += m.requests;
+            bucket.modelMap.set(key, cur);
+        }
+    }
+
+    const ordered = [...buckets.values()].sort((a, b) =>
+        b.totals.totalTokens - a.totals.totalTokens
+        || b.totals.requests - a.totals.requests
+        || Number(a.isDefault) - Number(b.isDefault)
+        || a.poolName.localeCompare(b.poolName));
+    const shares = allocateShareTenths(ordered.map((b) => b.totals.totalTokens), 1000);
+    return ordered.map((bucket, idx) => {
+        const { modelMap, ...row } = bucket;
+        return {
+            ...row,
+            models: [...modelMap.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 12),
+            sharePct: shares[idx] / 10,
+        };
+    });
+}
+
 const TEAM_USAGE_PAGE_SIZE = 5000;
 const TEAM_USAGE_MAX_ROWS = 1_000_000;
 
@@ -529,6 +685,8 @@ export interface MachineDispatchRow {
     platform?: string | null;
     deviceRole: MachineDeviceRole;
     clusterMode?: MachineClusterMode;
+    poolId?: string;
+    poolName?: string;
     concurrency: {
         activeTotal: number;
         activeOwner: number;
@@ -552,6 +710,7 @@ export interface MachineDispatchResponse {
     granularity: 'hour' | 'day';
     slotLabels: string[];
     machines: MachineDispatchRow[];
+    pools?: Array<{ id: string; name: string; isDefault: boolean }>;
     generatedAt: number;
     truncated?: boolean;
 }
@@ -683,8 +842,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
         updatedSince: z.number().int().nonnegative().optional(),
         snapshotAt: z.number().int().positive().optional(), cursor: z.string().max(200).optional(),
         scope: z.enum(['mine', 'team']).optional(),
+        poolId: z.string().regex(USAGE_POOL_ID_RE).optional(),
     }) } }, async (request, reply) => {
-        const { start, end, updatedSince, cursor } = request.body;
+        const { start, end, updatedSince, cursor, poolId: filterPoolId } = request.body;
         const scope = request.body.scope ?? 'mine';
         if (scope === 'team') {
             const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
@@ -754,9 +914,22 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const pageRows = hasMore ? reports.slice(0, USAGE_PAGE_SIZE) : reports;
         const records: UsageRecord[] = [];
         const sessionAccounts: Record<string, string> = {};
+        const configuredPools = scope === 'team' ? safeListClusterPools() : [];
+        const poolNameById = new Map(configuredPools.map((p) => [p.id, p.name]));
+        const machinePools: Record<string, { poolId: string; poolName: string }> = {};
         for (const r of pageRows) {
             const detail = fastReadUsageRecord((r.data as any)?.detail);
             if (!detail) continue;
+            if (scope === 'team' && detail.machineId) {
+                const mPoolId = safeGetMachinePoolId(detail.machineId);
+                if (!machinePools[detail.machineId]) {
+                    machinePools[detail.machineId] = {
+                        poolId: mPoolId,
+                        poolName: poolNameById.get(mPoolId) ?? FALLBACK_DEFAULT_POOL_NAME,
+                    };
+                }
+                if (filterPoolId && mPoolId !== filterPoolId) continue;
+            }
             records.push({ ...detail, channel: resolveStoredUsageChannel(r.data) });
             if (scope === 'team' && typeof r.accountId === 'string' && r.accountId.length > 0) {
                 sessionAccounts[detail.sessionId] = r.accountId;
@@ -769,7 +942,15 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 : `${lastRow.createdAt.getTime()}|${lastRow.id}`)
             : null;
         if (scope === 'team') {
-            return { records, nextCursor, snapshotAt, collectedSince, sessionAccounts };
+            return {
+                records,
+                nextCursor,
+                snapshotAt,
+                collectedSince,
+                sessionAccounts,
+                machinePools,
+                pools: configuredPools.map((p) => ({ id: p.id, name: p.name, isDefault: p.isDefault })),
+            };
         }
         return { records, nextCursor, snapshotAt, collectedSince };
     });
@@ -1103,6 +1284,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
         // loads and every account simply falls into the unassigned bucket.
         const departmentsByAccount = await resolveAccountDepartments(accounts.map((acc) => acc.id))
             .catch(() => new Map<string, AccountDepartmentInfo | null>());
+        const configuredPools = safeListClusterPools();
+        const poolViewById = new Map(configuredPools.map((p) => [p.id, p]));
+        const departmentPoolIndex = safeDepartmentPoolIndex();
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
@@ -1134,13 +1318,22 @@ export function usageAnalyticsRoutes(app: Fastify) {
             const adminNote = adminNotesByAccount[acc.id];
             const displayName = formatAccountDisplayName(acc.firstName, acc.lastName);
             const dingtalkBound = Boolean(acc.dingtalkBinding?.userId);
+            const department = departmentsByAccount.get(acc.id) ?? null;
+            const poolAttr = resolvePoolAttributionFromDepartment(acc.id, acc.role, department, departmentPoolIndex);
+            const poolMeta = poolViewById.get(poolAttr.poolId);
             return {
                 accountId: acc.id,
                 username: acc.username ?? acc.id.slice(-8),
                 ...(adminNote ? { adminNote } : {}),
                 ...(displayName ? { displayName } : {}),
                 ...(dingtalkBound ? { dingtalkBound: true } : {}),
-                department: departmentsByAccount.get(acc.id) ?? null,
+                department,
+                computePool: {
+                    id: poolAttr.poolId,
+                    name: poolMeta?.name ?? (poolAttr.poolId === FALLBACK_DEFAULT_POOL_ID ? FALLBACK_DEFAULT_POOL_NAME : poolAttr.poolId),
+                    isDefault: poolMeta?.isDefault ?? (poolAttr.poolId === FALLBACK_DEFAULT_POOL_ID),
+                    source: poolAttr.source,
+                },
                 role: acc.role,
                 enabled: acc.enabled,
                 totals: {
@@ -1201,7 +1394,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
             aiTrafficBytes: Array.from(st.estAiByHour.values()).reduce((acc, est) => acc + est.up + est.down, 0),
         }));
         const departments = buildTeamDepartmentUsage(users, fullModelsByAccount, guests);
-        return { users, departments, range: { start, end }, generatedAt: now, truncated };
+        const computePools = buildTeamComputePoolUsage(users, fullModelsByAccount, configuredPools);
+        return { users, departments, computePools, range: { start, end }, generatedAt: now, truncated };
     });
 
     // Fast overview snapshot: live running concurrency, active/total sessions, and measured AI traffic in [start, end).
@@ -1572,6 +1766,12 @@ export function usageAnalyticsRoutes(app: Fastify) {
         }
 
         const explicitRoles = machineRoleStore.getAllExplicitRoles();
+        const dispatchPools = safeListClusterPools();
+        const dispatchPoolNameById = new Map(dispatchPools.map((p) => [p.id, p.name]));
+        const resolveMachinePoolMeta = (mid: string) => {
+            const pid = safeGetMachinePoolId(mid);
+            return { poolId: pid, poolName: dispatchPoolNameById.get(pid) ?? FALLBACK_DEFAULT_POOL_NAME };
+        };
         const rowByMachine = new Map<string, {
             row: MachineDispatchRow;
             slotSessions: Set<string>[];
@@ -1608,6 +1808,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 : null;
             const online = Boolean(machine.active && now - machine.lastActiveAt.getTime() < 90_000);
             const bucket = makeHeatmapBucket();
+            const poolMeta = resolveMachinePoolMeta(machine.id);
             rowByMachine.set(machine.id, {
                 row: {
                     machineId: machine.id,
@@ -1616,6 +1817,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     platform,
                     deviceRole: resolveEffectiveMachineRole(explicitRoles[machine.id] ?? null, hasGrantsByMachine.has(machine.id)),
                     clusterMode: clusterStore.getMachineMode(machine.id),
+                    poolId: poolMeta.poolId,
+                    poolName: poolMeta.poolName,
                     concurrency: {
                         activeTotal: 0,
                         activeOwner: 0,
@@ -1638,6 +1841,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             let entry = rowByMachine.get(machineId);
             if (!entry) {
                 const bucket = makeHeatmapBucket();
+                const poolMeta = resolveMachinePoolMeta(machineId);
                 entry = {
                     row: {
                         machineId,
@@ -1646,6 +1850,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
                         platform: null,
                         deviceRole: resolveEffectiveMachineRole(explicitRoles[machineId] ?? null, hasGrantsByMachine.has(machineId)),
                         clusterMode: clusterStore.getMachineMode(machineId),
+                        poolId: poolMeta.poolId,
+                        poolName: poolMeta.poolName,
                         concurrency: {
                             activeTotal: 0,
                             activeOwner: 0,
@@ -1829,6 +2035,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             granularity,
             slotLabels,
             machines,
+            pools: dispatchPools.map((p) => ({ id: p.id, name: p.name, isDefault: p.isDefault })),
             generatedAt: now,
             ...(reportsTruncated ? { truncated: true } : {}),
         };

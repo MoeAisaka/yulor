@@ -309,6 +309,18 @@ export const adminPersonalBotReconnect = (accountId: string) =>
 export const dingtalkDepartments = () =>
     dingtalkRequest<{ departments: DingtalkDepartmentRow[] }>('/v1/lmc/dingtalk/departments');
 
+export type DingtalkDepartmentSyncResponse = {
+    syncedCount: number;
+    /** False when part of the tree could not be read; the departments already known are kept. */
+    complete: boolean;
+    truncated: boolean;
+    departments: DingtalkDepartmentRow[];
+};
+
+/** Admin only: re-reads the organization tree from DingTalk and returns the refreshed list. */
+export const syncDingtalkDepartments = () =>
+    dingtalkRequest<DingtalkDepartmentSyncResponse>('/v1/lmc/dingtalk/departments/sync', { method: 'POST', body: JSON.stringify({}) });
+
 export const dingtalkBindings = () => dingtalkRequest<{ bindings: DingtalkBindingRow[] }>('/v1/lmc/dingtalk/bindings');
 export const dingtalkAdminBind = (accountId: string, userId: string) =>
     dingtalkRequest<{ accountId: string; bound: true }>(`/v1/lmc/dingtalk/bindings/${encodeURIComponent(accountId)}`, { method: 'PUT', body: JSON.stringify({ userId }) });

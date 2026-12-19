@@ -4,6 +4,7 @@ import type { UsageRecord } from 'lmc-wire';
 import { apiSocket } from './apiSocket';
 import { storage } from './storage';
 import { usageQueryRange, type UsagePeriod } from './usageAnalytics';
+import type { UsagePoolRef, UsageQueryResult } from './apiUsage';
 import { t } from '@/text';
 
 export type UsageQueryScope = 'mine' | 'team';
@@ -11,6 +12,9 @@ export type UsageQueryScope = 'mine' | 'team';
 export type UsageAnalyticsState = {
     records: UsageRecord[];
     sessionAccounts?: Record<string, string>;
+    /** Team scope on servers with compute pools: which pool each seen host serves, and every pool. */
+    machinePools?: UsageQueryResult['machinePools'];
+    pools?: UsagePoolRef[];
     loading: boolean;
     error: string | null;
     collectedSince: number | null;
@@ -23,6 +27,8 @@ interface CachedAccountUsage {
     scope: UsageQueryScope;
     records: Map<string, UsageRecord>;
     sessionAccounts: Record<string, string>;
+    machinePools: NonNullable<UsageQueryResult['machinePools']>;
+    pools: UsagePoolRef[] | undefined;
     coveredRanges: Array<{ start: number; end: number; since: number }>;
     collectedSince: number | null;
     updatedAt: number | null;
@@ -50,6 +56,8 @@ function getAccountCache(scope: UsageQueryScope): CachedAccountUsage {
             scope,
             records: new Map(),
             sessionAccounts: {},
+            machinePools: {},
+            pools: undefined,
             coveredRanges: [],
             collectedSince: null,
             updatedAt: null,
@@ -57,6 +65,27 @@ function getAccountCache(scope: UsageQueryScope): CachedAccountUsage {
         scopeCaches.set(scope, cache);
     }
     return cache;
+}
+
+const poolState = (cache: CachedAccountUsage): Pick<UsageAnalyticsState, 'machinePools' | 'pools'> =>
+    cache.pools ? { machinePools: { ...cache.machinePools }, pools: cache.pools } : {};
+
+/** Reads the pool extras of a team-scope page; null on servers without compute pools. */
+export function readUsagePools(page: { pools?: unknown; machinePools?: unknown }): Required<Pick<UsageQueryResult, 'pools' | 'machinePools'>> | null {
+    if (!Array.isArray(page.pools)) return null;
+    const pools: UsagePoolRef[] = [];
+    for (const raw of page.pools as Array<Partial<UsagePoolRef> | null>) {
+        if (!raw || typeof raw.id !== 'string' || !raw.id || pools.some((pool) => pool.id === raw.id)) continue;
+        pools.push({ id: raw.id, name: typeof raw.name === 'string' && raw.name ? raw.name : raw.id, isDefault: raw.isDefault === true });
+    }
+    const machinePools: NonNullable<UsageQueryResult['machinePools']> = {};
+    if (page.machinePools && typeof page.machinePools === 'object') {
+        for (const [machineId, raw] of Object.entries(page.machinePools as Record<string, { poolId?: unknown; poolName?: unknown } | null>)) {
+            if (!raw || typeof raw.poolId !== 'string' || !raw.poolId) continue;
+            machinePools[machineId] = { poolId: raw.poolId, poolName: typeof raw.poolName === 'string' && raw.poolName ? raw.poolName : raw.poolId };
+        }
+    }
+    return { pools, machinePools };
 }
 
 /** Fast structural guard avoiding per-row Zod overhead across tens of thousands of records on mobile. */
@@ -133,6 +162,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: U
         return {
             records: cached,
             sessionAccounts: { ...cache.sessionAccounts },
+            ...poolState(cache),
             loading: true,
             error: null,
             collectedSince: cache.collectedSince,
@@ -151,6 +181,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: U
         setState({
             records: initialCached,
             sessionAccounts: { ...cache.sessionAccounts },
+            ...poolState(cache),
             loading: true,
             error: null,
             collectedSince: cache.collectedSince,
@@ -214,6 +245,11 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: U
                             }
                         }
                     }
+                    const pagePools = scope === 'team' ? readUsagePools(page) : null;
+                    if (pagePools) {
+                        activeCache.pools = pagePools.pools;
+                        Object.assign(activeCache.machinePools, pagePools.machinePools);
+                    }
                     if (page.nextCursor && page.nextCursor === cursor) {
                         throw new Error(t('lmc.usage.errUsagePagination'));
                     }
@@ -228,6 +264,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: U
                         setState({
                             records: selectRecordsInRange(activeCache.records, range.start, range.end),
                             sessionAccounts: { ...activeCache.sessionAccounts },
+                            ...poolState(activeCache),
                             loading: true,
                             error: null,
                             collectedSince: activeCache.collectedSince,
@@ -246,6 +283,7 @@ export function useUsageAnalytics(period: UsagePeriod, monthOffset = 0, scope: U
                 setState({
                     records: selectRecordsInRange(activeCache.records, range.start, range.end),
                     sessionAccounts: { ...activeCache.sessionAccounts },
+                    ...poolState(activeCache),
                     loading: false,
                     error: null,
                     collectedSince: activeCache.collectedSince,

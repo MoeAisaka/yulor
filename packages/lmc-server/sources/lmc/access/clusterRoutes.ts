@@ -15,13 +15,14 @@ import {
     MACHINE_CLUSTER_MODES,
     type ClusterPoolView,
 } from './clusterStore';
-import { resolveAccountClusterPoolId } from './clusterPools';
+import { resolveAccountClusterPoolId, resolveAccountClusterPoolIds } from './clusterPools';
 import {
     clusterBreakers,
     breakerKeyForSignal,
     CLUSTER_HEALTH_SIGNAL_KINDS,
     engineBreakerKey,
     machineBreakerKey,
+    summarizeHardwareHeadroom,
     type ClusterEngine,
 } from './clusterScheduler';
 import {
@@ -31,9 +32,10 @@ import {
     pushClusterSyncChunk,
     SAFE_SESSION_ID,
 } from './clusterSessionSync';
-import { loadClusterNodes, resolveClusterAllowedEngines } from './clusterRuntime';
+import { loadClusterNodes, rebalanceClusterRun, resolveClusterAllowedEngines, type ClusterNode } from './clusterRuntime';
 import { createClusterRun } from './clusterDispatch';
-import { dispatchSharedDeviceRun } from './deviceRuns';
+import { dispatchSharedDeviceRun, patchSharedSessionRefreshMetadata } from './deviceRuns';
+import { listKnownDepartments, resolveAccountDepartments } from './dingtalk/departments';
 import { memberPolicyStore, type PolicySessionRole } from './memberPolicies';
 import { parseBearerAuthorization } from './pendingApproval';
 import { parseRuntimeScope } from './runtimeScope';
@@ -85,11 +87,40 @@ const poolParams = z.object({ poolId: z.string().regex(CLUSTER_POOL_ID_RE) }).st
 const machineParams = z.object({ machineId: z.string().regex(/^[\w-]{1,191}$/) }).strict();
 const MachinePoolBodySchema = z.object({ poolId: z.string().regex(CLUSTER_POOL_ID_RE) }).strict();
 
+export interface ClusterPoolEngineMetrics {
+    readyNodes: number;
+    distinctSubscriptionPools: number;
+    egressLabels: string[];
+    avgFiveHourRemainingPct: number | null;
+    avgSevenDayRemainingPct: number | null;
+    minFiveHourRemainingPct: number | null;
+    minSevenDayRemainingPct: number | null;
+    trippedNodes: number;
+}
+
+export interface ClusterPoolHardwareSummary {
+    avgMemoryAvailablePct: number | null;
+    avgCpuUsagePct: number | null;
+    tightNodes: number;
+    busyNodes: number;
+}
+
+export type ClusterPoolHealthStatus = 'healthy' | 'degraded' | 'offline' | 'empty';
+
 export interface ClusterPoolOverview extends ClusterPoolView {
     /** Machines assigned to the pool, in `cluster` mode or not. */
     machineIds: string[];
     /** Of those, the ones currently in `cluster` mode. */
     clusterMachineCount: number;
+    /** Enriched live metrics (present on overview & pools responses). */
+    onlineNodeCount?: number;
+    activeRuns?: number;
+    memberCount?: number;
+    departmentNames?: Array<{ deptId: string; name: string; path: string }>;
+    engines?: Partial<Record<ClusterEngine, ClusterPoolEngineMetrics>>;
+    hardware?: ClusterPoolHardwareSummary;
+    activeBreakerCount?: number;
+    health?: ClusterPoolHealthStatus;
 }
 
 /** Every pool (`default` first) with the machines assigned to it. */
@@ -103,6 +134,162 @@ export function buildClusterPoolOverviews(): ClusterPoolOverview[] {
             .filter((id) => poolByMachine[id] === pool.id && (pool.id !== DEFAULT_CLUSTER_POOL_ID || clusterIds.has(id)))
             .sort();
         return { ...pool, machineIds, clusterMachineCount: machineIds.filter((id) => clusterIds.has(id)).length };
+    });
+}
+
+/** Enriches base compute-pool overviews with live node health, distinct subscription slots, quota, hardware and member counts. */
+export async function enrichClusterPoolOverviews(
+    basePools: readonly ClusterPoolOverview[],
+    nodes: readonly ClusterNode[],
+    activeBreakerKeys: ReadonlySet<string>,
+): Promise<ClusterPoolOverview[]> {
+    const [knownDepartments, memberCountsByPool] = await Promise.all([
+        listKnownDepartments().catch(() => []),
+        (async () => {
+            const counts = new Map<string, number>();
+            if (typeof db.account?.findMany !== 'function') return counts;
+            const accounts = await Promise.resolve(db.account.findMany({
+                where: { enabled: true },
+                select: { id: true, role: true },
+                take: 1000,
+            })).then((rows) => (Array.isArray(rows) ? rows : [])).catch(() => [] as Array<{ id: string; role: string }>);
+            const nonAdmins = accounts.filter((a) => a.role !== 'admin');
+            if (nonAdmins.length === 0) return counts;
+            const departments = await resolveAccountDepartments(nonAdmins.map((a) => a.id)).catch(() => new Map());
+            const poolIds = await resolveAccountClusterPoolIds(nonAdmins, departments);
+            for (const poolId of poolIds.values()) {
+                if (!poolId) continue;
+                counts.set(poolId, (counts.get(poolId) ?? 0) + 1);
+            }
+            return counts;
+        })(),
+    ]);
+
+    const deptById = new Map(knownDepartments.map((d) => [d.deptId, d]));
+    const nodesByPool = new Map<string, ClusterNode[]>();
+    for (const node of nodes) {
+        const pid = node.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID;
+        const list = nodesByPool.get(pid) ?? [];
+        list.push(node);
+        nodesByPool.set(pid, list);
+    }
+
+    const round1 = (val: number) => Math.round(val * 10) / 10;
+
+    return basePools.map((pool) => {
+        const poolNodes = nodesByPool.get(pool.id) ?? [];
+        const onlineNodes = poolNodes.filter((n) => n.active);
+        const activeRuns = poolNodes.reduce((sum, n) => sum + (n.activeRuns ?? 0), 0);
+
+        let activeBreakerCount = 0;
+        const countedBreakerKeys = new Set<string>();
+        const countKey = (k: string) => {
+            if (activeBreakerKeys.has(k) && !countedBreakerKeys.has(k)) {
+                countedBreakerKeys.add(k);
+                activeBreakerCount += 1;
+            }
+        };
+
+        const engines: Partial<Record<ClusterEngine, ClusterPoolEngineMetrics>> = {};
+        for (const eng of SHARED_MACHINE_ENGINES) {
+            let readyNodes = 0;
+            let trippedNodes = 0;
+            const subPoolSlots = new Set<string>();
+            const egressLabels = new Set<string>();
+            const fiveHours: number[] = [];
+            const sevenDays: number[] = [];
+            const seenQuotaSlots = new Set<string>();
+
+            for (const node of poolNodes) {
+                const mKey = machineBreakerKey(node.machineId);
+                const eKey = engineBreakerKey(node.machineId, eng);
+                const subPoolId = node.pools[eng]?.poolId;
+                const pKey = subPoolId ? `pool:${eng}:${subPoolId}` : null;
+                countKey(mKey);
+                countKey(eKey);
+                if (pKey) countKey(pKey);
+
+                const tripped = activeBreakerKeys.has(mKey) || activeBreakerKeys.has(eKey) || (pKey ? activeBreakerKeys.has(pKey) : false);
+                if (tripped && node.cliAvailability[eng]) trippedNodes += 1;
+                if (!node.active || !node.cliAvailability[eng]) continue;
+
+                const engEgress = node.egress?.engines[eng];
+                const egressBlocked = engEgress?.status === 'unreachable' || engEgress?.status === 'region_restricted';
+                if (!tripped && !egressBlocked) readyNodes += 1;
+
+                const slotKey = subPoolId ?? `host:${node.machineId}`;
+                subPoolSlots.add(slotKey);
+                const egressLabel = engEgress?.label?.trim() || node.egress?.label?.trim();
+                if (egressLabel) egressLabels.add(egressLabel);
+
+                // Deduplicate quota averages per distinct subscription slot so 2 nodes on 1 card don't double-weight.
+                if (!seenQuotaSlots.has(slotKey)) {
+                    seenQuotaSlots.add(slotKey);
+                    const q = node.pools[eng];
+                    if (typeof q?.fiveHourRemainingPct === 'number' && Number.isFinite(q.fiveHourRemainingPct)) {
+                        fiveHours.push(q.fiveHourRemainingPct);
+                    }
+                    if (typeof q?.sevenDayRemainingPct === 'number' && Number.isFinite(q.sevenDayRemainingPct)) {
+                        sevenDays.push(q.sevenDayRemainingPct);
+                    }
+                }
+            }
+
+            engines[eng] = {
+                readyNodes,
+                distinctSubscriptionPools: subPoolSlots.size,
+                egressLabels: Array.from(egressLabels).sort(),
+                avgFiveHourRemainingPct: fiveHours.length > 0 ? round1(fiveHours.reduce((a, b) => a + b, 0) / fiveHours.length) : null,
+                avgSevenDayRemainingPct: sevenDays.length > 0 ? round1(sevenDays.reduce((a, b) => a + b, 0) / sevenDays.length) : null,
+                minFiveHourRemainingPct: fiveHours.length > 0 ? round1(Math.min(...fiveHours)) : null,
+                minSevenDayRemainingPct: sevenDays.length > 0 ? round1(Math.min(...sevenDays)) : null,
+                trippedNodes,
+            };
+        }
+
+        const memPcts: number[] = [];
+        const cpuPcts: number[] = [];
+        let tightNodes = 0;
+        let busyNodes = 0;
+        for (const node of onlineNodes) {
+            const hw = summarizeHardwareHeadroom({ memory: node.memory, cpu: node.cpu });
+            if (!hw) continue;
+            memPcts.push(hw.memoryAvailablePct);
+            if (hw.cpuUsagePct !== null) cpuPcts.push(hw.cpuUsagePct);
+            if (hw.status === 'tight') tightNodes += 1;
+            else if (hw.status === 'busy') busyNodes += 1;
+        }
+        const hardware: ClusterPoolHardwareSummary = {
+            avgMemoryAvailablePct: memPcts.length > 0 ? round1(memPcts.reduce((a, b) => a + b, 0) / memPcts.length) : null,
+            avgCpuUsagePct: cpuPcts.length > 0 ? round1(cpuPcts.reduce((a, b) => a + b, 0) / cpuPcts.length) : null,
+            tightNodes,
+            busyNodes,
+        };
+
+        const health: ClusterPoolHealthStatus = poolNodes.length === 0
+            ? 'empty'
+            : onlineNodes.length === 0
+                ? 'offline'
+                : (activeBreakerCount > 0 || tightNodes > 0 || onlineNodes.length < poolNodes.length)
+                    ? 'degraded'
+                    : 'healthy';
+
+        const departmentNames = pool.departmentIds.map((deptId) => {
+            const row = deptById.get(deptId);
+            return { deptId, name: row?.name ?? deptId, path: row?.path ?? deptId };
+        });
+
+        return {
+            ...pool,
+            onlineNodeCount: onlineNodes.length,
+            activeRuns,
+            memberCount: memberCountsByPool.get(pool.id) ?? 0,
+            departmentNames,
+            engines,
+            hardware,
+            activeBreakerCount,
+            health,
+        };
     });
 }
 
@@ -184,6 +371,8 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 return true;
             }));
             if (actor.role === 'admin' || actor.role === 'co_admin') {
+                const enrichedPools = await enrichClusterPoolOverviews(buildClusterPoolOverviews(), nodes, activeBreakerKeys);
+                const poolNameById = new Map(enrichedPools.map((p) => [p.id, p.name]));
                 return {
                     role: 'admin' as const,
                     settings: clusterStore.getSettings(),
@@ -192,24 +381,28 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                     onlineNodeCount: online.length,
                     totalNodeCount: nodes.length,
                     availableEngines,
-                    pools: buildClusterPoolOverviews(),
-                    nodes: nodes.map((n) => ({
-                        machineId: n.machineId,
-                        poolId: n.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID,
-                        name: n.name,
-                        platform: n.platform,
-                        clusterMode: 'cluster' as const,
-                        active: n.active,
-                        lastActiveAt: n.lastActiveAt,
-                        activeRuns: n.activeRuns,
-                        cliAvailability: n.cliAvailability,
-                        ...(n.concurrencyLimits ? { concurrencyLimits: n.concurrencyLimits } : {}),
-                        ...(n.memory ? { memory: n.memory } : {}),
-                        ...(n.cpu ? { cpu: n.cpu } : {}),
-                        pools: n.pools,
-                        ...(n.egress ? { egress: n.egress } : {}),
-                        tags: n.tags ?? [],
-                    })),
+                    pools: enrichedPools,
+                    nodes: nodes.map((n) => {
+                        const nodePoolId = n.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID;
+                        return {
+                            machineId: n.machineId,
+                            poolId: nodePoolId,
+                            poolName: poolNameById.get(nodePoolId) ?? nodePoolId,
+                            name: n.name,
+                            platform: n.platform,
+                            clusterMode: 'cluster' as const,
+                            active: n.active,
+                            lastActiveAt: n.lastActiveAt,
+                            activeRuns: n.activeRuns,
+                            cliAvailability: n.cliAvailability,
+                            ...(n.concurrencyLimits ? { concurrencyLimits: n.concurrencyLimits } : {}),
+                            ...(n.memory ? { memory: n.memory } : {}),
+                            ...(n.cpu ? { cpu: n.cpu } : {}),
+                            pools: n.pools,
+                            ...(n.egress ? { egress: n.egress } : {}),
+                            tags: n.tags ?? [],
+                        };
+                    }),
                 };
             }
             const modelCatalogs: Partial<Record<ClusterEngine, unknown>> = {};
@@ -253,7 +446,9 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
         scope.get('/v1/lmc/cluster/pools', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device']);
             if (actor.role !== 'admin' && actor.role !== 'co_admin') throw new AccessError(403, 'admin_required', '仅管理员可执行此操作');
-            return { pools: buildClusterPoolOverviews() };
+            const nodes = await loadClusterNodes({ poolId: null });
+            const pools = await enrichClusterPoolOverviews(buildClusterPoolOverviews(), nodes, clusterBreakers.activeKeys());
+            return { pools };
         });
 
         scope.post('/v1/lmc/cluster/pools', { bodyLimit: 8192 }, async req => {
@@ -261,7 +456,12 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             requireAdmin(actor.role);
             const body = ClusterPoolCreateSchema.parse(req.body);
             const pool = clusterStore.createPool(body, actor.userId);
-            await auditPool(actor.userId, 'cluster.pool.create', actor.userId, undefined, { poolId: pool.id, name: pool.name, departmentIds: pool.departmentIds });
+            await auditPool(actor.userId, 'cluster.pool.create', actor.userId, undefined, {
+                poolId: pool.id,
+                name: pool.name,
+                departmentIds: pool.departmentIds,
+                allowFallbackToDefault: pool.allowFallbackToDefault,
+            });
             await notifyPoolChange();
             return { pool: buildClusterPoolOverviews().find((p) => p.id === pool.id) ?? { ...pool, machineIds: [], clusterMachineCount: 0 } };
         });
@@ -277,11 +477,66 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 actor.userId,
                 'cluster.pool.update',
                 actor.userId,
-                before ? { poolId, name: before.name, departmentIds: before.departmentIds } : undefined,
-                { poolId, name: pool.name, departmentIds: pool.departmentIds },
+                before ? { poolId, name: before.name, departmentIds: before.departmentIds, allowFallbackToDefault: before.allowFallbackToDefault } : undefined,
+                { poolId, name: pool.name, departmentIds: pool.departmentIds, allowFallbackToDefault: pool.allowFallbackToDefault },
             );
             await notifyPoolChange();
             return { pool: buildClusterPoolOverviews().find((p) => p.id === pool.id) ?? { ...pool, machineIds: [], clusterMachineCount: 0 } };
+        });
+
+        scope.post('/v1/lmc/cluster/pools/:poolId/rebalance', { bodyLimit: 1024 }, async req => {
+            const actor = await identity(req.headers.authorization, ['web']);
+            requireAdmin(actor.role);
+            const { poolId } = poolParams.parse(req.params);
+            if (!clusterStore.poolExists(poolId)) throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
+            const accounts = await db.account.findMany({ where: { enabled: true }, select: { id: true, role: true }, take: 1000 });
+            const departments = await resolveAccountDepartments(accounts.map((a) => a.id)).catch(() => new Map());
+            const poolByAccount = await resolveAccountClusterPoolIds(accounts, departments);
+            const poolMemberIds = accounts
+                .filter((a) => a.role !== 'admin' && poolByAccount.get(a.id) === poolId)
+                .map((a) => a.id);
+            const poolMachineIds = Object.entries(clusterStore.listMachinePoolIds())
+                .filter(([, pid]) => pid === poolId)
+                .map(([mid]) => mid);
+            const candidateRuns = (poolMemberIds.length > 0 || poolMachineIds.length > 0)
+                ? await db.lmcDeviceRun.findMany({
+                    where: {
+                        OR: [
+                            ...(poolMemberIds.length > 0 ? [{ accountId: { in: poolMemberIds } }] : []),
+                            ...(poolMachineIds.length > 0 ? [{ machineId: { in: poolMachineIds } }] : []),
+                        ],
+                        state: 'inactive',
+                    },
+                    orderBy: { updatedAt: 'desc' },
+                    take: 30,
+                    select: { sessionId: true },
+                })
+                : [];
+            let rebalanced = 0;
+            let skipped = 0;
+            let failed = 0;
+            for (const run of candidateRuns) {
+                try {
+                    const res = await rebalanceClusterRun({
+                        actorId: actor.userId,
+                        sessionId: run.sessionId,
+                        dispatch: (id) => dispatchSharedDeviceRun(id),
+                        patchMetadata: patchSharedSessionRefreshMetadata,
+                    });
+                    if (res) rebalanced += 1;
+                    else skipped += 1;
+                } catch {
+                    failed += 1;
+                }
+            }
+            await auditPool(actor.userId, 'cluster.pool.rebalance', actor.userId, undefined, {
+                poolId,
+                checked: candidateRuns.length,
+                rebalanced,
+                skipped,
+                failed,
+            });
+            return { poolId, checked: candidateRuns.length, rebalanced, skipped, failed };
         });
 
         scope.delete('/v1/lmc/cluster/pools/:poolId', async req => {

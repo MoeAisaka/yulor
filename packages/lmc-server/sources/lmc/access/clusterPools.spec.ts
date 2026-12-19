@@ -87,7 +87,7 @@ afterEach(() => {
 
 describe('compute pool store', () => {
     it('always lists the built-in default pool and keeps custom pools with their departments', () => {
-        expect(clusterStore.listPools()).toEqual([{ id: 'default', name: '通用算力池', isDefault: true, departmentIds: [], updatedAt: null }]);
+        expect(clusterStore.listPools()).toEqual([{ id: 'default', name: '通用算力池', isDefault: true, departmentIds: [], allowFallbackToDefault: false, updatedAt: null }]);
         const eng = clusterStore.createPool({ id: 'eng', name: ' Engineering pool ', departmentIds: ['100', '100', ' 110 '] }, 'admin');
         expect(eng).toMatchObject({ id: 'eng', name: 'Engineering pool', isDefault: false, departmentIds: ['100', '110'] });
         const generated = clusterStore.createPool({ name: 'Design pool' }, 'admin');
@@ -358,5 +358,17 @@ describe('zero cross-pool spillover in machine authorization', () => {
         expect(storeReads).toBe(0);
         expect(isMachineInAccountPool('node-eng', null)).toBe(true);
         expect(isMachineInAccountPool('node-eng', 'design')).toBe(false);
+    });
+
+    it('keeps ordinary requireMachineExecution strict even when allowFallbackToDefault is enabled, granting default only via explicit internal allowDefaultOverflow', async () => {
+        clusterStore.updatePool('eng', { allowFallbackToDefault: true }, 'admin');
+        // Ordinary authorization MUST still reject default-pool nodes while allowDefaultOverflow is absent/false.
+        expect(await resolveClusterMachineEngines(tx(), member('alice'), machines['node-default'])).toBeNull();
+        await expect(requireMachineExecution(tx(), 'alice', 'node-default', 'claude')).rejects.toMatchObject({ status: 403, code: 'device_forbidden' });
+        // Explicit internal overflow flag authorizes `default` ONLY (never another custom pool like `design`).
+        expect(await resolveClusterMachineEngines(tx(), member('alice'), machines['node-default'], { allowDefaultOverflow: true })).toEqual(['claude']);
+        await expect(requireMachineExecution(tx(), 'alice', 'node-default', 'claude', { allowDefaultOverflow: true })).resolves.toMatchObject({ accessSource: 'cluster', allowedEngines: ['claude'] });
+        expect(await resolveClusterMachineEngines(tx(), member('alice'), machines['node-design'], { allowDefaultOverflow: true })).toBeNull();
+        await expect(requireMachineExecution(tx(), 'alice', 'node-design', 'claude', { allowDefaultOverflow: true })).rejects.toMatchObject({ status: 403, code: 'device_forbidden' });
     });
 });

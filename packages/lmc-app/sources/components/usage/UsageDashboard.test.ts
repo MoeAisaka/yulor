@@ -155,3 +155,60 @@ describe('UsageDashboard sub-tab motion', () => {
         vi.unstubAllGlobals();
     });
 });
+
+describe('UsageDashboard compute pools', () => {
+    const record = (machineId: string, input: number) => ({
+        key: `${machineId}-k`, sessionId: `s-${machineId}`, machineId, engine: 'claude', model: 'm', occurredAt: Date.now() - 1000,
+        tokens: { input, output: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+    const pooled = (extra: Record<string, unknown> = {}) => ({
+        ...baseProps(1024 ** 3),
+        records: [record('a', 100), record('b', 30), record('c', 7)],
+        viewScope: 'team' as const,
+        pools: [{ id: 'default', name: 'server name', isDefault: true }, { id: 'design', name: 'Design', isDefault: false }],
+        // `c` is unknown to the server and belongs to the default pool.
+        machinePools: { a: { poolId: 'design', poolName: 'Design' }, b: { poolId: 'default', poolName: 'server name' } },
+        ...extra,
+    });
+    const mount = async (props: any) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(UsageDashboard, props)); });
+        const total = () => tree.root.findByProps({ testID: 'usage-total' }).children.join('');
+        const choose = async (label: string) => {
+            await act(async () => tree.root.findByProps({ testID: 'usage-pool-filter-toggle' }).props.onPress());
+            await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.accessibilityLabel === label)[0].props.onPress());
+        };
+        return { tree, total, choose };
+    };
+
+    it('filters the overview to one pool, drops team-wide live counters and resets on scope change', async () => {
+        const { tree, total, choose } = await mount(pooled());
+        expect(total()).toBe('137');
+        await choose('Design');
+        expect(total()).toBe('100');
+        expect(tree.root.findAllByProps({ testID: 'usage-live-memory' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'usage-running-pill' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'usage-active-sessions' }).children.join('')).toBe('1');
+        await choose('orgAccess.pools.defaultPool');
+        expect(total()).toBe('37');
+        await act(async () => tree.update(React.createElement(UsageDashboard, pooled({ viewScope: 'mine' }) as any)));
+        expect(total()).toBe('137');
+        expect(tree.root.findAllByProps({ testID: 'usage-pool-filter-toggle' })).toHaveLength(0);
+        await act(async () => tree.update(React.createElement(UsageDashboard, pooled() as any)));
+        expect(total()).toBe('137');
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('offers no pool filter with a single pool, and shows the pools tab only when it is provided', async () => {
+        const { tree } = await mount(pooled({ pools: [{ id: 'default', name: 'x', isDefault: true }], activeTab: 'pools' }));
+        expect(tree.root.findAllByProps({ testID: 'usage-pool-filter-toggle' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'usage-tab-pools' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'usage-trend-card' }).length).toBeGreaterThan(0);
+        await act(async () => tree.update(React.createElement(UsageDashboard, pooled({ activeTab: 'pools', computePools: 'LIVE' }) as any)));
+        expect(tree.root.findByProps({ testID: 'usage-pools-tab' }).children).toEqual(['LIVE']);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});

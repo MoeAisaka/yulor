@@ -22,6 +22,7 @@ import {
     type DepartmentParentsLookup,
     type DepartmentSyncCache,
     type DingtalkClient,
+    type SubDepartmentsLookup,
 } from './client';
 
 export { createDepartmentSyncCache, type DepartmentSyncCache } from './client';
@@ -407,6 +408,69 @@ export async function listKnownDepartments(store: DepartmentStore = prismaDepart
         });
     }
     return out.sort((a, b) => a.path.localeCompare(b.path) || a.deptId.localeCompare(b.deptId));
+}
+
+export type DepartmentTreeSyncClient = Pick<DingtalkClient, 'listSubDepartments'>;
+
+export interface DepartmentTreeSyncResult {
+    syncedCount: number;
+    complete: boolean;
+    truncated: boolean;
+}
+
+/**
+ * BFS-walks the DingTalk department tree from root `'1'` via `/topapi/v2/department/listsub`
+ * and upserts every discovered department. Partial upstream failures never wipe stored rows.
+ */
+export async function syncAllDingtalkDepartments(input: {
+    client: DepartmentTreeSyncClient;
+    store: DepartmentStore;
+    corpId: string;
+    maxDepartments?: number;
+}): Promise<DepartmentTreeSyncResult> {
+    const maxDepartments = Math.max(1, Math.min(2000, input.maxDepartments ?? 1000));
+    const queue: Array<{ deptId: string; depth: number }> = [{ deptId: DINGTALK_ROOT_DEPT_ID, depth: 0 }];
+    const visited = new Set<string>([DINGTALK_ROOT_DEPT_ID]);
+    const collected: DepartmentRow[] = [];
+    let complete = true;
+    let truncated = false;
+
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (current.depth >= MAX_DEPT_DEPTH) {
+            truncated = true;
+            continue;
+        }
+        const lookup: SubDepartmentsLookup = await input.client
+            .listSubDepartments(current.deptId)
+            .catch((): SubDepartmentsLookup => ({ kind: 'unknown' }));
+        if (lookup.kind === 'unknown') {
+            complete = false;
+            continue;
+        }
+        if (lookup.kind !== 'found') continue;
+        for (const child of lookup.departments) {
+            if (child.deptId === DINGTALK_ROOT_DEPT_ID || visited.has(child.deptId)) continue;
+            if (collected.length >= maxDepartments) {
+                truncated = true;
+                break;
+            }
+            visited.add(child.deptId);
+            collected.push({
+                corpId: input.corpId,
+                deptId: child.deptId,
+                name: child.name,
+                parentId: child.parentId,
+            });
+            queue.push({ deptId: child.deptId, depth: current.depth + 1 });
+        }
+        if (truncated) break;
+    }
+
+    if (collected.length > 0) {
+        await input.store.upsertDepartments(collected);
+    }
+    return { syncedCount: collected.length, complete, truncated };
 }
 
 /** True when `deptId` is a department this server has seen (admin override validation). */

@@ -3,7 +3,7 @@ import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { getLmcClientId } from './apiSocket';
 import { accountRequest, type AccountDepartmentInfo } from './apiAccounts';
-import type { UsageChannel } from 'lmc-wire';
+import type { UsageChannel, UsageRecord } from 'lmc-wire';
 
 export interface UsageDataPoint {
     timestamp: number;
@@ -133,6 +133,24 @@ export function calculateTotals(usage: UsageDataPoint[]): {
 }
 
 
+/** A compute pool as the usage endpoints name it. */
+export interface UsagePoolRef {
+    id: string;
+    name: string;
+    isDefault: boolean;
+}
+
+/** Team-scope extras of `POST /v2/usage/query`; absent on older servers and in the `mine` scope. */
+export interface UsageQueryResult {
+    records: UsageRecord[];
+    nextCursor?: string | null;
+    snapshotAt: number;
+    collectedSince?: number | null;
+    sessionAccounts?: Record<string, string>;
+    machinePools?: Record<string, { poolId: string; poolName: string }>;
+    pools?: UsagePoolRef[];
+}
+
 export interface TeamUserUsageRow {
     accountId: string;
     username: string;
@@ -142,6 +160,13 @@ export interface TeamUserUsageRow {
     dingtalkBound?: boolean;
     /** Effective DingTalk department; null when unassigned, absent on older servers. */
     department?: AccountDepartmentInfo | null;
+    /** The pool this account's sessions are scheduled in, and what decided it; absent on older servers. */
+    computePool?: {
+        id: string;
+        name: string;
+        isDefault: boolean;
+        source: 'admin' | 'override' | 'department' | 'default';
+    };
     role: 'admin' | 'co_admin' | 'member';
     enabled: boolean;
     totals: {
@@ -223,10 +248,32 @@ export interface TeamDepartmentUsageRow {
     guestTotals?: TeamUserUsageRow['totals'];
 }
 
+/** Usage of one compute pool's members; every account is counted in exactly one pool. */
+export interface TeamComputePoolUsageRow {
+    poolId: string;
+    poolName: string;
+    isDefault: boolean;
+    allowFallbackToDefault: boolean;
+    departmentIds: string[];
+    machineCount: number;
+    memberCount: number;
+    activeMemberCount: number;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+    channels?: Record<UsageChannel, { tokens: number; requests: number }>;
+    models: Array<{ model: string; engine: string; tokens: number; requests: number }>;
+    aiTrafficBytes: number;
+    /** 0..100 with one decimal, of the whole team. */
+    sharePct: number;
+    accountIds: string[];
+}
+
 export interface TeamUsageBreakdownResponse {
     users: TeamUserUsageRow[];
     /** Top-level department rollup. Older servers omit it; the client then derives it from `users`. */
     departments?: TeamDepartmentUsageRow[];
+    /** Compute pool rollup, idle pools included. Absent on older servers. */
+    computePools?: TeamComputePoolUsageRow[];
     range: { start: number; end: number };
     generatedAt: number;
     truncated?: boolean;
@@ -269,6 +316,9 @@ export interface MachineDispatchMachine {
     platform?: string | null;
     deviceRole: 'shared' | 'work' | 'personal';
     clusterMode?: 'cluster' | 'pinned';
+    /** Compute pool of the host; absent on older servers. */
+    poolId?: string;
+    poolName?: string;
     concurrency: {
         activeTotal: number;
         activeOwner: number;
@@ -289,6 +339,7 @@ export interface MachineDispatchResponse {
     granularity: 'hour' | 'day';
     slotLabels: string[];
     machines: MachineDispatchMachine[];
+    pools?: UsagePoolRef[];
     generatedAt: number;
 }
 

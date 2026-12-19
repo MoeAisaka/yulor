@@ -14,6 +14,7 @@ import {
     fetchClusterPools,
     updateClusterMachinePool,
     updateClusterPool,
+    rebalanceClusterPool,
     rebalanceClusterSession,
     resetClusterBreakers,
     updateClusterMachineTags,
@@ -87,6 +88,9 @@ describe('cluster API client', () => {
         await createClusterPool({ id: 'eng', name: 'Engineering', departmentIds: ['30'] });
         await updateClusterPool('design/1', { name: 'Design 2' });
         await updateClusterPool('design', { departmentIds: ['20', '21'] });
+        await createClusterPool({ name: 'Ops', allowFallbackToDefault: true });
+        await updateClusterPool('design', { allowFallbackToDefault: false });
+        await rebalanceClusterPool('design/1');
         await deleteClusterPool('design');
         await updateClusterMachinePool('m/1', 'design');
         await updateClusterMachinePool('m1', 'default');
@@ -102,6 +106,9 @@ describe('cluster API client', () => {
             ['POST', '/v1/lmc/cluster/pools', { id: 'eng', name: 'Engineering', departmentIds: ['30'] }],
             ['PUT', '/v1/lmc/cluster/pools/design%2F1', { name: 'Design 2' }],
             ['PUT', '/v1/lmc/cluster/pools/design', { departmentIds: ['20', '21'] }],
+            ['POST', '/v1/lmc/cluster/pools', { name: 'Ops', allowFallbackToDefault: true }],
+            ['PUT', '/v1/lmc/cluster/pools/design', { allowFallbackToDefault: false }],
+            ['POST', '/v1/lmc/cluster/pools/design%2F1/rebalance', {}],
             ['DELETE', '/v1/lmc/cluster/pools/design', undefined],
             ['PUT', '/v1/lmc/cluster/machines/m%2F1/pool', { poolId: 'design' }],
             ['PUT', '/v1/lmc/cluster/machines/m1/pool', { poolId: 'default' }],

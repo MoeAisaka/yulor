@@ -18,14 +18,14 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pre
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: 'ProviderIcon' }));
-vi.mock('@/components/lmc/lmcColors', () => ({ lmcColors: () => ({ border: '#ddd', subtle: '#eee', brandInk: '#06f' }) }));
+vi.mock('@/sync/personalization', () => ({ accentColors: { blue: { light: '#0060f0', dark: '#60a5fa' } }, motionDuration: () => 0 }));
 vi.mock('@/components/lmc/SmoothCollapsible', () => ({
     SmoothChevron: 'SmoothChevron',
     SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null),
 }));
 vi.mock('@/sync/usageAnalytics', () => ({ compactTokens: (n: number) => `${n}t` }));
 vi.mock('@/sync/apiUsage', () => ({ fetchMachineDispatchMetrics: fetchMock }));
-vi.mock('@/text', () => ({ isChineseLanguage: () => true }));
+vi.mock('@/text', () => ({ isChineseLanguage: () => true, t: (key: string) => key }));
 
 import { MachineDispatchSection, heatColor } from './MachineDispatchSection';
 
@@ -96,6 +96,42 @@ describe('MachineDispatchSection', () => {
         expect(tree.root.findByProps({ testID: 'dispatch-session-dot-s1' }).props.accessibilityLabel).toBe('思考中');
         expect(tree.root.findByProps({ testID: 'dispatch-session-dot-s2' }).props.accessibilityLabel).toBe('空闲');
         await act(async () => tree.unmount());
+    });
+
+    const pooled = {
+        ...response,
+        pools: [{ id: 'default', name: 'server name', isDefault: true }, { id: 'design', name: 'Design', isDefault: false }, { id: 'idle', name: 'Idle', isDefault: false }],
+        machines: [{ ...response.machines[0], poolId: 'design', poolName: 'Design' }, { ...response.machines[1], poolId: 'default', poolName: 'server name' }],
+    };
+
+    it('groups the heatmap by pool in pool order, badges hosts and filters with its own chip bar', async () => {
+        fetchMock.mockResolvedValueOnce(pooled);
+        const tree = await render();
+        const ids = (prefix: string) => [...new Set(tree.root.findAll((n: any) => String(n.props.testID ?? '').startsWith(prefix)).map((n: any) => n.props.testID))];
+        expect(ids('dispatch-heatmap-pool-')).toEqual(['dispatch-heatmap-pool-default', 'dispatch-heatmap-pool-design']);
+        expect(ids('dispatch-machine-pool-')).toEqual(['dispatch-machine-pool-m2', 'dispatch-machine-pool-m1']);
+        await act(async () => { tree.root.findByProps({ testID: 'dispatch-pool-filter-design' }).props.onPress(); });
+        expect(ids('dispatch-gauge-label-')).toEqual(['dispatch-gauge-label-m1']);
+        await act(async () => { tree.root.findByProps({ testID: 'dispatch-pool-filter-idle' }).props.onPress(); });
+        expect(ids('dispatch-gauge-label-')).toEqual([]);
+        expect(ids('dispatch-pool-empty')).toHaveLength(1);
+        await act(async () => { tree.root.findByProps({ testID: 'dispatch-pool-filter-all' }).props.onPress(); });
+        expect(ids('dispatch-gauge-label-')).toHaveLength(2);
+        await act(async () => tree.unmount());
+    });
+
+    it('follows a parent pool choice without a second bar, and stays ungrouped on servers without pools', async () => {
+        fetchMock.mockResolvedValueOnce(pooled);
+        const tree = await render({ poolId: 'default' });
+        expect(tree.root.findAllByProps({ testID: 'dispatch-pool-filter' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'dispatch-machine-m1' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'dispatch-machine-m2' })).toHaveLength(1);
+        await act(async () => tree.unmount());
+        fetchMock.mockResolvedValueOnce(response);
+        const old = await render();
+        expect(old.root.findAllByProps({ testID: 'dispatch-pool-filter' })).toHaveLength(0);
+        expect(old.root.findAllByProps({ testID: 'dispatch-machine-pool-m1' })).toHaveLength(0);
+        await act(async () => old.unmount());
     });
 
     it('keeps the previous snapshot while refreshing, and vanishes quietly on 403/404 from older servers', async () => {
