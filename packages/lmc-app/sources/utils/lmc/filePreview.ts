@@ -12,14 +12,18 @@ export { FILE_PREVIEW_LIMITS, formatPreviewLimit, resolveFilePreviewLimit } from
 export { looksLikeSvg };
 
 type UrlKind = 'image' | 'pdf' | 'svg' | 'audio' | 'video';
-type DocumentKind = 'xlsx' | 'docx' | 'pptx' | 'xls' | 'odt' | 'ods' | 'odp' | 'rtf';
+type DocumentKind = 'xlsx' | 'docx' | 'pptx' | 'xls' | 'doc' | 'ppt' | 'odt' | 'ods' | 'odp' | 'rtf';
 /** Containers and assets read as bytes. */
 type PackageKind = 'archive' | 'xmind' | 'epub' | 'lottie' | 'font';
+/** Phase 2 professional design, database, columnar, and 3D assets. */
+type HeavyAssetKind = 'psd' | 'tiff' | 'heic' | 'sqlite' | 'parquet' | 'model3d' | 'ai';
 type TextKind = 'markdown' | 'text' | 'html' | 'csv' | 'tsv';
-export type FilePreviewKind = TextKind | 'json' | UrlKind | DocumentKind | PackageKind | RichTextKind;
+export type FilePreviewKind = TextKind | 'json' | UrlKind | DocumentKind | PackageKind | HeavyAssetKind | RichTextKind;
+export type Model3dFormat = 'glb' | 'gltf' | 'stl' | 'obj';
 /**
  * Parsed preview. Several formats share one shape: `.xls`/`.ods` become an
- * `xlsx` workbook, `.odt`/`.rtf` a `docx` document and `.odp` a `pptx` deck.
+ * `xlsx` workbook, `.doc`/`.odt`/`.rtf` a `docx` document, `.ppt`/`.odp` a
+ * `pptx` deck, and PDF-compatible `.ai` becomes a `pdf` document.
  * `blob` lets the PDF viewer read the bytes without a second fetch.
  * Rich text kinds carry their source; the viewer parses it when it opens, so
  * the workspace panel can show the same preview for text being edited.
@@ -30,6 +34,11 @@ export type FilePreviewData =
     | { kind: UrlKind; url: string; mime?: string; blob?: Blob }
     | { kind: RichTextKind; text: string; bytes?: Uint8Array }
     | { kind: 'lottie' | 'font'; data: ArrayBuffer }
+    | { kind: 'psd'; data: ArrayBuffer; thumbnailOnly?: boolean; fileSizeBytes?: number }
+    | { kind: 'tiff' | 'sqlite' | 'parquet'; data: ArrayBuffer }
+    | { kind: 'heic'; data: ArrayBuffer; blobUrl: string; mime: string }
+    | { kind: 'model3d'; data: ArrayBuffer; format: Model3dFormat }
+    | { kind: 'ai-fallback'; name: string; fileSizeBytes: number }
     | XlsxPreview
     | DocxPreview
     | PptxPreview
@@ -37,9 +46,17 @@ export type FilePreviewData =
     | XmindPreview
     | EpubPreview;
 
+/** Releases any Blob object URLs owned by a parsed preview payload. */
+export function revokeFilePreviewUrls(preview: FilePreviewData | null | undefined): void {
+    if (!preview) return;
+    if ('url' in preview && preview.url) URL.revokeObjectURL(preview.url);
+    if ('blobUrl' in preview && preview.blobUrl) URL.revokeObjectURL(preview.blobUrl);
+}
+
 const BINARY_KINDS: ReadonlySet<FilePreviewKind> = new Set<FilePreviewKind>([
-    'image', 'pdf', 'svg', 'audio', 'video', 'xlsx', 'docx', 'pptx', 'xls', 'odt', 'ods', 'odp', 'rtf',
+    'image', 'pdf', 'svg', 'audio', 'video', 'xlsx', 'docx', 'pptx', 'xls', 'doc', 'ppt', 'odt', 'ods', 'odp', 'rtf',
     'archive', 'xmind', 'epub', 'lottie', 'font',
+    'psd', 'tiff', 'heic', 'sqlite', 'parquet', 'model3d', 'ai',
 ]);
 
 /** Kinds read as bytes (not UTF-8 text): callers must not route them through a text viewer. */
@@ -52,6 +69,8 @@ const DOCUMENT_MIMES: Record<string, DocumentKind> = {
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
     'application/vnd.ms-excel': 'xls',
+    'application/msword': 'doc',
+    'application/vnd.ms-powerpoint': 'ppt',
     'application/vnd.oasis.opendocument.text': 'odt',
     'application/vnd.oasis.opendocument.spreadsheet': 'ods',
     'application/vnd.oasis.opendocument.presentation': 'odp',
@@ -60,7 +79,32 @@ const DOCUMENT_MIMES: Record<string, DocumentKind> = {
 };
 const DOCUMENT_EXTENSIONS: Record<string, DocumentKind> = {
     xlsx: 'xlsx', xlsm: 'xlsx', docx: 'docx', docm: 'docx', pptx: 'pptx', pptm: 'pptx', ppsx: 'pptx',
-    xls: 'xls', odt: 'odt', ods: 'ods', odp: 'odp', rtf: 'rtf',
+    xls: 'xls', doc: 'doc', ppt: 'ppt', pps: 'ppt', odt: 'odt', ods: 'ods', odp: 'odp', rtf: 'rtf',
+};
+const HEAVY_ASSET_EXTENSIONS: Record<string, HeavyAssetKind> = {
+    psd: 'psd', psb: 'psd',
+    tif: 'tiff', tiff: 'tiff',
+    heic: 'heic', heif: 'heic',
+    ai: 'ai',
+    sqlite: 'sqlite', sqlite3: 'sqlite', db: 'sqlite',
+    parquet: 'parquet',
+    glb: 'model3d', gltf: 'model3d', stl: 'model3d', obj: 'model3d',
+};
+const HEAVY_ASSET_MIMES: Record<string, HeavyAssetKind> = {
+    'image/vnd.adobe.photoshop': 'psd',
+    'application/x-photoshop': 'psd',
+    'image/tiff': 'tiff',
+    'image/heic': 'heic',
+    'image/heif': 'heic',
+    'image/heic-sequence': 'heic',
+    'image/heif-sequence': 'heic',
+    'application/vnd.sqlite3': 'sqlite',
+    'application/x-sqlite3': 'sqlite',
+    'application/vnd.apache.parquet': 'parquet',
+    'model/gltf-binary': 'model3d',
+    'model/gltf+json': 'model3d',
+    'model/stl': 'model3d',
+    'model/obj': 'model3d',
 };
 const PACKAGE_EXTENSIONS: Record<string, PackageKind> = {
     zip: 'archive', tar: 'archive', tgz: 'archive', gz: 'archive',
@@ -130,6 +174,16 @@ function extension(path: string) {
     return /\.([^./\\]+)$/.exec(path.toLowerCase())?.[1] ?? '';
 }
 
+/** Finds `%PDF-` within the leading header slice of PDF-compatible Adobe Illustrator `.ai` files. */
+export function findPdfSignatureOffset(head: Uint8Array): number {
+    for (let i = 0; i + 5 <= head.byteLength; i += 1) {
+        if (head[i] === 0x25 && head[i + 1] === 0x50 && head[i + 2] === 0x44 && head[i + 3] === 0x46 && head[i + 4] === 0x2d) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind | null {
     const mime = normalizedMime(mimeType);
     const ext = extension(name);
@@ -139,6 +193,7 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     // document extension wins and the legacy MIME never overrides a text name.
     if (Object.hasOwn(DOCUMENT_EXTENSIONS, ext)) return DOCUMENT_EXTENSIONS[ext];
     if (Object.hasOwn(DOCUMENT_MIMES, mime) && !['csv', 'tsv', 'txt'].includes(ext)) return DOCUMENT_MIMES[mime];
+    if (Object.hasOwn(HEAVY_ASSET_EXTENSIONS, ext)) return HEAVY_ASSET_EXTENSIONS[ext];
     if (Object.hasOwn(PACKAGE_EXTENSIONS, ext)) return PACKAGE_EXTENSIONS[ext];
     if (/\.(drawio|dio)\.xml$/i.test(name)) return 'drawio';
     if (Object.hasOwn(RICH_TEXT_EXTENSIONS, ext)) return RICH_TEXT_EXTENSIONS[ext];
@@ -155,6 +210,7 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     if (isBinaryExtension(name)) return null;
     // Generic metadata only decides for names that say nothing themselves.
     if (!literalExtensions.has(ext)) {
+        if (Object.hasOwn(HEAVY_ASSET_MIMES, mime)) return HEAVY_ASSET_MIMES[mime];
         if (Object.hasOwn(PACKAGE_MIMES, mime)) return PACKAGE_MIMES[mime];
         if (Object.hasOwn(RICH_TEXT_MIMES, mime)) return RICH_TEXT_MIMES[mime];
     }
@@ -192,6 +248,30 @@ export async function readFilePreview(blob: Blob, kind: FilePreviewKind, name: s
     // The rarer parsers load only when a file of that kind is opened.
     if (kind === 'pptx') return (await import('./pptxPreview')).parsePptx(new Uint8Array(await blob.arrayBuffer()));
     if (kind === 'xls') return (await import('./xlsPreview')).parseXls(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'doc') return (await import('./docPreview')).parseDoc(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'ppt') return (await import('./pptPreview')).parsePpt(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'ai') {
+        const head = new Uint8Array(await blob.slice(0, 16 * 1024).arrayBuffer());
+        const pdfOffset = findPdfSignatureOffset(head);
+        if (pdfOffset >= 0) {
+            const pdf = blob.slice(pdfOffset, blob.size, 'application/pdf');
+            return { kind: 'pdf', url: URL.createObjectURL(pdf), blob: pdf };
+        }
+        return { kind: 'ai-fallback', name, fileSizeBytes: blob.size };
+    }
+    if (kind === 'psd') return { kind: 'psd', data: await blob.arrayBuffer(), fileSizeBytes: blob.size };
+    if (kind === 'tiff' || kind === 'sqlite' || kind === 'parquet') return { kind, data: await blob.arrayBuffer() };
+    if (kind === 'heic') {
+        const mime = normalizedMime(mimeType) === 'image/heif' || extension(name) === 'heif' ? 'image/heif' : 'image/heic';
+        const data = await blob.arrayBuffer();
+        const typedBlob = new Blob([data], { type: mime });
+        return { kind: 'heic', data, blobUrl: URL.createObjectURL(typedBlob), mime };
+    }
+    if (kind === 'model3d') {
+        const ext = extension(name);
+        const format: Model3dFormat = ext === 'gltf' ? 'gltf' : ext === 'stl' ? 'stl' : ext === 'obj' ? 'obj' : 'glb';
+        return { kind: 'model3d', data: await blob.arrayBuffer(), format };
+    }
     if (kind === 'odt' || kind === 'ods' || kind === 'odp') {
         const odf = await import('./odfRtfPreview');
         const bytes = new Uint8Array(await blob.arrayBuffer());

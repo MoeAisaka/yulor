@@ -200,13 +200,21 @@
     "@stablelib/hex": "^2.0.1",
     "@types/katex": "^0.16.8",
     "@types/react": "~19.1.10",
+    "ag-psd": "34.2.8",
     "babel-plugin-transform-remove-console": "^6.9.4",
     "cross-env": "^10.1.0",
+    "esbuild": "^0.28.2",
+    "hyparquet": "1.35.2",
+    "hyparquet-compressors": "1.1.5",
     "jsdom": "26.1.0",
+    "libheif-js": "1.23.7",
     "patch-package": "^8.0.0",
     "react-test-renderer": "19.0.0",
+    "sql.js": "1.17.0",
+    "three": "0.187.0",
     "tsx": "^4.20.4",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "utif2": "4.1.0"
   },
   "private": true,
   "packageManager": "pnpm@10.11.0"

@@ -10,11 +10,13 @@ const BINARY_EXTENSIONS = [
     'png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'ico',
     'mp4', 'avi', 'mov', 'wmv', 'flv', 'webm',
     'mp3', 'wav', 'flac', 'aac', 'ogg',
-    'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+    'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'ai',
+    'psd', 'psb', 'tif', 'tiff', 'heic', 'heif',
     'zip', 'tar', 'gz', 'rar', '7z',
     'exe', 'dmg', 'deb', 'rpm',
     'woff', 'woff2', 'ttf', 'otf',
-    'db', 'sqlite', 'sqlite3',
+    'db', 'sqlite', 'sqlite3', 'parquet',
+    'glb', 'gltf', 'stl', 'obj',
 ];
 
 function extractExtension(path: string): string | undefined {

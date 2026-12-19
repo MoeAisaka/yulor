@@ -2363,6 +2363,7 @@ export const zhHans: TranslationStructure = {
             rowRange: ({ from, to, total }: { from: number; to: number; total: number }) => `第 ${from}–${to} 行，共 ${total} 行`,
             slidePosition: ({ current, total }: { current: number; total: number }) => `第 ${current} / ${total} 张`,
             lineCount: ({ count }: { count: number }) => `${count} 行`,
+            backdrop: '背景', backdropLight: '浅色', backdropDark: '深色', backdropNeutral: '棋盘格', layers: '图层', untitledLayer: '未命名图层', hidden: '隐藏', visible: '可见', normal: '正常', psdFailed: '无法显示此 PSD 文件，请下载后查看。', tiffFailed: '无法显示此 TIFF 文件，请下载后查看。', heicUnsupported: '请使用 Safari 或下载到电脑后打开此 HEIC 图像。', aiFallback: '此旧版 Illustrator 文件不兼容 PDF。请下载或在电脑上打开。', pagePosition: ({ current, total }: { current: number; total: number }) => `第 ${current} / ${total} 页`, sqlQuery: '只读 SQL 查询', runQuery: '运行查询', downloadCsv: '下载 CSV', databaseObjects: '数据库对象', parquetFailed: '无法显示此 Parquet 文件，请下载后查看。', data: '数据', schema: '架构', rowGroup: '行组', resetCamera: '重置相机', material: '材质', materialStandard: '标准', materialWireframe: '线框', materialNormal: '法线', meshes: '网格', vertices: '顶点', triangles: '三角形', largeModel: '此模型顶点超过一百万，渲染可能较慢。', modelFailed: '无法显示此 3D 模型，请下载后查看。',
         },
         savedFiles: {
             title: '已保存文件',

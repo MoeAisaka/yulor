@@ -5,7 +5,9 @@ import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getCurrentLanguage, t } from '@/text';
 import { MutedText, Segmented, ToolButton, Toolbar, ViewerShell, type Backdrop } from './viewerParts';
 
-const PLAYER_URL = '/vendor/dotlottie/dotlottie-player.wasm';
+import { VENDOR_URLS } from '@/utils/lmc/vendorVersions';
+
+const PLAYER_URL = VENDOR_URLS.dotlottieWasm;
 const SPEEDS = ['0.5', '1', '1.5', '2'] as const;
 
 interface Player { play(): void; pause(): void; setLoop(loop: boolean): void; setSpeed(speed: number): void; addEventListener(type: string, listener: () => void): void }

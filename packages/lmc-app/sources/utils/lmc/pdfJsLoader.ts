@@ -6,7 +6,9 @@
  * `yulor:pdfjs-ready`. Nothing is evaluated from a string and nothing comes
  * from a CDN, so the strict page CSP stays as it is.
  */
-const BASE = '/vendor/pdfjs-6.5.438/';
+import { VENDOR_URLS } from './vendorVersions';
+
+const BASE = VENDOR_URLS.pdfjsBase;
 const READY_EVENT = 'yulor:pdfjs-ready';
 
 export interface PdfViewport { width: number; height: number }

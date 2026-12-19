@@ -2631,6 +2631,7 @@ export const ja: TranslationStructure = {
             rowRange: ({ from, to, total }: { from: number; to: number; total: number }) => `${total} 行中 ${from}–${to} 行`,
             slidePosition: ({ current, total }: { current: number; total: number }) => `スライド ${current} / ${total}`,
             lineCount: ({ count }: { count: number }) => `${count} 行`,
+            backdrop: '背景', backdropLight: 'ライト', backdropDark: 'ダーク', backdropNeutral: 'チェッカー', layers: 'レイヤー', untitledLayer: '無題のレイヤー', hidden: '非表示', visible: '表示', normal: '標準', psdFailed: 'この PSD は表示できません。ダウンロードして確認してください。', tiffFailed: 'この TIFF は表示できません。ダウンロードして確認してください。', heicUnsupported: 'この HEIC 画像は Safari またはダウンロードしたコンピューターで開いてください。', aiFallback: 'この旧形式 Illustrator ファイルは PDF 互換ではありません。ダウンロードするかコンピューターで開いてください。', pagePosition: ({ current, total }: { current: number; total: number }) => `${current} / ${total} ページ`, sqlQuery: '読み取り専用 SQL クエリ', runQuery: 'クエリを実行', downloadCsv: 'CSV をダウンロード', databaseObjects: 'データベースオブジェクト', parquetFailed: 'この Parquet ファイルは表示できません。ダウンロードして確認してください。', data: 'データ', schema: 'スキーマ', rowGroup: '行グループ', resetCamera: 'カメラをリセット', material: 'マテリアル', materialStandard: '標準', materialWireframe: 'ワイヤーフレーム', materialNormal: '法線', meshes: 'メッシュ', vertices: '頂点', triangles: '三角形', largeModel: 'このモデルは 100 万個を超える頂点を持つため、描画が遅くなる場合があります。', modelFailed: 'この 3D モデルは表示できません。ダウンロードして確認してください。',
         },
         savedFiles: {
             title: "保存済みファイル",

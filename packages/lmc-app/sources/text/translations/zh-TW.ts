@@ -2631,6 +2631,7 @@ export const zhTW: TranslationStructure = {
             rowRange: ({ from, to, total }: { from: number; to: number; total: number }) => `第 ${from}–${to} 列，共 ${total} 列`,
             slidePosition: ({ current, total }: { current: number; total: number }) => `第 ${current} / ${total} 張`,
             lineCount: ({ count }: { count: number }) => `${count} 行`,
+            backdrop: '背景', backdropLight: '淺色', backdropDark: '深色', backdropNeutral: '棋盤格', layers: '圖層', untitledLayer: '未命名圖層', hidden: '隱藏', visible: '可見', normal: '一般', psdFailed: '無法顯示此 PSD 檔案，請下載後檢視。', tiffFailed: '無法顯示此 TIFF 檔案，請下載後檢視。', heicUnsupported: '請使用 Safari 或下載到電腦後開啟此 HEIC 影像。', aiFallback: '此舊版 Illustrator 檔案不相容 PDF。請下載或在電腦上開啟。', pagePosition: ({ current, total }: { current: number; total: number }) => `第 ${current} / ${total} 頁`, sqlQuery: '唯讀 SQL 查詢', runQuery: '執行查詢', downloadCsv: '下載 CSV', databaseObjects: '資料庫物件', parquetFailed: '無法顯示此 Parquet 檔案，請下載後檢視。', data: '資料', schema: '結構', rowGroup: '列群組', resetCamera: '重設相機', material: '材質', materialStandard: '標準', materialWireframe: '線框', materialNormal: '法線', meshes: '網格', vertices: '頂點', triangles: '三角形', largeModel: '此模型頂點超過一百萬，算繪可能較慢。', modelFailed: '無法顯示此 3D 模型，請下載後檢視。',
         },
         savedFiles: {
             title: "已儲存檔案",

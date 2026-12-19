@@ -57,6 +57,7 @@ vi.mock('@/utils/lmc/filePreview', () => ({
     getFilePreviewKind: () => state.kind,
     isBinaryPreviewKind: () => state.kind === 'docx',
     readFilePreview: async (blob: Blob) => { state.previewed = blob; return { kind: 'docx', blocks: [], truncated: false }; },
+    revokeFilePreviewUrls: () => {},
 }));
 vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: async (_id: string, request: any) => state.resource!(request) }));
 vi.mock('@/sync/apiFileAssets', () => ({ FILE_PREVIEW_LIMIT: 32 * 1024 * 1024 }));

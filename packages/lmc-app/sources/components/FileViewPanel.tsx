@@ -27,10 +27,10 @@ import { decodeBase64ToBytes, fileName as nameFromPath, isBinaryExtension, looks
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
 import { RichFilePreview } from '@/components/RichFilePreview';
-import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
 import { getFileLanguage } from '@/utils/lmc/codeLanguage';
-import { formatPreviewLimit, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
+import { formatPreviewLimit, PSD_PREFIX_THUMBNAIL_BYTES, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
 import { decodeTextBytes } from '@/utils/lmc/textBytes';
 import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
 import { formatSessionFileError, isMissingFileError } from '@/utils/lmc/sessionFileErrors';
@@ -261,7 +261,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     // Load file content
     React.useEffect(() => {
         let cancelled = false;
-        let objectUrl: string | undefined;
+        let previewToRevoke: FilePreviewData | undefined;
         setFileState({ kind: 'loading' });
         setDisplayMode(hasRichPreview && !targetLine ? 'preview' : 'code');
         setExternalChange(null);
@@ -286,6 +286,27 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         if (chunks.reduce((total, chunk) => total + base64Bytes(chunk), 0) > limit) throw new PreviewLimitError(limit);
                     } catch (error) {
                         if (cancelled) return;
+                        if (error instanceof PreviewLimitError && previewKind === 'psd') {
+                            // Oversized PSD: fetch only the leading 2 MiB prefix so embedded JPEG thumbnails
+                            // and dimensions render without loading multi-hundred-MiB binaries into RAM.
+                            try {
+                                const { readSessionFilePrefix } = await import('@/utils/lmc/readSessionFileChunks');
+                                const prefix = await readSessionFilePrefix(sessionId, filePath, PSD_PREFIX_THUMBNAIL_BYTES, () => cancelled);
+                                if (cancelled) return;
+                                const prefixBytes = joinBytes(prefix.chunks.map(decodeBase64ToBytes));
+                                const prefixBuffer = prefixBytes.buffer.slice(prefixBytes.byteOffset, prefixBytes.byteOffset + prefixBytes.byteLength) as ArrayBuffer;
+                                const preview: FilePreviewData = {
+                                    kind: 'psd',
+                                    data: prefixBuffer,
+                                    thumbnailOnly: true,
+                                    fileSizeBytes: prefix.totalSize,
+                                };
+                                setFileState({ kind: 'media', preview });
+                                return;
+                            } catch {
+                                // Fall through to standard file-too-large message.
+                            }
+                        }
                         setFileState(error instanceof PreviewLimitError
                             ? { kind: 'binary', message: t('lmc.savedFiles.previewTooLarge', { limit: formatPreviewLimit(error.limit) }) }
                             : { kind: 'error', message: formatSessionFileError(error instanceof Error ? error.message : undefined, fileName) });
@@ -295,11 +316,12 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     try {
                         const blob = new Blob(chunks.map((chunk) => decodeBase64ToBytes(chunk) as BlobPart));
                         const preview = await readFilePreview(blob, previewKind, fileName);
-                        if ('url' in preview) {
-                            if (cancelled) URL.revokeObjectURL(preview.url);
-                            else objectUrl = preview.url;
+                        if (cancelled) {
+                            revokeFilePreviewUrls(preview);
+                        } else {
+                            previewToRevoke = preview;
+                            setFileState({ kind: 'media', preview });
                         }
-                        if (!cancelled) setFileState({ kind: 'media', preview });
                     } catch {
                         if (!cancelled) setFileState({ kind: 'binary', message: t('lmc.savedFiles.previewUnsupported') });
                     }
@@ -354,7 +376,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
         return () => {
             cancelled = true;
-            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            if (previewToRevoke) revokeFilePreviewUrls(previewToRevoke);
         };
     }, [sessionId, filePath, fileName, previewKind, hasRichPreview]);
 

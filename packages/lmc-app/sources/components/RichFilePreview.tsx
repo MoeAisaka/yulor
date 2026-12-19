@@ -21,6 +21,13 @@ const XmindPreviewView = React.lazy(() => import('@/components/preview/XmindPrev
 const EpubPreviewView = React.lazy(() => import('@/components/preview/EpubPreviewView').then(m => ({ default: m.EpubPreviewView })));
 const LottiePreviewView = React.lazy(() => import('@/components/preview/LottiePreviewView').then(m => ({ default: m.LottiePreviewView })));
 const FontPreviewView = React.lazy(() => import('@/components/preview/FontPreviewView').then(m => ({ default: m.FontPreviewView })));
+const PsdPreviewView = React.lazy(() => import('@/components/preview/PsdPreviewView').then(m => ({ default: m.PsdPreviewView })));
+const TiffPreviewView = React.lazy(() => import('@/components/preview/TiffPreviewView').then(m => ({ default: m.TiffPreviewView })));
+const HeicPreviewView = React.lazy(() => import('@/components/preview/HeicPreviewView').then(m => ({ default: m.HeicPreviewView })));
+const SqlitePreviewView = React.lazy(() => import('@/components/preview/SqlitePreviewView').then(m => ({ default: m.SqlitePreviewView })));
+const ParquetPreviewView = React.lazy(() => import('@/components/preview/ParquetPreviewView').then(m => ({ default: m.ParquetPreviewView })));
+const Model3dPreviewView = React.lazy(() => import('@/components/preview/Model3dPreviewView').then(m => ({ default: m.Model3dPreviewView })));
+const AiFallbackView = React.lazy(() => import('@/components/preview/AiFallbackView').then(m => ({ default: m.AiFallbackView })));
 type TextViewer = React.ComponentType<{ text: string; bytes?: Uint8Array; name: string; fill: boolean }>;
 const TEXT_VIEWERS: Record<RichTextKind, React.LazyExoticComponent<TextViewer>> = {
     ipynb: React.lazy(() => import('@/components/preview/IpynbPreviewView').then(m => ({ default: m.IpynbPreviewView }))),
@@ -213,6 +220,20 @@ export function RichFilePreview({ file, name, fill = false }: { file: FilePrevie
             return lazily(<LottiePreviewView data={file.data} name={name} fill={fill} />);
         case 'font':
             return lazily(<FontPreviewView data={file.data} name={name} fill={fill} />);
+        case 'psd':
+            return lazily(<PsdPreviewView data={file.data} name={name} fill={fill} thumbnailOnly={file.thumbnailOnly} />);
+        case 'tiff':
+            return lazily(<TiffPreviewView data={file.data} name={name} fill={fill} />);
+        case 'heic':
+            return lazily(<HeicPreviewView data={file.data} blobUrl={file.blobUrl} name={name} fill={fill} />);
+        case 'sqlite':
+            return lazily(<SqlitePreviewView data={file.data} name={name} fill={fill} />);
+        case 'parquet':
+            return lazily(<ParquetPreviewView data={file.data} name={name} fill={fill} />);
+        case 'model3d':
+            return lazily(<Model3dPreviewView data={file.data} format={file.format} name={name} fill={fill} />);
+        case 'ai-fallback':
+            return lazily(<AiFallbackView name={file.name} fileSizeBytes={file.fileSizeBytes} fill={fill} />);
         case 'image':
             return mediaFailed ? unsupported() : <img src={file.url} alt={name} onError={() => setMediaFailed(true)}
                 style={{ width: '100%', height: fill ? '100%' : undefined, maxHeight: fill ? undefined : 600, objectFit: 'contain' }} />;

@@ -1,5 +1,6 @@
 import { formatExcelNumber } from './excelFormat';
 import { OFFICE_LIMITS, OfficePreviewError, clip, parseXlsx, tokenize, type XlsxPreview, type XlsxSheet } from './officePreview';
+import { isOle2Compound, openOle2Container } from './ole2Cfb';
 
 /**
  * Read-only preview of `.xls`.
@@ -11,7 +12,7 @@ import { OFFICE_LIMITS, OfficePreviewError, clip, parseXlsx, tokenize, type Xlsx
  */
 export async function parseXls(bytes: Uint8Array): Promise<XlsxPreview> {
     if (bytes.byteLength > OFFICE_LIMITS.maxArchiveBytes) throw new OfficePreviewError('File too large');
-    if (OLE_MAGIC.every((byte, i) => bytes[i] === byte)) return parseBiff(readWorkbookStream(bytes));
+    if (isOle2Compound(bytes)) return parseBiff(readWorkbookStream(bytes));
     // Excel 2-4 wrote bare BIFF records; a bare BIFF5 stream reads the same way.
     if (bytes[0] === 0x09 && bytes[1] === 0x08) return parseBiff(bytes);
     if (bytes[0] === 0x50 && bytes[1] === 0x4b) return parseXlsx(bytes);
@@ -202,132 +203,12 @@ function parseDelimited(text: string): XlsxPreview {
 
 // ------------------------------------------------- OLE2 compound file (CFB)
 
-const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-const FREE_SECTOR = 0xfffffffa; // This value and above are markers, not sector numbers.
-const MAX_DIRECTORY_ENTRIES = 20_000;
-
-/** Extracts the workbook stream. Every chain is bounded by the table it walks, so a loop is an error, not a hang. */
+/** Extracts the workbook stream via the shared hardened OLE2 container reader. */
 export function readWorkbookStream(bytes: Uint8Array): Uint8Array {
-    const corrupt = () => new OfficePreviewError('Corrupt compound file');
-    if (bytes.byteLength < 512) throw corrupt();
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const sectorShift = view.getUint16(30, true);
-    const miniShift = view.getUint16(32, true);
-    if ((sectorShift !== 9 && sectorShift !== 12) || miniShift !== 6) throw corrupt();
-    const sectorSize = 1 << sectorShift;
-    const perSector = sectorSize / 4;
-    const sectorCount = Math.ceil(bytes.byteLength / sectorSize);
-    const offsetOf = (sector: number) => {
-        const offset = (sector + 1) * sectorSize;
-        if (sector >= FREE_SECTOR || offset >= bytes.byteLength) throw corrupt();
-        return offset;
-    };
-    const u32 = (offset: number) => {
-        if (offset + 4 > bytes.byteLength) throw corrupt();
-        return view.getUint32(offset, true);
-    };
-
-    // The FAT's own sectors are listed in the header, then in a DIFAT chain.
-    const fatSectors: number[] = [];
-    for (let i = 0; i < 109; i += 1) {
-        const sector = u32(76 + i * 4);
-        if (sector < FREE_SECTOR) fatSectors.push(sector);
-    }
-    let difat = u32(68);
-    for (let hops = 0; difat < FREE_SECTOR; hops += 1) {
-        if (hops > sectorCount) throw corrupt();
-        const base = offsetOf(difat);
-        for (let i = 0; i < perSector - 1; i += 1) {
-            const sector = u32(base + i * 4);
-            if (sector < FREE_SECTOR) fatSectors.push(sector);
-        }
-        if (fatSectors.length > sectorCount) throw corrupt();
-        difat = u32(base + (perSector - 1) * 4);
-    }
-    const fat = new Uint32Array(fatSectors.length * perSector).fill(0xffffffff);
-    fatSectors.forEach((sector, index) => {
-        const base = offsetOf(sector);
-        for (let i = 0; i < perSector && base + i * 4 + 4 <= bytes.byteLength; i += 1) fat[index * perSector + i] = view.getUint32(base + i * 4, true);
-    });
-
-    const chain = (start: number, table: Uint32Array, maxSector = table.length): number[] => {
-        const limit = Math.min(table.length, maxSector);
-        const out: number[] = [];
-        const seen = new Uint8Array(limit);
-        for (let sector = start; sector < FREE_SECTOR; sector = table[sector]) {
-            if (sector >= limit || seen[sector]) throw corrupt();
-            seen[sector] = 1;
-            out.push(sector);
-        }
-        return out;
-    };
-    const readChain = (start: number, size: number): Uint8Array => {
-        if (size > OFFICE_LIMITS.maxArchiveBytes) throw new OfficePreviewError('Stream too large');
-        const sectors = chain(start, fat, sectorCount);
-        const targetSize = Math.min(size, sectors.length * sectorSize);
-        const out = new Uint8Array(targetSize);
-        let written = 0;
-        for (const sector of sectors) {
-            if (written >= targetSize) break;
-            const offset = offsetOf(sector);
-            const part = bytes.subarray(offset, Math.min(offset + sectorSize, offset + targetSize - written, bytes.byteLength));
-            out.set(part, written);
-            written += part.byteLength;
-        }
-        return written === out.byteLength ? out : out.slice(0, written);
-    };
-
-    const directoryChain = chain(u32(48), fat, sectorCount);
-    const perDirectorySector = sectorSize / 128;
-    const entryCount = Math.min(directoryChain.length * perDirectorySector, MAX_DIRECTORY_ENTRIES);
-    const entryAt = (index: number) => {
-        const base = offsetOf(directoryChain[Math.floor(index / perDirectorySector)]) + (index % perDirectorySector) * 128;
-        if (base + 128 > bytes.byteLength) throw corrupt();
-        const nameBytes = Math.min(Math.max(view.getUint16(base + 64, true) - 2, 0), 62);
-        return {
-            name: new TextDecoder('utf-16le').decode(bytes.subarray(base, base + nameBytes)).toLowerCase(),
-            type: bytes[base + 66], left: u32(base + 68), right: u32(base + 72), child: u32(base + 76),
-            start: u32(base + 116), size: u32(base + 120),
-        };
-    };
-    if (!entryCount) throw corrupt();
-    const root = entryAt(0);
-    // Only the root's own children: embedded objects carry workbooks of their own.
-    let workbook: ReturnType<typeof entryAt> | null = null;
-    const seen = new Uint8Array(entryCount);
-    const stack = [root.child];
-    while (stack.length) {
-        const index = stack.pop()!;
-        if (index >= entryCount || seen[index]) continue;
-        seen[index] = 1;
-        const entry = entryAt(index);
-        if (entry.type === 2 && (entry.name === 'workbook' || (entry.name === 'book' && !workbook))) workbook = entry;
-        stack.push(entry.left, entry.right);
-    }
-    if (!workbook) throw new OfficePreviewError('Missing workbook');
-    if (workbook.size > OFFICE_LIMITS.maxArchiveBytes) throw new OfficePreviewError('Stream too large');
-    if (workbook.size >= u32(56)) return readChain(workbook.start, workbook.size);
-
-    // Small streams live in 64-byte slices of the root entry's stream.
-    const miniStream = readChain(root.start, root.size);
-    const miniFatBytes = chain(u32(60), fat, sectorCount);
-    const miniFat = new Uint32Array(miniFatBytes.length * perSector).fill(0xffffffff);
-    miniFatBytes.forEach((sector, index) => {
-        const base = offsetOf(sector);
-        for (let i = 0; i < perSector && base + i * 4 + 4 <= bytes.byteLength; i += 1) miniFat[index * perSector + i] = view.getUint32(base + i * 4, true);
-    });
-    const maxMiniSectors = Math.ceil(miniStream.byteLength / 64);
-    const miniSectors = chain(workbook.start, miniFat, maxMiniSectors);
-    const targetSize = Math.min(workbook.size, miniSectors.length * 64, miniStream.byteLength);
-    const out = new Uint8Array(targetSize);
-    let written = 0;
-    for (const sector of miniSectors) {
-        if (written >= targetSize) break;
-        const part = miniStream.subarray(sector * 64, Math.min(sector * 64 + 64, sector * 64 + targetSize - written));
-        out.set(part, written);
-        written += part.byteLength;
-    }
-    return written === out.byteLength ? out : out.slice(0, written);
+    const container = openOle2Container(bytes, OFFICE_LIMITS.maxArchiveBytes);
+    const stream = container.readStream('workbook') ?? container.readStream('book');
+    if (!stream) throw new OfficePreviewError('Missing workbook');
+    return stream;
 }
 
 // ---------------------------------------------------------------- BIFF 5 / 8

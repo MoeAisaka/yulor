@@ -10,7 +10,7 @@ import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RichFilePreview } from '@/components/RichFilePreview';
 import { CodeTextPreview } from '@/components/preview/CodeTextPreview';
 import { formatPreviewLimit, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
-import { getFilePreviewKind, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { getFilePreviewKind, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { SegmentedTabs } from '@/components/lmc/SegmentedTabs';
 import { useAllSessions } from '@/sync/storage';
@@ -81,7 +81,7 @@ export function SavedFileDetails({ id }: { id: string }) {
         const timer = setInterval(() => { void loadDeliveries(); }, 15000);
         return () => { alive.current = false; clearInterval(timer); controller.current?.abort(); };
     }, [id, loadDeliveries, loadShares]);
-    React.useEffect(() => () => { if (preview && 'url' in preview) URL.revokeObjectURL(preview.url); }, [preview]);
+    React.useEffect(() => () => { revokeFilePreviewUrls(preview); }, [preview]);
     const downloadingLabel = t('lmc.savedFiles.downloading');
     const loadingPreviewLabel = t('lmc.savedFiles.loadingPreview');
     const locale = getDateLocale();
@@ -109,7 +109,7 @@ export function SavedFileDetails({ id }: { id: string }) {
         let active = true;
         busyRef.current = true; setBusy(loadingPreviewLabel);
         void readPreview(file, abort.signal).then(value => {
-            if (active) setPreview(value); else if ('url' in value) URL.revokeObjectURL(value.url);
+            if (active) setPreview(value); else revokeFilePreviewUrls(value);
         }).catch(error => { if (active && error.name !== 'AbortError') setError(error.message); })
             .finally(() => { if (active) { busyRef.current = false; setBusy(''); } });
         return () => { active = false; abort.abort(); };
@@ -161,7 +161,7 @@ export function SavedFileDetails({ id }: { id: string }) {
                         if (tooLarge) throw new Error(t('lmc.savedFiles.previewLimitError', previewLimitText));
                         controller.current = new AbortController();
                         const value = await readPreview(file, controller.current.signal);
-                        if (alive.current && currentId.current === id) setPreview(value); else if ('url' in value) URL.revokeObjectURL(value.url);
+                        if (alive.current && currentId.current === id) setPreview(value); else revokeFilePreviewUrls(value);
                     }))}
                     {!previewType && <Text style={{ color: theme.colors.textSecondary, fontSize: 14, lineHeight: 21 }}>{t('lmc.savedFiles.previewUnsupported')}</Text>}
                     {previewType && Platform.OS !== 'web' && <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.savedFiles.previewWebOnly')}</Text>}

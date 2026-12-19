@@ -74,7 +74,7 @@ it.each(['claude', 'codex', 'agy'])('routes a %s PDF link to the file preview', 
     await openFileReference(engine, '/project/report.pdf');
     expect(viewer).toHaveBeenCalledWith('/project/report.pdf', engine);
 });
-it.each(['docx', 'xlsx', 'xls', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'svg', 'mp3', 'mp4', 'csv', 'ts'])('opens .%s in the viewer without downloading or pre-reading it', async ext => {
+it.each(['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'odt', 'ods', 'odp', 'rtf', 'psd', 'tiff', 'heic', 'ai', 'sqlite', 'db', 'parquet', 'glb', 'stl', 'obj', 'svg', 'mp3', 'mp4', 'csv', 'ts'])('opens .%s in the viewer without downloading or pre-reading it', async ext => {
     viewer.mockReturnValue(true);
     await openFileReference('s1', `/project/a.${ext}`);
     expect(viewer).toHaveBeenCalledWith(`/project/a.${ext}`, 's1');
@@ -87,7 +87,7 @@ it('passes the line through to the viewer', async () => {
     await openFileReference('s1', '/project/a.ts', 42);
     expect(viewer).toHaveBeenCalledWith('/project/a.ts', 's1', 42);
 });
-it.each(['tool.exe', 'setup.dmg', 'capture.pcap', 'data.bin', 'app.db'])('still downloads %s', async name => {
+it.each(['tool.exe', 'setup.dmg', 'capture.pcap', 'data.bin', 'archive.rar'])('still downloads %s', async name => {
     read.mockResolvedValue({ success: true, content: btoa('\0\x01\x02') });
     await openFileReference('s1', `/project/${name}`);
     expect(deliver).toHaveBeenCalledWith({ name, content: btoa('\0\x01\x02') }, 'download');

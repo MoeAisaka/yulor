@@ -292,7 +292,8 @@ describe('on-demand viewers', () => {
         const fetched = vi.fn(async () => new Response('<!doctype html>', { status: 200 }));
         vi.stubGlobal('fetch', fetched);
         await show('a.lottie', zip({ 'manifest.json': '{}' }));
-        expect(fetched.mock.calls).toEqual([['/vendor/dotlottie/dotlottie-player.wasm']]);
+        const { VENDOR_URLS } = await import('@/utils/lmc/vendorVersions');
+        expect(fetched.mock.calls).toEqual([[VENDOR_URLS.dotlottieWasm]]);
         expect(text()).toBe('lottieFailed');
     });
 });

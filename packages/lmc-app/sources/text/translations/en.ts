@@ -2380,6 +2380,9 @@ export const en: TranslationStructure = {
             rowRange: ({ from, to, total }: { from: number; to: number; total: number }) => `Rows ${from}–${to} of ${total}`,
             slidePosition: ({ current, total }: { current: number; total: number }) => `Slide ${current} of ${total}`,
             lineCount: ({ count }: { count: number }) => count === 1 ? '1 line' : `${count} lines`,
+            backdrop: 'Backdrop', backdropLight: 'Light', backdropDark: 'Dark', backdropNeutral: 'Checkerboard', layers: 'Layers', untitledLayer: 'Untitled layer', hidden: 'Hidden', visible: 'Visible', normal: 'Normal',
+            psdFailed: 'This PSD could not be displayed. Download the file to view it.', tiffFailed: 'This TIFF could not be displayed. Download the file to view it.', heicUnsupported: 'This HEIC image needs Safari or a downloaded copy on your computer to open.', aiFallback: 'This legacy Illustrator file is not PDF-compatible. Download it or open it on your computer.', pagePosition: ({ current, total }: { current: number; total: number }) => `Page ${current} of ${total}`,
+            sqlQuery: 'Read-only SQL query', runQuery: 'Run query', downloadCsv: 'Download CSV', databaseObjects: 'Database objects', parquetFailed: 'This Parquet file could not be displayed. Download the file to view it.', data: 'Data', schema: 'Schema', rowGroup: 'Row group', resetCamera: 'Reset camera', material: 'Material', materialStandard: 'Standard', materialWireframe: 'Wireframe', materialNormal: 'Normals', meshes: 'meshes', vertices: 'vertices', triangles: 'triangles', largeModel: 'This model has more than one million vertices and may be slow to render.', modelFailed: 'This 3D model could not be displayed. Download the file to view it.',
         },
         savedFiles: {
             title: 'Saved files',
