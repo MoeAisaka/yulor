@@ -24,6 +24,7 @@ import {
 } from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { SmoothCollapsible } from './SmoothCollapsible';
 import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 
 const MENU_WIDTH = 224;
@@ -410,6 +411,10 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
     }, [onSortChange]);
 
     const isFiltered = value !== 'all';
+    // The pill keeps naming the filter it is clearing until it has folded away.
+    const lastFilterRef = React.useRef(value);
+    if (isFiltered) lastFilterRef.current = value;
+    const pillFilter = lastFilterRef.current;
     const isCustomSort = effectiveSortMode !== DEFAULT_SESSION_LIST_SORT_MODE;
     const currentLabel = getSessionStatusFilterLabel(value, copy);
     const currentSortLabel = getSessionListSortLabel(effectiveSortMode, sortCopy);
@@ -640,7 +645,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
                         {sortTrigger}
                     </View>
                 </View>
-                {isFiltered ? (
+                <SmoothCollapsible expanded={isFiltered} unmountWhenCollapsed>
                     <View style={styles.pillRow} testID="session-status-filter-pill">
                         <View style={[styles.pill, { backgroundColor: colors.subtle }]}>
                             <View ref={labelBtnRef} collapsable={false} style={{ flexShrink: 1, minWidth: 0 }}>
@@ -652,9 +657,9 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
                                     onPress={openFilterMenu}
                                     style={({ pressed }) => [styles.pillLabelBtn, Platform.OS !== 'web' && pressed && { opacity: 0.7 }]}
                                 >
-                                    <StatusFilterIcon filter={value} size={13} activeSpin={value === 'working' && counts.working > 0} />
-                                    <Text numberOfLines={1} style={[styles.currentLabel, styles.currentLabelActive]}>{currentLabel}</Text>
-                                    <Text style={styles.currentCount}>{counts[value]}</Text>
+                                    <StatusFilterIcon filter={pillFilter} size={13} activeSpin={pillFilter === 'working' && counts.working > 0} />
+                                    <Text numberOfLines={1} style={[styles.currentLabel, styles.currentLabelActive]}>{getSessionStatusFilterLabel(pillFilter, copy)}</Text>
+                                    <Text style={styles.currentCount}>{counts[pillFilter]}</Text>
                                 </Pressable>
                             </View>
                             <Pressable
@@ -669,7 +674,7 @@ export const SessionStatusFilterBar = React.memo(({ value, counts, onChange, sor
                             </Pressable>
                         </View>
                     </View>
-                ) : null}
+                </SmoothCollapsible>
                 {menuLayer}
             </View>
         );

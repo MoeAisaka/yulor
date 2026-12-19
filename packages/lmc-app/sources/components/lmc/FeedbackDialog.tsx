@@ -39,5 +39,6 @@ export function openFeedback() {
         component: FeedbackDialog,
         props: {},
         staticWebPresentation: true,
+        animateExit: true,
     });
 }

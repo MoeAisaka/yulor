@@ -1,9 +1,10 @@
 import * as React from 'react';
 // @ts-expect-error react-test-renderer has no declarations in this workspace.
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ OS: 'android' }));
+const preference = vi.hoisted(() => ({ motion: 'full' as 'full' | 'gentle' | 'off' }));
 
 vi.mock('react-native', async () => {
     const ReactModule = await import('react');
@@ -36,8 +37,9 @@ vi.mock('@/components/AnimatedOverlay', async () => {
 });
 
 // This test exercises request-close policy, not the persisted preference store.
-vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => 'full' }));
+vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => preference.motion }));
 
+import { effectiveMotion } from '@/sync/personalization';
 import { BaseModal } from './BaseModal';
 
 beforeAll(() => {
@@ -124,4 +126,67 @@ it('restores the web workspace only after the last static modal closes', () => {
         platform.OS = 'android';
         vi.unstubAllGlobals();
     }
+});
+
+describe('static web modal enter and exit', () => {
+    beforeEach(() => {
+        platform.OS = 'web';
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        platform.OS = 'android';
+        preference.motion = 'full';
+        vi.useRealTimers();
+    });
+
+    const update = (renderer: ReactTestRenderer, props: Record<string, unknown>) => act(() => {
+        renderer.update(React.createElement(BaseModal as any, { staticWebPresentation: true, ...props }, React.createElement('Child')));
+    });
+    const states = (renderer: ReactTestRenderer) => renderer.root
+        .findAll((n: any) => n.type === 'View' && (n.props.dataSet?.yulorModalBackdrop || n.props.dataSet?.yulorModalPanel))
+        .map((n: any) => `${n.props.dataSet.yulorModalPanel ? 'panel' : 'backdrop'}:${n.props.dataSet.state}`);
+
+    it('opens through CSS attributes and holds the closing state for 135ms', () => {
+        const onExitComplete = vi.fn();
+        const renderer = renderModal({ staticWebPresentation: true, onExitComplete });
+        expect(states(renderer)).toEqual(['backdrop:open', 'panel:open']);
+
+        update(renderer, { visible: false, onExitComplete });
+        expect(states(renderer)).toEqual(['backdrop:closing', 'panel:closing']);
+        expect(renderer.root.findByType('Modal').props.visible).toBe(true);
+        expect(renderer.root.findAllByType('AnimatedView')).toHaveLength(0);
+        act(() => { vi.advanceTimersByTime(134); });
+        expect(onExitComplete).not.toHaveBeenCalled();
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(onExitComplete).toHaveBeenCalledOnce();
+        act(() => renderer.unmount());
+    });
+
+    it('leaves at once when motion is off, which is also what prefers-reduced-motion resolves to', () => {
+        expect(effectiveMotion('full', true)).toBe('off');
+        preference.motion = 'off';
+        const onExitComplete = vi.fn();
+        const renderer = renderModal({ staticWebPresentation: true, onExitComplete });
+        update(renderer, { visible: false, onExitComplete });
+        expect(onExitComplete).toHaveBeenCalledOnce();
+        act(() => renderer.unmount());
+        act(() => { vi.runAllTimers(); });
+        expect(onExitComplete).toHaveBeenCalledOnce();
+    });
+
+    it('hides at once without onExitComplete', () => {
+        const renderer = renderModal({ staticWebPresentation: true });
+        update(renderer, { visible: false });
+        expect(renderer.root.findByType('Modal').props.visible).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+        act(() => renderer.unmount());
+    });
+
+    it('never flashes a dialog that was covered mid-exit and mounts again already closed', () => {
+        const onExitComplete = vi.fn();
+        const renderer = renderModal({ staticWebPresentation: true, visible: false, onExitComplete });
+        expect(renderer.root.findByType('Modal').props.visible).toBe(false);
+        expect(onExitComplete).toHaveBeenCalledOnce();
+        act(() => renderer.unmount());
+    });
 });

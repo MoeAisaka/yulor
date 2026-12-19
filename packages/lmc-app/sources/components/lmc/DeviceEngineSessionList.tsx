@@ -1109,16 +1109,18 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         };
     }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview, viewMode, pinnedProjects, sessionProjectOverrides]);
 
-    const shownRef = React.useRef({ statusFilter, sortMode });
+    const shownRef = React.useRef({ statusFilter, sortMode, viewMode, isDataReady });
     React.useLayoutEffect(() => {
         const previous = shownRef.current;
-        shownRef.current = { statusFilter, sortMode };
+        shownRef.current = { statusFilter, sortMode, viewMode, isDataReady };
         if (Platform.OS !== 'web') return;
         const list = listRef.current as unknown as HTMLElement | null;
-        if (previous.statusFilter !== statusFilter) playListSwap(list);
+        // Settings that arrive with the first data only fill the list in; they are not a switch.
+        const viewSwitched = previous.viewMode !== viewMode && previous.isDataReady;
+        if (previous.statusFilter !== statusFilter || viewSwitched) playListSwap(list);
         else if (previous.sortMode !== sortMode) playRowMove(list, rowsBeforeSortRef.current);
         rowsBeforeSortRef.current = null;
-    }, [statusFilter, sortMode]);
+    }, [statusFilter, sortMode, viewMode, isDataReady]);
 
     const selfSectionId = sharingOverview.accountId || 'self';
     const selfTitle = getDisplayName(profile) || sharingOverview.accountUsername || 'Yulor';

@@ -9,7 +9,10 @@ import { Modal } from '@/modal';
 import { getDateLocale, t } from '@/text';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { uiStableGutter } from '@/components/ui/tokens';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import {
     applyCheerResult,
     applyOptimisticCheer,
@@ -194,7 +197,7 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
     );
 }
 
-const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, showHeat, archetype, selected, highlighted, cheerPending, drawer, onPress, onCheer, onLayoutRow }: {
+const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, showHeat, archetype, selected, highlighted, cheerPending, drawerEnabled, drawer, onPress, onCheer, onLayoutRow }: {
     row: RankedLeaderboardEntry;
     board: LeaderboardBoardKey;
     maxTotal: number;
@@ -204,7 +207,9 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
     selected: boolean;
     highlighted: boolean;
     cheerPending: boolean;
-    /** Narrow screens: the profile drawer shown under this row. */
+    /** One-pane layout: the profile opens as a drawer under its row. */
+    drawerEnabled: boolean;
+    /** The open drawer's content, or null while it is closed. */
     drawer: React.ReactNode;
     onPress: (accountId: string) => void;
     onCheer: (accountId: string) => void;
@@ -215,6 +220,9 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
     const palette = leaderboardV3Palette(theme);
     const { entry, rank, points } = row;
     const accent = leaderboardBoardColor(theme, board, colors.brandInk);
+    // Keeps the last profile on screen while its drawer folds shut.
+    const lastDrawer = React.useRef<React.ReactNode>(null);
+    if (drawer) lastDrawer.current = drawer;
     const medals = entryMedals(entry);
     const rankColor = rank === 1 ? palette.metals.gold.ink : rank === 2 ? palette.metals.silver.ink : rank === 3 ? palette.metals.bronze.ink : theme.colors.textSecondary;
     return (
@@ -279,9 +287,13 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                     <ScoreBar entry={entry} maxTotal={maxTotal} />
                 </View>
                 <CheerButton entry={entry} pending={cheerPending} onToggle={onCheer} />
-                {narrow ? <Ionicons name={drawer ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} /> : null}
+                {narrow ? <SmoothChevron expanded={Boolean(drawer)} mode="down-up" size={15} color={theme.colors.textSecondary} /> : null}
             </Pressable>
-            {drawer}
+            {drawerEnabled ? (
+                <SmoothCollapsible testID={`leaderboard-drawer-reveal-${entry.accountId}`} expanded={Boolean(drawer)} unmountWhenCollapsed>
+                    {drawer ?? lastDrawer.current}
+                </SmoothCollapsible>
+            ) : null}
         </View>
     );
 });
@@ -291,19 +303,22 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const thumb = useSlidingThumb(value, options.map(label).join('|'));
     return (
         <View testID={testID} accessibilityRole="tablist" style={[styles.segmented, { backgroundColor: colors.subtle }]}>
+            <SlidingThumb testID={`${testID}-thumb`} state={thumb} style={[styles.segmentThumb, { backgroundColor: theme.colors.surface }]} />
             {options.map((option) => {
                 const active = option === value;
                 return (
                     <Pressable
                         key={option}
+                        {...thumb.segmentProps(option)}
                         testID={`${testID}-${option}`}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
                         accessibilityLabel={label(option)}
                         onPress={() => onChange(option)}
-                        style={[styles.segment, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                        style={[styles.segment, { backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent' }]}
                     >
                         <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.segmentTextActive]}>
                             {label(option)}
@@ -443,6 +458,16 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         ? new Date(data.knowledgeSnapshotAt).toLocaleDateString(getDateLocale(), { month: 'short', day: 'numeric' })
         : null;
     const podiumKey = `${board}:${period}:${topDeptId ?? 'all'}`;
+    // A board switch re-ranks at once; a period or department switch swaps when its answer lands.
+    const listRef = React.useRef<View>(null);
+    const shownList = data ? `${board}:${data.period}:${data.topDeptId ?? 'all'}` : null;
+    const shownListRef = React.useRef(shownList);
+    React.useLayoutEffect(() => {
+        const previous = shownListRef.current;
+        shownListRef.current = shownList;
+        if (Platform.OS !== 'web' || previous === null || shownList === null || previous === shownList) return;
+        playListSwap(listRef.current as unknown as HTMLElement | null);
+    }, [shownList]);
     const settlementAt = React.useMemo(() => resolveNextSettlementMs(data, Date.now()), [data]);
     const showHeat = listWidth >= HEATMAP_WIDTH;
 
@@ -521,6 +546,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                         ) : null}
                     </View>
                     <View
+                        ref={listRef}
                         testID="leaderboard-list"
                         onLayout={(event) => { listTopRef.current = event.nativeEvent.layout.y; }}
                         style={[styles.list, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}
@@ -546,6 +572,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                         onPress={onRowPress}
                                         onCheer={onCheer}
                                         onLayoutRow={onRowLayout}
+                                        drawerEnabled={!split}
                                         drawer={open ? (
                                             <ProfileCard
                                                 entry={row.entry}
@@ -640,6 +667,7 @@ const styles = StyleSheet.create(() => ({
     column: { gap: 16, width: '100%', maxWidth: '100%' },
     topBar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
     segmented: { flexDirection: 'row', borderRadius: 10, padding: 2, gap: 2, height: 32 },
+    segmentThumb: { top: 2, height: 28, borderRadius: 8 },
     segment: { height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     segmentTextActive: { ...Typography.default('semiBold') },

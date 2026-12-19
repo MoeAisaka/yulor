@@ -53,6 +53,7 @@ describe('LeaderboardDialog', () => {
             component: LeaderboardDialog,
             props: {},
             staticWebPresentation: true,
+            animateExit: true,
         });
         openLeaderboard();
         expect(modalHide).toHaveBeenCalledWith('modal-1');

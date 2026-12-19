@@ -3,7 +3,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ accountRequest: vi.fn(), modalShow: vi.fn() }));
+const mocks = vi.hoisted(() => ({ accountRequest: vi.fn(), modalShow: vi.fn(), width: 1000 }));
 
 vi.mock('react-native', () => {
     const ReactLib = require('react');
@@ -14,7 +14,7 @@ vi.mock('react-native', () => {
         ScrollView: el('ScrollView'),
         ActivityIndicator: el('ActivityIndicator'),
         Image: el('Image'),
-        useWindowDimensions: () => ({ width: 1000, height: 800 }),
+        useWindowDimensions: () => ({ width: mocks.width, height: 800 }),
     };
 });
 vi.mock('react-native-unistyles', () => ({
@@ -79,6 +79,7 @@ vi.mock('@/components/lmc/UtilityDialog', () => {
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: (...args: any[]) => mocks.accountRequest(...args) }));
 
 import { LeaderboardPanel } from './LeaderboardPanel';
+import { arcDash } from './leaderboard/progressMotion';
 
 function member(id: string, name: string, usage: number, knowledge: number, ecosystem: number, rank: number, isMe = false) {
     return {
@@ -113,6 +114,7 @@ const textOf = (node: any): string => node.children.map((child: any) => (typeof 
 
 describe('LeaderboardPanel', () => {
     beforeEach(() => {
+        mocks.width = 1000;
         mocks.accountRequest.mockReset();
         mocks.modalShow.mockReset();
         mocks.accountRequest.mockImplementation(async () => board());
@@ -278,5 +280,57 @@ describe('LeaderboardPanel', () => {
         expect(call.component.name).toBe('FlexCardModal');
         expect(call.props.entry.accountId).toBe('b');
         expect(call.props.periodLabel).toBe('lmc.leaderboard.periodWeek');
+    });
+
+    it('slides the period thumb and the board underline, and only a given cheer pops', async () => {
+        const tree = await render();
+        const host = (type: string, id: string) => tree.root.findAll((n: any) => n.type === type && n.props.testID === id)[0];
+        const style = (id: string) => Object.assign({}, ...host('View', id).props.style.flat());
+        const measure = (id: string, x: number, width: number) => act(async () => host('Pressable', id).props.onLayout({ nativeEvent: { layout: { x, width } } }));
+        await measure('leaderboard-period-week', 2, 80);
+        expect(host('View', 'leaderboard-period-thumb').props.dataSet.yulorSegmentThumb).toBe('true');
+        expect(style('leaderboard-period-thumb')).toMatchObject({ width: 80, transform: 'translate3d(2px, 0, 0)' });
+        await measure('leaderboard-board-total', 0, 90);
+        await measure('leaderboard-board-influence', 300, 100);
+        expect(style('leaderboard-board-underline')).toMatchObject({ width: 66, height: 2, transform: 'translate3d(12px, 0, 0)' });
+        await act(async () => host('Pressable', 'leaderboard-board-influence').props.onPress());
+        expect(style('leaderboard-board-underline')).toMatchObject({ width: 76, transform: 'translate3d(312px, 0, 0)' });
+
+        const cheer = () => host('Pressable', 'leaderboard-cheer-a').props;
+        const beats: unknown[] = [cheer().dataSet.yulorCheerPop];
+        for (const [cheeredByMe, cheerCount] of [[true, 1], [false, 0], [true, 1]] as const) {
+            mocks.accountRequest.mockImplementationOnce(async () => ({ targetAccountId: 'a', cheeredByMe, cheerCount }));
+            await act(async () => { cheer().onPress({ stopPropagation: () => {} }); await flush(); });
+            beats.push(cheer().dataSet.yulorCheerPop);
+        }
+        expect(beats).toEqual([undefined, 'a', undefined, 'b']);
+    });
+
+    it('glides the narrow profile drawer open and keeps it drawn until it has folded shut', async () => {
+        mocks.width = 500;
+        const tree = await render();
+        const reveal = (id: string) => tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === `leaderboard-drawer-reveal-${id}`);
+        const tap = () => act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-row-a')[0].props.onPress());
+        expect(reveal('a')).toHaveLength(0);
+        await tap();
+        expect(reveal('a')[0].props.dataSet).toEqual({ yulorCollapsible: 'true', collapsed: 'false' });
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-drawer-a' }).length).toBeGreaterThan(0);
+        await tap();
+        expect(reveal('a')[0].props.dataSet.collapsed).toBe('true');
+        expect(tree.root.findAllByProps({ testID: 'leaderboard-drawer-a' }).length).toBeGreaterThan(0);
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 260)); });
+        expect(reveal('a')).toHaveLength(0);
+    });
+
+    it('draws rings and gauges by dash offset and marks every meter fill, so values glide between members', async () => {
+        const tree = await render();
+        const arcs = () => tree.root.findAll((n: any) => ['Circle', 'Path'].includes(n.type) && n.props['data-yulor-progress-arc'] === 'true');
+        expect(arcs()).toHaveLength(2);
+        const before = arcs().map((n: any) => ({ dash: n.props.strokeDasharray, offset: n.props.strokeDashoffset }));
+        await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-row-a')[0].props.onPress());
+        const after = arcs().map((n: any) => ({ dash: n.props.strokeDasharray, offset: n.props.strokeDashoffset }));
+        expect(after.map((arc: any) => arc.dash)).toEqual(before.map((arc: any) => arc.dash));
+        expect(arcDash(100, 0.25)).toEqual({ strokeDasharray: '100.00 200.00', strokeDashoffset: 75 });
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorProgressFill === 'true').length).toBeGreaterThan(6);
     });
 });

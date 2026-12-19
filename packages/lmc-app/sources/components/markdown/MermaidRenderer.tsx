@@ -126,6 +126,8 @@ function MermaidWebRenderer({ content }: { content: string }) {
     const [svgContent, setSvgContent] = React.useState<string | null>(null);
     const [hasError, setHasError] = React.useState(false);
     const [showSource, setShowSource] = React.useState(false);
+    // The finished diagram fades in; after that, Diagram <-> Source cross-slides like any tab.
+    const [toggled, setToggled] = React.useState(false);
     const [retryNonce, setRetryNonce] = React.useState(0);
     const renderGenRef = React.useRef(createRenderGeneration());
     const renderedOnceRef = React.useRef(false);
@@ -199,18 +201,19 @@ function MermaidWebRenderer({ content }: { content: string }) {
                     testID="mermaid-source-toggle"
                     icon={showSource ? 'git-network-outline' : 'code-slash-outline'}
                     label={showSource ? t('markdown.mermaidDiagram') : t('markdown.mermaidSource')}
-                    onPress={() => setShowSource((v) => !v)}
+                    onPress={() => { setToggled(true); setShowSource((v) => !v); }}
                 />
                 <MermaidToolbarButton testID="mermaid-copy" icon={copied ? 'checkmark' : 'copy-outline'} label={copied ? t('markdown.mermaidSourceCopied') : t('common.copy')} onPress={copySource} />
             </View>
             {showSource ? (
-                <View testID="mermaid-source" style={style.sourceBlock}>
+                <View testID="mermaid-source" {...({ dataSet: { yulorTabPanel: 'true', dir: 'right' } } as object)} style={style.sourceBlock}>
                     <Text selectable style={style.codeText}>{content}</Text>
                 </View>
             ) : (
                 // @ts-ignore - Web only
                 <div
                     data-testid="mermaid-diagram"
+                    {...(toggled ? { 'data-yulor-tab-panel': 'true', 'data-dir': 'left' } : { 'data-yulor-mermaid-in': 'true' })}
                     role="button"
                     tabIndex={0}
                     aria-label={t('markdown.mermaidZoom')}

@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -51,17 +52,21 @@ export const SessionListViewTabs = React.memo(function SessionListViewTabs({ mod
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const allLabel = t('lmc.pinnedProjects.viewAll');
+    const projectsLabel = t('lmc.pinnedProjects.viewProjects');
+    const thumb = useSlidingThumb(mode, `${allLabel}|${projectsLabel}`);
     const tab = (value: EffectiveSessionListViewMode, label: string) => {
         const active = mode === value;
         return (
             <Pressable
                 key={value}
+                {...thumb.segmentProps(value)}
                 testID={`session-list-view-${value}`}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={label}
                 onPress={() => { if (!active) onChange(value); }}
-                style={[styles.switchTab, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                style={[styles.switchTab, { backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent' }]}
             >
                 <Text numberOfLines={1} style={[styles.switchText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
             </Pressable>
@@ -74,8 +79,9 @@ export const SessionListViewTabs = React.memo(function SessionListViewTabs({ mod
             accessibilityLabel={t('lmc.pinnedProjects.viewSwitcherLabel')}
             style={[styles.switchTrack, { backgroundColor: colors.subtle }]}
         >
-            {tab('all', t('lmc.pinnedProjects.viewAll'))}
-            {tab('projects', t('lmc.pinnedProjects.viewProjects'))}
+            <SlidingThumb testID="session-list-view-thumb" state={thumb} style={[styles.switchThumb, { backgroundColor: theme.colors.surface }]} />
+            {tab('all', allLabel)}
+            {tab('projects', projectsLabel)}
         </View>
     );
 });
@@ -102,7 +108,11 @@ export const PinnedProjectsEmptyGuide = React.memo(function PinnedProjectsEmptyG
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     return (
-        <View testID="pinned-projects-empty-guide" style={[styles.emptyGuide, { borderColor: theme.colors.divider, backgroundColor: colors.subtle }]}>
+        <View
+            testID="pinned-projects-empty-guide"
+            {...(Platform.OS === 'web' ? ({ dataSet: { yulorTabPanel: 'true' } } as object) : {})}
+            style={[styles.emptyGuide, { borderColor: theme.colors.divider, backgroundColor: colors.subtle }]}
+        >
             <View style={styles.emptyGuideHead}>
                 <YulorIcon name="folder" size={15} strokeWidth={1.75} color={theme.colors.textSecondary} />
                 <Text numberOfLines={1} style={[styles.emptyGuideTitle, { color: theme.colors.text }]}>{t('lmc.pinnedProjects.emptyGuideTitle')}</Text>
@@ -400,6 +410,7 @@ export function openSessionProjectAssign(sessionId: string): string {
 
 const styles = StyleSheet.create(() => ({
     switchTrack: { flexDirection: 'row', padding: 2, borderRadius: 8, gap: 2 },
+    switchThumb: { top: 2, height: 24, borderRadius: 6 },
     switchTab: { minWidth: 52, height: 24, paddingHorizontal: 10, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
     switchText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     toolbarIconButton: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },

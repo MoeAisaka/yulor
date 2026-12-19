@@ -139,7 +139,15 @@ describe('PinnedProjectModal', () => {
         // Inactive segments clear their background explicitly (Unistyles web).
         expect(Object.assign({}, ...hostTab.props.style).backgroundColor).toBe('transparent');
 
+        const expanded = (id: string) => byTestId(tree, id)[0].props.expanded;
+        expect([expanded('pinned-project-lan-section'), expanded('pinned-project-host-section')]).toEqual([false, false]);
         await act(async () => hostTab.props.onPress());
+        expect([expanded('pinned-project-lan-section'), expanded('pinned-project-host-section')]).toEqual([false, true]);
+        expect(byTestId(tree, 'pinned-project-host-section')[0].props.unmountWhenCollapsed).toBe(true);
+        await act(async () => byTestId(tree, 'pinned-project-source-host')[0].props.onLayout({ nativeEvent: { layout: { x: 200, width: 96 } } }));
+        const sourceThumb = byTestId(tree, 'pinned-project-source-thumb')[0].props;
+        expect(sourceThumb.dataSet.yulorSegmentThumb).toBe('true');
+        expect(Object.assign({}, ...sourceThumb.style)).toMatchObject({ width: 96, transform: 'translate3d(200px, 0, 0)' });
         expect(byTestId(tree, 'pinned-project-host-host-1')).toHaveLength(1);
         expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(true);
         await act(async () => byTestId(tree, 'pinned-project-host-path')[0].props.onChangeText('/srv/app'));
@@ -245,6 +253,23 @@ describe('unified sidebar toolbar pieces', () => {
         expect(onChange).toHaveBeenCalledWith('projects');
     });
 
+    it('slides one thumb under the active view once the tabs are measured', async () => {
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(SessionListViewTabs, { mode: 'all', onChange: vi.fn() }));
+        });
+        expect(byTestId(tree, 'session-list-view-thumb')).toHaveLength(0);
+        const measure = (id: string, x: number, width: number) => byTestId(tree, id)[0].props.onLayout({ nativeEvent: { layout: { x, width } } });
+        await act(async () => { measure('session-list-view-all', 2, 52); measure('session-list-view-projects', 56, 70); });
+        const thumb = () => byTestId(tree, 'session-list-view-thumb')[0].props;
+        expect(thumb().dataSet).toMatchObject({ yulorSegmentThumb: 'true' });
+        expect(Object.assign({}, ...thumb().style.flat())).toMatchObject({ width: 52, transform: 'translate3d(2px, 0, 0)', backgroundColor: 'white' });
+        // The thumb is now the only painted selection.
+        expect(Object.assign({}, ...byTestId(tree, 'session-list-view-all')[0].props.style).backgroundColor).toBe('transparent');
+        await act(async () => tree.update(React.createElement(SessionListViewTabs, { mode: 'projects', onChange: vi.fn() })));
+        expect(Object.assign({}, ...thumb().style.flat())).toMatchObject({ width: 70, transform: 'translate3d(56px, 0, 0)' });
+    });
+
     it('keeps the add-project button an icon of fixed size in every view', async () => {
         const onPress = vi.fn();
         let tree: any;
@@ -268,6 +293,7 @@ describe('unified sidebar toolbar pieces', () => {
             tree = create(React.createElement(PinnedProjectsEmptyGuide, { onAdd }));
         });
         expect(byTestId(tree, 'pinned-projects-empty-guide')).toHaveLength(1);
+        expect(byTestId(tree, 'pinned-projects-empty-guide')[0].props.dataSet).toEqual({ yulorTabPanel: 'true' });
         await act(async () => byTestId(tree, 'pinned-projects-empty-add')[0].props.onPress());
         expect(onAdd).toHaveBeenCalledTimes(1);
     });

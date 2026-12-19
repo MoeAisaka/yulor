@@ -39,5 +39,6 @@ export function openLeaderboard() {
         component: LeaderboardDialog,
         props: {},
         staticWebPresentation: true,
+        animateExit: true,
     });
 }

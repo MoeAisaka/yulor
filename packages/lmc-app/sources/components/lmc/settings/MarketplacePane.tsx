@@ -11,6 +11,7 @@ import {
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { YulorIcon } from '../YulorIcon';
+import { SmoothCollapsible } from '../SmoothCollapsible';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -334,6 +335,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     }, [items, summary?.contextEstimatedTokens]);
 
     const contextBudget = React.useMemo(() => resolveContextBudget(summary), [summary]);
+    const showBudgetUsage = kindTab === 'context' && contextBudget !== null && contextBudget.nearLimit && contextBudget.limit > 0;
+    const stripGap = isCompact ? 8 : 10;
 
     const kindSummary = React.useMemo(() => {
         const kindItems = visibleItemsAllKinds.filter((i) => i.kind === kindTab);
@@ -1546,7 +1549,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         />
                     ) : null}
                     {installedRailNode}
-                    <View style={{ gap: isCompact ? 8 : 10 }}>
+                    <View style={{ gap: stripGap }}>
                         {kindTabsNode}
                         <View
                             testID={kindSummary.testID}
@@ -1600,47 +1603,55 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 </Pressable>
                             ) : null}
                         </View>
-                        {contextBudget && kindTab === 'context' && contextBudget.nearLimit && contextBudget.limit > 0 ? (
-                            <View testID="marketplace-context-budget-usage" style={{ gap: 4 }}>
-                                <Text style={{ fontSize: 12, lineHeight: 16, color: contextBudget.truncated ? uiTones(theme).warning.fg : theme.colors.textSecondary, ...Typography.default() }}>
-                                    {t('lmc.contextBudget.usage', { used: formatContextChars(contextBudget.used), limit: formatContextChars(contextBudget.limit) })}
-                                </Text>
+                        {/* Each reveal carries its own gap, so the strip never jumps as one mounts or unmounts. */}
+                        <SmoothCollapsible expanded={showBudgetUsage} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
+                            {contextBudget ? (
+                                <View testID="marketplace-context-budget-usage" style={{ gap: 4 }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, color: contextBudget.truncated ? uiTones(theme).warning.fg : theme.colors.textSecondary, ...Typography.default() }}>
+                                        {t('lmc.contextBudget.usage', { used: formatContextChars(contextBudget.used), limit: formatContextChars(contextBudget.limit) })}
+                                    </Text>
+                                    <View
+                                        accessibilityRole="progressbar"
+                                        accessibilityValue={{ min: 0, max: contextBudget.limit, now: Math.min(contextBudget.used, contextBudget.limit) }}
+                                        style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: uiTones(theme).neutral.bg }}
+                                    >
+                                        <View
+                                            {...(Platform.OS === 'web' ? ({ dataSet: { yulorChecklistFill: 'true' } } as object) : {})}
+                                            style={{ width: `${Math.min(100, Math.round(contextBudget.ratio * 100))}%`, height: 4, borderRadius: 2, backgroundColor: contextBudget.truncated ? uiTones(theme).warning.fg : colors.brandInk }}
+                                        />
+                                    </View>
+                                </View>
+                            ) : null}
+                        </SmoothCollapsible>
+                        <SmoothCollapsible expanded={contextBudget?.truncated === true} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
+                            {contextBudget ? (
                                 <View
-                                    accessibilityRole="progressbar"
-                                    accessibilityValue={{ min: 0, max: contextBudget.limit, now: Math.min(contextBudget.used, contextBudget.limit) }}
-                                    style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: uiTones(theme).neutral.bg }}
+                                    testID="marketplace-context-truncated-banner"
+                                    accessibilityRole="alert"
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'flex-start',
+                                        gap: 8,
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 10,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: uiTones(theme).warning.border,
+                                        backgroundColor: uiTones(theme).warning.bg,
+                                    }}
                                 >
-                                    <View style={{ width: `${Math.min(100, Math.round(contextBudget.ratio * 100))}%`, height: 4, borderRadius: 2, backgroundColor: contextBudget.truncated ? uiTones(theme).warning.fg : colors.brandInk }} />
+                                    <YulorIcon name="gauge" size={15} color={uiTones(theme).warning.fg} />
+                                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                        <Text style={{ fontSize: 13, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
+                                            {t('lmc.contextBudget.truncatedTitle')}
+                                        </Text>
+                                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                            {t('lmc.contextBudget.truncatedBody', { limit: formatContextChars(contextBudget.limit || 64_000) })}
+                                        </Text>
+                                    </View>
                                 </View>
-                            </View>
-                        ) : null}
-                        {contextBudget?.truncated ? (
-                            <View
-                                testID="marketplace-context-truncated-banner"
-                                accessibilityRole="alert"
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'flex-start',
-                                    gap: 8,
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 10,
-                                    borderRadius: 10,
-                                    borderWidth: 1,
-                                    borderColor: uiTones(theme).warning.border,
-                                    backgroundColor: uiTones(theme).warning.bg,
-                                }}
-                            >
-                                <YulorIcon name="gauge" size={15} color={uiTones(theme).warning.fg} />
-                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                    <Text style={{ fontSize: 13, lineHeight: 18, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>
-                                        {t('lmc.contextBudget.truncatedTitle')}
-                                    </Text>
-                                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                        {t('lmc.contextBudget.truncatedBody', { limit: formatContextChars(contextBudget.limit || 64_000) })}
-                                    </Text>
-                                </View>
-                            </View>
-                        ) : null}
+                            ) : null}
+                        </SmoothCollapsible>
                     </View>
                 </View>
 

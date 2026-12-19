@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -7,6 +7,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import { t } from '@/text';
 import {
     deriveAchievementShelf,
@@ -27,6 +29,7 @@ import { MemberAvatar } from './MemberAvatar';
 import { RadarChart } from './RadarChart';
 import { StreakFlame } from './ArenaParts';
 import { TierCrest } from './TierCrest';
+import { arcDash, PROGRESS_ARC, PROGRESS_FILL } from './progressMotion';
 import { formatPercent, leaderboardAxisColors, leaderboardAxisLabel, leaderboardBoardLabel } from './leaderboardTheme';
 
 /** The raw numbers behind one member's points, grouped by usage / knowledge / ecosystem. */
@@ -118,7 +121,7 @@ function AxisBars({ axes }: { axes: LeaderboardAxesMap | null | undefined }) {
                     <View key={axis} style={styles.barRow}>
                         <Text numberOfLines={1} style={[styles.barLabel, { color: axisColors[axis].ink }]}>{leaderboardAxisLabel(axis)}</Text>
                         <View style={[styles.barTrack, { backgroundColor: colors.subtle }]}>
-                            <View style={{ width: `${score}%`, backgroundColor: axisColors[axis].fill, borderRadius: 3 }} />
+                            <View {...PROGRESS_FILL} style={{ width: `${score}%`, backgroundColor: axisColors[axis].fill, borderRadius: 3 }} />
                         </View>
                         <Text style={[styles.barScore, { color: theme.colors.text }]}>{score}</Text>
                         <View style={[styles.topBadge, { backgroundColor: metric?.topPercent ? axisColors[axis].soft : 'transparent' }]}>
@@ -154,7 +157,8 @@ export function CrestProgressRing({ entry, size = 72 }: { entry: LeaderboardEntr
                     stroke={palette.champagne}
                     strokeWidth={3}
                     strokeLinecap="round"
-                    strokeDasharray={`${(length * ratio).toFixed(2)} ${length.toFixed(2)}`}
+                    {...arcDash(length, ratio)}
+                    {...PROGRESS_ARC}
                     transform={`rotate(-90 ${size / 2} ${size / 2})`}
                 />
             </Svg>
@@ -194,6 +198,15 @@ export const ProfileCard = React.memo(function ProfileCard({
     const progress = tierProgress(entry);
     const inline = variant === 'inline';
     const showCompare = !entry.isMe && Boolean(myAxes);
+    const thumb = useSlidingThumb(mode === 'member' ? null : mode, 'mine|leader');
+    // Another member settles in on the same nodes, so the ring, gauge and bars glide between values.
+    const bodyRef = React.useRef<View>(null);
+    const shownId = React.useRef(entry.accountId);
+    React.useLayoutEffect(() => {
+        if (shownId.current === entry.accountId) return;
+        shownId.current = entry.accountId;
+        if (Platform.OS === 'web') playListSwap(bodyRef.current as unknown as HTMLElement | null);
+    }, [entry.accountId]);
     const title = mode === 'mine' ? t('lmc.leaderboard.profileMine')
         : mode === 'leader' ? t('lmc.leaderboard.profileLeader')
             : t('lmc.leaderboard.profileMember', { name: entry.displayName });
@@ -202,12 +215,14 @@ export const ProfileCard = React.memo(function ProfileCard({
         <View testID={inline ? `leaderboard-drawer-${entry.accountId}` : 'leaderboard-profile'} style={[styles.card, inline ? styles.cardInline : { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
             {!inline ? (
                 <View style={[styles.segmented, { backgroundColor: colors.subtle }]} accessibilityRole="tablist">
+                    <SlidingThumb testID="leaderboard-profile-thumb" state={thumb} style={[styles.segmentThumb, { backgroundColor: theme.colors.surface }]} />
                     {(['mine', 'leader'] as const).map((option) => {
                         const active = mode === option;
                         const disabled = option === 'mine' ? !hasMe : !hasLeader;
                         return (
                             <Pressable
                                 key={option}
+                                {...thumb.segmentProps(option)}
                                 testID={`leaderboard-profile-${option}`}
                                 accessibilityRole="tab"
                                 accessibilityState={{ selected: active, disabled }}
@@ -215,7 +230,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                                 onPress={() => onMode?.(option)}
                                 style={[
                                     styles.segment,
-                                    { backgroundColor: active ? theme.colors.surface : 'transparent', opacity: disabled ? 0.45 : 1 },
+                                    { backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent', opacity: disabled ? 0.45 : 1 },
                                 ]}
                             >
                                 <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>
@@ -226,6 +241,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                     })}
                 </View>
             ) : null}
+            <View ref={bodyRef} testID="leaderboard-profile-body" style={styles.cardBody}>
             {!inline && mode === 'member' ? (
                 <Text numberOfLines={1} style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text>
             ) : null}
@@ -333,12 +349,14 @@ export const ProfileCard = React.memo(function ProfileCard({
                     ) : null}
                 </View>
             ) : null}
+            </View>
         </View>
     );
 });
 
 const styles = StyleSheet.create(() => ({
     card: { borderWidth: 1, borderRadius: 16, padding: 20, gap: 16 },
+    cardBody: { gap: 16 },
     sectionBlock: { gap: 10, paddingTop: 16, borderTopWidth: StyleSheet.hairlineWidth },
     cta: { flexDirection: 'row', gap: 8, paddingTop: 16, borderTopWidth: StyleSheet.hairlineWidth },
     ctaPrimary: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 12, paddingHorizontal: 12 },
@@ -347,6 +365,7 @@ const styles = StyleSheet.create(() => ({
     cardInline: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 14 },
     inlineTop: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
     segmented: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
+    segmentThumb: { top: 3, bottom: 3, borderRadius: 8 },
     segment: { flex: 1, minHeight: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
     segmentText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     title: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },

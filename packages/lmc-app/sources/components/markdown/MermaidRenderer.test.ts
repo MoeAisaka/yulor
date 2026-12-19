@@ -210,6 +210,8 @@ describe('MermaidRenderer (web)', () => {
         expect(mocks.modalShow).toHaveBeenCalledTimes(1);
         const shown = mocks.modalShow.mock.calls[0][0];
         expect(shown.component).toBe(MermaidPreviewModal);
+        expect(shown.animateExit).toBe(true);
+        expect(byTestId(tree, 'mermaid-diagram')[0].props['data-yulor-mermaid-in']).toBe('true');
         expect(shown.props.source).toBe('graph TD; A-->B');
         expect(shown.props.dark).toBe(true);
         expect(shown.props.svg).toContain('<svg');
@@ -221,8 +223,13 @@ describe('MermaidRenderer (web)', () => {
         await act(async () => byTestId(tree, 'mermaid-source-toggle')[0].props.onPress());
         expect(byTestId(tree, 'mermaid-diagram')).toHaveLength(0);
         expect(byTestId(tree, 'mermaid-source')).toHaveLength(1);
+        expect(byTestId(tree, 'mermaid-source')[0].props.dataSet).toEqual({ yulorTabPanel: 'true', dir: 'right' });
         await act(async () => byTestId(tree, 'mermaid-source-toggle')[0].props.onPress());
         expect(byTestId(tree, 'mermaid-diagram')).toHaveLength(1);
+
+        // Coming back is a tab switch, not a second first-render fade.
+        expect(byTestId(tree, 'mermaid-diagram')[0].props).toMatchObject({ 'data-yulor-tab-panel': 'true', 'data-dir': 'left' });
+        expect(byTestId(tree, 'mermaid-diagram')[0].props['data-yulor-mermaid-in']).toBeUndefined();
 
         await act(async () => byTestId(tree, 'mermaid-copy')[0].props.onPress());
         expect(mocks.setStringAsync).toHaveBeenCalledWith('graph TD; A-->B');
@@ -335,6 +342,34 @@ describe('MermaidPreviewModal', () => {
         expect(mocks.setStringAsync).toHaveBeenCalledWith('graph TD; A');
         await act(async () => byTestId(tree, 'mermaid-preview-close')[0].props.onPress());
         expect(onClose).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('glides on buttons and double-click but tracks drag and wheel 1:1', async () => {
+        const wheel: { current?: (event: any) => void } = {};
+        const node = { addEventListener: (name: string, fn: any) => { if (name === 'wheel') wheel.current = fn; }, removeEventListener: () => {} };
+        let tree: any;
+        await act(async () => {
+            tree = create(
+                React.createElement(MermaidPreviewModal, { svg: '<svg></svg>', source: 'graph TD; A', onClose: vi.fn() }),
+                { createNodeMock: (element: any) => (element.props.testID === 'mermaid-preview-frame' ? node : null) } as any,
+            );
+        });
+        const zoom = () => tree.root.find((n: any) => n.type === 'div').props['data-yulor-mermaid-zoom'];
+        const frame = () => byTestId(tree, 'mermaid-preview-frame')[0].props;
+        const at = (clientX: number) => ({ pointerId: 1, button: 0, clientX, clientY: 0 });
+        expect(zoom()).toBe('instant');
+        await act(async () => byTestId(tree, 'mermaid-preview-zoom-in')[0].props.onPress());
+        expect(zoom()).toBe('smooth');
+        await act(async () => frame().onPointerDown(at(0)));
+        expect(zoom()).toBe('instant');
+        await act(async () => frame().onPointerMove(at(40)));
+        await act(async () => frame().onPointerUp(at(40)));
+        expect(zoom()).toBe('instant');
+        await act(async () => byTestId(tree, 'mermaid-preview-reset')[0].props.onPress());
+        expect(zoom()).toBe('smooth');
+        await act(async () => wheel.current!({ deltaY: -100, preventDefault: () => {}, stopPropagation: () => {} }));
+        expect(zoom()).toBe('instant');
         await act(async () => tree.unmount());
     });
 });

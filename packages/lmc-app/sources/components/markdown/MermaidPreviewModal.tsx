@@ -13,7 +13,7 @@ import { clampMermaidZoom } from './mermaidQueue';
 
 /** Open a rendered Mermaid diagram in a fullscreen zoomable viewer (Web). */
 export function openMermaidPreview(svg: string, source: string, dark: boolean) {
-    Modal.show({ component: MermaidPreviewModal, props: { svg, source, dark } });
+    Modal.show({ component: MermaidPreviewModal, props: { svg, source, dark }, animateExit: true });
 }
 
 type Pose = { scale: number; x: number; y: number };
@@ -31,15 +31,18 @@ export function MermaidPreviewModal({ svg, source, dark, onClose }: { svg: strin
     const [pose, setPose] = React.useState(initialPose);
     const [copied, setCopied] = React.useState(false);
     const [dragging, setDragging] = React.useState(false);
+    /** Buttons and double-click glide to their target; drag and wheel track the pointer 1:1. */
+    const [glide, setGlide] = React.useState(false);
     const current = React.useRef(initialPose);
     const frameRef = React.useRef<any>(null);
     const drag = React.useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
     const lastDragEndAt = React.useRef(0);
     const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const update = React.useCallback((next: Pose) => {
+    const update = React.useCallback((next: Pose, smooth = false) => {
         const value = { scale: clampMermaidZoom(next.scale), x: next.x, y: next.y };
         current.current = value;
+        setGlide(smooth);
         setPose(value);
     }, []);
 
@@ -114,7 +117,7 @@ export function MermaidPreviewModal({ svg, source, dark, onClose }: { svg: strin
         onDoubleClick: (event: any) => {
             event.preventDefault?.();
             if (Date.now() - lastDragEndAt.current < 400) return;
-            update({ ...initialPose, scale: current.current.scale > 1 ? 1 : 2 });
+            update({ ...initialPose, scale: current.current.scale > 1 ? 1 : 2 }, true);
         },
     } : {};
 
@@ -145,6 +148,7 @@ export function MermaidPreviewModal({ svg, source, dark, onClose }: { svg: strin
                 {Platform.OS === 'web' ? (
                     <div
                         data-mermaid-dark={dark ? 'true' : 'false'}
+                        data-yulor-mermaid-zoom={glide && !dragging ? 'smooth' : 'instant'}
                         style={{
                             maxWidth: '100%',
                             maxHeight: '100%',
@@ -162,13 +166,13 @@ export function MermaidPreviewModal({ svg, source, dark, onClose }: { svg: strin
             </View>
             <View style={styles.controls}>
                 <Text numberOfLines={2} style={styles.hint}>{t('markdown.mermaidPreviewHint')}</Text>
-                <Pressable testID="mermaid-preview-zoom-out" accessibilityRole="button" accessibilityLabel="−" onPress={() => update({ ...current.current, scale: current.current.scale - ZOOM_STEP })} style={buttonStyle}>
+                <Pressable testID="mermaid-preview-zoom-out" accessibilityRole="button" accessibilityLabel="−" onPress={() => update({ ...current.current, scale: current.current.scale - ZOOM_STEP }, true)} style={buttonStyle}>
                     <Text style={styles.controlText}>−</Text>
                 </Pressable>
-                <Pressable testID="mermaid-preview-reset" accessibilityRole="button" accessibilityLabel={t('common.reset')} onPress={() => update(initialPose)} style={buttonStyle}>
+                <Pressable testID="mermaid-preview-reset" accessibilityRole="button" accessibilityLabel={t('common.reset')} onPress={() => update(initialPose, true)} style={buttonStyle}>
                     <Text style={styles.controlText}>{Math.round(pose.scale * 100)}%</Text>
                 </Pressable>
-                <Pressable testID="mermaid-preview-zoom-in" accessibilityRole="button" accessibilityLabel="+" onPress={() => update({ ...current.current, scale: current.current.scale + ZOOM_STEP })} style={buttonStyle}>
+                <Pressable testID="mermaid-preview-zoom-in" accessibilityRole="button" accessibilityLabel="+" onPress={() => update({ ...current.current, scale: current.current.scale + ZOOM_STEP }, true)} style={buttonStyle}>
                     <Text style={styles.controlText}>+</Text>
                 </Pressable>
             </View>

@@ -6,6 +6,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { useTactilePop } from '@/hooks/useTactilePop';
 import { t } from '@/text';
 import {
     chaseGap,
@@ -25,6 +27,7 @@ import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { leaderboardTierName } from './ChaseBar';
 import { TierCrest } from './TierCrest';
 import { formatBoardDelta, LEADERBOARD_AXIS_ICONS, leaderboardBoardColor, leaderboardBoardLabel } from './leaderboardTheme';
+import { PROGRESS_FILL } from './progressMotion';
 
 const pad2 = (value: number) => String(value).padStart(2, '0');
 
@@ -69,6 +72,9 @@ export const SettlementCountdown = React.memo(function SettlementCountdown({ tar
 
 export interface BoardTabInfo { board: LeaderboardBoardKey; leader: string | null; value: string | null; count: number }
 
+/** The tab's 10px padding plus the underline's own 2px margin. */
+const TAB_UNDERLINE_INSET = 12;
+
 /** Underlined board rail: overall + six axes, icon + label + 2px active underline + a compact leader hint. */
 export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onChange, showHints }: {
     tabs: BoardTabInfo[];
@@ -78,6 +84,7 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const underline = useSlidingThumb(value, tabs.map((tab) => tab.board).join('|'));
     return (
         <ScrollView
             testID="leaderboard-board"
@@ -87,12 +94,19 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
             style={[styles.railScroll, { borderBottomColor: theme.colors.divider }]}
             contentContainerStyle={styles.rail}
         >
+            <SlidingThumb
+                testID="leaderboard-board-underline"
+                state={underline}
+                inset={TAB_UNDERLINE_INSET}
+                style={[styles.railUnderline, { backgroundColor: leaderboardBoardColor(theme, value, colors.brandInk) }]}
+            />
             {tabs.map((tab) => {
                 const active = tab.board === value;
                 const accent = leaderboardBoardColor(theme, tab.board, colors.brandInk);
                 return (
                     <Pressable
                         key={tab.board}
+                        {...underline.segmentProps(tab.board)}
                         testID={`leaderboard-board-${tab.board}`}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
@@ -109,7 +123,7 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
                                 <Text numberOfLines={1} style={[styles.tabHint, { color: theme.colors.textSecondary }]}>{tab.leader}</Text>
                             ) : null}
                         </View>
-                        <View style={[styles.tabUnderline, { backgroundColor: active ? accent : 'transparent' }]} />
+                        <View style={[styles.tabUnderline, { backgroundColor: active && !underline.box ? accent : 'transparent' }]} />
                     </Pressable>
                 );
             })}
@@ -204,6 +218,7 @@ export const CheerButton = React.memo(function CheerButton({ entry, pending, onT
     const palette = leaderboardV3Palette(theme);
     const active = Boolean(entry.cheeredByMe);
     const disabled = entry.isMe || pending;
+    const [beat, pop] = useTactilePop();
     const count = typeof entry.cheerCount === 'number' && Number.isFinite(entry.cheerCount) ? Math.max(0, Math.round(entry.cheerCount)) : 0;
     return (
         <Pressable
@@ -214,9 +229,11 @@ export const CheerButton = React.memo(function CheerButton({ entry, pending, onT
             disabled={disabled}
             onPress={(event) => {
                 event?.stopPropagation?.();
+                // Taking a cheer back stays quiet; only giving one is celebrated.
+                if (!active) pop();
                 onToggle(entry.accountId);
             }}
-            {...(Platform.OS === 'web' && active ? ({ dataSet: { leaderboardCheer: 'on' } } as object) : {})}
+            {...(Platform.OS === 'web' ? ({ dataSet: { ...(active ? { leaderboardCheer: 'on' } : {}), ...(active && beat ? { yulorCheerPop: beat } : {}) } } as object) : {})}
             style={({ pressed }) => [
                 styles.cheer,
                 {
@@ -282,7 +299,7 @@ export const SelfAnchorBar = React.memo(function SelfAnchorBar({ me, ranked, boa
                     accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.ratio * 100) }}
                     style={[styles.anchorTrack, { backgroundColor: colors.subtle }]}
                 >
-                    <View style={{ width: `${progress.ratio * 100}%`, backgroundColor: palette.champagne, borderRadius: 2 }} />
+                    <View {...PROGRESS_FILL} style={{ width: `${progress.ratio * 100}%`, backgroundColor: palette.champagne, borderRadius: 2 }} />
                 </View>
             </View>
             <Pressable
@@ -310,6 +327,7 @@ const styles = StyleSheet.create(() => ({
     tabLabel: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     tabLabelActive: { ...Typography.default('semiBold') },
     tabHint: { fontSize: 11, lineHeight: 15, maxWidth: 88, ...Typography.default() },
+    railUnderline: { bottom: 0, height: 2, borderRadius: 1 },
     tabUnderline: { height: 2, borderRadius: 1, marginHorizontal: 2 },
     gallery: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, marginTop: 4 },
     galleryItem: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },

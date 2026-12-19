@@ -744,6 +744,141 @@ html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
     }
 }
 
+/* Static web dialogs: backdrop fade plus a short panel lift, CSS only. The panel ends on
+   `transform: none` and fills backwards only, so once settled it is never the containing
+   block of a fixed-position popover inside the dialog. BaseModal holds `closing` for 135ms. */
+[data-yulor-modal-backdrop="true"][data-state="open"] {
+    animation: yulor-modal-backdrop-in 160ms cubic-bezier(.16, 1, .3, 1) backwards;
+}
+[data-yulor-modal-backdrop="true"][data-state="closing"] {
+    animation: yulor-modal-backdrop-out 130ms cubic-bezier(.4, 0, 1, 1) forwards;
+}
+[data-yulor-modal-panel="true"][data-state="open"] {
+    animation: yulor-modal-panel-in 210ms cubic-bezier(.22, 1.08, .36, 1) backwards;
+}
+[data-yulor-modal-panel="true"][data-state="closing"] {
+    animation: yulor-modal-panel-out 130ms cubic-bezier(.4, 0, 1, 1) forwards;
+}
+@keyframes yulor-modal-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes yulor-modal-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes yulor-modal-panel-in {
+    from { opacity: 0; transform: translate3d(0, 8px, 0) scale(.972); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes yulor-modal-panel-out {
+    from { opacity: 1; transform: none; }
+    to { opacity: 0; transform: translate3d(0, 4px, 0) scale(.985); }
+}
+
+/* Newly arrived items (comments, screenshots, changed badges), the composer queue strip and
+   its inline editor, and a diagram that has just finished rendering. */
+[data-yulor-item-enter="true"] { animation: yulor-item-enter 200ms cubic-bezier(.22, 1, .36, 1) backwards; }
+[data-yulor-queue-strip="true"] { animation: yulor-item-enter 210ms cubic-bezier(.22, 1, .36, 1) backwards; }
+[data-yulor-queue-edit="true"] { animation: yulor-item-enter 180ms cubic-bezier(.22, 1, .36, 1) backwards; }
+[data-yulor-mermaid-in="true"] { animation: yulor-surface-fade 180ms cubic-bezier(.22, 1, .36, 1) backwards; }
+@keyframes yulor-item-enter {
+    from { opacity: 0; transform: translate3d(0, 6px, 0) scale(.985); }
+    to { opacity: 1; transform: none; }
+}
+
+/* Batch connector between queue numerals: grows down from its own numeral. */
+[data-yulor-queue-rail] {
+    transform-origin: center top;
+    transition: opacity 180ms var(--yulor-interaction-ease), transform 220ms var(--yulor-interaction-ease);
+}
+
+/* Upvote and cheer: one spring per press; `a` and `b` are twins so every press replays. */
+[data-yulor-tactile-pop="a"] { animation: yulor-tactile-pop-a 240ms cubic-bezier(.22, 1.38, .36, 1); }
+[data-yulor-tactile-pop="b"] { animation: yulor-tactile-pop-b 240ms cubic-bezier(.22, 1.38, .36, 1); }
+[data-yulor-cheer-pop="a"] { animation: yulor-tactile-pop-a 280ms cubic-bezier(.22, 1.38, .36, 1); }
+[data-yulor-cheer-pop="b"] { animation: yulor-tactile-pop-b 280ms cubic-bezier(.22, 1.38, .36, 1); }
+@keyframes yulor-tactile-pop-a {
+    0% { transform: scale(.88); }
+    55% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+}
+@keyframes yulor-tactile-pop-b {
+    0% { transform: scale(.88); }
+    55% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+}
+[data-yulor-cheer-pop]::before {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(198, 156, 82, 0.6);
+    opacity: 0;
+    pointer-events: none;
+}
+[data-yulor-cheer-pop="a"]::before { animation: yulor-cheer-halo-a 460ms cubic-bezier(.16, .84, .3, 1); }
+[data-yulor-cheer-pop="b"]::before { animation: yulor-cheer-halo-b 460ms cubic-bezier(.16, .84, .3, 1); }
+@keyframes yulor-cheer-halo-a {
+    0% { transform: scale(.96); opacity: .8; }
+    100% { transform: scale(1.26); opacity: 0; }
+}
+@keyframes yulor-cheer-halo-b {
+    0% { transform: scale(.96); opacity: .8; }
+    100% { transform: scale(1.26); opacity: 0; }
+}
+
+/* Leaderboard rings, gauges and meter fills glide to the next member's value. */
+[data-yulor-progress-arc="true"] { transition: stroke-dashoffset 360ms cubic-bezier(.22, 1, .36, 1); }
+[data-yulor-progress-fill="true"] { transition: width 300ms cubic-bezier(.22, 1, .36, 1); }
+
+/* Diagram viewer: buttons and double-click glide; drag and wheel stay 1:1 with the pointer. */
+[data-yulor-mermaid-zoom="smooth"] { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
+[data-yulor-mermaid-zoom="instant"] { transition: none; }
+
+html[data-lmc-motion="gentle"] [data-yulor-modal-backdrop="true"][data-state="open"] { animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-yulor-modal-panel="true"][data-state="open"] { animation-name: yulor-modal-backdrop-in; animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-yulor-modal-panel="true"][data-state="closing"] { animation-name: yulor-modal-backdrop-out; }
+html[data-lmc-motion="gentle"] [data-yulor-item-enter="true"],
+html[data-lmc-motion="gentle"] [data-yulor-queue-strip="true"],
+html[data-lmc-motion="gentle"] [data-yulor-queue-edit="true"],
+html[data-lmc-motion="gentle"] [data-yulor-mermaid-in="true"] { animation-name: yulor-surface-fade; animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-yulor-queue-rail] { transition: opacity 140ms var(--yulor-interaction-ease); }
+html[data-lmc-motion="gentle"] [data-yulor-tactile-pop],
+html[data-lmc-motion="gentle"] [data-yulor-cheer-pop],
+html[data-lmc-motion="gentle"] [data-yulor-cheer-pop]::before { animation: none; }
+html[data-lmc-motion="gentle"] [data-yulor-progress-arc="true"],
+html[data-lmc-motion="gentle"] [data-yulor-progress-fill="true"],
+html[data-lmc-motion="gentle"] [data-yulor-mermaid-zoom="smooth"] { transition-duration: 140ms; }
+html[data-lmc-motion="off"] [data-yulor-modal-backdrop="true"],
+html[data-lmc-motion="off"] [data-yulor-modal-panel="true"],
+html[data-lmc-motion="off"] [data-yulor-item-enter="true"],
+html[data-lmc-motion="off"] [data-yulor-queue-strip="true"],
+html[data-lmc-motion="off"] [data-yulor-queue-edit="true"],
+html[data-lmc-motion="off"] [data-yulor-mermaid-in="true"],
+html[data-lmc-motion="off"] [data-yulor-queue-rail],
+html[data-lmc-motion="off"] [data-yulor-tactile-pop],
+html[data-lmc-motion="off"] [data-yulor-cheer-pop],
+html[data-lmc-motion="off"] [data-yulor-cheer-pop]::before,
+html[data-lmc-motion="off"] [data-yulor-progress-arc="true"],
+html[data-lmc-motion="off"] [data-yulor-progress-fill="true"],
+html[data-lmc-motion="off"] [data-yulor-mermaid-zoom] {
+    animation: none !important;
+    transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    [data-yulor-modal-backdrop="true"],
+    [data-yulor-modal-panel="true"],
+    [data-yulor-item-enter="true"],
+    [data-yulor-queue-strip="true"],
+    [data-yulor-queue-edit="true"],
+    [data-yulor-mermaid-in="true"],
+    [data-yulor-queue-rail],
+    [data-yulor-tactile-pop],
+    [data-yulor-cheer-pop],
+    [data-yulor-cheer-pop]::before,
+    [data-yulor-progress-arc="true"],
+    [data-yulor-progress-fill="true"],
+    [data-yulor-mermaid-zoom] {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
 /* Hidden top-left Yulor logo click easter egg (pure GPU transform/opacity; zero layout shift). */
 @keyframes yulor-logo-boop-a {
     0% { transform: scale(1) rotate(0deg); }

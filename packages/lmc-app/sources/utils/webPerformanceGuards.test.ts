@@ -276,6 +276,28 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
         expect(css).toMatch(/prefers-reduced-motion: reduce\) \{\s*\[data-lmc-shimmer-band\] \{ display: none; \}/);
     });
 
+    it('keeps surface motion on the compositor, with gentle, off and reduced-motion forms for each attribute', () => {
+        const css = stripComments(src('interaction.css'));
+        expect(css).not.toContain('backdrop-filter');
+        for (const [, name, body] of css.matchAll(/@keyframes (yulor-(?:modal|item|tactile|cheer)[\w-]*) \{((?:[^{}]*\{[^}]*\})*)/g)) {
+            const properties = [...body.matchAll(/([\w-]+)\s*:/g)].map((match) => match[1]);
+            expect(properties.length, name).toBeGreaterThan(0);
+            expect(properties.filter((property) => property !== 'opacity' && property !== 'transform'), name).toEqual([]);
+        }
+        const reduced = css.split('@media (prefers-reduced-motion: reduce)').slice(1).join('\n');
+        for (const attribute of [
+            'modal-panel', 'item-enter', 'queue-strip', 'queue-edit', 'queue-rail', 'mermaid-in', 'mermaid-zoom',
+            'tactile-pop', 'cheer-pop', 'progress-arc', 'progress-fill', 'segment-thumb',
+        ]) {
+            expect(css, attribute).toContain(`html[data-lmc-motion="gentle"] [data-yulor-${attribute}`);
+            expect(css, attribute).toContain(`html[data-lmc-motion="off"] [data-yulor-${attribute}`);
+            expect(reduced, attribute).toContain(`[data-yulor-${attribute}`);
+        }
+        // Settled dialogs must not stay a containing block for fixed-position popovers.
+        expect(css).toMatch(/@keyframes yulor-modal-panel-in \{[^]*?to \{ opacity: 1; transform: none; \}/);
+        expect(css).toMatch(/yulor-modal-panel-in 210ms cubic-bezier\(\.22, 1\.08, \.36, 1\) backwards/);
+    });
+
     it('turns every status spinner once per 1.2s', () => {
         expect(src('theme.css')).toContain('lmc-ring-spin 1.2s linear infinite');
         // The checklist's ring counts steps; it does not spin.

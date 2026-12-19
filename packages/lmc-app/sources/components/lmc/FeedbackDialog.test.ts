@@ -166,7 +166,7 @@ describe('FeedbackDialog', () => {
     it('deduplicates openFeedback modal instances instead of stacking duplicates', () => {
         openFeedback();
         expect(mocks.modalShow).toHaveBeenCalledTimes(1);
-        expect(mocks.modalShow).toHaveBeenLastCalledWith({ component: FeedbackDialog, props: {}, staticWebPresentation: true });
+        expect(mocks.modalShow).toHaveBeenLastCalledWith({ component: FeedbackDialog, props: {}, staticWebPresentation: true, animateExit: true });
         openFeedback();
         expect(mocks.modalHide).toHaveBeenCalledWith('modal-1');
         expect(mocks.modalShow).toHaveBeenCalledTimes(2);
@@ -337,6 +337,69 @@ describe('FeedbackDialog', () => {
         await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
         await flush();
         expect(mocks.createFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'No env', env: null }));
+        await act(async () => tree.unmount());
+    });
+
+    it('pops only when a vote is given, replaying on each new vote', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a')]));
+        let voted = false;
+        mocks.toggleFeedbackVote.mockImplementation(async () => { voted = !voted; return { id: 'a', votedByMe: voted, voteCount: voted ? 2 : 1 }; });
+        const tree = await mountPanel();
+        const press = async () => { await act(async () => byTestId(tree, 'feedback-vote-a')[0].props.onPress()); await flush(); };
+        const beat = () => byTestId(tree, 'feedback-vote-a')[0].props.dataSet?.yulorTactilePop;
+        expect(beat()).toBeUndefined();
+        await press();
+        expect(beat()).toBe('a');
+        await press();
+        expect(beat()).toBeUndefined();
+        await press();
+        expect(beat()).toBe('b');
+        await act(async () => tree.unmount());
+    });
+
+    it('slides panes by direction when stacked and settles each picked item in the split view', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a'), item('b')]));
+        const wide = await mountPanel();
+        const panel = (tree: any, id: string) => byTestId(tree, id)[0].props.dataSet;
+        expect(panel(wide, 'feedback-split-panel')).toBeUndefined();
+        await act(async () => byTestId(wide, 'feedback-card-a')[0].props.onPress());
+        expect(panel(wide, 'feedback-split-panel')).toEqual({ yulorTabPanel: 'true' });
+        await act(async () => wide.unmount());
+
+        mocks.dims.width = FEEDBACK_WIDE_BREAKPOINT - 1;
+        const narrow = await mountPanel();
+        expect(panel(narrow, 'feedback-stack-panel')).toBeUndefined();
+        await act(async () => byTestId(narrow, 'feedback-card-b')[0].props.onPress());
+        expect(panel(narrow, 'feedback-stack-panel')).toEqual({ yulorTabPanel: 'true', dir: 'right' });
+        await act(async () => byTestId(narrow, 'feedback-back')[0].props.onPress());
+        expect(panel(narrow, 'feedback-stack-panel')).toEqual({ yulorTabPanel: 'true', dir: 'left' });
+
+        await act(async () => byTestId(narrow, 'feedback-filter-all')[0].props.onLayout({ nativeEvent: { layout: { x: 0, width: 56 } } }));
+        expect(byTestId(narrow, 'feedback-filter-thumb')[0].props.dataSet.yulorSegmentThumb).toBe('true');
+        await act(async () => narrow.unmount());
+    });
+
+    it('introduces only new comments, changed statuses and a first official reply', async () => {
+        const first = { id: 'c1', authorAccountId: 'x', authorName: 'Ann', body: 'old', isOfficial: false, createdAt: 1 };
+        const second = { ...first, id: 'c2', body: 'new' };
+        const enter = { yulorItemEnter: 'true' };
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a', { comments: [first], commentCount: 1 })], true));
+        mocks.addFeedbackComment.mockResolvedValue({ item: item('a', { comments: [first, second], commentCount: 2 }) });
+        mocks.triageFeedback.mockResolvedValue({ item: item('a', { comments: [first, second], commentCount: 2, status: 'planned', adminNote: 'Next up', updatedAt: 9 }) });
+        const tree = await mountPanel();
+        await act(async () => byTestId(tree, 'feedback-card-a')[0].props.onPress());
+        const pills = () => byTestId(tree, 'feedback-status-pill').map((n: any) => n.props.dataSet);
+        expect(byTestId(tree, 'feedback-comment-c1')[0].props.dataSet).toBeUndefined();
+        expect(pills()).toEqual([undefined, undefined]);
+        await act(async () => byTestId(tree, 'feedback-comment-input')[0].props.onChangeText('new'));
+        await act(async () => byTestId(tree, 'feedback-comment-send')[0].props.onPress());
+        await flush();
+        expect(byTestId(tree, 'feedback-comment-c1')[0].props.dataSet).toBeUndefined();
+        expect(byTestId(tree, 'feedback-comment-c2')[0].props.dataSet).toEqual(enter);
+        await act(async () => byTestId(tree, 'feedback-triage-save')[0].props.onPress());
+        await flush();
+        expect(pills()).toEqual([enter, enter]);
+        expect(byTestId(tree, 'feedback-official-callout')[0].props.dataSet).toEqual(enter);
         await act(async () => tree.unmount());
     });
 });

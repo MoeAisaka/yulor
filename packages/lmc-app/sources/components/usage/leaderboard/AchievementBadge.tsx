@@ -10,6 +10,7 @@ import { t } from '@/text';
 import type { LeaderboardAchievementKey, LeaderboardShelfItem, LeaderboardShelfKey } from '@/sync/apiLeaderboard';
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { leaderboardAchievementLabel } from './leaderboardTheme';
+import { arcDash, PROGRESS_ARC, PROGRESS_FILL } from './progressMotion';
 
 type ShelfIcon = 'calendar-outline' | 'phone-portrait-outline' | 'sparkles-outline' | 'megaphone-outline' | 'rocket-outline' | 'diamond-outline' | 'flame-outline' | 'share-social-outline';
 
@@ -123,7 +124,7 @@ function TrophyTile({ item }: { item: LeaderboardShelfItem }) {
             ) : (
                 <>
                     <View style={[styles.tileTrack, { backgroundColor: palette.frostBorder }]}>
-                        <View testID={`leaderboard-trophy-progress-${item.key}`} style={{ width: `${Math.round(item.progress * 100)}%`, backgroundColor: palette.champagne, borderRadius: 2 }} />
+                        <View testID={`leaderboard-trophy-progress-${item.key}`} {...PROGRESS_FILL} style={{ width: `${Math.round(item.progress * 100)}%`, backgroundColor: palette.champagne, borderRadius: 2 }} />
                     </View>
                     <Text numberOfLines={2} style={[styles.tileHint, { color: theme.colors.textSecondary }]}>{hint}</Text>
                 </>
@@ -167,7 +168,7 @@ export function PurityGauge({ purity, breakdown, size = 168 }: { purity: number;
                         </LinearGradient>
                     </Defs>
                     <Path d={`M8,50 A${r},${r} 0 0 1 92,50`} fill="none" stroke={palette.frostBorder} strokeWidth={7} strokeLinecap="round" />
-                    <Path d={`M8,50 A${r},${r} 0 0 1 92,50`} fill="none" stroke={`url(#${id})`} strokeWidth={7} strokeLinecap="round" strokeDasharray={`${(length * ratio).toFixed(2)} ${length.toFixed(2)}`} />
+                    <Path d={`M8,50 A${r},${r} 0 0 1 92,50`} fill="none" stroke={`url(#${id})`} strokeWidth={7} strokeLinecap="round" {...arcDash(length, ratio)} {...PROGRESS_ARC} />
                     <Circle cx={50} cy={50} r={2} fill={palette.champagne} />
                 </Svg>
                 <View style={styles.gaugeCenter} pointerEvents="none">

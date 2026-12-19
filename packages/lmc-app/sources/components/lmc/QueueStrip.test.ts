@@ -456,6 +456,34 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         expect(root.findAllByProps({ testID: 'queue-optimistic-rail-o1' })).toHaveLength(0);
     });
 
+    it('slides the mode thumb, retracts the batch rail in place and reveals the edit card', async () => {
+        const items = ['a', 'b'].map((key, i) => ({ key, preview: key, copyText: key, createdAt: i, awaitingAgent: false }));
+        const props = { items, onHoldEdit: vi.fn(async () => true), onSaveEdit: vi.fn(async () => true), onCancelEdit: vi.fn(async () => {}) };
+        await act(async () => { renderer = create(React.createElement(QueueStrip, makeProps({ ...props, mode: 'batch' }))); });
+        const root = () => renderer!.root;
+        expect(root().findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorQueueStrip === 'true')).toHaveLength(1);
+        const option = (id: string) => root().findByProps({ testID: id }).findByType('Pressable').props;
+        await act(async () => {
+            option('queue-mode-batch').onLayout({ nativeEvent: { layout: { x: 2, width: 50 } } });
+            option('queue-mode-sequential').onLayout({ nativeEvent: { layout: { x: 54, width: 64 } } });
+        });
+        const thumb = () => root().findAll((n: any) => n.type === 'View' && n.props.testID === 'queue-mode-thumb')[0]!.props;
+        expect(thumb().dataSet.yulorSegmentThumb).toBe('true');
+        expect(flat(thumb().style)).toMatchObject({ width: 50, transform: 'translate3d(2px, 0, 0)' });
+
+        const rails = () => root().findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorQueueRail);
+        expect(rails()).toHaveLength(1);
+        expect(rails()[0]!.props.dataSet.yulorQueueRail).toBe('on');
+        await act(async () => { renderer!.update(React.createElement(QueueStrip, makeProps({ ...props, mode: 'sequential' }))); });
+        expect(flat(thumb().style)).toMatchObject({ width: 64, transform: 'translate3d(54px, 0, 0)' });
+        expect(rails()[0]!.props.dataSet.yulorQueueRail).toBe('off');
+        expect(flat(rails()[0]!.props.style)).toMatchObject({ opacity: 0, transform: [{ scaleY: 0 }] });
+
+        await act(async () => { root().findByProps({ testID: 'queue-edit-button-a' }).props.onPress(); });
+        const card = root().findAll((n: any) => n.type === 'View' && n.props.testID === 'queue-edit-card-a');
+        expect(card[0]!.props.dataSet).toEqual({ yulorQueueEdit: 'true' });
+    });
+
     it('folds copy and edit behind a ··· button on narrow strips so actions never clip', async () => {
         await act(async () => {
             renderer = create(React.createElement(QueueStrip, makeProps({

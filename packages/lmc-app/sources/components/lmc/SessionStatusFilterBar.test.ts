@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => {
     const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, collapsable: _c, accessibilityRole, onLayout: _ol, dataSet, ...rest }, ref) =>
-        React.createElement('div', { ref, 'data-testid': testID, role: accessibilityRole, ...(dataSet?.yulorPopover ? { 'data-popover': `${dataSet.state} ${dataSet.origin} ${dataSet.dir}` } : {}), ...rest }, children),
+        React.createElement('div', { ref, 'data-testid': testID, role: accessibilityRole, ...(dataSet?.yulorCollapsible ? { 'data-collapsed': dataSet.collapsed } : {}), ...(dataSet?.yulorPopover ? { 'data-popover': `${dataSet.state} ${dataSet.origin} ${dataSet.dir}` } : {}), ...rest }, children),
     );
     return {
         Platform: { OS: 'web' },
@@ -16,6 +16,13 @@ vi.mock('react-native', () => {
     };
 });
 
+vi.mock('react-native-reanimated', () => ({
+    default: { View: 'AnimatedView' },
+    Easing: { out: (fn: unknown) => fn, cubic: (value: number) => value },
+    useSharedValue: (value: unknown) => ({ value }),
+    useAnimatedStyle: (fn: () => unknown) => fn(),
+    withTiming: (value: unknown) => value,
+}));
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: ({ name }: any) => React.createElement('span', { 'data-icon': name }),
 }));
@@ -241,6 +248,28 @@ describe('SessionStatusFilterBar sort integration', () => {
         expect(document.body.querySelector('[data-testid="session-status-filter-menu"]')).not.toBeNull();
         act(() => { pill.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-clear"]')!.click(); });
         expect(onChange).toHaveBeenCalledWith('all');
+    });
+
+    it('unfolds the filter pill and folds it away still naming the filter it cleared', () => {
+        const render = (value: 'all' | 'ready') => act(() => {
+            root.render(React.createElement(SessionStatusFilterBar, {
+                value, counts: { all: 5, ready: 3, attention: 1, working: 1 }, onChange: vi.fn(), leading: React.createElement('i'),
+            }));
+        });
+        const fold = () => container.querySelector('[data-collapsed]');
+        const pill = () => container.querySelector('[data-testid="session-status-filter-pill"]');
+        render('all');
+        expect(fold()).toBeNull();
+        render('ready');
+        expect(fold()!.getAttribute('data-collapsed')).toBe('true');
+        act(() => { vi.advanceTimersByTime(60); });
+        expect(fold()!.getAttribute('data-collapsed')).toBe('false');
+        const named = pill()!.textContent;
+        render('all');
+        expect(fold()!.getAttribute('data-collapsed')).toBe('true');
+        expect(pill()!.textContent).toBe(named);
+        act(() => { vi.advanceTimersByTime(300); });
+        expect(pill()).toBeNull();
     });
 });
 

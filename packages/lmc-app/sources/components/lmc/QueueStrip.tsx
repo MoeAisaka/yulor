@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { MessageCopyButton } from '@/components/MessageCopyButton';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, t } from '@/text';
 import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
@@ -313,8 +314,10 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         [props.optimisticItems, props.items],
     );
 
-    if (props.items.length === 0 && visibleOptimistic.length === 0 && !props.notice) return null;
     const displayMode = optimisticMode ?? props.mode;
+    const modeThumb = useSlidingThumb(displayMode, 'batch|sequential');
+
+    if (props.items.length === 0 && visibleOptimistic.length === 0 && !props.notice) return null;
     const canEdit = Boolean(props.onHoldEdit && props.onSaveEdit && props.onCancelEdit);
     const totalVisibleRows = props.items.length + visibleOptimistic.length;
 
@@ -352,16 +355,24 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const gutter = (testID: string, railTestID: string, index: number, content: React.ReactNode) => (
         <View testID={testID} style={styles.seqCol}>
             <View style={styles.seqHead}>{content}</View>
-            {showRail && index < totalVisibleRows - 1 ? (
-                <View testID={railTestID} pointerEvents="none" style={[styles.rail, { backgroundColor: neutralBorder }]} />
+            {/* Stays mounted between rows so it can retract as well as grow; its testID means "shown". */}
+            {index < totalVisibleRows - 1 ? (
+                <View
+                    testID={showRail ? railTestID : undefined}
+                    pointerEvents="none"
+                    {...(Platform.OS === 'web' ? ({ dataSet: { yulorQueueRail: showRail ? 'on' : 'off' } } as object) : {})}
+                    style={[styles.rail, { backgroundColor: neutralBorder, opacity: showRail ? 1 : 0, transform: [{ scaleY: showRail ? 1 : 0 }] }]}
+                />
             ) : null}
         </View>
     );
+    const modeThumbBg = theme.dark ? 'rgba(255,255,255,0.12)' : theme.colors.surface;
     const modeOption = (value: QueueMode, label: string) => {
         const active = displayMode === value;
         return (
             <Pressable
                 key={value}
+                {...modeThumb.segmentProps(value)}
                 testID={`queue-mode-${value}`}
                 accessibilityRole="tab"
                 accessibilityLabel={label}
@@ -369,7 +380,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 disabled={modeSwitching}
                 onPress={() => handleSelectMode(value)}
                 hitSlop={4}
-                style={(p) => [styles.modeOption, { backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.12)' : theme.colors.surface) : 'transparent', opacity: p.pressed ? 0.7 : 1 }]}
+                style={(p) => [styles.modeOption, { backgroundColor: active && !modeThumb.box ? modeThumbBg : 'transparent', opacity: p.pressed ? 0.7 : 1 }]}
             >
                 <Text numberOfLines={1} style={[styles.modeText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
             </Pressable>
@@ -383,7 +394,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 const next = event.nativeEvent.layout.width < QUEUE_NARROW_WIDTH;
                 if (next !== narrow) setNarrow(next);
             }}
-            {...({ dataSet: { lmcQueueStrip: 'true' } } as any)}
+            {...({ dataSet: { lmcQueueStrip: 'true', yulorQueueStrip: 'true' } } as any)}
         >
             {totalVisibleRows === 0 ? null : (
                 <View testID="queue-header" style={styles.header}>
@@ -397,6 +408,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                         accessibilityState={{ busy: modeSwitching }}
                         style={[styles.modeTrack, { opacity: modeSwitching ? 0.6 : 1 }]}
                     >
+                        <SlidingThumb testID="queue-mode-thumb" state={modeThumb} style={[styles.modeThumb, { backgroundColor: modeThumbBg }]} />
                         {modeOption('batch', t('lmc.queue.modeBatchShort'))}
                         {modeOption('sequential', t('lmc.queue.modeSequentialShort'))}
                         {modeSwitching ? (
@@ -421,7 +433,13 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     return (
                         <View key={item.key} style={styles.rowWrap}>
                             {gutter(`queue-seq-${item.key}`, `queue-rail-${item.key}`, index, seqNumber)}
-                            <View style={styles.editCard}>
+                            {/* Keyed apart from the row, so each one plays its own entrance when they trade places. */}
+                            <View
+                                key="edit"
+                                testID={`queue-edit-card-${item.key}`}
+                                {...(Platform.OS === 'web' ? ({ dataSet: { yulorQueueEdit: 'true' } } as object) : {})}
+                                style={styles.editCard}
+                            >
                                 <View style={styles.editHeader}>
                                     <View style={styles.editingBadge}>
                                         <Ionicons name="pause-circle" size={13} color={theme.dark ? '#FBBF24' : '#B45309'} />
@@ -543,6 +561,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     <View key={item.key} style={styles.rowWrap}>
                         {gutter(`queue-seq-${item.key}`, `queue-rail-${item.key}`, index, seqNumber)}
                         <View
+                            key="row"
                             testID={`queue-row-${item.key}`}
                             {...rowWebDataSet}
                             style={[
@@ -865,6 +884,11 @@ const styles = StyleSheet.create((theme) => ({
         gap: 2,
         borderRadius: 9,
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)',
+    },
+    modeThumb: {
+        top: 2,
+        height: 24,
+        borderRadius: 7,
     },
     modeOption: {
         height: 24,

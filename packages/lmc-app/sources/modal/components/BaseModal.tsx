@@ -22,6 +22,8 @@ const webEventHandlers = Platform.OS === 'web'
 // A local preview can stay mounted underneath another custom modal.
 let openStaticWebModals = 0;
 const staticWebModalAttribute = 'data-lmc-static-modal-open';
+/** Just past the 130ms CSS exit in interaction.css, so the last frame is already transparent. */
+const STATIC_WEB_EXIT_MS = 135;
 
 interface BaseModalProps {
     visible: boolean;
@@ -53,6 +55,8 @@ export function BaseModal({
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const exitCallback = useRef(onExitComplete);
     exitCallback.current = onExitComplete;
+    // A modal that was covered mid-exit comes back already closed: it must not flash again.
+    const hasOpened = useRef(visible);
 
     useLayoutEffect(() => {
         if (!staticWeb || !visible || typeof document === 'undefined') return;
@@ -67,8 +71,17 @@ export function BaseModal({
 
     useEffect(() => {
         if (staticWeb) {
-            if (!visible) exitCallback.current?.();
-            return;
+            if (visible) {
+                hasOpened.current = true;
+                return;
+            }
+            if (!exitCallback.current) return;
+            if (motion === 'off' || !hasOpened.current) {
+                exitCallback.current();
+                return;
+            }
+            const timer = setTimeout(() => exitCallback.current?.(), STATIC_WEB_EXIT_MS);
+            return () => clearTimeout(timer);
         }
         const animation = Animated.timing(fadeAnim, {
             toValue: visible ? 1 : 0,
@@ -88,9 +101,10 @@ export function BaseModal({
     };
 
     if (staticWeb) {
+        const state = visible ? 'open' : 'closing';
         return (
             <Modal
-                visible={visible || !!onExitComplete}
+                visible={visible || (!!onExitComplete && hasOpened.current)}
                 transparent={transparent}
                 animationType="none"
                 onRequestClose={closeOnRequestClose ? onClose : () => {}}
@@ -102,9 +116,16 @@ export function BaseModal({
                     {...{ dataSet: { lmcStaticModal: 'true' } }}
                 >
                     <TouchableWithoutFeedback accessible={false} focusable={false} onPress={handleBackdropPress}>
-                        <View style={[styles.backdrop, styles.staticBackdrop]} />
+                        <View
+                            {...({ dataSet: { yulorModalBackdrop: 'true', state } } as object)}
+                            style={[styles.backdrop, styles.staticBackdrop]}
+                        />
                     </TouchableWithoutFeedback>
-                    <View pointerEvents={visible ? 'auto' : 'none'} style={styles.content}>
+                    <View
+                        {...({ dataSet: { yulorModalPanel: 'true', state } } as object)}
+                        pointerEvents={visible ? 'auto' : 'none'}
+                        style={styles.content}
+                    >
                         {children}
                     </View>
                 </KeyboardAvoidingView>

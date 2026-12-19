@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -16,6 +17,7 @@ import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
+import { SmoothCollapsible } from './SmoothCollapsible';
 import { openBoundLanWorkspacePicker, usePersonalPcDevices } from './BoundLanWorkspacePicker';
 import { savePinnedProject } from './pinnedProjectActions';
 
@@ -67,6 +69,7 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
     const kind: SourceKind = showSegments
         ? (chosenKind === 'host' && !hasHost ? 'manual' : chosenKind === 'lan' && !hasLan ? 'manual' : chosenKind)
         : lanFolder ? 'lan' : 'manual';
+    const thumb = useSlidingThumb(kind, `${hasLan}|${hasHost}`);
     const activeHostId = hostMachineId ?? machines[0]?.id ?? null;
     const activeHost = machines.find((machine) => machine.id === activeHostId) ?? null;
     const folderPath = kind === 'lan' ? lanFolder?.path ?? '' : kind === 'host' ? hostPath.trim() : '';
@@ -149,12 +152,13 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
         return (
             <Pressable
                 key={value}
+                {...thumb.segmentProps(value)}
                 testID={`pinned-project-source-${value}`}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={label}
                 onPress={() => { setChosenKind(value); setError(null); }}
-                style={[styles.segment, { backgroundColor: active ? theme.colors.surface : 'transparent', borderColor: active ? theme.colors.divider : 'transparent' }]}
+                style={[styles.segment, { backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent', borderColor: active && !thumb.box ? theme.colors.divider : 'transparent' }]}
             >
                 <Ionicons name={icon} size={14} color={active ? theme.colors.text : theme.colors.textSecondary} />
                 <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
@@ -287,13 +291,18 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
                     {showSegments ? (
                         <>
                             <View accessibilityRole="tablist" style={[styles.segmentTrack, { backgroundColor: colors.subtle }]}>
+                                <SlidingThumb testID="pinned-project-source-thumb" state={thumb} style={[styles.segmentThumb, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]} />
                                 {sourceOption('manual', t('lmc.pinnedProjects.bindingNone'), 'albums-outline')}
                                 {hasLan ? sourceOption('lan', t('lmc.pinnedProjects.bindingPersonalPc'), 'laptop-outline') : null}
                                 {hasHost ? sourceOption('host', t('lmc.pinnedProjects.bindingHost'), 'server-outline') : null}
                             </View>
-                            {kind === 'lan' ? lanFolderCard : null}
-                            {kind === 'host' ? hostSection : null}
-                            {kind === 'host' && hostPath.trim() ? (
+                            <SmoothCollapsible testID="pinned-project-lan-section" expanded={kind === 'lan'} unmountWhenCollapsed style={styles.reveal} contentStyle={styles.revealBody}>
+                                {lanFolderCard}
+                            </SmoothCollapsible>
+                            <SmoothCollapsible testID="pinned-project-host-section" expanded={kind === 'host'} unmountWhenCollapsed style={styles.reveal} contentStyle={styles.revealBody}>
+                                {hostSection}
+                            </SmoothCollapsible>
+                            <SmoothCollapsible expanded={kind === 'host' && Boolean(hostPath.trim())} unmountWhenCollapsed style={styles.reveal} contentStyle={styles.revealBody}>
                                 <Pressable
                                     testID="pinned-project-clear-host"
                                     accessibilityRole="button"
@@ -303,7 +312,7 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
                                 >
                                     <Text style={[styles.clearText, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.clearFolder')}</Text>
                                 </Pressable>
-                            ) : null}
+                            </SmoothCollapsible>
                         </>
                     ) : hasLan ? lanFolderCard : (
                         <Text testID="pinned-project-no-pc-hint" style={[styles.hint, { color: theme.colors.textSecondary }]}>{t('lmc.pinnedProjects.noPersonalPcHint')}</Text>
@@ -347,6 +356,10 @@ const styles = StyleSheet.create(() => ({
     hint: { fontSize: 12, lineHeight: 18, ...Typography.default() },
     hintRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingTop: 2 },
     segmentTrack: { flexDirection: 'row', padding: 3, borderRadius: 10, gap: 2 },
+    segmentThumb: { top: 3, bottom: 3, borderRadius: 8, borderWidth: 1 },
+    // The reveal carries its own 8px of section gap, so nothing jumps as it mounts or unmounts.
+    reveal: { marginTop: -8 },
+    revealBody: { paddingTop: 8 },
     segment: { flex: 1, minHeight: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1 },
     segmentText: { fontSize: 13, lineHeight: 18, flexShrink: 1, ...Typography.default('semiBold') },
     folderCard: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1 },

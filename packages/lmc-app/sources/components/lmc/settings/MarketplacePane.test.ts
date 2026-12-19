@@ -251,6 +251,7 @@ const {
     };
 });
 
+const mockPlatform = vi.hoisted(() => ({ OS: 'ios' }));
 vi.mock('react-native', () => ({
     View: 'View',
     ScrollView: 'ScrollView',
@@ -259,8 +260,15 @@ vi.mock('react-native', () => ({
     ActivityIndicator: 'ActivityIndicator',
     Modal: 'RNModal',
     StyleSheet: { hairlineWidth: 1 },
-    Platform: { OS: 'ios', select: (m: any) => m.ios ?? m.default },
+    Platform: { get OS() { return mockPlatform.OS; }, select: (m: any) => m.ios ?? m.default },
     useWindowDimensions: () => ({ width: mockWindowWidth.current, height: 800 }),
+}));
+vi.mock('react-native-reanimated', () => ({
+    default: { View: 'AnimatedView' },
+    Easing: { out: (fn: unknown) => fn, cubic: (value: number) => value },
+    useSharedValue: (value: unknown) => ({ value }),
+    useAnimatedStyle: (fn: () => unknown) => fn(),
+    withTiming: (value: unknown) => value,
 }));
 vi.mock('react-native-svg', () => ({
     default: 'Svg',
@@ -885,7 +893,19 @@ describe('MarketplacePane pinned-context budget', () => {
             expect(tree.root.findAllByProps({ testID: 'marketplace-context-truncated-banner' })).toHaveLength(1);
             expect(JSON.stringify(tree.toJSON())).toContain('lmc.contextBudget.truncatedTitle');
             await act(async () => tree.unmount());
+
+            // Web: both reveals are grid collapsibles and the meter fill glides between values.
+            mockPlatform.OS = 'web';
+            tree = await renderContextTab();
+            const reveals = tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorCollapsible === 'true');
+            expect(reveals.filter((n: any) => n.findAllByProps({ testID: 'marketplace-context-budget-usage' }).length > 0)).toHaveLength(1);
+            expect(reveals.filter((n: any) => n.findAllByProps({ testID: 'marketplace-context-truncated-banner' }).length > 0)).toHaveLength(1);
+            const fill = tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorChecklistFill === 'true');
+            expect(fill).toHaveLength(1);
+            expect(fill[0].props.style.width).toBe('100%');
+            await act(async () => tree.unmount());
         } finally {
+            mockPlatform.OS = 'ios';
             for (const key of Object.keys(summary)) delete summary[key];
             Object.assign(summary, original);
         }

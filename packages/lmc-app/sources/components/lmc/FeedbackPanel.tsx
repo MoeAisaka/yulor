@@ -9,6 +9,8 @@ import { openImagePreview } from '@/components/ImagePreviewModal';
 import { Modal } from '@/modal';
 import { getCurrentLanguage, t } from '@/text';
 import { uiTones } from '@/components/ui/tokens';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { useTactilePop } from '@/hooks/useTactilePop';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { lmcColors } from './lmcColors';
 import {
@@ -88,6 +90,12 @@ export const feedbackRelativeTime = (ts: number | string | null | undefined): st
 };
 
 type PaneView = 'list' | 'detail' | 'compose';
+type PaneDir = 'left' | 'right';
+
+/** Web only: the pane slides in from `dir`, or settles upward without one. */
+const panelMotion = (dir?: PaneDir | null) => (Platform.OS === 'web' ? { dataSet: { yulorTabPanel: 'true', ...(dir ? { dir } : {}) } } : {}) as object;
+/** Web only: plays once, when an item that was not there before mounts. */
+const ITEM_ENTER = (Platform.OS === 'web' ? { dataSet: { yulorItemEnter: 'true' } } : {}) as object;
 
 export const FeedbackPanel = React.memo(function FeedbackPanel() {
     const { theme } = useUnistyles();
@@ -104,7 +112,8 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
     const [loadFailed, setLoadFailed] = React.useState(false);
     const [reloadNonce, setReloadNonce] = React.useState(0);
     const [selectedId, setSelectedId] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<PaneView>('list');
+    const [{ view, dir }, setPane] = React.useState<{ view: PaneView; dir: PaneDir | null }>({ view: 'list', dir: null });
+    const setView = React.useCallback((next: PaneView, nextDir: PaneDir) => setPane({ view: next, dir: nextDir }), []);
 
     React.useEffect(() => {
         const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -153,22 +162,22 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
 
     const select = React.useCallback((id: string) => {
         setSelectedId(id);
-        setView('detail');
-    }, []);
+        setView('detail', 'right');
+    }, [setView]);
 
     const onCreated = React.useCallback((item: FeedbackItemView) => {
         setData((prev) => prev
             ? { ...prev, items: [item, ...prev.items.filter((row) => row.id !== item.id)], counts: { ...prev.counts, total: prev.counts.total + 1, mine: prev.counts.mine + 1, open: prev.counts.open + 1 } }
             : prev);
         setSelectedId(item.id);
-        setView('detail');
-    }, []);
+        setView('detail', 'right');
+    }, [setView]);
 
     const onDeleted = React.useCallback((id: string) => {
         setData((prev) => prev ? { ...prev, items: prev.items.filter((row) => row.id !== id) } : prev);
         setSelectedId(null);
-        setView('list');
-    }, []);
+        setView('list', 'left');
+    }, [setView]);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
@@ -185,7 +194,7 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
             onSort={setSort}
             search={search}
             onSearch={setSearch}
-            onCompose={() => setView('compose')}
+            onCompose={() => setView('compose', 'right')}
             counts={data?.counts}
         />
     );
@@ -203,7 +212,7 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
         />
     );
 
-    const composer = <FeedbackComposer onCreated={onCreated} onCancel={() => setView(selected ? 'detail' : 'list')} />;
+    const composer = <FeedbackComposer onCreated={onCreated} onCancel={() => setView(selected ? 'detail' : 'list', 'left')} />;
     const detail = selected
         ? <FeedbackDetail key={selected.id} item={selected} canManage={canManage} onVote={vote} onUpdated={replaceItem} onDeleted={onDeleted} />
         : null;
@@ -215,51 +224,67 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
                 <View style={styles.split}>
                     <View style={[styles.listPane, { borderRightColor: theme.colors.divider }]}>{list}</View>
                     <View style={styles.detailPane}>
-                        {view === 'compose' ? composer : detail ?? (
-                            <View style={styles.placeholder}>
-                                <Ionicons name="chatbox-ellipses-outline" size={28} color={theme.colors.textSecondary} />
-                                <Text style={styles.placeholderText}>{t('lmc.feedback.selectHint')}</Text>
-                            </View>
-                        )}
+                        {/* Keyed by what it shows, so each newly picked item settles in; the first hint just appears. */}
+                        <View
+                            key={view === 'compose' ? 'compose' : selected ? `item:${selected.id}` : 'empty'}
+                            testID="feedback-split-panel"
+                            style={styles.flex}
+                            {...(dir ? panelMotion() : {})}
+                        >
+                            {view === 'compose' ? composer : detail ?? (
+                                <View style={styles.placeholder}>
+                                    <Ionicons name="chatbox-ellipses-outline" size={28} color={theme.colors.textSecondary} />
+                                    <Text style={styles.placeholderText}>{t('lmc.feedback.selectHint')}</Text>
+                                </View>
+                            )}
+                        </View>
                     </View>
                 </View>
             </View>
         );
     }
 
+    const stacked = view === 'detail' && !detail ? 'list' : view;
     return (
         <View testID="feedback-panel" style={styles.root} onLayout={onLayout}>
-            {view === 'list' || (view === 'detail' && !detail) ? (
-                <>
+            {stacked === 'list' ? (
+                <View key="list" testID="feedback-stack-panel" style={styles.flex} {...(dir ? panelMotion(dir) : {})}>
                     {header}
                     {list}
-                </>
+                </View>
             ) : (
-                <>
+                <View key={stacked} testID="feedback-stack-panel" style={styles.flex} {...(dir ? panelMotion(dir) : {})}>
                     <View style={[styles.backBar, { borderBottomColor: theme.colors.divider }]}>
-                        <Pressable testID="feedback-back" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.back')} onPress={() => setView('list')} style={styles.backButton}>
+                        <Pressable testID="feedback-back" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.back')} onPress={() => setView('list', 'left')} style={styles.backButton}>
                             <Ionicons name="chevron-back" size={18} color={theme.colors.text} />
                             <Text style={styles.backText}>{t('lmc.feedback.back')}</Text>
                         </Pressable>
                     </View>
-                    {view === 'compose' ? composer : detail}
-                </>
+                    {stacked === 'compose' ? composer : detail}
+                </View>
             )}
         </View>
     );
 });
 
-function Chip({ label, active, onPress, testID }: { label: string; active: boolean; onPress: () => void; testID?: string }) {
+/** `segment` joins the chip to a strip whose shared thumb paints the selection once it is measured. */
+function Chip({ label, active, onPress, testID, segment, thumbed = false }: {
+    label: string; active: boolean; onPress: () => void; testID?: string;
+    segment?: ReturnType<ReturnType<typeof useSlidingThumb>['segmentProps']>;
+    thumbed?: boolean;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const painted = active && !thumbed;
     return (
         <Pressable
+            {...segment}
             testID={testID}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
             accessibilityLabel={label}
             onPress={onPress}
-            style={[styles.chip, { backgroundColor: active ? colors.rowSelected : 'transparent', borderColor: active ? colors.border : 'transparent' }]}
+            style={[styles.chip, { backgroundColor: painted ? colors.rowSelected : 'transparent', borderColor: painted ? colors.border : 'transparent' }]}
         >
             <Text numberOfLines={1} style={[styles.chipText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
         </Pressable>
@@ -269,8 +294,12 @@ function Chip({ label, active, onPress, testID }: { label: string; active: boole
 function StatusPill({ status }: { status: FeedbackStatus }) {
     const { theme } = useUnistyles();
     const tone = uiTones(theme)[feedbackStatusTone(status)];
+    // Only a status that changes while on screen announces itself.
+    const initial = React.useRef(status);
+    const changed = React.useRef(false);
+    if (status !== initial.current) changed.current = true;
     return (
-        <View style={[styles.pill, { backgroundColor: tone.bg, borderColor: tone.border }]}>
+        <View key={status} testID="feedback-status-pill" {...(changed.current ? ITEM_ENTER : {})} style={[styles.pill, { backgroundColor: tone.bg, borderColor: tone.border }]}>
             <Text numberOfLines={1} style={[styles.pillText, { color: tone.fg }]}>{tk(STATUS_LABEL[status])}</Text>
         </View>
     );
@@ -290,13 +319,19 @@ function VoteButton({ item, onVote, large }: { item: FeedbackItemView; onVote: (
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const active = item.votedByMe;
+    const [beat, pop] = useTactilePop();
     return (
         <Pressable
             testID={`feedback-vote-${item.id}`}
+            {...(Platform.OS === 'web' && active && beat ? { dataSet: { yulorTactilePop: beat } } : {})}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
             accessibilityLabel={t('lmc.feedback.upvoteLabel', { count: item.voteCount })}
-            onPress={() => onVote(item)}
+            onPress={() => {
+                // Taking a vote back stays quiet; only giving one is celebrated.
+                if (!active) pop();
+                onVote(item);
+            }}
             style={[styles.voteButton, { backgroundColor: active ? colors.rowSelected : 'transparent', borderColor: active ? theme.colors.textSecondary : colors.border }]}
         >
             <Ionicons name={active ? 'caret-up' : 'caret-up-outline'} size={14} color={active ? theme.colors.text : theme.colors.textSecondary} />
@@ -321,12 +356,15 @@ function FeedbackHeader(props: {
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const filterLabels = FEEDBACK_FILTERS.map((key) => tk(FILTER_LABEL[key]));
+    const filterThumb = useSlidingThumb(props.filter, filterLabels.join('|'));
     return (
         <View style={[styles.header, { borderBottomColor: theme.colors.divider }]}>
             <View style={styles.headerRow}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabs}>
-                    {FEEDBACK_FILTERS.map((key) => (
-                        <Chip key={key} testID={`feedback-filter-${key}`} label={tk(FILTER_LABEL[key])} active={props.filter === key} onPress={() => props.onFilter(key)} />
+                    <SlidingThumb testID="feedback-filter-thumb" state={filterThumb} style={[styles.chipThumb, { backgroundColor: colors.rowSelected, borderColor: colors.border }]} />
+                    {FEEDBACK_FILTERS.map((key, index) => (
+                        <Chip key={key} testID={`feedback-filter-${key}`} label={filterLabels[index]} active={props.filter === key} onPress={() => props.onFilter(key)} segment={filterThumb.segmentProps(key)} thumbed={filterThumb.box !== null} />
                     ))}
                 </ScrollView>
                 <Pressable testID="feedback-compose" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.newFeedback')} onPress={props.onCompose} style={[styles.primaryButton, { backgroundColor: theme.colors.text }]}>
@@ -480,7 +518,9 @@ function AttachmentThumb({ attachment }: { attachment: FeedbackAttachmentView })
             style={[styles.thumb, { borderColor: colors.border, backgroundColor: colors.subtle }]}
         >
             {blobUrl ? (
-                <Image source={{ uri: blobUrl }} style={styles.thumbImage} resizeMode="cover" accessibilityLabel={attachment.fileName} />
+                <View {...ITEM_ENTER} style={styles.thumbImage}>
+                    <Image source={{ uri: blobUrl }} style={styles.thumbImage} resizeMode="cover" accessibilityLabel={attachment.fileName} />
+                </View>
             ) : failed ? (
                 <Ionicons name="alert-circle-outline" size={18} color={theme.colors.textSecondary} />
             ) : (
@@ -503,6 +543,11 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
     const [comment, setComment] = React.useState('');
     const [sending, setSending] = React.useState(false);
     const envText = formatFeedbackEnv(item.env);
+    const hasOfficialReply = Boolean(item.fixedInVersion || item.adminNote);
+    // What was already here when the item opened; anything later arrives with an entrance.
+    const opened = React.useRef<{ comments: ReadonlySet<string>; officialReply: boolean } | null>(null);
+    if (!opened.current) opened.current = { comments: new Set(item.comments.map((entry) => entry.id)), officialReply: hasOfficialReply };
+    const openedWith = opened.current;
     const meta = [item.authorName, item.authorDepartment, feedbackRelativeTime(item.createdAt)].filter(Boolean).join(' · ');
 
     const sendComment = async () => {
@@ -559,8 +604,8 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
                     <Text numberOfLines={2} style={styles.metaText}>{envText}</Text>
                 </View>
             ) : null}
-            {item.fixedInVersion || item.adminNote ? (
-                <View testID="feedback-official-callout" style={[styles.callout, { backgroundColor: tones.neutral.bg, borderColor: tones.neutral.border }]}>
+            {hasOfficialReply ? (
+                <View testID="feedback-official-callout" {...(openedWith.officialReply ? {} : ITEM_ENTER)} style={[styles.callout, { backgroundColor: tones.neutral.bg, borderColor: tones.neutral.border }]}>
                     {item.fixedInVersion ? <Text style={[styles.calloutTitle, { color: tones.success.fg }]}>{t('lmc.feedback.fixedIn', { version: item.fixedInVersion })}</Text> : null}
                     {item.adminNote ? <Text selectable style={styles.detailBody}>{item.adminNote}</Text> : null}
                     {item.statusUpdatedByName ? <Text style={styles.metaText}>{t('lmc.feedback.statusUpdatedBy', { name: item.statusUpdatedByName })}</Text> : null}
@@ -570,7 +615,7 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
             <Text style={styles.sectionTitle}>{t('lmc.feedback.comments', { count: item.commentCount })}</Text>
             {item.comments.length === 0 ? <Text style={styles.metaText}>{t('lmc.feedback.noComments')}</Text> : null}
             {item.comments.map((entry) => (
-                <View key={entry.id} style={[styles.comment, { borderColor: colors.border }]}>
+                <View key={entry.id} testID={`feedback-comment-${entry.id}`} {...(openedWith.comments.has(entry.id) ? {} : ITEM_ENTER)} style={[styles.comment, { borderColor: colors.border }]}>
                     <View style={styles.commentHead}>
                         <Text numberOfLines={1} style={styles.commentAuthor}>{entry.authorName}</Text>
                         {entry.isOfficial ? (
@@ -831,7 +876,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                 />
                 <View style={styles.thumbRow}>
                     {images.map((image) => (
-                        <View key={image.id} style={[styles.thumb, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
+                        <View key={image.id} {...ITEM_ENTER} style={[styles.thumb, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
                             <Pressable accessibilityRole="imagebutton" accessibilityLabel={t('lmc.feedback.openScreenshot')} onPress={() => openImagePreview(image.dataUrl, t('lmc.feedback.openScreenshot'))} style={styles.thumbPress}>
                                 <Image source={{ uri: image.dataUrl }} style={styles.thumbImage} resizeMode="cover" />
                             </Pressable>
@@ -902,6 +947,7 @@ const styles = StyleSheet.create((theme) => ({
     tabsScroll: { flex: 1, minWidth: 0 },
     tabs: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     tabsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    chipThumb: { top: 0, height: 30, borderRadius: 8, borderWidth: 1 },
     chip: { minWidth: 56, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chipText: { fontSize: 13 },
     primaryButton: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 32, paddingHorizontal: 12, borderRadius: 8 },
