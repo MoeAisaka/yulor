@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     browseMachineDirectories,
     isBlockedLocalOpenExtension,
+    launchOsFile,
     normalizeDownloadDirInput,
     resolveMachineDefaultDownloadDir,
     sanitizeLocalFileName,
@@ -13,11 +14,25 @@ import {
 } from './localFileOpen';
 
 describe('localFileOpen', () => {
-    it('sanitizes traversal, separators, and unsafe characters from filenames', () => {
+    it('sanitizes traversal, separators, and shell/cmd metacharacters from filenames', () => {
         expect(sanitizeLocalFileName('../../evil/report<1>.html')).toBe('report_1_.html');
         expect(sanitizeLocalFileName('C:\\Users\\a\\demo.xlsx')).toBe('demo.xlsx');
         expect(sanitizeLocalFileName('...hidden')).toBe('hidden');
         expect(sanitizeLocalFileName('')).toBe('yulor-file');
+        expect(sanitizeLocalFileName('a&calc^%PATH%!x(1);|$(id)`uname`.pdf')).toBe('a_calc__PATH__x(1)___(id)_uname_.pdf');
+        expect(sanitizeLocalFileName('Q4 Report (Final).pdf')).toBe('Q4 Report (Final).pdf');
+    });
+
+    it('launches Windows files via PowerShell Start-Process -LiteralPath $env:YULOR_OPEN_TARGET (never cmd.exe /c start)', async () => {
+        const execSpy = vi.fn().mockResolvedValue({ stdout: '', stderr: '' });
+        const target = 'C:\\Users\\alice\\Downloads\\Yulor\\report & calc.pdf';
+        await launchOsFile(target, false, 'win32', execSpy as any);
+        expect(execSpy).toHaveBeenCalledTimes(1);
+        const [bin, args, opts] = execSpy.mock.calls[0];
+        expect(bin).toBe('powershell.exe');
+        expect(args).toEqual(['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -LiteralPath $env:YULOR_OPEN_TARGET']);
+        expect(opts.env.YULOR_OPEN_TARGET).toBe(target);
+        expect(opts.windowsHide).toBe(true);
     });
 
     it('validates and expands POSIX and Windows download paths while rejecting relative, NUL, and UNC paths', () => {

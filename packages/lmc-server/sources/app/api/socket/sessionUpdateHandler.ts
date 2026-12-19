@@ -536,16 +536,17 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                 if (!session) {
                     return;
                 }
+                const isWebOrUserScoped = connection.connectionType === 'user-scoped' || socket.data?.authKind === 'web';
                 const payloadBytes = typeof message === 'string' ? Buffer.byteLength(message, 'utf8') : 0;
                 recordAccountTraffic({
                     accountId: userId,
-                    rxBytes: connection.connectionType === 'user-scoped' ? payloadBytes : 0,
-                    txBytes: connection.connectionType === 'session-scoped' ? payloadBytes : 0,
-                    countRequest: connection.connectionType === 'user-scoped',
+                    rxBytes: isWebOrUserScoped ? payloadBytes : 0,
+                    txBytes: !isWebOrUserScoped && connection.connectionType === 'session-scoped' ? payloadBytes : 0,
+                    countRequest: isWebOrUserScoped,
                 });
 
                 // Authoritative fail-closed server-side prompt guardrails & model policy check
-                if (connection.connectionType === 'user-scoped' && multiAccountEnabled() && typeof message === 'string') {
+                if (isWebOrUserScoped && multiAccountEnabled() && typeof message === 'string') {
                     try {
                         await enforceEncryptedUserMessageGovernance({
                             accountId: userId,
@@ -565,7 +566,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
                     }
                 }
                 // A turn typed in the web or the app is never a robot turn, even on a session a robot also answers.
-                if (connection.connectionType === 'user-scoped') clearActiveBotTurnChannel(sid);
+                if (isWebOrUserScoped) clearActiveBotTurnChannel(sid);
                 let useLocalId = typeof localId === 'string' ? localId : null;
 
                 // Create encrypted message

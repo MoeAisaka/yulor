@@ -237,7 +237,10 @@ export async function claudeLocal(opts: {
             args.push('--append-system-prompt', baseSystemPrompt);
 
             if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-                tempMcpConfigPath = join(tmpdir(), `lmc-claude-mcp-${process.pid}-${randomUUID()}.json`);
+                const customTmp = opts.claudeEnvVars?.TMPDIR?.trim() || process.env.TMPDIR?.trim();
+                const baseTmp = customTmp || tmpdir();
+                if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
+                tempMcpConfigPath = join(baseTmp, `lmc-claude-mcp-${process.pid}-${randomUUID()}.json`);
                 writeFileSync(tempMcpConfigPath, JSON.stringify({ mcpServers: opts.mcpServers }), { mode: 0o600, flag: 'wx' });
                 args.push('--mcp-config', tempMcpConfigPath);
             }

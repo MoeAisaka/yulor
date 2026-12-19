@@ -207,21 +207,33 @@ export function createRpcCallBucket(
     };
 }
 
+const MAX_RPC_METHOD_LENGTH = 256;
+const MAX_RPC_REGISTRATIONS_PER_SOCKET = 128;
+
 export function rpcHandler(userId: string, socket: Socket, io: Server) {
     const rpcCallBucket = createRpcCallBucket();
 
     socket.on('rpc-register', (data: any) => {
         try {
+            if (socket.data?.authKind === 'web' || socket.data?.clientType === 'user-scoped') {
+                socket.emit('rpc-error', { type: 'register', error: 'Browser sockets cannot register RPC methods' });
+                return;
+            }
             const { method } = data ?? {};
-            if (!method || typeof method !== 'string') {
+            if (!method || typeof method !== 'string' || method.length > MAX_RPC_METHOD_LENGTH) {
                 socket.emit('rpc-error', { type: 'register', error: 'Invalid method name' });
+                return;
+            }
+            const existingMap = (socket.data.rpcRegisteredAt ?? {}) as Record<string, number>;
+            if (!Object.prototype.hasOwnProperty.call(existingMap, method) && Object.keys(existingMap).length >= MAX_RPC_REGISTRATIONS_PER_SOCKET) {
+                socket.emit('rpc-error', { type: 'register', error: 'Too many RPC methods registered on this socket' });
                 return;
             }
             const room = rpcRoom(userId, method);
             // Stamp before joining so any concurrent lookup that sees us in the
             // room also sees our registration order.
             const mySeq = nextRegistrationSeq();
-            socket.data.rpcRegisteredAt = { ...(socket.data.rpcRegisteredAt ?? {}), [method]: mySeq };
+            socket.data.rpcRegisteredAt = { ...existingMap, [method]: mySeq };
             socket.join(room);
             socket.emit('rpc-registered', { method });
             evictStaleRpcSockets(io, room, method, socket.id, mySeq).catch((error) => {

@@ -117,7 +117,9 @@ export async function shouldRefusePendingRequest(
     const pathname = requestPathname(input.url);
     if (isPendingApprovalAllowedRoute(input.method, pathname)) return false;
     if (input.verifiedUserId) return isPendingApprovalBlocked(input.verifiedUserId, deps.lookupRole);
-    if (input.hasBearer || !isApiPath(pathname)) return false;
+    // Even when a dummy/invalid Authorization header is supplied alongside a pending session cookie
+    // (for example targeting cookie-authenticated `/v1/lmc/identity`), still check session cookies.
+    if (!isApiPath(pathname)) return false;
     const tokens = readSessionCookies(input.cookie);
     if (tokens.length === 0) return false;
     for (const token of tokens) {

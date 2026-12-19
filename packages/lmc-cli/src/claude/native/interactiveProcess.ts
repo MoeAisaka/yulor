@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { NativeTerminalRelay, nativeComposerReady, type NativeScreen } from './terminalRelay';
@@ -37,7 +37,10 @@ export async function startNativeInteractiveProcess(options: {
     let screen: NativeScreen = { lines: [], cursor: { x: 0, y: 0 }, composer: false };
     let writes = Promise.resolve();
     let exited = false;
-    const directory = await mkdtemp(join(tmpdir(), 'lmc-native-'));
+    const customTmp = options.env?.TMPDIR?.trim() || process.env.TMPDIR?.trim();
+    const baseTmp = customTmp || tmpdir();
+    if (customTmp) await mkdir(baseTmp, { recursive: true, mode: 0o700 });
+    const directory = await mkdtemp(join(baseTmp, 'lmc-native-'));
     const nonce = randomUUID();
     const server = createServer(async (req, res) => {
         if (req.method !== 'POST' || req.url !== `/${nonce}`) { res.writeHead(404).end(); return; }
@@ -82,6 +85,7 @@ export async function startNativeInteractiveProcess(options: {
         const rawArgs = [options.resume ? '--resume' : '--session-id', options.sessionId,
             ...options.args ?? [], '--settings', settings, '--ax-screen-reader'];
         const wrapped = wrapCommandForSharedLinuxSandbox(options.executable, rawArgs, {
+            engine: 'claude',
             cwd: options.cwd,
             env,
             attachTty: true,

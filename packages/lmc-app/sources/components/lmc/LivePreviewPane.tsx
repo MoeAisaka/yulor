@@ -325,8 +325,10 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                 ) : viewMode === 'iframe' && Platform.OS === 'web' ? (
                     <View style={{ height: 560, borderRadius: 10, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.divider }}>
                         {React.createElement('iframe', {
-                            src: activeUrl,
+                            src: /^https?:\/\//i.test(activeUrl) ? activeUrl : 'about:blank',
                             title: livePreview?.title || 'Live Preview',
+                            sandbox: 'allow-scripts allow-forms allow-same-origin allow-modals allow-downloads',
+                            referrerPolicy: 'no-referrer',
                             style: { width: '100%', height: '100%', border: '0', background: '#FFFFFF' },
                         })}
                     </View>

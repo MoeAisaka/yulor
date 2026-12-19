@@ -135,6 +135,7 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -824,6 +825,199 @@ function prepareAllowlistedArgv(command, cwd, policy) {
           ruleId: 'argv_syntax_blocked',
           reason: 'find -exec/-execdir/-ok/-okdir is disabled in argv-allowlist mode.',
         };
+      }
+    }
+  }
+  if (canonicalName === 'node' || canonicalName === 'nodejs' || canonicalName === 'bun' || canonicalName === 'deno') {
+    const firstArg = restArgs[0] || '';
+    if (canonicalName === 'deno' && firstArg.toLowerCase() === 'eval') {
+      return {
+        ok: false,
+        ruleId: 'argv_code_exec_blocked',
+        reason: 'deno eval is disabled in argv-allowlist mode.',
+      };
+    }
+    const scanAll = firstArg.startsWith('-') || canonicalName === 'deno';
+    if (scanAll) {
+      for (const rawArg of restArgs) {
+        const arg = String(rawArg);
+        if (arg === '--') break;
+        const lower = arg.toLowerCase();
+        if (
+          lower === '--eval' || lower.startsWith('--eval=') ||
+          lower === '--print' || lower.startsWith('--print=') ||
+          lower === '--require' || lower.startsWith('--require=') ||
+          lower === '--import' || lower.startsWith('--import=') ||
+          lower === '-e' || lower === '-p' || lower === '-r' ||
+          (!lower.startsWith('--') && /^-[a-z]*[epr]/.test(lower))
+        ) {
+          return {
+            ok: false,
+            ruleId: 'argv_code_exec_blocked',
+            reason: 'Inline code-execution flags (-e/--eval/-p/--print/-r/--require/--import) are disabled for ' + canonicalName + ' in argv-allowlist mode.',
+          };
+        }
+        if (canonicalName === 'deno' && lower === 'eval') {
+          return {
+            ok: false,
+            ruleId: 'argv_code_exec_blocked',
+            reason: 'deno eval is disabled in argv-allowlist mode.',
+          };
+        }
+      }
+    }
+  }
+  if (canonicalName === 'python' || canonicalName === 'python3' || canonicalName === 'py') {
+    const SAFE_PYTHON_MODULES = new Set([
+      'pytest', 'unittest', 'mypy', 'ruff', 'flake8', 'black', 'isort',
+      'compileall', 'py_compile', 'json.tool', 'venv',
+    ]);
+    const firstArg = restArgs[0] || '';
+    if (firstArg.startsWith('-')) {
+      for (let i = 0; i < restArgs.length; i += 1) {
+        const arg = String(restArgs[i]);
+        if (arg === '--') break;
+        const lower = arg.toLowerCase();
+        if (lower === '-c' || (!lower.startsWith('--') && /^-[a-z]*c/.test(lower))) {
+          return {
+            ok: false,
+            ruleId: 'argv_code_exec_blocked',
+            reason: 'Inline code execution flag (-c) is disabled for ' + canonicalName + ' in argv-allowlist mode.',
+          };
+        }
+        if (lower === '-m' || (!lower.startsWith('--') && /^-[a-z]*m/.test(lower))) {
+          const attachedMod = lower.length > 2 && lower.startsWith('-m') ? arg.slice(2) : '';
+          const modName = (attachedMod || String(restArgs[i + 1] || '')).trim().toLowerCase();
+          if (!SAFE_PYTHON_MODULES.has(modName)) {
+            return {
+              ok: false,
+              ruleId: 'argv_code_exec_blocked',
+              reason: 'Module execution (-m ' + (modName || '?') + ') is disabled for ' + canonicalName + ' in argv-allowlist mode.',
+            };
+          }
+          if (!attachedMod) i += 1;
+          break;
+        }
+      }
+    }
+  }
+  if (canonicalName === 'git') {
+    const GIT_GLOBAL_VAL_FLAGS = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--list-cmds']);
+    const SAFE_GIT_CONFIG_KEYS = new Set([
+      'core.quotepath', 'color.ui', 'color.status', 'color.diff', 'color.branch',
+      'i18n.logoutputencoding', 'i18n.commitencoding',
+    ]);
+    const isSafeGitConfigPair = (pair) => {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) return false;
+      const key = pair.slice(0, idx).trim().toLowerCase();
+      return SAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith('advice.');
+    };
+    let seenSubcmd = false;
+    let skipNextGlobalVal = false;
+    for (let i = 0; i < restArgs.length; i += 1) {
+      const arg = String(restArgs[i]);
+      if (arg === '--') break;
+      const lower = arg.toLowerCase();
+      if (
+        lower === '--config-env' || lower.startsWith('--config-env=') ||
+        lower === '--upload-pack' || lower.startsWith('--upload-pack=') ||
+        lower === '--receive-pack' || lower.startsWith('--receive-pack=') ||
+        lower === '--exec-path' || lower.startsWith('--exec-path=')
+      ) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'Dangerous git execution option (' + arg + ') is disabled in argv-allowlist mode.',
+        };
+      }
+      if (!seenSubcmd) {
+        if (skipNextGlobalVal) {
+          skipNextGlobalVal = false;
+          continue;
+        }
+        if (GIT_GLOBAL_VAL_FLAGS.has(arg)) {
+          skipNextGlobalVal = true;
+          continue;
+        }
+        if (arg === '-c' || arg.startsWith('-c') || lower === '--config' || lower.startsWith('--config=')) {
+          const attached = arg === '-c'
+            ? ''
+            : (arg.startsWith('-c') ? arg.slice(2) : (lower.startsWith('--config=') ? arg.slice('--config='.length) : ''));
+          const pair = attached || String(restArgs[i + 1] || '');
+          if (!isSafeGitConfigPair(pair)) {
+            return {
+              ok: false,
+              ruleId: 'argv_code_exec_blocked',
+              reason: 'git -c / --config override (' + pair.split('=')[0] + ') is disabled in argv-allowlist mode.',
+            };
+          }
+          if (!attached) i += 1;
+          continue;
+        }
+        if (!arg.startsWith('-')) {
+          seenSubcmd = true;
+        }
+      } else {
+        const nextArg = i + 1 < restArgs.length ? String(restArgs[i + 1]) : '';
+        if (
+          lower.startsWith('--config=') ||
+          (arg.startsWith('-c') && arg.length > 2 && arg.includes('=')) ||
+          ((arg === '-c' || lower === '--config') && nextArg.includes('='))
+        ) {
+          const pair = lower.startsWith('--config=')
+            ? arg.slice('--config='.length)
+            : (arg.startsWith('-c') && arg.length > 2 ? arg.slice(2) : nextArg);
+          if (!isSafeGitConfigPair(pair)) {
+            return {
+              ok: false,
+              ruleId: 'argv_code_exec_blocked',
+              reason: 'git config injection (-c <key>=<value>) is disabled in argv-allowlist mode.',
+            };
+          }
+        }
+      }
+    }
+  }
+  if (canonicalName === 'npm' || canonicalName === 'npx' || canonicalName === 'pnpm' || canonicalName === 'pnpx' || canonicalName === 'yarn' || canonicalName === 'bunx') {
+    const PKG_VAL_FLAGS = new Set(['-C', '--dir', '--prefix', '--filter', '-F', '--cwd', '-w', '--workspace']);
+    let skipNextVal = false;
+    let seenPositional = false;
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      if (arg === '--') break;
+      const lower = arg.toLowerCase();
+      if (lower === '--script-shell' || lower.startsWith('--script-shell=')) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: '--script-shell is disabled in argv-allowlist mode.',
+        };
+      }
+      if (canonicalName === 'npx' && (lower === '-c' || lower === '--call' || lower.startsWith('--call='))) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'npx -c/--call shell execution is disabled in argv-allowlist mode.',
+        };
+      }
+      if (skipNextVal) {
+        skipNextVal = false;
+        continue;
+      }
+      if (PKG_VAL_FLAGS.has(arg)) {
+        skipNextVal = true;
+        continue;
+      }
+      if (!seenPositional && !arg.startsWith('-')) {
+        seenPositional = true;
+        if (lower === 'exec' || lower === 'dlx') {
+          return {
+            ok: false,
+            ruleId: 'argv_code_exec_blocked',
+            reason: canonicalName + ' ' + lower + ' is disabled in argv-allowlist mode.',
+          };
+        }
       }
     }
   }
@@ -6549,12 +6743,18 @@ const server = http.createServer(async (req, res) => {
         break;
       case '/rpc/file/open':
         result = await (async () => {
+          if (!policy.allowFsWrite) {
+            return { ok: false, blocked: true, error: 'File writes are disabled by device security policy (allowFsWrite=false).' };
+          }
           const rawName = typeof body?.name === 'string' ? body.name : '';
-          const safeName = (rawName.split(/[/\\\\]/).pop() || '').replace(/[\\x00-\\x1f\\x7f<>:"|?*]/g, '_').replace(/^\\.+/, '').trim().slice(0, 160) || 'yulor-file';
-          const reveal = body?.reveal === true;
+          const safeName = (rawName.split(/[/\\\\]/).pop() || '').replace(/[\\x00-\\x1f\\x7f<>:"|?*&^%!;$\`]/g, '_').replace(/^\\.+/, '').trim().slice(0, 160) || 'yulor-file';
+          const mode = body?.mode === 'save' || body?.mode === 'reveal' || body?.mode === 'open'
+            ? body.mode
+            : (body?.reveal === true ? 'reveal' : 'open');
+          const reveal = mode === 'reveal';
           const blockedExts = new Set(['.app','.command','.terminal','.webloc','.scpt','.applescript','.sh','.bash','.zsh','.bat','.cmd','.ps1','.exe','.msi','.vbs','.vbe','.js','.jse','.wsf','.wsh','.scr','.com','.pif','.cpl','.hta','.pkg','.dmg','.jar','.lnk','.reg']);
           const ext = path.extname(safeName).toLowerCase();
-          if (!reveal && ext && blockedExts.has(ext)) {
+          if (mode === 'open' && ext && blockedExts.has(ext)) {
             return { ok: false, blocked: true, error: 'Blocked executable extension: ' + ext };
           }
           if (typeof body?.contentBase64 !== 'string' || !body.contentBase64.trim()) {
@@ -6564,24 +6764,110 @@ const server = http.createServer(async (req, res) => {
           if (buf.length > 100 * 1024 * 1024) {
             return { ok: false, error: 'file_too_large' };
           }
-          const dir = path.join(os.homedir(), 'Downloads', 'Yulor');
-          mkdirSync(dir, { recursive: true });
-          const targetPath = path.join(dir, safeName);
-          writeFileSync(targetPath, buf);
-          await new Promise((resolveLaunch, rejectLaunch) => {
-            if (process.platform === 'darwin') {
-              execFile('open', reveal ? ['-R', targetPath] : [targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
-            } else if (process.platform === 'win32') {
-              if (reveal) {
-                execFile('explorer.exe', ['/select,' + targetPath], { timeout: 10000, windowsHide: true }, () => resolveLaunch());
-              } else {
-                execFile('cmd.exe', ['/c', 'start', '', targetPath], { timeout: 10000, windowsHide: true }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+          const canonicalHome = resolveCanonicalPath(HOME_DIR);
+          const downloadsDir = path.join(HOME_DIR, 'Downloads');
+          const dir = path.join(downloadsDir, 'Yulor');
+          const isInsideDir = (childPath, parentPath) => {
+            const c = process.platform === 'win32' ? childPath.toLowerCase() : childPath;
+            const p = process.platform === 'win32' ? parentPath.toLowerCase() : parentPath;
+            return c === p || c.startsWith(p + path.sep);
+          };
+          for (const checkDir of [downloadsDir, dir]) {
+            try {
+              const st = lstatSync(checkDir);
+              if (st.isSymbolicLink()) {
+                const resolvedSym = resolveCanonicalPath(checkDir);
+                if (!isInsideDir(resolvedSym, canonicalHome)) {
+                  return { ok: false, blocked: true, error: 'Refused: download directory symlink escapes user home directory.' };
+                }
               }
-            } else {
-              execFile('xdg-open', [reveal ? dir : targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+            } catch (e) {
+              if (e && e.code !== 'ENOENT') {
+                return { ok: false, error: 'Unable to inspect download directory: ' + String(e.message || e) };
+              }
             }
-          });
-          return { ok: true, path: targetPath, name: safeName, bytes: buf.length, revealed: reveal };
+          }
+          mkdirSync(dir, { recursive: true });
+          const resolvedDir = realpathSync(dir);
+          if (!isInsideDir(resolvedDir, canonicalHome)) {
+            return { ok: false, blocked: true, error: 'Refused: resolved download directory escapes user home directory.' };
+          }
+          // Dedicated ~/Downloads/Yulor inbox stays usable even when policy.allowedRoots scopes coding workspaces.
+          const openFlags =
+            fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_EXCL |
+            (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+          const buildDisambiguated = (baseName, index) => {
+            const e = path.extname(baseName);
+            const stem = e ? baseName.slice(0, -e.length) : baseName;
+            const suffix = ' (' + index + ')';
+            const maxStemLen = Math.max(1, 160 - e.length - suffix.length);
+            return stem.slice(0, maxStemLen) + suffix + e;
+          };
+          let targetPath = '';
+          let finalName = safeName;
+          for (let attempt = 0; attempt <= 99; attempt += 1) {
+            const candidateName = attempt === 0 ? safeName : buildDisambiguated(safeName, attempt);
+            const candidatePath = path.join(resolvedDir, candidateName);
+            if (path.dirname(candidatePath) !== resolvedDir) {
+              return { ok: false, error: 'invalid_target_path' };
+            }
+            try {
+              const fd = openSync(candidatePath, openFlags, 0o600);
+              try {
+                writeFileSync(fd, buf);
+              } finally {
+                closeSync(fd);
+              }
+              targetPath = candidatePath;
+              finalName = candidateName;
+              break;
+            } catch (writeErr) {
+              const code = writeErr && writeErr.code;
+              if (code === 'ELOOP') {
+                return { ok: false, blocked: true, error: 'Refused: target path is a symlink.' };
+              }
+              if (code === 'EEXIST') {
+                if (attempt === 0) {
+                  let existing = null;
+                  try { existing = lstatSync(candidatePath); } catch {}
+                  if (existing && existing.isSymbolicLink()) {
+                    return { ok: false, blocked: true, error: 'Refused: target path is a symlink.' };
+                  }
+                  if (existing && existing.isDirectory()) {
+                    return { ok: false, error: 'Target path is an existing directory.' };
+                  }
+                }
+                continue;
+              }
+              throw writeErr;
+            }
+          }
+          if (!targetPath) {
+            return { ok: false, error: 'Too many conflicting filenames in download directory.' };
+          }
+          if (mode !== 'save') {
+            await new Promise((resolveLaunch, rejectLaunch) => {
+              if (process.platform === 'darwin') {
+                execFile('open', reveal ? ['-R', targetPath] : [targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+              } else if (process.platform === 'win32') {
+                if (reveal) {
+                  execFile('explorer.exe', ['/select,' + targetPath], { timeout: 10000, windowsHide: true }, () => resolveLaunch());
+                } else {
+                  execFile(
+                    'powershell.exe',
+                    ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -LiteralPath $env:YULOR_OPEN_TARGET'],
+                    { env: { ...process.env, YULOR_OPEN_TARGET: targetPath }, timeout: 10000, windowsHide: true },
+                    (e) => e ? rejectLaunch(e) : resolveLaunch(),
+                  );
+                }
+              } else {
+                execFile('xdg-open', [reveal ? resolvedDir : targetPath], { timeout: 10000 }, (e) => e ? rejectLaunch(e) : resolveLaunch());
+              }
+            });
+          }
+          return { ok: true, path: targetPath, name: finalName, bytes: buf.length, revealed: reveal, mode };
         })();
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'file_open ' + String(body?.name || '').slice(0, 80), reason: result.ok ? undefined : result.error }, member.memberId);
         break;

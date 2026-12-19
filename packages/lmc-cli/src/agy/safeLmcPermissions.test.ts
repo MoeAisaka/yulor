@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
-import { isGroupSafeMcpPermissionRequest, isSafeReadonlyLmcPermissionRequest } from './AgyAcpSession';
+import {
+    isGroupSafeMcpPermissionRequest,
+    isSafeChangeTitlePermissionRequest,
+    isSafeReadonlyLmcPermissionRequest,
+} from './AgyAcpSession';
 
 describe('isSafeReadonlyLmcPermissionRequest', () => {
     it('auto-allows safe read-only and self-report lmc tools in both call_mcp_tool and direct forms', () => {
@@ -185,9 +189,27 @@ describe('isGroupSafeMcpPermissionRequest', () => {
 
     it('is wired into runAgy at startup and before anything else on a Marketplace update', () => {
         const src = readFileSync(new URL('./runAgy.ts', import.meta.url), 'utf8');
+        expect(src).toContain('groupSafeOnly: marketplaceBundle?.groupSafeOnly === true');
         expect(src).toContain('groupSafeMcpServers: initialGroupSafeAccess.mcpServers');
         expect(src).toContain('groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem');
         expect(src).toContain("confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true");
         expect(src).toMatch(/onUpdated: \(nextBundle\) => \{\s*(?:\/\/[^\n]*\s*)*refreshGroupSafeAccess\(nextBundle\);/);
+    });
+
+    it('restricts isSafeChangeTitlePermissionRequest strictly to change_title', () => {
+        expect(isSafeChangeTitlePermissionRequest({
+            toolCall: { name: 'mcp__lmc__change_title', rawInput: { title: 'Group Q&A' } },
+        })).toBe(true);
+        expect(isSafeChangeTitlePermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: 'change_title', Arguments: { title: 'Group Q&A' } } },
+        })).toBe(true);
+        for (const blockedTool of ['list_sessions', 'read_session_transcript', 'get_quota_status', 'list_machines', 'search_sessions']) {
+            expect(isSafeChangeTitlePermissionRequest({
+                toolCall: { name: `mcp__lmc__${blockedTool}`, rawInput: {} },
+            }), blockedTool).toBe(false);
+            expect(isSafeChangeTitlePermissionRequest({
+                toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: blockedTool, Arguments: {} } },
+            }), blockedTool).toBe(false);
+        }
     });
 });

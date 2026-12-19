@@ -186,6 +186,12 @@ export function startSocket(app: Fastify) {
             if (!scope || clientType !== 'session-scoped' || sessionId !== scope.sessionId) return next(new Error('Runtime scope rejected'));
             socket.data.runtimeScope = scope;
         }
+        // Browser `web` tokens may only connect as `user-scoped`: allowing a browser token
+        // to impersonate a `session-scoped` runner or `machine-scoped` daemon would bypass
+        // user-message governance and allow forged `usage-report-v2` / RPC registrations.
+        if (verified.kind === 'web' && (clientType === 'session-scoped' || clientType === 'machine-scoped')) {
+            return next(new Error('Web token cannot bind session or machine scope'));
+        }
 
         // A read grant never authorizes impersonating the owning Agent. Scope
         // identifiers supplied in the handshake must belong to this account.

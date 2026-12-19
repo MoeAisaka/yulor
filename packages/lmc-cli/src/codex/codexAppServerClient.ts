@@ -779,6 +779,7 @@ export class CodexAppServerClient {
         const launch = this.sandboxEnabled
             ? { command, args }
             : wrapCommandForSharedLinuxSandbox(command, args, {
+                engine: 'codex',
                 cwd: this.isolationOptions?.workspaceDir || process.cwd(),
                 env,
             });

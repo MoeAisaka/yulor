@@ -1,6 +1,7 @@
 import { Fastify } from "../types";
 import { debug } from "@/utils/log";
 import { auth } from "@/app/auth/auth";
+import { GLOBAL_BODY_LIMIT } from "@/app/api/bodyLimits";
 import { parseRuntimeScope, allowsRuntimeHttp } from '@/lmc/access/runtimeScope';
 import { db } from '@/storage/db';
 import { PENDING_APPROVAL_BODY, extractAuthorizationToken, parseBearerAuthorization, shouldRefusePendingRequest, type PendingGuardDeps } from '@/lmc/access/pendingApproval';
@@ -11,6 +12,33 @@ const pendingGuardDeps: PendingGuardDeps = {
 };
 
 export function enableAuthentication(app: Fastify) {
+    // Reject unauthenticated or pending-approval requests to large-body routes (> GLOBAL_BODY_LIMIT)
+    // BEFORE Fastify buffers or JSON-parses 10 MiB–1 GiB payloads in memory/disk.
+    app.addHook('onRequest', async (request: any, reply: any) => {
+        const method = typeof request.method === 'string' ? request.method.toUpperCase() : 'GET';
+        if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+        const routeBodyLimit = (request.routeOptions as { bodyLimit?: number } | undefined)?.bodyLimit;
+        if (typeof routeBodyLimit !== 'number' || routeBodyLimit <= GLOBAL_BODY_LIMIT) return;
+        const parsedBearer = parseBearerAuthorization(request.headers.authorization);
+        if (!parsedBearer.isBearer || !parsedBearer.token) {
+            return reply.code(401).send({ error: 'Missing authorization header' });
+        }
+        const verified = await auth.verifyToken(parsedBearer.token);
+        if (!verified) {
+            return reply.code(401).send({ error: 'Invalid token' });
+        }
+        request.verifiedAuth = verified;
+        if (await shouldRefusePendingRequest({
+            method,
+            url: request.url,
+            verifiedUserId: verified.userId,
+            hasBearer: true,
+            cookie: request.headers.cookie,
+        }, pendingGuardDeps)) {
+            return reply.code(403).send(PENDING_APPROVAL_BODY);
+        }
+    });
+
     // Covers routes with custom authentication (including routes accepting a bare Authorization token)
     // as well as app.authenticate.
     app.addHook('preHandler', async (request: any, reply: any) => {
@@ -18,7 +46,9 @@ export function enableAuthentication(app: Fastify) {
         const parsedBearer = parseBearerAuthorization(header);
         const rawToken = parsedBearer.isBearer ? parsedBearer.token : extractAuthorizationToken(header);
         const hasAuthHeader = rawToken !== null;
-        const verified = hasAuthHeader ? await auth.verifyToken(rawToken) : null;
+        const verified = hasAuthHeader
+            ? (parsedBearer.isBearer && request.verifiedAuth !== undefined ? request.verifiedAuth : await auth.verifyToken(rawToken))
+            : null;
         if (parsedBearer.isBearer) request.verifiedAuth = verified;
         // Self-onboarded accounts waiting for an administrator: fail closed outside the allowlist.
         if (await shouldRefusePendingRequest({

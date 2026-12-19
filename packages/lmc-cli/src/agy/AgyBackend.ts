@@ -154,6 +154,8 @@ export interface AgyBackendOptions {
   repairConversationMedia?: (conversationId: string) => AgyConversationMediaRepairResult;
   /** Optional override for capturing the agy executable fingerprint (used by unit tests). */
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
+  /** True when running in DingTalk group-bot sandbox (`groupSafeOnly`). */
+  groupSafeOnly?: boolean;
   /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
   groupSafeMcpServers?: Iterable<string>;
   /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools. */
@@ -312,7 +314,7 @@ export class AgyBackend implements AgentBackend {
     this.printCloseSigtermMs = opts.acpCloseSigtermMs ?? DEFAULT_PRINT_CLOSE_SIGTERM_MS;
     this.printCloseSigkillMs = opts.acpCloseSigkillMs ?? DEFAULT_PRINT_CLOSE_SIGKILL_MS;
     this.log = opts.log ?? (() => {});
-    this.spawnFn = opts.spawnFn ?? createSharedLinuxSandboxSpawn(spawn);
+    this.spawnFn = opts.spawnFn ?? createSharedLinuxSandboxSpawn(spawn, { engine: 'agy' });
     this.conversationId = opts.conversationId ?? null;
     this.onConversationId = opts.onConversationId;
     this.env = opts.env;
@@ -349,6 +351,7 @@ export class AgyBackend implements AgentBackend {
             closeSigtermMs: opts.acpCloseSigtermMs,
             closeSigkillMs: opts.acpCloseSigkillMs,
             captureBinaryFingerprint: opts.captureBinaryFingerprint,
+            groupSafeOnly: opts.groupSafeOnly,
             groupSafeMcpServers: opts.groupSafeMcpServers,
             groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,
             groupSafeReadOnlyNmem: opts.groupSafeReadOnlyNmem,
@@ -367,8 +370,9 @@ export class AgyBackend implements AgentBackend {
     servers: Iterable<string>,
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
+    groupSafeOnly?: boolean,
   ): void {
-    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem);
+    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem, groupSafeOnly);
   }
 
   /** Update the model applied to subsequent turns. */

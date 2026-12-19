@@ -5,6 +5,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import {
+    classifyIpAddress,
+    isStrictlyPublicIp,
+    resolveAndPinHost,
+    type HostLookup,
+} from '@/modules/security/networkSsrfGuard';
 import { killProcessTreeAsync, killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface PreviewViewport {
@@ -108,42 +114,58 @@ export function resolveViewport(preset?: 'desktop' | 'mobile'): PreviewViewport 
     return { width: 1280, height: 800, preset: 'desktop' };
 }
 
+export function isLoopbackPreviewHostname(hostname: string): boolean {
+    const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (!clean) return false;
+    if (clean === 'localhost' || clean.endsWith('.localhost')) return true;
+    return classifyIpAddress(clean) === 'loopback';
+}
+
 function isBlockedPreviewHost(hostname: string): boolean {
-    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
     if (!host) return true;
     if (
         host === '169.254.169.254'
+        || host === '100.100.100.200'
         || host === 'metadata.google.internal'
         || host === 'metadata.goog'
+        || host === 'metadata.azure.internal'
+        || host === 'instance-data'
+        || host === 'instance-data.ec2.internal'
         || host === 'fd00:ec2::254'
         || host === '0.0.0.0'
         || host === '::'
     ) {
         return true;
     }
-    const ipv4Mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
-        ?? host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-    let ipv4 = host;
-    if (ipv4Mapped) {
-        if (ipv4Mapped.length === 2) {
-            ipv4 = ipv4Mapped[1];
-        } else {
-            const hi = parseInt(ipv4Mapped[1], 16);
-            const lo = parseInt(ipv4Mapped[2], 16);
-            ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-        }
-    }
-    const v4 = ipv4.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (v4) {
-        const a = Number(v4[1]);
-        const b = Number(v4[2]);
-        if (a === 169 && b === 254) return true;
-        if (a === 0) return true;
-    }
-    if (host.includes(':') && /^fe[89ab][0-9a-f]:/i.test(host)) {
+    const kind = classifyIpAddress(host);
+    if (kind !== 'invalid' && kind !== 'loopback' && kind !== 'public') {
         return true;
     }
     return false;
+}
+
+export async function validatePreviewUrlTarget(
+    rawUrl: string,
+    opts?: { allowLoopback?: boolean; lookup?: HostLookup },
+): Promise<{ ok: true; url: string; isLoopback: boolean } | { ok: false; error: string }> {
+    const normalized = normalizePreviewUrl({ url: rawUrl });
+    if (!normalized.ok) return normalized;
+    const parsed = new URL(normalized.url);
+    if (isLoopbackPreviewHostname(parsed.hostname)) {
+        if (opts?.allowLoopback === false) {
+            return { ok: false, error: 'Preview URL target is blocked for security reasons.' };
+        }
+        return { ok: true, url: parsed.toString(), isLoopback: true };
+    }
+    const pinned = await resolveAndPinHost(parsed.hostname, {
+        isAllowed: isStrictlyPublicIp,
+        lookup: opts?.lookup,
+    });
+    if (!pinned.ok) {
+        return { ok: false, error: 'Preview URL target is blocked for security reasons.' };
+    }
+    return { ok: true, url: parsed.toString(), isLoopback: false };
 }
 
 /** Dev-server executables preview_start may launch. Anything else (or a shell) is refused. */
@@ -422,7 +444,7 @@ async function waitForHttpEndpoint(url: string, timeoutMs: number): Promise<bool
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         try {
-            const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(1500) });
+            const res = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(1500) });
             if (res.status > 0) return true;
         } catch {}
         await new Promise((r) => setTimeout(r, 250));
@@ -676,7 +698,7 @@ export class WorkspacePreviewManager {
 
     constructor(
         private readonly defaultCwd: string,
-        private readonly options: { disableCdp?: boolean; extraEnv?: Record<string, string> } = {},
+        private readonly options: { disableCdp?: boolean; extraEnv?: Record<string, string>; hostLookup?: HostLookup } = {},
     ) {}
 
     async start(args: {
@@ -690,6 +712,11 @@ export class WorkspacePreviewManager {
     }): Promise<{ ok: true; preview: LivePreviewMeta; reachable: boolean } | { ok: false; error: string }> {
         const normalized = normalizePreviewUrl({ url: args.url, port: args.port });
         if (!normalized.ok) return normalized;
+        const validatedTarget = await validatePreviewUrlTarget(normalized.url, {
+            allowLoopback: true,
+            lookup: this.options.hostLookup,
+        });
+        if (!validatedTarget.ok) return validatedTarget;
 
         const id = (args.id?.trim().replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 48)) || 'preview-main';
         const existing = this.previews.get(id);
@@ -717,7 +744,7 @@ export class WorkspacePreviewManager {
                 : [parsed.file, parsed.args];
             const wrappedPreview = process.platform === 'win32'
                 ? { command: rawFile, args: rawArgv }
-                : wrapCommandForSharedLinuxSandbox(rawFile, rawArgv, { cwd: targetCwd, env });
+                : wrapCommandForSharedLinuxSandbox(rawFile, rawArgv, { engine: 'preview', cwd: targetCwd, env });
             proc = spawn(wrappedPreview.command, wrappedPreview.args, {
                 cwd: targetCwd,
                 shell: false,
@@ -874,7 +901,15 @@ export class WorkspacePreviewManager {
         let fetchError: string | undefined;
 
         try {
-            let currentUrl = targetUrl;
+            const initialCheck = await validatePreviewUrlTarget(targetUrl, {
+                allowLoopback: true,
+                lookup: this.options.hostLookup,
+            });
+            if (!initialCheck.ok) {
+                throw new Error(initialCheck.error);
+            }
+            const allowLoopbackRedirect = initialCheck.isLoopback;
+            let currentUrl = initialCheck.url;
             let res: Response | null = null;
             for (let hops = 0; hops < 4; hops += 1) {
                 res = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
@@ -882,10 +917,14 @@ export class WorkspacePreviewManager {
                     const loc = res.headers.get('location');
                     if (!loc) break;
                     const nextUrl = new URL(loc, currentUrl).toString();
-                    if (!normalizePreviewUrl({ url: nextUrl }).ok) {
+                    const nextCheck = await validatePreviewUrlTarget(nextUrl, {
+                        allowLoopback: allowLoopbackRedirect,
+                        lookup: this.options.hostLookup,
+                    });
+                    if (!nextCheck.ok) {
                         throw new Error('Redirect target blocked for security reasons.');
                     }
-                    currentUrl = nextUrl;
+                    currentUrl = nextCheck.url;
                     continue;
                 }
                 break;

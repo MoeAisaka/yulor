@@ -476,7 +476,7 @@ export function createWorkspaceSessionHub(
             if (isSharedRestricted()) {
                 return { text: 'Refused: Git worktree management is disabled on shared device sessions.', isError: true };
             }
-            return runManageWorktree(cwd, args);
+            return runManageWorktree(cwd, args, undefined, { confinedRoot: sharedConfinedRoot });
         },
 
         async submitPlan(args) {
@@ -887,7 +887,7 @@ export function createWorkspaceSessionHub(
                 action: 'merge',
                 strategy: params?.strategy ?? 'merge',
                 ...(params?.base_ref ? { base_ref: params.base_ref } : {}),
-            });
+            }, undefined, { confinedRoot: sharedConfinedRoot });
             return res.isError ? { ok: false, error: res.text } : { ok: true, result: JSON.parse(res.text) };
         });
         client.rpcHandlerManager.registerHandler('worktree-cleanup', async (params: { delete_branch?: boolean; force?: boolean }) => {
@@ -896,7 +896,7 @@ export function createWorkspaceSessionHub(
                 action: 'cleanup',
                 delete_branch: params?.delete_branch === true,
                 force: params?.force === true,
-            });
+            }, undefined, { confinedRoot: sharedConfinedRoot });
             return res.isError ? { ok: false, error: res.text } : { ok: true, result: JSON.parse(res.text) };
         });
         client.rpcHandlerManager.registerHandler('checkpoint-list', async (params: { limit?: number }) => {

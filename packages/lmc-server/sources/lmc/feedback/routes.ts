@@ -5,6 +5,7 @@ import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
+import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import {
     feedbackStore,
@@ -261,6 +262,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             const account = await deps.loadAccountRole(verified.userId);
             if (!account || !account.enabled) {
                 throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+            }
+            if (account.role !== 'admin' && await isPendingApprovalBlocked(account.id, async () => account.role)) {
+                throw new AccessError(403, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE);
             }
             return { ...account, tokenKind: verified.kind, tokenExtras: verified.extras };
         };

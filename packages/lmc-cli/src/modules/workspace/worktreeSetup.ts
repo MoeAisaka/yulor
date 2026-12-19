@@ -26,6 +26,7 @@ export interface WorktreeSetupResult {
     skipped: string[];
     rejected: string[];
     scriptRan: boolean;
+    scriptSkippedReason?: string;
     ok: boolean;
     exitCode?: number | null;
     timedOut?: boolean;
@@ -37,6 +38,7 @@ export interface WorktreeSetupResult {
 export interface WorktreeTeardownResult {
     configPath: string;
     scriptRan: boolean;
+    scriptSkippedReason?: string;
     ok: boolean;
     exitCode?: number | null;
     timedOut?: boolean;
@@ -293,12 +295,46 @@ export function findWorktreeSetupConfigPath(repoRoot: string): string | null {
     return null;
 }
 
+function assertSafeWorktreeDestination(
+    destAbs: string,
+    canonicalWt: string,
+    entry: string,
+    confinedRoot?: string,
+): { ok: true } | { ok: false; reason: string } {
+    const rel = relative(canonicalWt, destAbs);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+        return { ok: false, reason: `${entry} (destination escapes worktree root)` };
+    }
+    const segments = rel.split(/[\\/]/).filter(Boolean);
+    let cursor = canonicalWt;
+    for (const seg of segments) {
+        cursor = join(cursor, seg);
+        try {
+            const st = lstatSync(cursor);
+            if (st.isSymbolicLink()) {
+                return { ok: false, reason: `${entry} (destination path contains pre-planted symlink)` };
+            }
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT') {
+                // Remaining segments do not exist yet; safe to stop climbing.
+                break;
+            }
+            return { ok: false, reason: `${entry} (unreadable destination path)` };
+        }
+    }
+    if (confinedRoot && !isInsideRoot(destAbs, confinedRoot)) {
+        return { ok: false, reason: `${entry} (destination outside confined workspace)` };
+    }
+    return { ok: true };
+}
+
 function validateRelativeRepoEntry(
     entry: string,
     mainRoot: string,
     worktreePath: string,
     confinedRoot?: string,
-): { ok: true; sourceAbs: string; destAbs: string; normalized: string } | { ok: false; reason: string } {
+): { ok: true; sourceAbs: string; destAbs: string; canonicalWt: string; normalized: string } | { ok: false; reason: string } {
     const cleaned = entry.trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('\0')) {
         return { ok: false, reason: `${entry} (invalid path)` };
@@ -327,8 +363,16 @@ function validateRelativeRepoEntry(
         || relFromWt.startsWith('..')
         || isAbsolute(relFromWt)
         || !isInsideRoot(sourceAbs, canonicalMain)
-        || !isInsideRoot(destAbs, canonicalWt)
     ) {
+        return { ok: false, reason: `${entry} (escapes repository root)` };
+    }
+
+    const destCheck = assertSafeWorktreeDestination(destAbs, canonicalWt, entry, confinedRoot);
+    if (!destCheck.ok) {
+        return destCheck;
+    }
+
+    if (!isInsideRoot(destAbs, canonicalWt)) {
         return { ok: false, reason: `${entry} (escapes repository root)` };
     }
 
@@ -350,7 +394,7 @@ function validateRelativeRepoEntry(
         }
     }
 
-    return { ok: true, sourceAbs, destAbs, normalized: cleaned };
+    return { ok: true, sourceAbs, destAbs, canonicalWt, normalized: cleaned };
 }
 
 function runShellCommands(opts: {
@@ -478,7 +522,17 @@ export async function runWorktreeSetup(opts: {
             continue;
         }
         try {
+            const destCheck = assertSafeWorktreeDestination(validated.destAbs, validated.canonicalWt, entry, opts.confinedRoot);
+            if (!destCheck.ok) {
+                rejected.push(destCheck.reason);
+                continue;
+            }
             mkdirSync(dirname(validated.destAbs), { recursive: true });
+            const realParent = realpathSync(dirname(validated.destAbs));
+            if (!isInsideRoot(realParent, validated.canonicalWt) || (opts.confinedRoot && !isInsideRoot(realParent, opts.confinedRoot))) {
+                rejected.push(`${validated.normalized} (destination parent resolves outside worktree root)`);
+                continue;
+            }
             cpSync(validated.sourceAbs, validated.destAbs, { recursive: true, force: true });
             copied.push(validated.normalized);
         } catch (error) {
@@ -497,11 +551,24 @@ export async function runWorktreeSetup(opts: {
             continue;
         }
         try {
+            const destCheck = assertSafeWorktreeDestination(validated.destAbs, validated.canonicalWt, entry, opts.confinedRoot);
+            if (!destCheck.ok) {
+                rejected.push(destCheck.reason);
+                continue;
+            }
             mkdirSync(dirname(validated.destAbs), { recursive: true });
+            const realParent = realpathSync(dirname(validated.destAbs));
+            if (!isInsideRoot(realParent, validated.canonicalWt) || (opts.confinedRoot && !isInsideRoot(realParent, opts.confinedRoot))) {
+                rejected.push(`${validated.normalized} (destination parent resolves outside worktree root)`);
+                continue;
+            }
             try {
-                if (lstatSync(validated.destAbs)) {
-                    rmSync(validated.destAbs, { recursive: true, force: true });
+                const existing = lstatSync(validated.destAbs);
+                if (existing.isSymbolicLink()) {
+                    rejected.push(`${validated.normalized} (destination path contains pre-planted symlink)`);
+                    continue;
                 }
+                rmSync(validated.destAbs, { recursive: true, force: true });
             } catch {
                 // Destination does not exist yet
             }
@@ -524,6 +591,22 @@ export async function runWorktreeSetup(opts: {
             skipped,
             rejected,
             scriptRan: false,
+            ok: rejected.length === 0,
+            durationMs: Date.now() - startedAt,
+            ...(rejected.length > 0 ? { error: `Rejected entries: ${rejected.join('; ')}` } : {}),
+        };
+    }
+
+    // Never execute arbitrary repository shell scripts unsandboxed on shared hosts.
+    if (opts.confinedRoot) {
+        return {
+            configPath,
+            copied,
+            symlinked,
+            skipped,
+            rejected,
+            scriptRan: false,
+            scriptSkippedReason: 'repo setup scripts skipped on shared host for isolation',
             ok: rejected.length === 0,
             durationMs: Date.now() - startedAt,
             ...(rejected.length > 0 ? { error: `Rejected entries: ${rejected.join('; ')}` } : {}),
@@ -567,6 +650,7 @@ export async function runWorktreeTeardown(opts: {
     mainRoot: string;
     worktreePath: string;
     branch?: string;
+    confinedRoot?: string;
 }): Promise<WorktreeTeardownResult | null> {
     const configPath = findWorktreeSetupConfigPath(opts.mainRoot);
     if (!configPath || !existsSync(opts.worktreePath)) return null;
@@ -586,6 +670,17 @@ export async function runWorktreeTeardown(opts: {
     }
 
     if (config.teardownCommands.length === 0) return null;
+
+    // Never execute arbitrary repository teardown shell scripts unsandboxed on shared hosts.
+    if (opts.confinedRoot) {
+        return {
+            configPath,
+            scriptRan: false,
+            scriptSkippedReason: 'repo teardown scripts skipped on shared host for isolation',
+            ok: true,
+            durationMs: Date.now() - startedAt,
+        };
+    }
 
     const scriptRes = await runShellCommands({
         commands: config.teardownCommands,
@@ -619,6 +714,8 @@ export function formatWorktreeSetupSummary(setup: WorktreeSetupResult | undefine
     if (setup.symlinked.length > 0) parts.push(`linked ${setup.symlinked.length}`);
     if (setup.scriptRan) {
         parts.push(setup.ok ? `setup ok in ${(setup.durationMs / 1000).toFixed(1)}s` : `setup failed (${setup.error || `exit ${setup.exitCode ?? '?'}`})`);
+    } else if (setup.scriptSkippedReason) {
+        parts.push(setup.scriptSkippedReason);
     }
     if (setup.rejected.length > 0) parts.push(`${setup.rejected.length} rejected`);
     return parts.length > 0 ? ` · yulor.yaml: ${parts.join(', ')}` : '';

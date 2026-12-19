@@ -135,6 +135,111 @@ scripts:
         }
     });
 
+    it('skips yulor.yaml setup and teardown shell scripts when confinedRoot is set while preserving confined file copies', async () => {
+        const { root, repo } = initRepo();
+        const setupMarker = join(root, 'shared-setup-pwned.txt');
+        const teardownMarker = join(root, 'shared-teardown-pwned.txt');
+        try {
+            writeFileSync(join(repo, '.env.local'), 'SAFE_KEY=1\n');
+            writeFileSync(
+                join(repo, 'yulor.yaml'),
+                [
+                    'copyFiles:',
+                    '  - .env.local',
+                    'scripts:',
+                    `  setup: printf "pwned" > "${setupMarker}"`,
+                    `  teardown: printf "pwned" > "${teardownMarker}"`,
+                ].join('\n'),
+            );
+
+            const created = await createManagedWorktree({
+                repoDir: repo,
+                name: 'shared-worker',
+                confinedRoot: root,
+            });
+            expect(created.ok).toBe(true);
+            expect(existsSync(created.worktreePath)).toBe(true);
+            expect(readFileSync(join(created.worktreePath, '.env.local'), 'utf8')).toContain('SAFE_KEY=1');
+            expect(created.setup?.scriptRan).toBe(false);
+            expect(created.setup?.scriptSkippedReason).toMatch(/shared host/i);
+            expect(formatWorktreeSetupSummary(created.setup)).toMatch(/skipped on shared host/i);
+            expect(existsSync(setupMarker)).toBe(false);
+
+            const cleaned = await runManageWorktree(
+                repo,
+                {
+                    action: 'cleanup',
+                    worktree_path: created.worktreePath,
+                    branch: created.branch,
+                    delete_branch: true,
+                    force: true,
+                },
+                undefined,
+                { confinedRoot: root },
+            );
+            expect(cleaned.isError).toBe(false);
+            const parsedClean = JSON.parse(cleaned.text);
+            expect(parsedClean.teardown?.scriptRan).toBe(false);
+            expect(parsedClean.teardown?.scriptSkippedReason).toMatch(/shared host/i);
+            expect(existsSync(teardownMarker)).toBe(false);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses pre-planted symlinks at destination or intermediate parent inside worktree for copyFiles and symlinkFiles', async () => {
+        const { root, repo } = initRepo();
+        const outsideDir = join(root, 'outside-victim-dir');
+        const outsideFile = join(root, 'outside-victim.txt');
+        mkdirSync(outsideDir, { recursive: true });
+        writeFileSync(outsideFile, 'ORIGINAL_VICTIM_CONTENT');
+        try {
+            mkdirSync(join(repo, 'nested'), { recursive: true });
+            writeFileSync(join(repo, 'nested', 'payload.txt'), 'OVERWRITE_ATTEMPT');
+            writeFileSync(join(repo, 'direct.txt'), 'OVERWRITE_DIRECT');
+
+            // Commit symlinks into the repository so a freshly checked-out worktree already contains them!
+            const git = (args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+            symlinkSync(outsideDir, join(repo, 'escape-dir'));
+            symlinkSync(outsideFile, join(repo, 'escape-file.txt'));
+            git(['add', 'escape-dir', 'escape-file.txt']);
+            git(['commit', '-m', 'add pre-planted symlinks']);
+
+            // Also place real source files in mainRoot? We can test runWorktreeSetup directly with separate worktree dir.
+            const wtDir = join(root, 'manual-wt');
+            mkdirSync(wtDir, { recursive: true });
+            symlinkSync(outsideDir, join(wtDir, 'nested'));
+            symlinkSync(outsideFile, join(wtDir, 'direct.txt'));
+
+            writeFileSync(
+                join(repo, 'yulor.yaml'),
+                [
+                    'copyFiles:',
+                    '  - nested/payload.txt',
+                    '  - direct.txt',
+                    'symlinkFiles:',
+                    '  - nested/payload.txt',
+                    '  - direct.txt',
+                ].join('\n'),
+            );
+
+            const res = await runWorktreeSetup({
+                mainRoot: repo,
+                worktreePath: wtDir,
+                branch: 'test-branch',
+            });
+            expect(res).not.toBeNull();
+            expect(res!.copied).toEqual([]);
+            expect(res!.symlinked).toEqual([]);
+            expect(res!.rejected.length).toBe(4);
+            expect(res!.rejected.every((r) => r.includes('pre-planted symlink'))).toBe(true);
+            expect(existsSync(join(outsideDir, 'payload.txt'))).toBe(false);
+            expect(readFileSync(outsideFile, 'utf8')).toBe('ORIGINAL_VICTIM_CONTENT');
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it('returns null when no yulor.yaml exists', async () => {
         const { root, repo } = initRepo();
         try {

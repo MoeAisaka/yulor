@@ -579,7 +579,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   const refreshGroupSafeAccess = (bundle: typeof marketplaceBundle) => {
     const access = groupSafeAccess(bundle);
-    backend.setGroupSafeMcpServers(access.mcpServers, access.directSqlServers, access.groupSafeReadOnlyNmem);
+    backend.setGroupSafeMcpServers(
+      access.mcpServers,
+      access.directSqlServers,
+      access.groupSafeReadOnlyNmem,
+      bundle?.groupSafeOnly === true,
+    );
   };
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
   let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
@@ -703,6 +708,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     persistFallbackHandoff,
     env: nativeEnvironment,
     agyHomeDir: agyIsolation?.agyCliHomeDir,
+    groupSafeOnly: marketplaceBundle?.groupSafeOnly === true,
     groupSafeMcpServers: initialGroupSafeAccess.mcpServers,
     groupSafeDirectSqlServers: initialGroupSafeAccess.directSqlServers,
     groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem,

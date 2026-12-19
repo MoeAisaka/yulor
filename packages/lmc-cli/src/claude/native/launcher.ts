@@ -8,7 +8,7 @@ import { claudeTurnFailure } from '@/modules/orchestration/quota';
 import { normalizeClaudeGoalEcho } from '../claudeAutomaticGoal';
 import { runtimeVersion } from '@/runtime/managedRuntime';
 import { randomUUID } from 'node:crypto';
-import { unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Session } from '../session';
@@ -698,7 +698,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const userAppend = settings.appendSystemPrompt ? '\n' + settings.appendSystemPrompt : '';
         const fullAppendedPrompt = corePrompt + (rawCatalog ? '\n\n' + rawCatalog : '') + userAppend;
         const args: string[] = [];
-        const candidateAppendPath = join(tmpdir(), `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
+        const customTmp = session.claudeEnvVars?.TMPDIR?.trim() || globalThis.process.env.TMPDIR?.trim();
+        const baseTmp = customTmp || tmpdir();
+        if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
+        const candidateAppendPath = join(baseTmp, `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
         try {
             writeFileSync(candidateAppendPath, fullAppendedPrompt, { mode: 0o600, flag: 'wx' });
             tempAppendPromptPath = candidateAppendPath;
@@ -722,7 +725,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (permission) args.push('--permission-mode', permission);
         const chrome = claudeChromeChoice(session.claudeArgs);
         if (chrome !== undefined) args.push(chrome ? '--chrome' : '--no-chrome');
-        tempMcpConfigPath = join(tmpdir(), `lmc-claude-native-mcp-${globalThis.process.pid}-${randomUUID()}.json`);
+        tempMcpConfigPath = join(baseTmp, `lmc-claude-native-mcp-${globalThis.process.pid}-${randomUUID()}.json`);
         writeFileSync(tempMcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600, flag: 'wx' });
         args.push('--mcp-config', tempMcpConfigPath);
         const allowedTools = [...session.allowedTools ?? [], ...settings.allowedTools ?? []];

@@ -7,6 +7,7 @@ import {
     mkdtempSync,
     readFileSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -130,11 +131,32 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             }
             expect(agentCode).toBe(126);
 
-            // Space-separated -o options, -J ProxyJump, reverse/SOCKS tunnels (-R/-D/-W), bundled flags, and .. traversal must also be blocked.
+            // Plant a symlink inside the member's own .ssh dir pointing to host's private key.
+            const symlinkKey = join(first.sshDir, 'stolen_link');
+            symlinkSync(join(hostHome, '.ssh', 'id_ed25519'), symlinkKey);
+
+            // Space-separated -o options, -J ProxyJump, reverse/SOCKS/local tunnels (-R/-D/-W/-L),
+            // combined short-flag bypasses (-4o/-4i/-4F/-4L/-4R/-4D/-4W/-4S/-4J), inline values,
+            // symlinked identity files, and .. traversal must all be blocked.
             for (const bypassArgs of [
                 ['-o', 'IdentityFile ~/.ssh/id_ed25519', 'user@192.0.2.10'],
                 ['-o', 'ProxyCommand sh -c id', 'user@192.0.2.10'],
+                ['-oProxyCommand=id', 'user@192.0.2.10'],
+                ['-4o', 'ProxyCommand=id', 'user@192.0.2.10'],
+                ['-4oProxyCommand=id', 'user@192.0.2.10'],
+                ['-4i', symlinkKey, 'user@192.0.2.10'],
+                [`-4i${symlinkKey}`, 'user@192.0.2.10'],
+                ['-i', symlinkKey, 'user@192.0.2.10'],
+                ['-i/etc/passwd', 'user@192.0.2.10'],
+                ['-4F', '/tmp/evil_ssh_config', 'user@192.0.2.10'],
+                ['-4L', '8080:127.0.0.1:80', 'user@192.0.2.10'],
+                ['-4R', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
+                ['-4D', '1080', 'user@192.0.2.10'],
+                ['-4W', '127.0.0.1:80', 'user@192.0.2.10'],
+                ['-4S', '/tmp/ctrl.sock', 'user@192.0.2.10'],
+                ['-4J', 'jump@192.0.2.20', 'user@192.0.2.10'],
                 ['-o', 'RemoteForward 8080 127.0.0.1:80', 'user@192.0.2.10'],
+                ['-o', 'LocalForward 8080 127.0.0.1:80', 'user@192.0.2.10'],
                 ['-o', 'DynamicForward 1080', 'user@192.0.2.10'],
                 ['-o', 'GatewayPorts yes', 'user@192.0.2.10'],
                 ['-J', 'jump@192.0.2.20', 'user@192.0.2.10'],
@@ -151,8 +173,20 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
                 } catch (err: any) {
                     code = err.status;
                 }
-                expect(code).toBe(126);
+                expect(code, JSON.stringify(bypassArgs)).toBe(126);
             }
+
+            // Normal ssh -G (resolve config without network) with benign flags -4 and -o ConnectTimeout=5 must succeed.
+            let benignCode = 0;
+            let benignErr = '';
+            try {
+                execFileSync(sshWrapper, ['-4', '-o', 'ConnectTimeout=5', '-G', 'user@192.0.2.10'], { stdio: 'pipe' });
+            } catch (err: any) {
+                benignCode = err.status;
+                benignErr = String(err.stderr ?? '');
+            }
+            expect(benignCode).not.toBe(126);
+            expect(benignErr).not.toContain('Refused');
 
             // POSIX config includes short-path isolated ControlMaster multiplexing (< 104 bytes).
             expect(cfg).toContain('ControlMaster auto');
@@ -178,6 +212,10 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             ['-p', '2222', '-R', '8080:127.0.0.1:3000', 'my-pc'],
             ['-D', '1080', 'my-pc'],
             ['-fNR', '8080:127.0.0.1:3000', 'my-pc'],
+            ['-4o', 'ProxyCommand=id', 'my-pc'],
+            ['-4oProxyCommand=id', 'my-pc'],
+            ['-4i', '/etc/passwd', 'my-pc'],
+            ['-4L', '8080:127.0.0.1:80', 'my-pc'],
             ['-o', 'RemoteForward=8080 127.0.0.1:3000', 'my-pc'],
             ['-i', `${winInfo.sshDir}/../../.ssh/id_ed25519`, 'my-pc'],
         ]) {

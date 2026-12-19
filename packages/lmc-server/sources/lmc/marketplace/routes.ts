@@ -555,15 +555,17 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         scope.get('/v1/lmc/marketplace/runtime', async (req) => {
             const actor = await requireAuth(req, ['device', 'session']);
+            const groupSafeOnly = isGroupBotSession(actor);
             let identity: MarketplaceRuntimeIdentity | null = null;
-            if (deps.loadAccountIdentity) {
+            // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
+            if (!groupSafeOnly && deps.loadAccountIdentity) {
                 try {
                     identity = await deps.loadAccountIdentity(actor.id);
                 } catch {
                     identity = null;
                 }
             }
-            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, isGroupBotSession(actor) ? { groupSafeOnly: true } : undefined);
+            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, groupSafeOnly ? { groupSafeOnly: true } : undefined);
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {

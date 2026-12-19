@@ -9,6 +9,7 @@ import {
     createPreviewFeedbackReceipt,
     normalizePreviewUrl,
     parsePreviewCommand,
+    validatePreviewUrlTarget,
     WorkspacePreviewManager,
 } from './previewTools';
 
@@ -33,6 +34,21 @@ async function startFixtureServer(): Promise<{ url: string; port: number }> {
         }
         if (req.url === '/redirect-imds') {
             res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+            res.end();
+            return;
+        }
+        if (req.url === '/redirect-private') {
+            res.writeHead(302, { Location: 'http://10.0.0.5/admin' });
+            res.end();
+            return;
+        }
+        if (req.url === '/redirect-rebind') {
+            res.writeHead(302, { Location: 'http://rebind.example/secret' });
+            res.end();
+            return;
+        }
+        if (req.url === '/redirect-local') {
+            res.writeHead(302, { Location: '/final-local' });
             res.end();
             return;
         }
@@ -100,6 +116,63 @@ describe('previewTools', () => {
         });
         expect(redirectSnap.ok).toBe(false);
         expect(redirectSnap.error).toContain('blocked');
+
+        // Redirect to private RFC1918 IP must be rejected
+        const privateRedirectSnap = await mgr.inspect({
+            id: started.preview.id,
+            path: '/redirect-private',
+            includeScreenshot: false,
+            includeElements: false,
+        });
+        expect(privateRedirectSnap.ok).toBe(false);
+        expect(privateRedirectSnap.error).toContain('blocked');
+
+        // Redirect to hostname resolving to internal/private IP must be rejected via networkSsrfGuard
+        const rebindMgr = new WorkspacePreviewManager(process.cwd(), {
+            disableCdp: true,
+            hostLookup: async (hostname) => {
+                if (hostname === 'rebind.example') return [{ address: '169.254.169.254', family: 4 }];
+                if (hostname === 'private-dns.example') return [{ address: '10.1.2.3', family: 4 }];
+                if (hostname === 'loopback-dns.example') return [{ address: '127.0.0.1', family: 4 }];
+                return [{ address: '93.184.216.34', family: 4 }];
+            },
+        });
+        activeManagers.push(rebindMgr);
+
+        // Non-loopback preview_start resolving to private/loopback/metadata IP is blocked
+        expect((await rebindMgr.start({ url: 'http://private-dns.example/' })).ok).toBe(false);
+        expect((await rebindMgr.start({ url: 'http://loopback-dns.example/' })).ok).toBe(false);
+        expect((await rebindMgr.start({ url: 'http://192.168.1.10/' })).ok).toBe(false);
+        expect((await rebindMgr.start({ url: 'http://100.100.100.200/' })).ok).toBe(false);
+
+        // Loopback dev servers (localhost / 127.0.0.1 / [::1]) remain allowed
+        expect((await validatePreviewUrlTarget('http://localhost:3000/')).ok).toBe(true);
+        expect((await validatePreviewUrlTarget('http://127.0.0.1:3000/')).ok).toBe(true);
+        expect((await validatePreviewUrlTarget('http://[::1]:3000/')).ok).toBe(true);
+
+        const startedRebind = await rebindMgr.start({ port: fixture.port, title: 'Rebind Test' });
+        expect(startedRebind.ok).toBe(true);
+        if (!startedRebind.ok) return;
+
+        // Same-origin localhost redirect continues working seamlessly
+        const localRedirect = await rebindMgr.inspect({
+            id: startedRebind.preview.id,
+            path: '/redirect-local',
+            includeScreenshot: false,
+            includeElements: false,
+        });
+        expect(localRedirect.ok).toBe(true);
+        expect(localRedirect.httpStatus).toBe(200);
+
+        // Redirect to DNS-rebound metadata host is blocked
+        const dnsRebindRedirect = await rebindMgr.inspect({
+            id: startedRebind.preview.id,
+            path: '/redirect-rebind',
+            includeScreenshot: false,
+            includeElements: false,
+        });
+        expect(dnsRebindRedirect.ok).toBe(false);
+        expect(dnsRebindRedirect.error).toContain('blocked');
     });
 
     it('starts, inspects HTTP status/title/errors, builds feedback receipts, and stops cleanly', async () => {

@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '@/generated/client';
+import { isPendingApprovalBlocked, parseBearerAuthorization, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '@/lmc/access/pendingApproval';
+import { assertBotScopeNotMutated, assertOrchestrationRoleNotForged } from '@/app/api/socket/sessionUpdateHandler';
 import { isRequestClosed } from '@/app/api/bodyLimits';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
@@ -1592,7 +1594,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return reply.code(500).send({ error: '设备操作未完成，请稍后重试' });
         });
         const identity = async (header: string | undefined, kind: 'web' | 'device' | 'session' | readonly ('web' | 'device' | 'session')[]) => {
-            const verified = await lmcAuth.verifyToken(header?.replace(/^Bearer /, '') ?? '');
+            const parsed = parseBearerAuthorization(header);
+            const verified = parsed.token ? await lmcAuth.verifyToken(parsed.token) : null;
             const allowed = Array.isArray(kind) ? kind : [kind];
             if (!verified || !allowed.includes(verified.kind as 'web' | 'device' | 'session')) {
                 throw new AccessError(401, 'identity_required', '登录身份不匹配');
@@ -2528,6 +2531,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             bodyLimit: MAX_SSH_RELAY_BODY_BYTES,
             onRequest: async (req, reply) => {
                 const actor = await identity(req.headers.authorization, ['web']);
+                if (await isPendingApprovalBlocked(actor.userId, async (id) => (await db.account.findUnique({ where: { id }, select: { role: true } }))?.role ?? null)) {
+                    throw new AccessError(403, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE);
+                }
                 if (isRequestClosed(req, reply)) {
                     throw new AccessError(400, 'client_closed', '连接已断开');
                 }
@@ -4246,9 +4252,53 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
             const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;
+            const rtScope = parseRuntimeScope(runtime.extras);
             const input = z.object({ metadata: z.string().max(1024 * 1024), agentState: z.string().nullable() }).strict().parse(req.body);
             await accessTransaction(async tx => {
                 await authorizeDeviceRun(tx, sessionId, { expectedMachineId });
+                const runRow = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { state: true } });
+                if (runRow && runRow.state !== 'claimed' && runRow.state !== 'active') {
+                    throw new AccessError(409, 'run_not_claimed', '当前运行状态不允许写入启动元数据');
+                }
+                if (multiAccountEnabled()) {
+                    const [existingSession, actorRow] = await Promise.all([
+                        tx.session.findUnique({ where: { id: sessionId }, select: { metadata: true, dataEncryptionKey: true } }),
+                        tx.account.findUnique({ where: { id: runtime.userId }, select: { role: true } }),
+                    ]);
+                    const actorRole = (actorRow?.role as 'admin' | 'co_admin' | 'member') ?? 'member';
+                    if (existingSession?.dataEncryptionKey) {
+                        await lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: runtime.userId, ownerKey: existingSession.dataEncryptionKey, keyMode: 'sealed' },
+                            key => {
+                                let storedMeta: Record<string, unknown> | null = null;
+                                try {
+                                    const parsedStored = decryptResourceJson(key, existingSession.metadata);
+                                    if (parsedStored && typeof parsedStored === 'object' && !Array.isArray(parsedStored)) {
+                                        storedMeta = parsedStored as Record<string, unknown>;
+                                    }
+                                } catch {
+                                    storedMeta = null;
+                                }
+                                let nextMeta: Record<string, unknown>;
+                                try {
+                                    const parsedNext = decryptResourceJson(key, input.metadata);
+                                    if (!parsedNext || typeof parsedNext !== 'object' || Array.isArray(parsedNext)) {
+                                        throw new AccessError(400, 'invalid_message', '会话元数据格式无效');
+                                    }
+                                    nextMeta = parsedNext as Record<string, unknown>;
+                                } catch (e) {
+                                    if (e instanceof AccessError) throw e;
+                                    throw new AccessError(400, 'invalid_message', '会话元数据解密失败，无法校验会话安全策略');
+                                }
+                                assertBotScopeNotMutated({ storedMeta, nextMeta });
+                                assertOrchestrationRoleNotForged({ actorRole, storedMeta, nextMeta });
+                            },
+                        );
+                    } else if (rtScope?.botMode === 'group') {
+                        throw new AccessError(403, 'bot_scope_immutable', '群聊机器人会话缺少加密上下文，已拒绝覆盖元数据');
+                    }
+                }
                 await tx.session.update({ where: { id: sessionId }, data: { metadata: input.metadata, metadataVersion: { increment: 1 }, agentState: input.agentState, agentStateVersion: { increment: 1 }, active: true, lastActiveAt: new Date() } });
                 await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'active' } });
             });

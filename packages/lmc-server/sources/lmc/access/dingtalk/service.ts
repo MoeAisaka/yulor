@@ -110,9 +110,11 @@ export function sanitizeReturnPath(raw: unknown): string {
     if (typeof raw !== 'string' || raw.length === 0 || raw.length > 512) return '/';
     if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/v1/')) return '/';
     if (/[\\\s\u0000-\u001f\u007f]/.test(raw)) return '/';
+    if (/(?:^|\/)\.\.?(?:\/|$)/.test(raw.split(/[?#]/, 1)[0] ?? '')) return '/';
     try {
         const parsed = new URL(raw, 'http://placeholder.invalid');
         if (parsed.origin !== 'http://placeholder.invalid') return '/';
+        if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//') || parsed.pathname.startsWith('/v1/')) return '/';
         parsed.searchParams.delete('dingtalk');
         return parsed.pathname + parsed.search + parsed.hash;
     } catch {

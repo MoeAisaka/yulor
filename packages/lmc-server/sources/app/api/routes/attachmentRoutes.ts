@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import * as crypto from 'crypto';
 import { BlockList, isIP } from 'node:net';
+import { createInFlightAdmission } from '@/app/api/bodyLimits';
 import { Fastify } from '../types';
 import type { FastifyRequest } from 'fastify';
 import { trustedProxies } from '@/lmc/trustedProxies';
@@ -211,6 +212,9 @@ export function attachmentRoutes(app: Fastify) {
         }
     });
 
+    const attachmentUploadAdmission = createInFlightAdmission(8);
+    const attachmentUploadReleases = new WeakMap<object, () => void>();
+
     /**
      * Local storage: accept encrypted blob upload via PUT.
      * Only active when S3 is not configured.
@@ -224,74 +228,90 @@ export function attachmentRoutes(app: Fastify) {
             }),
             response: {
                 200: z.object({ ok: z.boolean() }),
+                400: z.object({ error: z.string() }),
+                401: z.object({ error: z.string() }),
+                403: z.object({ error: z.string() }),
                 404: z.object({ error: z.string() }),
                 409: z.object({ error: z.string() }),
                 413: z.object({ error: z.string() }),
+                503: z.object({ error: z.string() }),
             },
         },
-        // Refuse an oversize declared body before any of it is read.
-        // Ciphertext includes a small encryption framing overhead above MAX_FILE_SIZE.
+        // Refuse oversize, unauthenticated, or overloaded uploads BEFORE Fastify buffers 50 MiB.
         onRequest: async (request, reply) => {
             const declared = request.headers['content-length'];
             if (typeof declared === 'string' && /^\d+$/.test(declared) && Number(declared) > ATTACHMENT_BODY_LIMIT) {
                 return reply.code(413).send({ error: 'File too large (max 50MB)' });
             }
+            await app.authenticate(request, reply);
+            if (reply.sent) return;
+            const slot = attachmentUploadAdmission.acquire(request, reply);
+            if (!slot.ok) {
+                return reply.code(slot.reason === 'closed' ? 400 : 503).send({
+                    error: slot.reason === 'closed' ? 'Connection closed' : 'Attachment upload busy, please retry',
+                });
+            }
+            attachmentUploadReleases.set(request, slot.release);
         },
-        preHandler: app.authenticate,
     }, async (request, reply) => {
-        if (!isLocalStorage()) {
-            return reply.code(404).send({ error: 'Direct upload not available in S3 mode' });
-        }
-
-        const { sessionId, attachmentFile } = request.params;
-        const userId = request.userId;
-
-        // Path traversal protection (validate before any DB lookup)
-        if (!SAFE_SESSION_ID_RE.test(sessionId) || !isSafeAttachmentFilename(attachmentFile)) {
-            return reply.code(404).send({ error: 'Invalid attachment file' });
-        }
-
-        // Verify session ownership or shared collaborative send permission
-        const session = await readableSession(userId, sessionId, request.authKind);
-        if (!session || (session.shared && !session.accessActions.includes('send'))) {
-            return reply.code(404).send({ error: 'Session not found' });
-        }
-
-        const body = request.body as Buffer;
-        if (body.length > ATTACHMENT_BODY_LIMIT) {
-            return reply.code(413).send({ error: 'File too large (max 50MB)' });
-        }
-
-        const dir = `sessions/${sessionId}/attachments`;
-        const ref = `${dir}/${attachmentFile}`;
-        const quota = resolveSessionAttachmentQuota();
-        // A retry of an upload that already landed (same bytes) stays idempotent;
-        // any other write to an existing name is an overwrite attempt and is refused.
-        const sameAsStored = async (): Promise<boolean> => {
-            const existing = await readLocalFile(ref).catch(() => null);
-            return existing !== null && existing.equals(body);
-        };
-        const outcome = await withSessionUploadLock(sessionId, async (): Promise<'ok' | 'quota' | 'conflict'> => {
-            const usage = await localDirUsage(dir);
-            if (usage.files >= quota.maxFiles || usage.bytes + body.length > quota.maxBytes) {
-                return (await sameAsStored()) ? 'ok' : 'quota';
+        const releaseUpload = attachmentUploadReleases.get(request);
+        try {
+            if (!isLocalStorage()) {
+                return reply.code(404).send({ error: 'Direct upload not available in S3 mode' });
             }
-            try {
-                await putLocalFileExclusive(ref, body);
-                return 'ok';
-            } catch (error) {
-                if (!(error instanceof LocalFileConflictError)) throw error;
-                return (await sameAsStored()) ? 'ok' : 'conflict';
-            }
-        });
-        if (outcome === 'quota') {
-            return reply.code(413).send({ error: 'Session attachment quota exceeded' });
-        }
-        if (outcome === 'conflict') {
-            return reply.code(409).send({ error: 'Attachment already exists' });
-        }
 
-        return reply.send({ ok: true });
+            const { sessionId, attachmentFile } = request.params;
+            const userId = request.userId;
+
+            // Path traversal protection (validate before any DB lookup)
+            if (!SAFE_SESSION_ID_RE.test(sessionId) || !isSafeAttachmentFilename(attachmentFile)) {
+                return reply.code(404).send({ error: 'Invalid attachment file' });
+            }
+
+            // Verify session ownership or shared collaborative send permission
+            const session = await readableSession(userId, sessionId, request.authKind);
+            if (!session || (session.shared && !session.accessActions.includes('send'))) {
+                return reply.code(404).send({ error: 'Session not found' });
+            }
+
+            const body = request.body as Buffer;
+            if (body.length > ATTACHMENT_BODY_LIMIT) {
+                return reply.code(413).send({ error: 'File too large (max 50MB)' });
+            }
+
+            const dir = `sessions/${sessionId}/attachments`;
+            const ref = `${dir}/${attachmentFile}`;
+            const quota = resolveSessionAttachmentQuota();
+            // A retry of an upload that already landed (same bytes) stays idempotent;
+            // any other write to an existing name is an overwrite attempt and is refused.
+            const sameAsStored = async (): Promise<boolean> => {
+                const existing = await readLocalFile(ref).catch(() => null);
+                return existing !== null && existing.equals(body);
+            };
+            const outcome = await withSessionUploadLock(sessionId, async (): Promise<'ok' | 'quota' | 'conflict'> => {
+                const usage = await localDirUsage(dir);
+                if (usage.files >= quota.maxFiles || usage.bytes + body.length > quota.maxBytes) {
+                    return (await sameAsStored()) ? 'ok' : 'quota';
+                }
+                try {
+                    await putLocalFileExclusive(ref, body);
+                    return 'ok';
+                } catch (error) {
+                    if (!(error instanceof LocalFileConflictError)) throw error;
+                    return (await sameAsStored()) ? 'ok' : 'conflict';
+                }
+            });
+            if (outcome === 'quota') {
+                return reply.code(413).send({ error: 'Session attachment quota exceeded' });
+            }
+            if (outcome === 'conflict') {
+                return reply.code(409).send({ error: 'Attachment already exists' });
+            }
+
+            return reply.send({ ok: true });
+        } finally {
+            releaseUpload?.();
+        }
     });
 
     /**

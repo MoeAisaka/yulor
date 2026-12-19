@@ -5165,6 +5165,59 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.dispose();
   });
 
+  it('refuses broad readonly lmc auto-approvals in groupSafeOnly mode while keeping change_title and attested group-safe MCPs', async () => {
+    const requests = [
+      { name: 'mcp__lmc__change_title', rawInput: { title: 'Group Chat' } },
+      { name: 'mcp__lmc__list_sessions', rawInput: {} },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: 'read_session_transcript', Arguments: { session_id: 'priv-1' } } },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: 'get_quota_status', Arguments: {} } },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'team-data-query', ToolName: 'run_sql', Arguments: { sql: 'select 1' } } },
+    ];
+    let outcomes: string[] = [];
+    let promptId: unknown = null;
+    const ask = (self: any, index: number) => self.send({
+      jsonrpc: '2.0',
+      id: `perm-${index}`,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'acp-group-guard',
+        toolCall: { toolCallId: `tc-${index}`, ...requests[index] },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    });
+    const spawnFn = (() =>
+      createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-group-guard') });
+        } else if (msg.method === 'session/prompt') {
+          promptId = msg.id;
+          ask(self, 0);
+        } else if (typeof msg.id === 'string' && msg.id.startsWith('perm-')) {
+          outcomes.push(msg.result?.outcome?.optionId);
+          if (outcomes.length < requests.length) ask(self, outcomes.length);
+          else self.send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
+        }
+      }) as any) as unknown as SpawnFn;
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      groupSafeOnly: true,
+      groupSafeMcpServers: ['team-data-query'],
+      spawnFn,
+    });
+    await backend.startSession();
+    outcomes = [];
+    await backend.sendPrompt('/work', 'group question');
+    expect(outcomes).toEqual(['allow', 'deny', 'deny', 'deny', 'allow']);
+    await backend.dispose();
+  });
+
   it('hibernates an idle warm ACP process while preserving conversationId and seamlessly resumes on next prompt', async () => {
     let spawnCount = 0;
     const methodsPerSpawn: string[][] = [];

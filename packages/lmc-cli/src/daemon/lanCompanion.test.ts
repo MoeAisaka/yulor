@@ -1008,8 +1008,11 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.7.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.7.1');
         const generated = buildYulorCompanionScript();
+        // Verify PowerShell -LiteralPath is used for Windows file open (never cmd.exe /c start)
+        expect(generated).toContain('Start-Process -LiteralPath $env:YULOR_OPEN_TARGET');
+        expect(generated).not.toContain("'cmd.exe', ['/c', 'start'");
         // Verify cross-platform non-intrusive primitives exist in generated script
         expect(generated).toContain('PrintWindow');
         expect(generated).toContain('UIAutomationClient');
@@ -1990,7 +1993,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.7.0');
+        expect(health.data?.version).toBe('1.7.1');
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2161,8 +2164,10 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-v170-'));
         tempDirs.push(root);
         const compHome = join(root, 'custom-secret-dir');
+        const fakeHome = join(root, 'fake-home');
         const workspaceDir = join(root, 'work');
         mkdirSync(compHome, { recursive: true });
+        mkdirSync(fakeHome, { recursive: true });
         mkdirSync(workspaceDir, { recursive: true });
 
         const port = await getFreePort();
@@ -2186,7 +2191,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
 
         const child = spawn(process.execPath, [scriptPath], {
-            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            env: { ...process.env, HOME: fakeHome, YULOR_COMPANION_HOME: compHome },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         procs.push(child);
@@ -2279,7 +2284,8 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(encodedPs.blocked).toBe(true);
         expect(encodedPs.ruleId).toBe('destructive_rm');
 
-        // 3. Opt-in shell-free argv-allowlist mode runs allowlisted dev tools directly and blocks shell operators & non-allowlisted binaries.
+        // 3. Opt-in shell-free argv-allowlist mode runs allowlisted dev tools directly and blocks shell operators,
+        // non-allowlisted binaries, and inline code-execution flags (node -e, python -c/-m, git -c, npm exec/dlx).
         const polUpdate = await rpc('/rpc/policy/update', {
             policy: { execMode: 'argv-allowlist', allowedExecBinaries: ['true'] },
         });
@@ -2287,12 +2293,45 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(polUpdate.policy.execMode).toBe('argv-allowlist');
         expect(polUpdate.policy.allowedExecBinaries).toEqual(['true']);
 
-        const argvNode = await rpc('/rpc/exec', {
+        writeFileSync(join(workspaceDir, 'add.cjs'), 'console.log(1 + 2);\n');
+        const argvNodeScript = await rpc('/rpc/exec', {
             cwd: workspaceDir,
-            command: 'node -e "console.log(1 + 2)"',
+            command: 'node add.cjs',
         });
-        expect(argvNode.ok).toBe(true);
-        expect(String(argvNode.stdout).trim()).toBe('3');
+        expect(argvNodeScript.ok).toBe(true);
+        expect(String(argvNodeScript.stdout).trim()).toBe('3');
+
+        // Safe display-only `git -c` keys and safe dev/test `python -m` modules must NOT be false-positively blocked.
+        const argvSafeGit = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'git -c core.quotepath=false --version' });
+        expect(argvSafeGit.ok).toBe(true);
+        expect(argvSafeGit.blocked).not.toBe(true);
+        const argvSafePy = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'python3 -m py_compile --help' });
+        expect(argvSafePy.blocked).not.toBe(true);
+
+        // Inline code-execution flags for node/bun/deno/python/git/npm/pnpm/yarn must be blocked in argv-allowlist mode.
+        for (const blockedCodeExec of [
+            'node -e "console.log(1)"',
+            'node --eval="console.log(1)"',
+            'node -p "1+1"',
+            'node -r ./add.cjs add.cjs',
+            'node --import=./add.cjs add.cjs',
+            'deno eval "console.log(1)"',
+            'python3 -c "print(1)"',
+            'python3 -m http.server',
+            'git -c core.sshCommand=evil status',
+            'git --config-env=core.sshCommand=EVIL status',
+            'git fetch --upload-pack=evil',
+            'git push --receive-pack=evil',
+            'git --exec-path=/tmp status',
+            'npm exec -- sh',
+            'pnpm dlx cowsay',
+            'npm test --script-shell=/bin/sh',
+        ]) {
+            const res = await rpc('/rpc/exec', { cwd: workspaceDir, command: blockedCodeExec });
+            expect(res.ok, blockedCodeExec).toBe(false);
+            expect(res.blocked, blockedCodeExec).toBe(true);
+            expect(res.ruleId, blockedCodeExec).toBe('argv_code_exec_blocked');
+        }
 
         const argvCustomBin = await rpc('/rpc/exec', { cwd: workspaceDir, command: 'true' });
         expect(argvCustomBin.ok).toBe(true);
@@ -2323,9 +2362,39 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(bgBlocked.blocked).toBe(true);
         expect(bgBlocked.ruleId).toBe('argv_syntax_blocked');
 
-        const bgAllowed = await rpc('/rpc/exec/start', { cwd: workspaceDir, command: 'node -e "console.log(42)"' });
+        const bgAllowed = await rpc('/rpc/exec/start', { cwd: workspaceDir, command: 'node add.cjs' });
         expect(bgAllowed.ok).toBe(true);
         expect(typeof bgAllowed.jobId).toBe('string');
+
+        // 3b. /rpc/file/open enforces allowFsWrite=false, strips shell metachars, and writes atomically (O_EXCL|O_NOFOLLOW) without overwriting.
+        const denyWritePol = await rpc('/rpc/policy/update', { policy: { allowFsWrite: false } });
+        expect(denyWritePol.ok).toBe(true);
+        const blockedFileOpen = await rpc('/rpc/file/open', {
+            name: 'demo.txt',
+            contentBase64: Buffer.from('hello').toString('base64'),
+            mode: 'save',
+        });
+        expect(blockedFileOpen.ok).toBe(false);
+        expect(blockedFileOpen.blocked).toBe(true);
+
+        const allowWritePol = await rpc('/rpc/policy/update', { policy: { allowFsWrite: true, allowedRoots: [workspaceDir] } });
+        expect(allowWritePol.ok).toBe(true);
+        const firstSave = await rpc('/rpc/file/open', {
+            name: 'a&b^c%d (1).txt',
+            contentBase64: Buffer.from('first-v1').toString('base64'),
+            mode: 'save',
+        });
+        expect(firstSave.ok).toBe(true);
+        expect(firstSave.name).toBe('a_b_c_d (1).txt');
+        const secondSave = await rpc('/rpc/file/open', {
+            name: 'a&b^c%d (1).txt',
+            contentBase64: Buffer.from('second-v2').toString('base64'),
+            mode: 'save',
+        });
+        expect(secondSave.ok).toBe(true);
+        expect(secondSave.name).toBe('a_b_c_d (1) (1).txt');
+        expect(readFileSync(firstSave.path, 'utf8')).toBe('first-v1');
+        expect(readFileSync(secondSave.path, 'utf8')).toBe('second-v2');
 
         // 4. updateLanCompanionPolicyViaSsh rejects enabling argv-allowlist against pre-1.7.0 Companions (409).
         const lmcHome = join(root, 'lmc-home');
@@ -2361,6 +2430,6 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(oldReject.ok).toBe(false);
         expect(oldReject.statusCode).toBe(409);
-        expect(oldReject.error).toContain('1.7.0');
+        expect(oldReject.error).toContain('1.7.1');
     }, 25_000);
 });

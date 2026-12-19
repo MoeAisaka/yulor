@@ -54,3 +54,28 @@ it('still rejects an ownership mismatch without admitting the socket', async () 
     expect(next).toHaveBeenCalledExactlyOnceWith(new Error('Session scope rejected'));
     expect(socket.data).not.toHaveProperty('userId');
 });
+
+it.each(['session-scoped', 'machine-scoped'] as const)('rejects web tokens attempting to bind %s', async clientType => {
+    mock.verify.mockResolvedValueOnce({ userId: 'owner', kind: 'web' });
+    const socket = {
+        handshake: { headers: {}, auth: { token: 'synthetic-web', clientType, sessionId: 'session', machineId: 'machine' } },
+        data: {} as Record<string, unknown>,
+    };
+    const next = vi.fn();
+    await mock.middleware(socket, next);
+    expect(next).toHaveBeenCalledExactlyOnceWith(new Error('Web token cannot bind session or machine scope'));
+    expect(socket.data.userId).toBeUndefined();
+});
+
+it('admits web tokens on user-scoped connections', async () => {
+    mock.verify.mockResolvedValueOnce({ userId: 'owner', kind: 'web' });
+    const socket = {
+        handshake: { headers: {}, auth: { token: 'synthetic-web', clientType: 'user-scoped' } },
+        data: {} as Record<string, unknown>,
+    };
+    const next = vi.fn();
+    await mock.middleware(socket, next);
+    expect(next).toHaveBeenCalledExactlyOnceWith();
+    expect(socket.data.userId).toBe('owner');
+    expect(socket.data.authKind).toBe('web');
+});

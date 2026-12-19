@@ -145,7 +145,17 @@ it('never registers or lists mutating/exec, scheduling, cross-session or LAN too
             expect(registered, forbidden).not.toContain(forbidden);
             expect(running.toolNames, forbidden).not.toContain(forbidden);
         }
-        for (const kept of ['preview_status', 'preview_inspect', 'list_checkpoints', 'present_interactive_panel', 'report_task', 'publish_file', 'list_sessions']) {
+        for (const newlyExcluded of [
+            'list_sessions', 'search_sessions', 'read_session_transcript', 'recall_interactive_block',
+            'get_workspace_recap', 'get_reflect_recap', 'list_published_files', 'publish_file',
+            'list_review_items', 'list_checkpoints', 'diff_checkpoint', 'list_marketplace',
+            'get_quota_status', 'list_machines', 'terminal_read', 'preview_status', 'preview_inspect', 'run_workflow',
+        ]) {
+            expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has(newlyExcluded), newlyExcluded).toBe(true);
+            expect(registered, newlyExcluded).not.toContain(newlyExcluded);
+            expect(running.toolNames, newlyExcluded).not.toContain(newlyExcluded);
+        }
+        for (const kept of ['change_title', 'present_interactive_panel', 'report_task']) {
             expect(registered, kept).toContain(kept);
         }
     } finally {
@@ -196,9 +206,10 @@ it('excludes admin governance, extension, notification, sharing and review-queue
             expect(registered, name).not.toContain(name);
             expect(running.toolNames, name).not.toContain(name);
         }
-        // Read-only review queue and file publishing remain.
-        expect(registered).toContain('list_review_items');
-        expect(registered).toContain('publish_file');
+        // Account-private reads and file publishing are also excluded in group-bot mode; change_title remains.
+        expect(registered).not.toContain('list_review_items');
+        expect(registered).not.toContain('publish_file');
+        expect(registered).toContain('change_title');
     } finally {
         running?.stop();
         register.mockRestore();

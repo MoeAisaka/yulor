@@ -3420,7 +3420,7 @@ export const marketplaceStore = {
                         role,
                         null,
                         undefined,
-                        { deterministicIdentitySentinel: true },
+                        { deterministicIdentitySentinel: !groupSafeOnly },
                     );
                     if (fpMcp) {
                         mcpFingerprintSpecs.push(fpMcp);
@@ -3440,7 +3440,9 @@ export const marketplaceStore = {
                     }
                 }
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
-                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role, identity);
+                // Defense-in-depth: never mint host/admin `${yulor:identityToken}` assertions inside a group-safe bundle.
+                const effectiveIdentity = groupSafeOnly ? null : identity;
+                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role, effectiveIdentity);
                 if (resolvedMcp) {
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);

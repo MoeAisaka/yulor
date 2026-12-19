@@ -111,6 +111,26 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'share_file',
     'post_review_item',
     'resolve_review_item',
+    // Cross-session, account-private, and host-state read/inspection tools:
+    // prevent group-chat prompt injection from exfiltrating private sessions, recaps, files, quotas, or host state.
+    'list_sessions',
+    'search_sessions',
+    'read_session_transcript',
+    'recall_interactive_block',
+    'get_workspace_recap',
+    'get_reflect_recap',
+    'list_published_files',
+    'publish_file',
+    'list_review_items',
+    'list_checkpoints',
+    'diff_checkpoint',
+    'list_marketplace',
+    'get_quota_status',
+    'list_machines',
+    'terminal_read',
+    'preview_status',
+    'preview_inspect',
+    'run_workflow',
 ]);
 
 function safeBearerTokenMatch(authHeader: string | string[] | undefined, expectedToken: string): boolean {
@@ -154,7 +174,7 @@ export function createMcpServer(
         try { return { content: [{ type: 'text' as const, text: JSON.stringify(await shareFile(args)) }] }; }
         catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'File sharing failed' }] }; }
     });
-    if (publishFile) mcp.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
+    if (publishFile && offered('publish_file')) mcp.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
         try {
             const result = fileDeliveryResult(await publishFile(args) as FilePublication, configuration.webappUrl);
             return { isError: result.state === 'failed', content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
@@ -165,7 +185,7 @@ export function createMcpServer(
     // The session's own record, for the engine to read. Registered always: a
     // session that has never changed hands still has a past its engine may
     // want to check, and MCP clients read the tool list once at startup.
-    if (transcript) {
+    if (transcript && offered('read_session_transcript')) {
         mcp.registerTool('read_session_transcript', {
             description: 'Read this session\'s transcript — or another same-account session\'s transcript (local or cross-host) by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
             title: 'Read Session Transcript',
@@ -200,7 +220,7 @@ export function createMcpServer(
         });
     }
 
-    if (transcript) {
+    if (transcript && offered('recall_interactive_block')) {
         mcp.registerTool('recall_interactive_block', {
             description: 'Fetch the HTML source of an interactive answer (an ```lmc-ui``` block) written earlier, by its id, so you can show it again with a ref or write a changed version. Defaults to this session; pass session_id for a block from another session on this machine (nmem notes carry both ids).',
             title: 'Recall Interactive Block',
@@ -283,7 +303,7 @@ export function createMcpServer(
     // Only when the center supports it, so an older center leaves the agent
     // with the tool set it had.
     if (mail) {
-        mcp.registerTool('list_sessions', LIST_SESSIONS_TOOL_DEF, async (args) => {
+        if (offered('list_sessions')) mcp.registerTool('list_sessions', LIST_SESSIONS_TOOL_DEF, async (args) => {
             const includeInactive = args.include_inactive === true;
             const entries = await mail.list({ includeInactive });
             const listedIds = new Set(entries.map((entry) => entry.sessionId));
@@ -363,18 +383,18 @@ export function createMcpServer(
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
         };
-        mcp.registerTool('get_quota_status', YULOR_PLATFORM_TOOL_DEFS.get_quota_status, (args) => wrapYulor(() => runGetQuotaStatus(yulor, args as any))());
-        mcp.registerTool('list_machines', YULOR_PLATFORM_TOOL_DEFS.list_machines, (args) => wrapYulor(() => runListMachines(yulor, args as any))());
+        if (offered('get_quota_status')) mcp.registerTool('get_quota_status', YULOR_PLATFORM_TOOL_DEFS.get_quota_status, (args) => wrapYulor(() => runGetQuotaStatus(yulor, args as any))());
+        if (offered('list_machines')) mcp.registerTool('list_machines', YULOR_PLATFORM_TOOL_DEFS.list_machines, (args) => wrapYulor(() => runListMachines(yulor, args as any))());
         if (offered('send_notification')) mcp.registerTool('send_notification', YULOR_PLATFORM_TOOL_DEFS.send_notification, (args) => wrapYulor(() => runSendNotification(yulor, args as any))());
-        mcp.registerTool('get_workspace_recap', YULOR_PLATFORM_TOOL_DEFS.get_workspace_recap, (args) => wrapYulor(() => runGetWorkspaceRecap(yulor, args as any))());
-        mcp.registerTool('get_reflect_recap', YULOR_PLATFORM_TOOL_DEFS.get_reflect_recap, (args) => wrapYulor(() => runGetReflectRecap(yulor, args as any))());
-        mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, (args) => wrapYulor(() => runSearchSessions(yulor, args as any))());
-        mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
+        if (offered('get_workspace_recap')) mcp.registerTool('get_workspace_recap', YULOR_PLATFORM_TOOL_DEFS.get_workspace_recap, (args) => wrapYulor(() => runGetWorkspaceRecap(yulor, args as any))());
+        if (offered('get_reflect_recap')) mcp.registerTool('get_reflect_recap', YULOR_PLATFORM_TOOL_DEFS.get_reflect_recap, (args) => wrapYulor(() => runGetReflectRecap(yulor, args as any))());
+        if (offered('search_sessions')) mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, (args) => wrapYulor(() => runSearchSessions(yulor, args as any))());
+        if (offered('list_published_files')) mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
         if (offered('manage_routines')) mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
         if (!excludeAccountTools) {
-            mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
+            if (offered('list_marketplace')) mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
             if (offered('manage_extensions')) mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
-            mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
+            if (offered('run_workflow')) mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
             if (offered('manage_lan_ssh')) mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
             if (offered('lan_companion')) mcp.registerTool('lan_companion', YULOR_PLATFORM_TOOL_DEFS.lan_companion, (args) => wrapYulor(() => runLanCompanion(yulor, args as any))());
         }
@@ -395,18 +415,18 @@ export function createMcpServer(
         mcp.registerTool('submit_plan', WORKSPACE_TOOL_DEFS.submit_plan, (args) => wrapWs(() => workspace.submitPlan(args as any))());
         mcp.registerTool('await_plan_review', WORKSPACE_TOOL_DEFS.await_plan_review, (args) => wrapWs(() => workspace.awaitPlanReview(args as any))());
         if (offered('create_checkpoint')) mcp.registerTool('create_checkpoint', WORKSPACE_TOOL_DEFS.create_checkpoint, (args) => wrapWs(() => workspace.createCheckpoint(args as any))());
-        mcp.registerTool('list_checkpoints', WORKSPACE_TOOL_DEFS.list_checkpoints, (args) => wrapWs(() => workspace.listCheckpoints(args as any))());
-        mcp.registerTool('diff_checkpoint', WORKSPACE_TOOL_DEFS.diff_checkpoint, (args) => wrapWs(() => workspace.diffCheckpoint(args as any))());
+        if (offered('list_checkpoints')) mcp.registerTool('list_checkpoints', WORKSPACE_TOOL_DEFS.list_checkpoints, (args) => wrapWs(() => workspace.listCheckpoints(args as any))());
+        if (offered('diff_checkpoint')) mcp.registerTool('diff_checkpoint', WORKSPACE_TOOL_DEFS.diff_checkpoint, (args) => wrapWs(() => workspace.diffCheckpoint(args as any))());
         if (offered('restore_checkpoint')) mcp.registerTool('restore_checkpoint', WORKSPACE_TOOL_DEFS.restore_checkpoint, (args) => wrapWs(() => workspace.restoreCheckpoint(args as any))());
         if (offered('post_review_item')) mcp.registerTool('post_review_item', WORKSPACE_TOOL_DEFS.post_review_item, (args) => wrapWs(() => workspace.postReviewItem(args as any))());
-        mcp.registerTool('list_review_items', WORKSPACE_TOOL_DEFS.list_review_items, (args) => wrapWs(() => workspace.listReviewItems(args as any))());
+        if (offered('list_review_items')) mcp.registerTool('list_review_items', WORKSPACE_TOOL_DEFS.list_review_items, (args) => wrapWs(() => workspace.listReviewItems(args as any))());
         if (offered('resolve_review_item')) mcp.registerTool('resolve_review_item', WORKSPACE_TOOL_DEFS.resolve_review_item, (args) => wrapWs(() => workspace.resolveReviewItem(args as any))());
         if (offered('preview_start')) mcp.registerTool('preview_start', WORKSPACE_TOOL_DEFS.preview_start, (args) => wrapWs(() => workspace.previewStart(args as any))());
         if (offered('preview_stop')) mcp.registerTool('preview_stop', WORKSPACE_TOOL_DEFS.preview_stop, (args) => wrapWs(() => workspace.previewStop(args as any))());
-        mcp.registerTool('preview_status', WORKSPACE_TOOL_DEFS.preview_status, () => wrapWs(() => workspace.previewStatus())());
-        mcp.registerTool('preview_inspect', WORKSPACE_TOOL_DEFS.preview_inspect, (args) => wrapWs(() => workspace.previewInspect(args as any))());
+        if (offered('preview_status')) mcp.registerTool('preview_status', WORKSPACE_TOOL_DEFS.preview_status, () => wrapWs(() => workspace.previewStatus())());
+        if (offered('preview_inspect')) mcp.registerTool('preview_inspect', WORKSPACE_TOOL_DEFS.preview_inspect, (args) => wrapWs(() => workspace.previewInspect(args as any))());
         if (offered('request_terminal_handoff')) mcp.registerTool('request_terminal_handoff', WORKSPACE_TOOL_DEFS.request_terminal_handoff, (args) => wrapWs(() => workspace.requestTerminalHandoff(args as any))());
-        mcp.registerTool('terminal_read', WORKSPACE_TOOL_DEFS.terminal_read, (args) => wrapWs(() => workspace.terminalRead(args as any))());
+        if (offered('terminal_read')) mcp.registerTool('terminal_read', WORKSPACE_TOOL_DEFS.terminal_read, (args) => wrapWs(() => workspace.terminalRead(args as any))());
         if (offered('terminal_send')) mcp.registerTool('terminal_send', WORKSPACE_TOOL_DEFS.terminal_send, (args) => wrapWs(() => workspace.terminalSend(args as any))());
         if (offered('terminal_close')) mcp.registerTool('terminal_close', WORKSPACE_TOOL_DEFS.terminal_close, (args) => wrapWs(() => workspace.terminalClose(args as any))());
         if (offered('request_browser_handoff')) mcp.registerTool('request_browser_handoff', WORKSPACE_TOOL_DEFS.request_browser_handoff, (args) => wrapWs(() => workspace.requestBrowserHandoff(args as any))());

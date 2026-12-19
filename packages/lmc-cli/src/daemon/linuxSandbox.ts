@@ -8,17 +8,22 @@ import { readRuntimeSelection } from '@/runtime/managedRuntime';
 import { logger } from '@/ui/logger';
 
 export type SharedLinuxSandboxMode = 'auto' | 'bwrap' | 'off';
+export type SharedLinuxSandboxEngine = 'claude' | 'codex' | 'agy' | 'terminal' | 'preview';
 
 export interface SharedLinuxSandboxOptions {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    /** Identifies the launching engine so engine-scoped exceptions (Codex auth.json, Agy D-Bus) stay narrow. */
+    engine?: SharedLinuxSandboxEngine;
     hostHomeDir?: string;
     lmcHomeDir?: string;
     projectDir?: string;
     nodeExecPath?: string;
     /** Optional managed runtime release directories override for deterministic unit testing. */
     runtimeReleaseDirs?: string[];
+    /** Optional extra allowed host read-only plugin roots (in addition to standard plugin directories). */
+    allowedPluginRoots?: string[];
     /** Set true for interactive PTY terminals so the child keeps the PTY controlling session. */
     attachTty?: boolean;
     /** Override bwrap binary path (defaults to `bwrap`). */
@@ -132,6 +137,36 @@ const HOST_ENGINE_METADATA_RO_REL_PATHS = [
 ] as const;
 
 /**
+ * Explicitly allowed host plugin/extension roots (relative to `hostHomeDir`) that
+ * managed plugin symlinks inside a member's `$HOME/.gemini/config/plugins` may resolve into.
+ */
+const HOST_ALLOWED_PLUGIN_RO_REL_ROOTS = [
+    '.gemini/config/plugins',
+    '.gemini/antigravity-cli/plugins',
+    '.gemini/antigravity-cli/extensions',
+    '.claude/plugins',
+    '.agents/plugins',
+] as const;
+
+/**
+ * Dangerous host environment variables scrubbed whenever entering a shared Linux sandbox
+ * (`--unsetenv` in bwrap and stripped in sandbox spawn wrappers).
+ */
+export const SANDBOX_SCRUBBED_ENV_VARS = [
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'NODE_OPTIONS',
+    'PYTHONPATH',
+    'PYTHONSTARTUP',
+    'PERL5OPT',
+    'RUBYOPT',
+    'BASH_ENV',
+    'ENV',
+    'GIT_SSH_COMMAND',
+    'GIT_CONFIG_PARAMETERS',
+] as const;
+
+/**
  * Sensitive subpaths under `hostHomeDir` that must NEVER be auto-rebound even if
  * referenced via a plugin symlink or misconfigured env var.
  */
@@ -146,18 +181,40 @@ const SENSITIVE_HOST_REL_PREFIXES = [
     '.gitconfig',
     '.git-credentials',
     '.local/share/keyrings',
+    '.local/bin',
     '.config/google-chrome',
+    '.config/gh',
+    '.config/gcloud',
+    '.bashrc',
+    '.zshrc',
+    '.profile',
+    '.bash_profile',
+    '.zprofile',
     '.claude/settings.json',
     '.claude/settings.local.json',
     '.claude/projects',
     '.claude/.credentials.json',
     '.claude.json',
+    '.codex/auth.json',
     '.codex/config.toml',
     '.codex/sessions',
+    '.gemini/oauth_creds.json',
+    '.gemini/google_accounts.json',
     '.gemini/antigravity-cli/conversations',
     '.gemini/antigravity-cli/mcp_config.json',
     '.gemini/antigravity-cli/brain',
 ] as const;
+
+const SAFE_ACCOUNT_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const AGY_DBUS_SOCKET_RE = /(?:^|;)unix:[^;]*\bpath=(\/run\/user\/\d+\/bus)(?:[,;]|$)/;
+
+export function scrubSharedSandboxEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const next: NodeJS.ProcessEnv = { ...env };
+    for (const key of SANDBOX_SCRUBBED_ENV_VARS) {
+        delete next[key];
+    }
+    return next;
+}
 
 const bwrapAvailabilityCache = new Map<string, boolean>();
 let loggedFallbackOnce = false;
@@ -213,19 +270,52 @@ function isPathInsideOrEqual(candidate: string, root: string): boolean {
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function isSensitiveHostPath(targetPath: string, hostHomeDir: string, lmcHomeDir: string): boolean {
+export function isSensitiveHostPath(
+    targetPath: string,
+    hostHomeDir: string,
+    lmcHomeDir: string,
+    opts?: {
+        allowedMemberDirs?: readonly string[];
+        allowExplicitToolchainRel?: string;
+    },
+): boolean {
     const resolvedTarget = resolve(targetPath);
     const resolvedHost = resolve(hostHomeDir);
     const resolvedLmc = resolve(lmcHomeDir);
-    if (resolvedTarget === resolvedHost || resolvedTarget === resolvedLmc) return true;
+    if (resolvedTarget === resolvedHost) return true;
     // Reject any ancestor directory that contains hostHomeDir or lmcHomeDir (e.g., `/home`).
     if (isPathInsideOrEqual(resolvedHost, resolvedTarget) || isPathInsideOrEqual(resolvedLmc, resolvedTarget)) {
         return true;
     }
+
+    const runtimeReleasesDir = join(resolvedLmc, 'runtime-releases');
+    const isNarrowAllowedLmcPath =
+        isPathInsideOrEqual(resolvedTarget, runtimeReleasesDir)
+        || Boolean(opts?.allowedMemberDirs?.some((dir) => isPathInsideOrEqual(resolvedTarget, resolve(dir))));
+
+    // Reject `lmcHomeDir` itself AND any descendant except `runtime-releases/*` and this member's own profile dir.
+    if (isPathInsideOrEqual(resolvedTarget, resolvedLmc)) {
+        return !isNarrowAllowedLmcPath;
+    }
+
+    // Also reject sibling `~/.lmc` and `~/.lmc-*` state dirs (e.g. `.lmc/daemon.state.json`, `.lmc-company/access.key`).
+    const hostDotLmc = join(resolvedHost, '.lmc');
+    if (isPathInsideOrEqual(resolvedTarget, hostDotLmc)) {
+        return !isNarrowAllowedLmcPath;
+    }
     if (isPathInsideOrEqual(resolvedTarget, resolvedHost)) {
         const rel = relative(resolvedHost, resolvedTarget).split(sep).join('/');
+        const firstSeg = rel.split('/')[0] ?? '';
+        if (firstSeg.startsWith('.lmc-')) {
+            return !isNarrowAllowedLmcPath;
+        }
         for (const prefix of SENSITIVE_HOST_REL_PREFIXES) {
-            if (rel === prefix || rel.startsWith(`${prefix}/`)) return true;
+            if (rel === prefix || rel.startsWith(`${prefix}/`)) {
+                if (opts?.allowExplicitToolchainRel && prefix === opts.allowExplicitToolchainRel && rel === prefix) {
+                    continue;
+                }
+                return true;
+            }
         }
     }
     return false;
@@ -240,6 +330,39 @@ function safeRealpath(
     } catch {
         return resolve(targetPath);
     }
+}
+
+function strictRealpath(
+    targetPath: string,
+    realFn: (p: string) => string,
+): string | null {
+    try {
+        return resolve(realFn(targetPath));
+    } catch {
+        return null;
+    }
+}
+
+function extractMemberAccountIdFromProfilePath(
+    rawPath: string | undefined,
+    lmcHomeDir: string,
+): string | null {
+    const trimmed = rawPath?.trim();
+    if (!trimmed || !isAbsolute(trimmed)) return null;
+    const profilesRoot = resolve(join(lmcHomeDir, 'shared-profiles'));
+    const candidate = resolve(trimmed);
+    if (!isPathInsideOrEqual(candidate, profilesRoot) || candidate === profilesRoot) return null;
+    const rel = relative(profilesRoot, candidate).split(sep).join('/');
+    const seg = rel.split('/')[0];
+    if (!seg || seg === '.' || seg === '..' || !SAFE_ACCOUNT_SEGMENT_RE.test(seg)) return null;
+    return seg;
+}
+
+function resolveAgyDbusSocketPath(env: NodeJS.ProcessEnv): string | null {
+    const raw = env.DBUS_SESSION_BUS_ADDRESS?.trim();
+    if (!raw) return null;
+    const match = AGY_DBUS_SOCKET_RE.exec(raw);
+    return match?.[1] ?? null;
 }
 
 function addIfExists(
@@ -445,10 +568,74 @@ function buildSharedLinuxSandboxLayout(
         }
     }
 
+    // Mask `/run/user` so sibling sockets (ssh-agent, gnupg, etc.) stay hidden inside the sandbox.
+    addTmpfsMask('/run/user');
+
+    // Derive THIS member's provisioned RW roots before building RO/RW mounts.
+    const memberAllowedRwRoots: string[] = [];
+    const allowedMemberLmcDirs: string[] = [];
+    const addVerifiedMemberRoot = (rawDir: string | undefined, recordAsLmcDir = false): string | null => {
+        if (!rawDir) return null;
+        const normalized = resolve(rawDir);
+        if (!existsFn(normalized)) return null;
+        try {
+            if (lstatFn(normalized).isSymbolicLink()) return null;
+        } catch {
+            return null;
+        }
+        const real = strictRealpath(normalized, realFn);
+        if (!real || real === '/' || real === hostHome || real === lmcHomeDir) return null;
+        if (tmpfsMasks.has(real)) return null;
+        for (const mask of tmpfsMasks) {
+            if (isPathInsideOrEqual(mask, real)) return null;
+        }
+        if (recordAsLmcDir) {
+            allowedMemberLmcDirs.push(real);
+        } else if (isSensitiveHostPath(real, hostHome, lmcHomeDir)) {
+            return null;
+        }
+        if (!memberAllowedRwRoots.includes(real)) {
+            memberAllowedRwRoots.push(real);
+        }
+        return real;
+    };
+
+    const verifiedUserRoot = addVerifiedMemberRoot(userRoot);
+    const verifiedWorkspaceRoot = addVerifiedMemberRoot(workspaceRoot);
+    if (!verifiedUserRoot && !verifiedWorkspaceRoot) return null;
+
+    const explicitAccountId = env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim();
+    const memberAccountId =
+        (explicitAccountId && explicitAccountId !== '.' && explicitAccountId !== '..' && SAFE_ACCOUNT_SEGMENT_RE.test(explicitAccountId))
+            ? explicitAccountId
+            : (
+                extractMemberAccountIdFromProfilePath(env.CLAUDE_CONFIG_DIR, lmcHomeDir)
+                ?? extractMemberAccountIdFromProfilePath(env.CODEX_HOME, lmcHomeDir)
+                ?? extractMemberAccountIdFromProfilePath(env.HOME, lmcHomeDir)
+            );
+    if (memberAccountId) {
+        addVerifiedMemberRoot(join(lmcHomeDir, 'shared-profiles', memberAccountId), true);
+        addVerifiedMemberRoot(join(lmcHomeDir, 'shared-accounts', memberAccountId), true);
+        // Also allow profile subdirs when the parent `<accountId>` dir is not explicitly in virtual fsProbe.
+        for (const subCandidate of [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, env.HOME]) {
+            if (!subCandidate?.trim() || !isAbsolute(subCandidate.trim())) continue;
+            const normSub = resolve(subCandidate.trim());
+            const expectedProfilePrefix = resolve(join(lmcHomeDir, 'shared-profiles', memberAccountId));
+            const expectedAccountPrefix = resolve(join(lmcHomeDir, 'shared-accounts', memberAccountId));
+            if (isPathInsideOrEqual(normSub, expectedProfilePrefix) || isPathInsideOrEqual(normSub, expectedAccountPrefix)) {
+                addVerifiedMemberRoot(normSub, true);
+            }
+        }
+    }
+
+    const isInsideMemberAllowedRwRoots = (p: string): boolean =>
+        memberAllowedRwRoots.some((root) => isPathInsideOrEqual(p, root));
+
     // 2. Collect read-only host runtime, toolchain, skill, and engine metadata mounts.
     const roMounts = new Set<string>();
     const isSafeRoPath = (p: string) => {
-        const rp = safeRealpath(p, realFn);
+        const rp = strictRealpath(p, realFn);
+        if (!rp) return false;
         if (isSensitiveHostPath(rp, hostHome, lmcHomeDir)) return false;
         if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-profiles'))) return false;
         if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-accounts'))) return false;
@@ -456,7 +643,18 @@ function buildSharedLinuxSandboxLayout(
     };
 
     for (const rel of HOST_TOOLCHAIN_RO_REL_PATHS) {
-        addIfExists(roMounts, join(hostHome, rel), existsFn, realFn, { guard: isSafeRoPath });
+        const toolchainPath = join(hostHome, rel);
+        const toolchainGuard = rel === '.local/bin'
+            ? (p: string) => {
+                const rp = strictRealpath(p, realFn);
+                if (!rp) return false;
+                if (isSensitiveHostPath(rp, hostHome, lmcHomeDir, { allowExplicitToolchainRel: '.local/bin' })) return false;
+                if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-profiles'))) return false;
+                if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-accounts'))) return false;
+                return true;
+            }
+            : isSafeRoPath;
+        addIfExists(roMounts, toolchainPath, existsFn, realFn, { guard: toolchainGuard });
     }
     for (const rel of HOST_SHARED_SKILLS_RO_REL_PATHS) {
         addIfExists(roMounts, join(hostHome, rel), existsFn, realFn, { guard: isSafeRoPath });
@@ -518,13 +716,19 @@ function buildSharedLinuxSandboxLayout(
         }
     }
 
-    // 3. Collect read-write mounts strictly for THIS member's workspace, profile, and isolated tool dirs.
+    // 3. Collect read-write mounts strictly for THIS member's provisioned workspace, profile, and isolated tool dirs.
     const rwMounts = new Set<string>();
     const rwGuard = (p: string) => {
-        const rp = safeRealpath(p, realFn);
-        if (rp === '/' || rp === hostHome || rp === lmcHomeDir) return false;
+        const normalized = resolve(p);
+        try {
+            if (lstatFn(normalized).isSymbolicLink()) return false;
+        } catch {
+            return false;
+        }
+        const rp = strictRealpath(normalized, realFn);
+        if (!rp || rp === '/' || rp === hostHome || rp === lmcHomeDir) return false;
         if (tmpfsMasks.has(rp)) return false;
-        if (isSensitiveHostPath(rp, hostHome, lmcHomeDir)) return false;
+        if (isSensitiveHostPath(rp, hostHome, lmcHomeDir, { allowedMemberDirs: allowedMemberLmcDirs })) return false;
         // Never allow binding an ancestor of hostHome, lmcHomeDir, or any tmpfs mask.
         for (const mask of tmpfsMasks) {
             if (isPathInsideOrEqual(mask, rp)) return false;
@@ -532,6 +736,8 @@ function buildSharedLinuxSandboxLayout(
         // Never allow binding the shared-profiles/shared-accounts parent directories themselves.
         if (rp === resolve(join(lmcHomeDir, 'shared-profiles'))) return false;
         if (rp === resolve(join(lmcHomeDir, 'shared-accounts'))) return false;
+        // Every RW realpath MUST remain strictly inside THIS member's provisioned roots.
+        if (!isInsideMemberAllowedRwRoots(rp)) return false;
         return true;
     };
 
@@ -550,7 +756,7 @@ function buildSharedLinuxSandboxLayout(
         env.LMC_USER_SSH_BIN_DIR,
     ];
     for (const candidate of rwCandidates) {
-        addIfExists(rwMounts, candidate, existsFn, realFn, { guard: rwGuard });
+        addIfExists(rwMounts, candidate, existsFn, realFn, { alsoBindRealpath: false, guard: rwGuard });
     }
 
     // Codex-only: when `<CODEX_HOME>/auth.json` is a symlink to the host's `auth.json`
@@ -558,48 +764,109 @@ function buildSharedLinuxSandboxLayout(
     // `auth.json` file read-write so single-use OAuth refresh tokens can be persisted
     // back cleanly without leaving the host holding a spent token. Non-Codex sessions
     // never receive access to host `.codex/auth.json`.
+    const allowCodexAuthBind = opts.engine === 'codex' || opts.engine === undefined;
     const codexHome = env.CODEX_HOME?.trim();
-    if (codexHome && isAbsolute(codexHome)) {
-        const authLink = join(resolve(codexHome), 'auth.json');
-        const expectedHostAuth = safeRealpath(join(hostHome, '.codex', 'auth.json'), realFn);
+    if (allowCodexAuthBind && codexHome && isAbsolute(codexHome)) {
+        const resolvedCodexHome = resolve(codexHome);
+        const codexHomeReal = strictRealpath(resolvedCodexHome, realFn);
+        let codexHomeIsSymlink = true;
         try {
-            if (existsFn(authLink) && lstatFn(authLink).isSymbolicLink()) {
-                const authTarget = safeRealpath(authLink, realFn);
-                if (basename(authTarget) === 'auth.json' && authTarget === expectedHostAuth && existsFn(authTarget)) {
-                    rwMounts.add(authTarget);
-                }
-            }
+            codexHomeIsSymlink = lstatFn(resolvedCodexHome).isSymbolicLink();
         } catch {
-            // Ignore unreadable link
+            codexHomeIsSymlink = true;
+        }
+        if (!codexHomeIsSymlink && codexHomeReal && isInsideMemberAllowedRwRoots(codexHomeReal)) {
+            const authLink = join(resolvedCodexHome, 'auth.json');
+            const expectedHostAuth = safeRealpath(join(hostHome, '.codex', 'auth.json'), realFn);
+            try {
+                if (existsFn(authLink) && lstatFn(authLink).isSymbolicLink()) {
+                    const authTarget = strictRealpath(authLink, realFn);
+                    if (authTarget && basename(authTarget) === 'auth.json' && authTarget === expectedHostAuth && existsFn(authTarget)) {
+                        rwMounts.add(authTarget);
+                    }
+                }
+            } catch {
+                // Ignore unreadable link
+            }
+        }
+    }
+
+    // Antigravity-only: when `/run/user` is masked and `DBUS_SESSION_BUS_ADDRESS` points to
+    // `/run/user/<uid>/bus`, re-bind ONLY that single D-Bus socket file so GNOME Keyring works on Linux.
+    if (opts.engine === 'agy') {
+        const dbusSocketPath = resolveAgyDbusSocketPath(env);
+        if (dbusSocketPath && existsFn(dbusSocketPath)) {
+            try {
+                if (!lstatFn(dbusSocketPath).isSymbolicLink() && strictRealpath(dbusSocketPath, realFn) === dbusSocketPath) {
+                    rwMounts.add(dbusSocketPath);
+                }
+            } catch {
+                // Ignore unreadable socket
+            }
         }
     }
 
     // Inspect managed plugin symlinks inside this member's agy-home (if present) and
-    // expose their safe non-sensitive targets read-only so managed plugins work.
+    // ONLY expose targets strictly inside explicitly allowed host read-only plugin/extension roots.
+    const allowedPluginRoots: string[] = [];
+    for (const rel of HOST_ALLOWED_PLUGIN_RO_REL_ROOTS) {
+        const rootPath = resolve(join(hostHome, rel));
+        if (!existsFn(rootPath)) continue;
+        try {
+            if (lstatFn(rootPath).isSymbolicLink()) continue;
+        } catch {
+            continue;
+        }
+        const realPluginRoot = strictRealpath(rootPath, realFn);
+        if (realPluginRoot && isPathInsideOrEqual(realPluginRoot, hostHome) && isSafeRoPath(realPluginRoot)) {
+            allowedPluginRoots.push(realPluginRoot);
+        }
+    }
+    for (const extraRoot of opts.allowedPluginRoots ?? []) {
+        if (!extraRoot || !isAbsolute(extraRoot)) continue;
+        const realExtra = strictRealpath(extraRoot, realFn);
+        if (realExtra && existsFn(realExtra) && isSafeRoPath(realExtra)) {
+            allowedPluginRoots.push(realExtra);
+        }
+    }
+
     const memberHome = env.HOME?.trim();
-    if (memberHome && isAbsolute(memberHome) && safeRealpath(resolve(memberHome), realFn) !== hostHome) {
-        const pluginsDir = join(resolve(memberHome), '.gemini', 'config', 'plugins');
-        if (existsFn(pluginsDir)) {
-            try {
-                for (const name of readdirFn(pluginsDir)) {
-                    const entryPath = join(pluginsDir, name);
-                    try {
-                        if (lstatFn(entryPath).isSymbolicLink()) {
-                            const target = safeRealpath(entryPath, realFn);
-                            if (
-                                existsFn(target)
-                                && isPathInsideOrEqual(target, hostHome)
-                                && isSafeRoPath(target)
-                            ) {
-                                roMounts.add(target);
+    if (memberHome && isAbsolute(memberHome)) {
+        const resolvedMemberHome = resolve(memberHome);
+        const memberHomeReal = strictRealpath(resolvedMemberHome, realFn);
+        let memberHomeIsSymlink = true;
+        try {
+            memberHomeIsSymlink = lstatFn(resolvedMemberHome).isSymbolicLink();
+        } catch {
+            memberHomeIsSymlink = true;
+        }
+        if (!memberHomeIsSymlink && memberHomeReal && memberHomeReal !== hostHome && isInsideMemberAllowedRwRoots(memberHomeReal)) {
+            const pluginsDir = join(resolvedMemberHome, '.gemini', 'config', 'plugins');
+            if (existsFn(pluginsDir)) {
+                try {
+                    if (!lstatFn(pluginsDir).isSymbolicLink()) {
+                        for (const name of readdirFn(pluginsDir)) {
+                            const entryPath = join(pluginsDir, name);
+                            try {
+                                if (lstatFn(entryPath).isSymbolicLink()) {
+                                    const target = strictRealpath(entryPath, realFn);
+                                    if (
+                                        target
+                                        && existsFn(target)
+                                        && isSafeRoPath(target)
+                                        && allowedPluginRoots.some((root) => isPathInsideOrEqual(target, root) && target !== root)
+                                    ) {
+                                        roMounts.add(target);
+                                    }
+                                }
+                            } catch {
+                                // Ignore broken link
                             }
                         }
-                    } catch {
-                        // Ignore broken link
                     }
+                } catch {
+                    // Ignore unreadable dir
                 }
-            } catch {
-                // Ignore unreadable dir
             }
         }
     }
@@ -637,20 +904,46 @@ function buildSharedLinuxSandboxLayout(
         }
     }
 
+    // Resolve isolated per-member `/tmp` bind target: strictly a non-symlink directory inside `userRoot`
+    // (falling back to an ephemeral `--tmpfs /tmp`, NEVER binding host `/tmp`).
+    let memberTmpBindDir: string | null = null;
+    const rawTmpDir = env.TMPDIR?.trim();
+    const tmpOwnerRoot = verifiedUserRoot ?? verifiedWorkspaceRoot;
+    if (rawTmpDir && isAbsolute(rawTmpDir) && tmpOwnerRoot) {
+        const normalizedTmp = resolve(rawTmpDir);
+        if (existsFn(normalizedTmp)) {
+            try {
+                const st = lstatFn(normalizedTmp);
+                if (!st.isSymbolicLink() && st.isDirectory()) {
+                    const realTmp = strictRealpath(normalizedTmp, realFn);
+                    if (realTmp && isPathInsideOrEqual(realTmp, tmpOwnerRoot)) {
+                        memberTmpBindDir = realTmp;
+                    }
+                }
+            } catch {
+                // Fall back to --tmpfs /tmp
+            }
+        }
+    }
+
     // 4. Assemble final bwrap invocation.
     const bwrapArgs: string[] = [
         '--ro-bind', '/', '/',
         '--dev', '/dev',
         '--tmpfs', '/dev/shm',
         '--proc', '/proc',
-        '--bind', '/tmp', '/tmp',
+        ...(memberTmpBindDir ? ['--bind', memberTmpBindDir, '/tmp'] : ['--tmpfs', '/tmp']),
         '--die-with-parent',
+        // Always isolate PID namespace (hides host/sibling `/proc/<pid>` and atomically reaps
+        // child trees on exit), including for interactive PTY terminals.
+        '--unshare-pid',
     ];
     if (!opts.attachTty) {
-        // Isolate PID namespace (hides host/sibling `/proc/<pid>` and lets the kernel
-        // atomically reap the entire child tree on preview stop or engine shutdown) and
-        // detach controlling session.
-        bwrapArgs.push('--unshare-pid', '--new-session');
+        // Detach controlling session for non-PTY processes.
+        bwrapArgs.push('--new-session');
+    }
+    for (const varName of SANDBOX_SCRUBBED_ENV_VARS) {
+        bwrapArgs.push('--unsetenv', varName);
     }
 
     for (const maskDir of sortPathsByDepth(tmpfsMasks)) {
@@ -662,7 +955,7 @@ function buildSharedLinuxSandboxLayout(
     for (const rwPath of prunedRw) {
         bwrapArgs.push('--bind', rwPath, rwPath);
     }
-    if (cwdExists && cwd) {
+    if (cwdExists && cwd && isInsideMemberAllowedRwRoots(safeRealpath(cwd, realFn))) {
         bwrapArgs.push('--chdir', cwd);
     }
 
@@ -785,25 +1078,33 @@ export function shouldEnableSharedLinuxSandbox(
  */
 export function createSharedLinuxSandboxSpawn(
     baseSpawn: (...args: any[]) => any,
+    defaultOpts?: Pick<SharedLinuxSandboxOptions, 'engine'>,
 ): typeof import('node:child_process').spawn {
     return ((command: string, argsOrOpts?: unknown, maybeOpts?: unknown) => {
         if (Array.isArray(argsOrOpts)) {
             const options = (maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}) as NodeSpawnOptions;
             const cwd = typeof options.cwd === 'string' ? options.cwd : undefined;
+            const rawEnv = options.env ?? process.env;
             const wrapped = wrapCommandForSharedLinuxSandbox(command, argsOrOpts as string[], {
+                ...defaultOpts,
                 cwd,
-                env: options.env ?? process.env,
+                env: rawEnv,
             });
-            return baseSpawn(wrapped.command, wrapped.args, options);
+            const finalOpts = wrapped.sandboxed
+                ? { ...options, env: scrubSharedSandboxEnv(rawEnv) }
+                : options;
+            return baseSpawn(wrapped.command, wrapped.args, finalOpts);
         }
         const options = (argsOrOpts && typeof argsOrOpts === 'object' ? argsOrOpts : {}) as NodeSpawnOptions;
         const cwd = typeof options.cwd === 'string' ? options.cwd : undefined;
+        const rawEnv = options.env ?? process.env;
         const wrapped = wrapCommandForSharedLinuxSandbox(command, [], {
+            ...defaultOpts,
             cwd,
-            env: options.env ?? process.env,
+            env: rawEnv,
         });
         return wrapped.sandboxed
-            ? baseSpawn(wrapped.command, wrapped.args, options)
+            ? baseSpawn(wrapped.command, wrapped.args, { ...options, env: scrubSharedSandboxEnv(rawEnv) })
             : baseSpawn(command, options);
     }) as typeof import('node:child_process').spawn;
 }

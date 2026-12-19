@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+    scrubSharedSandboxEnv,
     shouldEnableSharedLinuxSandbox,
     wrapCommandForSharedLinuxSandbox,
 } from '@/daemon/linuxSandbox';
@@ -33,7 +34,10 @@ export interface PreparedSdkMcpConfig {
  * `--mcp-config <path>`, preventing bearer tokens and managed MCP secrets from
  * appearing in child process CLI argv.
  */
-export function prepareSdkMcpConfig(mcpServers?: QueryOptions['mcpServers']): PreparedSdkMcpConfig {
+export function prepareSdkMcpConfig(
+    mcpServers?: QueryOptions['mcpServers'],
+    env?: NodeJS.ProcessEnv,
+): PreparedSdkMcpConfig {
     if (!mcpServers || Object.keys(mcpServers).length === 0) {
         return { sdkOnlyMcpServers: undefined, tempMcpConfigPath: undefined, cleanup: () => {} };
     }
@@ -55,7 +59,11 @@ export function prepareSdkMcpConfig(mcpServers?: QueryOptions['mcpServers']): Pr
         try { unlinkSync(tempMcpConfigPath); } catch { /* ignore */ }
     };
     if (Object.keys(external).length > 0) {
-        tempMcpConfigPath = join(tmpdir(), `lmc-claude-sdk-mcp-${process.pid}-${randomUUID()}.json`);
+        // Prefer isolated session TMPDIR when present so Linux bwrap sandboxes (which bind member TMPDIR onto /tmp) can always read --mcp-config.
+        const customTmp = env?.TMPDIR?.trim() || process.env.TMPDIR?.trim();
+        const baseTmp = customTmp || tmpdir();
+        if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
+        tempMcpConfigPath = join(baseTmp, `lmc-claude-sdk-mcp-${process.pid}-${randomUUID()}.json`);
         writeFileSync(tempMcpConfigPath, JSON.stringify({ mcpServers: external }), { mode: 0o600, flag: 'wx' });
         process.once('exit', cleanup);
     }
@@ -136,7 +144,18 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         }
     }
 
-    const preparedMcp = prepareSdkMcpConfig(opts?.mcpServers);
+    // Preserve the SDK's real transport identity. Resume uses an explicit
+    // session ID rather than changing attribution to affect native pickers.
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(sanitizeSessionEnvironment(process.env))) {
+        if (typeof value === 'string') env[key] = value
+    }
+    env.CLAUDE_CODE_ENTRYPOINT = resolveLmcEntrypoint(process.env.CLAUDE_CODE_ENTRYPOINT)
+    if (opts?.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+        ensureLocalProxyBypass(env)
+    }
+
+    const preparedMcp = prepareSdkMcpConfig(opts?.mcpServers, env);
     const extraArgs: Record<string, string | null> = {};
     if (opts?.chrome !== undefined) {
         extraArgs[opts.chrome ? 'chrome' : 'no-chrome'] = null;
@@ -167,6 +186,7 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         sessionId: undefined,
         effort: opts?.effort,
         extraArgs: Object.keys(extraArgs).length > 0 ? extraArgs : undefined,
+        env,
     }
 
     // Map abort signal -> AbortController
@@ -176,27 +196,16 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         sdkOptions.abortController = controller
     }
 
-    // Preserve the SDK's real transport identity. Resume uses an explicit
-    // session ID rather than changing attribution to affect native pickers.
-    const env: Record<string, string> = {}
-    for (const [key, value] of Object.entries(sanitizeSessionEnvironment(process.env))) {
-        if (typeof value === 'string') env[key] = value
-    }
-    env.CLAUDE_CODE_ENTRYPOINT = resolveLmcEntrypoint(process.env.CLAUDE_CODE_ENTRYPOINT)
-    if (opts?.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-        ensureLocalProxyBypass(env)
-    }
-    sdkOptions.env = env
-
     if (shouldEnableSharedLinuxSandbox(env)) {
         sdkOptions.spawnClaudeCodeProcess = (spawnOpts) => {
             const wrapped = wrapCommandForSharedLinuxSandbox(spawnOpts.command, spawnOpts.args, {
+                engine: 'claude',
                 cwd: spawnOpts.cwd ?? opts?.cwd,
                 env: spawnOpts.env,
             });
             const child = spawn(wrapped.command, wrapped.args, {
                 cwd: spawnOpts.cwd ?? opts?.cwd,
-                env: spawnOpts.env,
+                env: wrapped.sandboxed ? scrubSharedSandboxEnv(spawnOpts.env) : spawnOpts.env,
                 stdio: ['pipe', 'pipe', 'pipe'],
                 signal: spawnOpts.signal,
             });

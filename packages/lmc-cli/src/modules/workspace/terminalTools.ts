@@ -182,6 +182,7 @@ export class WorkspaceTerminalManager {
             try {
                 const ptyEnv = { ...process.env, ...isolatedHomeEnv, ...(this.options.extraEnv ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor' };
                 const wrappedPty = wrapCommandForSharedLinuxSandbox(invocation.executable, invocation.args, {
+                    engine: 'terminal',
                     cwd,
                     env: ptyEnv,
                     attachTty: true,
@@ -279,6 +280,7 @@ export class WorkspaceTerminalManager {
             TERM: 'xterm-256color',
         };
         const wrappedPipe = wrapCommandForSharedLinuxSandbox(invocation.executable, invocation.args, {
+            engine: 'terminal',
             cwd,
             env: pipeEnv,
         });

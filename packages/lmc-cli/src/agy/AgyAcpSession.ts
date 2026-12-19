@@ -469,6 +469,8 @@ export interface AgyAcpSessionOptions {
   closeSigtermMs?: number;
   closeSigkillMs?: number;
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
+  /** True when running in DingTalk group-bot sandbox (`groupSafeOnly`): blocks broad readonly LMC auto-approvals. */
+  groupSafeOnly?: boolean;
   /** Server-attested team MCP servers whose tools are approved without a prompt. Empty by default. */
   groupSafeMcpServers?: Iterable<string>;
   /** Server-attested direct SQL databases behind the built-in read-only `sql_*` tools of `lmc`. */
@@ -746,6 +748,25 @@ const SAFE_AUTO_ALLOW_LMC_TOOLS = new Set([
   'search_sessions',
 ]);
 
+export function isSafeChangeTitlePermissionRequest(params: Record<string, any>): boolean {
+  const toolCall = asPlainObject(params.toolCall);
+  const rawInput = extractToolArgs(toolCall);
+  const keys = Object.keys(rawInput);
+
+  const directName = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
+  if (directName === 'mcp__happy__change_title' || directName === 'mcp__lmc__change_title') {
+    return keys.length > 0 && keys.every((k) => k === 'title');
+  }
+  if (keys.length === 0) return false;
+  if (
+    rawInput.ServerName === 'lmc' &&
+    rawInput.ToolName === 'change_title'
+  ) {
+    return keys.every((k) => k === 'ServerName' || k === 'ToolName' || k === 'Arguments');
+  }
+  return false;
+}
+
 export function isSafeReadonlyLmcPermissionRequest(params: Record<string, any>): boolean {
   const toolCall = asPlainObject(params.toolCall);
   const rawInput = extractToolArgs(toolCall);
@@ -919,6 +940,7 @@ export class AgyAcpSession {
   private appliedModeId: string | null = null;
 
   private currentPermissionMode: PermissionMode = 'default';
+  private groupSafeOnly = false;
   private groupSafeMcpServers: ReadonlySet<string> = new Set();
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private groupSafeReadOnlyNmem = false;
@@ -979,7 +1001,12 @@ export class AgyAcpSession {
     this.closeSigkillMs = opts.closeSigkillMs ?? DEFAULT_CLOSE_SIGKILL_MS;
     this.captureBinaryFingerprintFn = opts.captureBinaryFingerprint ?? captureAgyBinaryFingerprint;
     this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
-    this.setGroupSafeMcpServers(opts.groupSafeMcpServers ?? [], opts.groupSafeDirectSqlServers, opts.groupSafeReadOnlyNmem);
+    this.setGroupSafeMcpServers(
+      opts.groupSafeMcpServers ?? [],
+      opts.groupSafeDirectSqlServers,
+      opts.groupSafeReadOnlyNmem,
+      opts.groupSafeOnly,
+    );
     const initialConvId = this.getConversationId();
     if (initialConvId) {
       this.getOrCreateLedger(initialConvId);
@@ -991,10 +1018,14 @@ export class AgyAcpSession {
     servers: Iterable<string>,
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
+    groupSafeOnly?: boolean,
   ): void {
     this.groupSafeMcpServers = new Set(servers);
     this.groupSafeDirectSqlServers = new Set(directSqlServers);
     this.groupSafeReadOnlyNmem = readOnlyNmem === true;
+    if (groupSafeOnly !== undefined) {
+      this.groupSafeOnly = groupSafeOnly === true;
+    }
   }
 
   get isAlive(): boolean {
@@ -2775,10 +2806,17 @@ export class AgyAcpSession {
       turn.sawAnyTurnStreamEvent = true;
       turn.sawToolActivity = true;
 
+      const isGroupBotMode =
+        this.groupSafeOnly ||
+        this.groupSafeMcpServers.size > 0 ||
+        this.groupSafeDirectSqlServers.size > 0 ||
+        this.groupSafeReadOnlyNmem;
       const allow =
         isSkipPermissionsMode(this.currentPermissionMode) ||
         this.currentPermissionMode === 'safe-yolo' ||
-        isSafeReadonlyLmcPermissionRequest(params) ||
+        (isGroupBotMode
+          ? isSafeChangeTitlePermissionRequest(params)
+          : isSafeReadonlyLmcPermissionRequest(params)) ||
         isGroupSafeMcpPermissionRequest(
           params,
           this.groupSafeMcpServers,

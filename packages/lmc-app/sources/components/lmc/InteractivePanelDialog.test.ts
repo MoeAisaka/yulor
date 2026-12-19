@@ -148,6 +148,39 @@ describe('InteractivePanelDialog', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('rejects spoofed postMessage events whose source does not match the dialog iframe contentWindow', () => {
+        act(() => {
+            root.render(React.createElement(InteractivePanelDialog, {
+                sessionId: 'sess-sec',
+                panelId: 'panel-sec',
+                title: 'Security Panel',
+                initialHtml: '<button>OK</button>',
+            }));
+        });
+
+        const foreignIframe = document.createElement('iframe');
+        document.body.appendChild(foreignIframe);
+        try {
+            act(() => {
+                window.dispatchEvent(new MessageEvent('message', {
+                    source: window,
+                    data: { __lmc: true, type: 'action', action: 'spoof-window', label: 'Spoof', payload: {} },
+                }));
+                window.dispatchEvent(new MessageEvent('message', {
+                    source: null,
+                    data: { __lmc: true, type: 'action', action: 'spoof-null', label: 'Spoof', payload: {} },
+                }));
+                window.dispatchEvent(new MessageEvent('message', {
+                    source: foreignIframe.contentWindow,
+                    data: { __lmc: true, type: 'action', action: 'spoof-foreign', label: 'Spoof', payload: {} },
+                }));
+            });
+            expect(container.querySelector('[data-testid="interactive-panel-dialog-action-bar"]')).toBeNull();
+        } finally {
+            foreignIframe.remove();
+        }
+    });
+
     it('opens via Modal.show helper', () => {
         openInteractivePanelDialog({ sessionId: 'sess-2', panelId: 'p2', title: 'Mobile Panel' });
         expect(mocks.modalShow).toHaveBeenCalledTimes(1);

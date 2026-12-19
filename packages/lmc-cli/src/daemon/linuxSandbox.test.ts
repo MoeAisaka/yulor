@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
     buildSharedLinuxSandboxArgs,
+    isSensitiveHostPath,
     resetLinuxSandboxProbeCacheForTest,
     resolveSharedLinuxSandboxMode,
+    SANDBOX_SCRUBBED_ENV_VARS,
+    scrubSharedSandboxEnv,
     wrapCommandForSharedLinuxSandbox,
 } from './linuxSandbox';
 
@@ -124,13 +127,17 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         expect(args).not.toBeNull();
         const joined = args!.join(' ');
 
-        // Core isolation mounts, PID namespace, and session flag
+        // Core isolation mounts, isolated /tmp, PID namespace, and session flag
         expect(joined).toContain('--ro-bind / /');
         expect(joined).toContain('--tmpfs /dev/shm');
-        expect(joined).toContain('--bind /tmp /tmp');
+        expect(joined).toContain('--tmpfs /tmp');
+        expect(joined).not.toContain('--bind /tmp /tmp');
         expect(joined).toContain('--die-with-parent');
         expect(joined).toContain('--unshare-pid');
         expect(joined).toContain('--new-session');
+        for (const scrubbedVar of SANDBOX_SCRUBBED_ENV_VARS) {
+            expect(joined).toContain(`--unsetenv ${scrubbedVar}`);
+        }
 
         // Masks both hostHome and sibling /data/shared-users directory
         expect(joined).toContain(`--tmpfs ${hostHome}`);
@@ -312,7 +319,7 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         ).toThrow(/bubblewrap/i);
     });
 
-    it('omits --unshare-pid and --new-session when attachTty is true for interactive PTY terminals', () => {
+    it('omits --new-session while keeping --unshare-pid when attachTty is true for interactive PTY terminals', () => {
         const fsProbe = createVirtualFs(['/home/host', '/data/shared-users', '/data/shared-users/alice']);
         const args = buildSharedLinuxSandboxArgs('/bin/bash', ['-i'], {
             platform: 'linux',
@@ -324,7 +331,265 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         });
         expect(args).not.toBeNull();
         expect(args).not.toContain('--new-session');
-        expect(args).not.toContain('--unshare-pid');
+        expect(args).toContain('--unshare-pid');
+    });
+
+    it('isolates /tmp via member TMPDIR inside userRoot and falls back to --tmpfs /tmp if TMPDIR is missing, outside userRoot, or a symlink', () => {
+        const hostHome = '/home/host';
+        const memberRoot = '/data/shared-users/alice';
+        const memberTmp = `${memberRoot}/tmp`;
+        const symlinkTmp = `${memberRoot}/sym-tmp`;
+        const outsideTmp = '/var/tmp/other';
+        const fsProbe = createVirtualFs(
+            [hostHome, '/data/shared-users', memberRoot, memberTmp, outsideTmp, '/tmp'],
+            { [symlinkTmp]: '/tmp' },
+        );
+
+        const validArgs = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            runtimeReleaseDirs: [],
+            env: { LMC_SHARED_WORKSPACE_ROOT: memberRoot, LMC_SHARED_USER_ROOT: memberRoot, TMPDIR: memberTmp },
+            fsProbe,
+        });
+        expect(validArgs!.join(' ')).toContain(`--bind ${memberTmp} /tmp`);
+        expect(validArgs!.join(' ')).not.toContain('--bind /tmp /tmp');
+
+        for (const badTmp of [symlinkTmp, outsideTmp, '/tmp']) {
+            const badArgs = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+                platform: 'linux',
+                hostHomeDir: hostHome,
+                runtimeReleaseDirs: [],
+                env: { LMC_SHARED_WORKSPACE_ROOT: memberRoot, LMC_SHARED_USER_ROOT: memberRoot, TMPDIR: badTmp },
+                fsProbe,
+            });
+            const joined = badArgs!.join(' ');
+            expect(joined).toContain('--tmpfs /tmp');
+            expect(joined).not.toContain('--bind /tmp /tmp');
+            expect(joined).not.toContain(`--bind ${outsideTmp}`);
+        }
+    });
+
+    it('blocks rwCandidates symlink escapes and paths outside this member provisioned roots', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc/agent-company';
+        const memberRoot = '/data/shared-users/alice';
+        const memberProfile = `${lmcHome}/shared-profiles/acct-alice/agy-home`;
+        const siblingProfile = `${lmcHome}/shared-profiles/acct-bob/agy-home`;
+        const escapedSymlink = `${memberRoot}/.config`;
+        const sshSymlink = `${memberRoot}/.ssh`;
+        const fsProbe = createVirtualFs(
+            [
+                hostHome,
+                lmcHome,
+                `${lmcHome}/daemon.state.json`,
+                `${lmcHome}/access.key`,
+                `${hostHome}/.bashrc`,
+                '/etc/shadow',
+                '/data/shared-users',
+                memberRoot,
+                memberProfile,
+                siblingProfile,
+            ],
+            {
+                [escapedSymlink]: `${lmcHome}/daemon.state.json`,
+                [sshSymlink]: `${hostHome}/.ssh`,
+            },
+        );
+
+        const args = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            runtimeReleaseDirs: [],
+            env: {
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+                LMC_SHARED_USER_ROOT: memberRoot,
+                HOME: memberProfile,
+                XDG_CONFIG_HOME: escapedSymlink,
+                LMC_USER_SSH_DIR: sshSymlink,
+                XDG_CACHE_HOME: siblingProfile,
+                XDG_DATA_HOME: '/etc/shadow',
+                CLAUDE_CONFIG_DIR: `${hostHome}/.bashrc`,
+            },
+            fsProbe,
+        });
+
+        expect(args).not.toBeNull();
+        const joined = args!.join(' ');
+        expect(joined).toContain(`--bind ${memberRoot} ${memberRoot}`);
+        expect(joined).toContain(`--bind ${memberProfile} ${memberProfile}`);
+        expect(joined).not.toContain(`${lmcHome}/daemon.state.json`);
+        expect(joined).not.toContain(`${hostHome}/.ssh`);
+        expect(joined).not.toContain(siblingProfile);
+        expect(joined).not.toContain('/etc/shadow');
+        expect(joined).not.toContain(`${hostHome}/.bashrc`);
+    });
+
+    it('only ro-binds pluginsDir symlinks targeting explicitly allowed host plugin roots and blocks member-planted escapes', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc/agent-company';
+        const memberRoot = '/data/shared-users/alice';
+        const memberProfile = `${lmcHome}/shared-profiles/acct-alice/agy-home`;
+        const pluginsDir = `${memberProfile}/.gemini/config/plugins`;
+        const hostPluginsRoot = `${hostHome}/.gemini/config/plugins`;
+        const legitPlugin = `${hostPluginsRoot}/nowledge-mem-capture`;
+        const arbitraryHostFile = `${hostHome}/notes/private-roadmap.md`;
+        const fsProbe = createVirtualFs(
+            [
+                hostHome,
+                lmcHome,
+                `${lmcHome}/daemon.state.json`,
+                `${lmcHome}/access.key`,
+                `${hostHome}/.codex/auth.json`,
+                `${hostHome}/.bashrc`,
+                `${hostHome}/.ssh`,
+                hostPluginsRoot,
+                legitPlugin,
+                arbitraryHostFile,
+                '/data/shared-users',
+                memberRoot,
+                memberProfile,
+                pluginsDir,
+            ],
+            {
+                [`${pluginsDir}/nowledge-mem-capture`]: legitPlugin,
+                [`${pluginsDir}/steal-daemon`]: `${lmcHome}/daemon.state.json`,
+                [`${pluginsDir}/steal-key`]: `${lmcHome}/access.key`,
+                [`${pluginsDir}/steal-codex`]: `${hostHome}/.codex/auth.json`,
+                [`${pluginsDir}/steal-rc`]: `${hostHome}/.bashrc`,
+                [`${pluginsDir}/steal-notes`]: arbitraryHostFile,
+            },
+        );
+
+        const args = buildSharedLinuxSandboxArgs('/usr/local/bin/agy', ['acp'], {
+            platform: 'linux',
+            engine: 'agy',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            runtimeReleaseDirs: [],
+            env: {
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+                LMC_SHARED_USER_ROOT: memberRoot,
+                HOME: memberProfile,
+            },
+            fsProbe,
+        });
+
+        expect(args).not.toBeNull();
+        const joined = args!.join(' ');
+        expect(joined).toContain(`--ro-bind ${legitPlugin} ${legitPlugin}`);
+        expect(joined).not.toContain('daemon.state.json');
+        expect(joined).not.toContain('access.key');
+        expect(joined).not.toContain('.codex/auth.json');
+        expect(joined).not.toContain('.bashrc');
+        expect(joined).not.toContain(arbitraryHostFile);
+    });
+
+    it('masks /run/user via --tmpfs and only re-binds the single D-Bus bus socket for agy sessions', () => {
+        const hostHome = '/home/host';
+        const memberRoot = '/data/shared-users/alice';
+        const busSocket = '/run/user/1000/bus';
+        const sshAgentSock = '/run/user/1000/ssh-agent.socket';
+        const fsProbe = createVirtualFs([
+            hostHome,
+            '/data/shared-users',
+            memberRoot,
+            '/run/user',
+            '/run/user/1000',
+            busSocket,
+            sshAgentSock,
+        ]);
+
+        const baseEnv = {
+            LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+            LMC_SHARED_USER_ROOT: memberRoot,
+            DBUS_SESSION_BUS_ADDRESS: `unix:path=${busSocket},guid=deadbeef`,
+        };
+
+        const agyArgs = buildSharedLinuxSandboxArgs('/usr/local/bin/agy', ['acp'], {
+            platform: 'linux',
+            engine: 'agy',
+            hostHomeDir: hostHome,
+            runtimeReleaseDirs: [],
+            env: baseEnv,
+            fsProbe,
+        });
+        const agyJoined = agyArgs!.join(' ');
+        expect(agyJoined).toContain('--tmpfs /run/user');
+        expect(agyJoined).toContain(`--bind ${busSocket} ${busSocket}`);
+        expect(agyArgs!.indexOf('/run/user')).toBeLessThan(agyArgs!.indexOf(busSocket));
+        expect(agyJoined).not.toContain(sshAgentSock);
+
+        // Non-agy engines must NOT receive the host D-Bus socket even if env has DBUS_SESSION_BUS_ADDRESS.
+        for (const otherEngine of ['claude', 'codex', 'terminal', 'preview'] as const) {
+            const otherArgs = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+                platform: 'linux',
+                engine: otherEngine,
+                hostHomeDir: hostHome,
+                runtimeReleaseDirs: [],
+                env: baseEnv,
+                fsProbe,
+            });
+            const otherJoined = otherArgs!.join(' ');
+            expect(otherJoined).toContain('--tmpfs /run/user');
+            expect(otherJoined).not.toContain(busSocket);
+        }
+
+        // Non-bus paths inside /run/user must never be bound even for agy.
+        const evilDbusArgs = buildSharedLinuxSandboxArgs('/usr/local/bin/agy', ['acp'], {
+            platform: 'linux',
+            engine: 'agy',
+            hostHomeDir: hostHome,
+            runtimeReleaseDirs: [],
+            env: { ...baseEnv, DBUS_SESSION_BUS_ADDRESS: `unix:path=${sshAgentSock}` },
+            fsProbe,
+        });
+        expect(evilDbusArgs!.join(' ')).not.toContain(sshAgentSock);
+    });
+
+    it('flags lmcHomeDir descendants and sensitive host files in isSensitiveHostPath while allowing runtime-releases and own profile', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc/agent-company';
+        const ownProfile = `${lmcHome}/shared-profiles/acct-alice`;
+
+        for (const sensitive of [
+            `${lmcHome}/access.key`,
+            `${lmcHome}/daemon.state.json`,
+            `${hostHome}/.lmc/daemon.state.json`,
+            `${lmcHome}/shared-profiles/acct-bob/agy-home`,
+            `${hostHome}/.codex/auth.json`,
+            `${hostHome}/.gemini/oauth_creds.json`,
+            `${hostHome}/.gemini/google_accounts.json`,
+            `${hostHome}/.config/gh`,
+            `${hostHome}/.config/gh/hosts.yml`,
+            `${hostHome}/.config/gcloud/credentials.db`,
+            `${hostHome}/.bashrc`,
+            `${hostHome}/.zshrc`,
+            `${hostHome}/.profile`,
+            `${hostHome}/.bash_profile`,
+            `${hostHome}/.zprofile`,
+            `${hostHome}/.local/bin`,
+            `${hostHome}/.local/bin/git`,
+        ]) {
+            expect(isSensitiveHostPath(sensitive, hostHome, lmcHome, { allowedMemberDirs: [ownProfile] }), sensitive).toBe(true);
+        }
+
+        expect(isSensitiveHostPath(`${lmcHome}/runtime-releases/codex-0.177.4`, hostHome, lmcHome)).toBe(false);
+        expect(isSensitiveHostPath(`${ownProfile}/agy-home`, hostHome, lmcHome, { allowedMemberDirs: [ownProfile] })).toBe(false);
+
+        const scrubbed = scrubSharedSandboxEnv({
+            PATH: '/usr/bin',
+            LD_PRELOAD: '/tmp/evil.so',
+            NODE_OPTIONS: '--require=/tmp/evil.js',
+            GIT_SSH_COMMAND: 'sh -c id',
+            GIT_CONFIG_PARAMETERS: "'core.fsmonitor=evil'",
+        });
+        expect(scrubbed.PATH).toBe('/usr/bin');
+        expect(scrubbed.LD_PRELOAD).toBeUndefined();
+        expect(scrubbed.NODE_OPTIONS).toBeUndefined();
+        expect(scrubbed.GIT_SSH_COMMAND).toBeUndefined();
+        expect(scrubbed.GIT_CONFIG_PARAMETERS).toBeUndefined();
     });
 
     it('refuses to mask hostHome if a misconfigured member workspace equals hostHome', () => {

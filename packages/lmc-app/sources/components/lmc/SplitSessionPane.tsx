@@ -420,7 +420,8 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
         const listen = (message: MessageEvent) => {
-            if (!frameRef.current || message.source !== frameRef.current.contentWindow) return;
+            const frameWindow = frameRef.current?.contentWindow;
+            if (!frameWindow || message.source !== frameWindow) return;
             const event = parseSandboxEvent(message.data);
             if (!event) return;
             if (event.type === 'notify') showToast(event.message, 'info');

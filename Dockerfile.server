@@ -1,8 +1,8 @@
 # Stage 1: install dependencies with workspace context
 FROM node:22 AS deps
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y python3 ffmpeg make g++ build-essential && rm -rf /var/lib/apt/lists/*
+# Install build dependencies and gosu (used by docker-entrypoint.sh to drop root privileges)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl gosu python3 ffmpeg make g++ build-essential && rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
 
 WORKDIR /repo
@@ -60,7 +60,9 @@ RUN pnpm --filter lmc-wire --fail-if-no-match build
 # share (an external disk, for one) and leaves the center serving 404s.
 COPY deploy/lmc/web /srv/web
 COPY deploy/lmc/docker-entrypoint.sh /usr/local/bin/yulor-entrypoint.sh
-RUN chmod +x /usr/local/bin/yulor-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/yulor-entrypoint.sh && chmod 0755 /usr/local/bin/yulor-entrypoint.sh \
+    && mkdir -p /srv/data && chown -R node:node /srv/data \
+    && gosu node sh -c 'test -r /repo/packages/lmc-server/package.json && test -w /srv/data'
 
 ENV NODE_ENV=production
 

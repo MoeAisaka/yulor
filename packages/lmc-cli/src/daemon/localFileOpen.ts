@@ -23,7 +23,7 @@ export function sanitizeLocalFileName(raw: unknown): string {
     const str = typeof raw === 'string' ? raw : '';
     const base = str.split(/[/\\]/).pop() ?? '';
     const cleaned = base
-        .replace(/[\x00-\x1f\x7f<>:"|?*]/g, '_')
+        .replace(/[\x00-\x1f\x7f<>:"|?*&^%!;$\`]/g, '_')
         .replace(/^\.+/, '')
         .trim()
         .slice(0, 160);
@@ -280,22 +280,27 @@ export async function launchOsFile(
     filePath: string,
     reveal: boolean,
     platform: NodeJS.Platform = process.platform,
+    execFn: typeof execFileAsync = execFileAsync,
 ): Promise<void> {
     if (platform === 'darwin') {
-        await execFileAsync('open', reveal ? ['-R', filePath] : [filePath], { timeout: 10_000 });
+        await execFn('open', reveal ? ['-R', filePath] : [filePath], { timeout: 10_000 });
         return;
     }
     if (platform === 'win32') {
         if (reveal) {
             // explorer.exe returns exit code 1 even when it opens cleanly; ignore non-zero on reveal.
-            await execFileAsync('explorer.exe', [`/select,${filePath}`], { timeout: 10_000, windowsHide: true }).catch(() => {});
+            await execFn('explorer.exe', [`/select,${filePath}`], { timeout: 10_000, windowsHide: true }).catch(() => {});
         } else {
-            await execFileAsync('cmd.exe', ['/c', 'start', '', filePath], { timeout: 10_000, windowsHide: true });
+            await execFn(
+                'powershell.exe',
+                ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -LiteralPath $env:YULOR_OPEN_TARGET'],
+                { env: { ...process.env, YULOR_OPEN_TARGET: filePath }, timeout: 10_000, windowsHide: true },
+            );
         }
         return;
     }
     const target = reveal ? path.dirname(filePath) : filePath;
-    await execFileAsync('xdg-open', [target], { timeout: 10_000 });
+    await execFn('xdg-open', [target], { timeout: 10_000 });
 }
 
 export async function saveAndOpenLocalFile(

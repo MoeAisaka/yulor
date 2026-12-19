@@ -106,6 +106,7 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
     connection.socket.on('usage-report-v2', async (body: unknown, callback?: (r: { success: boolean }) => void) => {
         const parsed = UsageRecordSchema.safeParse(body);
         if (!parsed.success || connection.connectionType !== 'session-scoped'
+            || connection.socket.data?.authKind === 'web'
             || parsed.data.sessionId !== connection.sessionId
             || parsed.data.occurredAt > Date.now() + 300_000 || parsed.data.occurredAt < 946684800000) {
             callback?.({ success: false }); return;

@@ -67,6 +67,10 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     // The team leaderboard and feedback board name members; a public group robot never reads them.
     if (pathname === '/v1/lmc/leaderboard' || pathname.startsWith('/v1/lmc/leaderboard/')) return true;
     if (pathname === '/v1/lmc/feedback' || pathname.startsWith('/v1/lmc/feedback/')) return true;
+    // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
+    if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
+    if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
+    if (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles') return true;
     return false;
 }
 

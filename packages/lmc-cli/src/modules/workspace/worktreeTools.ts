@@ -287,15 +287,21 @@ export async function runManageWorktree(
     defaultCwd: string,
     args: ManageWorktreeArgs,
     gitExec: GitExecFn = defaultGitExec,
+    opts?: { confinedRoot?: string },
 ): Promise<WorktreeToolResponse> {
     const repoDir = args.repo?.trim() || defaultCwd;
+    const confinedRoot = opts?.confinedRoot;
     try {
+        if (confinedRoot && !isInsideRoot(repoDir, confinedRoot)) {
+            return { text: 'Worktree operation failed: requested repository directory is outside the confined member workspace.', isError: true };
+        }
         if (args.action === 'create') {
             const created = await createManagedWorktree({
                 repoDir,
                 name: args.name,
                 branch: args.branch,
                 baseRef: args.base_ref,
+                confinedRoot,
                 skipSetup: args.skip_setup,
                 gitExec,
             });
@@ -303,6 +309,9 @@ export async function runManageWorktree(
         }
 
         const { mainRoot } = await resolveMainRepoRoot(repoDir, gitExec);
+        if (confinedRoot && !isInsideRoot(mainRoot, confinedRoot)) {
+            return { text: 'Worktree operation failed: resolved Git repository root is outside the confined member workspace.', isError: true };
+        }
         const { stdout: listRaw } = await gitExec(mainRoot, ['worktree', 'list', '--porcelain']);
         const worktrees = parsePorcelainWorktrees(listRaw, mainRoot);
 
@@ -443,6 +452,7 @@ export async function runManageWorktree(
                     mainRoot,
                     worktreePath: removePath,
                     branch: branchName && branchName !== '(detached)' ? branchName : undefined,
+                    confinedRoot,
                 })) ?? undefined;
             }
             const removeArgs = args.force ? ['worktree', 'remove', '--force', removePath] : ['worktree', 'remove', removePath];
