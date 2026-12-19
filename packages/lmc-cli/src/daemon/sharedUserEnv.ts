@@ -2,12 +2,15 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import dns from 'node:dns/promises';
 import {
+    accessSync,
     chmodSync,
+    constants as fsConstants,
     existsSync,
     mkdirSync,
     readdirSync,
     readFileSync,
     renameSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
@@ -17,6 +20,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
     deriveSharedAccountSlugPure,
+    isInsideRoot,
     resolveSharedAccountWorkspacePaths,
 } from './sharedAccountWorkspace';
 import {
@@ -328,6 +332,112 @@ export const SHARED_CLEARED_HOST_TOKEN_KEYS = [
     'DOCKER_AUTH_CONFIG',
 ] as const;
 
+/**
+ * Removes `<memberRoot>/.ssh/bin` and any PATH segment pointing inside a shared member's
+ * writable workspace/user root so unsandboxed host-side processes (`git`, `ps`, `bwrap`,
+ * engine launchers, etc.) can NEVER execute member-planted binaries via bare-name lookup.
+ */
+export function stripSharedMemberPathsFromEnv(
+    env: NodeJS.ProcessEnv,
+    opts: { platform?: NodeJS.Platform } = {},
+): NodeJS.ProcessEnv {
+    const platform = opts.platform ?? process.platform;
+    const sepChar = platform === 'win32' ? ';' : delimiter;
+    const sshBinRaw = env.LMC_USER_SSH_BIN_DIR?.trim();
+    const userRootRaw = env.LMC_SHARED_USER_ROOT?.trim();
+    const wsRootRaw = env.LMC_SHARED_WORKSPACE_ROOT?.trim();
+    if (!sshBinRaw && !userRootRaw && !wsRootRaw) {
+        return { ...env };
+    }
+    const normSshBin = sshBinRaw ? resolve(sshBinRaw) : null;
+    const confinedRoots = [userRootRaw, wsRootRaw]
+        .filter((v): v is string => Boolean(v))
+        .map((v) => resolve(v));
+
+    const isMemberSegment = (rawSeg: string): boolean => {
+        const trimmed = rawSeg.trim();
+        if (!trimmed) return false;
+        const normSeg = resolve(trimmed);
+        if (normSshBin && normSeg === normSshBin) return true;
+        return confinedRoots.some((root) => isInsideRoot(normSeg, root));
+    };
+
+    const next: NodeJS.ProcessEnv = { ...env };
+    for (const key of ['PATH', 'Path'] as const) {
+        const val = next[key];
+        if (typeof val !== 'string' || !val) continue;
+        next[key] = val
+            .split(sepChar)
+            .filter((seg) => seg && !isMemberSegment(seg))
+            .join(sepChar);
+    }
+    return next;
+}
+
+/**
+ * Resolves a bare executable name strictly against the host-clean PATH (excluding member
+ * `.ssh/bin` and member workspace paths) so a child process can subsequently receive
+ * `LMC_USER_SSH_BIN_DIR` on its own PATH without letting member-planted binaries hijack
+ * the engine or shell launch itself.
+ */
+export function resolveExecutableFromCleanPath(
+    command: string,
+    env: NodeJS.ProcessEnv = process.env,
+    opts: { platform?: NodeJS.Platform } = {},
+): string {
+    const trimmed = command.trim();
+    if (!trimmed || trimmed.includes('/') || trimmed.includes('\\')) return command;
+    const platform = opts.platform ?? process.platform;
+    const sepChar = platform === 'win32' ? ';' : delimiter;
+    const cleaned = stripSharedMemberPathsFromEnv(env, { platform });
+    const pathVal = cleaned.PATH ?? cleaned.Path ?? '';
+    const dirs = pathVal.split(sepChar).filter(Boolean);
+    const exts = platform === 'win32'
+        ? (cleaned.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+        : [''];
+    for (const dir of dirs) {
+        for (const ext of exts) {
+            const candidate = join(dir, ext && !trimmed.toLowerCase().endsWith(ext.toLowerCase()) ? `${trimmed}${ext}` : trimmed);
+            try {
+                const st = statSync(candidate);
+                if (!st.isFile()) continue;
+                if (platform !== 'win32') {
+                    accessSync(candidate, fsConstants.X_OK);
+                }
+                return candidate;
+            } catch {
+                // ignore missing or non-executable candidate
+            }
+        }
+    }
+    return command;
+}
+
+/**
+ * Builds a child-only environment with `LMC_USER_SSH_BIN_DIR` prepended to PATH so unsandboxed
+ * shared-session children on macOS / Windows / fallback hosts still intercept `ssh`/`scp`/`sftp`
+ * via the member's blocking wrappers without polluting the host session process's `process.env.PATH`.
+ */
+export function buildSharedChildSshPathEnv(
+    env: NodeJS.ProcessEnv,
+    opts: { platform?: NodeJS.Platform } = {},
+): NodeJS.ProcessEnv {
+    const sshBin = env.LMC_USER_SSH_BIN_DIR?.trim();
+    if (!sshBin) return env;
+    const platform = opts.platform ?? process.platform;
+    const sepChar = platform === 'win32' ? ';' : delimiter;
+    const pathKey = platform === 'win32' && !('PATH' in env) && 'Path' in env ? 'Path' : 'PATH';
+    const base = env[pathKey] ?? env.PATH ?? env.Path ?? '';
+    const normBin = resolve(sshBin);
+    const filtered = base
+        .split(sepChar)
+        .filter((seg) => seg && resolve(seg) !== normBin);
+    return {
+        ...env,
+        [pathKey]: [sshBin, ...filtered].join(sepChar),
+    };
+}
+
 export function applySharedRuntimeProcessEnv(
     envMap: Record<string, string>,
     target: NodeJS.ProcessEnv = process.env,
@@ -340,6 +450,9 @@ export function applySharedRuntimeProcessEnv(
     for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
         target[key] = '';
     }
+    const sanitized = stripSharedMemberPathsFromEnv(target);
+    if (typeof sanitized.PATH === 'string') target.PATH = sanitized.PATH;
+    if (typeof sanitized.Path === 'string') target.Path = sanitized.Path;
 }
 
 const PORT_BLOCK_SIZE = 100;
@@ -1340,7 +1453,7 @@ export function refreshExistingSharedUserSshWrappers(opts: {
  */
 export function buildIsolatedSshEnv(
     sshInfo: Pick<SharedAccountSshInfo, 'sshDir' | 'binDir' | 'privateKeyPath' | 'configPath' | 'knownHostsPath'>,
-    opts: { basePath?: string; platform?: NodeJS.Platform } = {},
+    opts: { basePath?: string; platform?: NodeJS.Platform; includeInPath?: boolean } = {},
 ): Record<string, string> {
     const platform = opts.platform ?? process.platform;
     const sepChar = platform === 'win32' ? ';' : delimiter;
@@ -1355,7 +1468,7 @@ export function buildIsolatedSshEnv(
         : `${escapePosixSingleQuote(join(sshInfo.binDir, 'ssh'))}`;
 
     return {
-        PATH: nextPath,
+        ...(opts.includeInPath === false ? {} : { PATH: nextPath }),
         SSH_AUTH_SOCK: '',
         SSH_AGENT_PID: '',
         GIT_SSH_COMMAND: gitSshCommand,

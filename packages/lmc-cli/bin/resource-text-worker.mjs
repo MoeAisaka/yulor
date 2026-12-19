@@ -1,7 +1,8 @@
 // Only started by resourceSearch.ts. Parsing never runs on the session event loop.
 import { parentPort, workerData } from 'node:worker_threads';
-import { open } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
 import { getDocumentProxy } from 'unpdf';
 import mammoth from 'mammoth';
 
@@ -25,9 +26,21 @@ function scan(text, location) {
 }
 
 async function search() {
-    const handle = await open(workerData.path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const confinedRoots = Array.isArray(workerData.allowedRoots) && workerData.allowedRoots.length > 0
+        ? workerData.allowedRoots
+        : null;
+    const openFlags = constants.O_RDONLY | constants.O_NONBLOCK | (confinedRoots && typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+    const handle = await open(workerData.path, openFlags);
     let data;
     try {
+        if (confinedRoots && process.platform === 'linux') {
+            const openedReal = await realpath(`/proc/self/fd/${handle.fd}`);
+            const permitted = confinedRoots.some((root) => {
+                const rel = relative(root, openedReal);
+                return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+            });
+            if (!permitted) fail('unreadable');
+        }
         const before = await handle.stat();
         const limit = ['pdf', 'docx'].includes(workerData.extension) ? MAX_DOCUMENT : MAX_TEXT;
         if (!before.isFile()) fail('unsupported');

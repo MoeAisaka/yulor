@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { scrubSharedSandboxEnv, wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { stripSharedMemberPathsFromEnv } from '@/daemon/sharedUserEnv';
 
 /**
  * Execution-side Git delivery workflow RPC handlers:
@@ -169,11 +170,11 @@ async function collectFilterDisableArgs(
     ctx: GitWorkflowContext,
     workDir: string,
 ): Promise<{ ok: true; args: string[] } | { ok: false; error: string }> {
-    const baseEnv: NodeJS.ProcessEnv = {
+    const baseEnv: NodeJS.ProcessEnv = stripSharedMemberPathsFromEnv({
         ...process.env,
         ...(ctx.sharedTerminalEnv ?? {}),
         GIT_TERMINAL_PROMPT: '0',
-    };
+    });
     const configArgs = [
         '-c', 'core.fsmonitor=false',
         '-c', 'protocol.ext.allow=never',
@@ -253,7 +254,6 @@ async function runGit(
         prefixArgs.push(
             '-c', 'commit.gpgSign=false',
             '-c', 'tag.gpgSign=false',
-            '-c', 'diff.external=',
             '-c', 'core.pager=cat',
             '-c', 'core.editor=true',
             '-c', 'core.askPass=',
@@ -269,11 +269,11 @@ async function runGit(
         prefixArgs.push('--literal-pathspecs');
     }
     const fullArgs = [...prefixArgs, ...gitArgs];
-    const baseEnv: NodeJS.ProcessEnv = {
+    const baseEnv: NodeJS.ProcessEnv = stripSharedMemberPathsFromEnv({
         ...process.env,
         ...(ctx.sharedTerminalEnv ?? {}),
         GIT_TERMINAL_PROMPT: '0',
-    };
+    });
 
     let cmd = 'git';
     let args = fullArgs;

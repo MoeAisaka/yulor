@@ -12,8 +12,9 @@ import { getSharedRuntime } from '@/daemon/sharedRuntime';
  */
 
 import os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
+import { stripSharedMemberPathsFromEnv } from '@/daemon/sharedUserEnv';
 
 import type { AgentState, Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
@@ -60,12 +61,17 @@ export interface SessionMetadataResult {
 
 function getGitBranch(cwd: string): string | undefined {
     try {
-        const branch = execSync('git rev-parse --abbrev-ref HEAD', {
-            cwd,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: true,
-        }).trim();
+        const branch = execFileSync(
+            'git',
+            ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', 'rev-parse', '--abbrev-ref', 'HEAD'],
+            {
+                cwd,
+                env: stripSharedMemberPathsFromEnv(process.env),
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+                windowsHide: true,
+            },
+        ).trim();
         return branch && branch !== 'HEAD' ? branch : undefined;
     } catch {
         return undefined;

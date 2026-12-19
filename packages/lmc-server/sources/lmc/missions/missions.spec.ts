@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import Fastify from 'fastify';
@@ -556,6 +556,115 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
         });
         expect(devDraft.statusCode).toBe(200);
         expect(devDraft.json().mission.createdByChannel).toBe('api');
+        await app.close();
+    });
+
+    it('enforces full-admin Web-only CSRF auth on managed lifecycle hooks, allows member/session reads, and fails closed on corrupted hook store', async () => {
+        const origin = 'https://yulor.example.com';
+        const adminWeb = 'A'.repeat(43);
+        const coAdminWeb = 'C'.repeat(43);
+        const memberWeb = 'M'.repeat(43);
+        const adminDev = 'D'.repeat(43);
+        const sessionTok = 'S'.repeat(43);
+        const groupBotTok = 'G'.repeat(43);
+
+        const app = Fastify();
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => {
+                if (tok === adminWeb) return { userId: 'acct_admin', kind: 'web' };
+                if (tok === coAdminWeb) return { userId: 'acct_coadmin', kind: 'web' };
+                if (tok === memberWeb) return { userId: 'acct_member', kind: 'web' };
+                if (tok === adminDev) return { userId: 'acct_admin', kind: 'device' };
+                if (tok === sessionTok) return { userId: 'acct_member', kind: 'session', extras: { sessionId: 's1', machineId: 'm1' } };
+                if (tok === groupBotTok) return { userId: 'acct_admin', kind: 'session', extras: { sessionId: 's2', machineId: 'm1', botMode: 'group' } };
+                return null;
+            },
+            loadAccount: async (id) => {
+                if (id === 'acct_admin') return { id, role: 'admin', enabled: true };
+                if (id === 'acct_coadmin') return { id, role: 'co_admin', enabled: true };
+                if (id === 'acct_member') return { id, role: 'member', enabled: true };
+                return null;
+            },
+        });
+        await app.ready();
+
+        const validHook = {
+            id: 'team_secret_guard',
+            event: 'preCommit',
+            mode: 'blocking',
+            command: 'pnpm run lint',
+            timeoutSeconds: 20,
+            source: 'managed',
+            enabled: true,
+        };
+
+        // co_admin, member, device token, group-bot, and cookie-without-Origin MUST all be refused on PUT
+        for (const [label, headers] of [
+            ['co_admin web', { authorization: `Bearer ${coAdminWeb}` }],
+            ['member web', { authorization: `Bearer ${memberWeb}` }],
+            ['admin device', { authorization: `Bearer ${adminDev}` }],
+            ['group bot', { authorization: `Bearer ${groupBotTok}` }],
+            ['admin cookie no origin', { cookie: `lmc_session=${adminWeb}` }],
+        ] as const) {
+            const res = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/missions/hooks',
+                headers,
+                payload: { hooks: [validHook] },
+            });
+            expect(res.statusCode, label).toBe(403);
+        }
+
+        // Full admin via Web cookie + matching Origin succeeds
+        const saveRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/missions/hooks',
+            headers: { cookie: `lmc_session=${adminWeb}`, origin },
+            payload: { hooks: [validHook] },
+        });
+        expect(saveRes.statusCode).toBe(200);
+        expect(saveRes.json().hooks).toHaveLength(1);
+        expect(saveRes.json().coverageMatrix).toBeDefined();
+
+        // Member Web and non-bot session tokens can read managed hooks & coverage; group-bot is rejected
+        const memberRead = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/missions/hooks',
+            headers: { authorization: `Bearer ${memberWeb}` },
+        });
+        expect(memberRead.statusCode).toBe(200);
+        expect(memberRead.json().hooks[0].id).toBe('team_secret_guard');
+
+        const sessionRead = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/missions/hooks',
+            headers: { authorization: `Bearer ${sessionTok}` },
+        });
+        expect(sessionRead.statusCode).toBe(200);
+
+        const groupRead = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/missions/hooks',
+            headers: { authorization: `Bearer ${groupBotTok}` },
+        });
+        expect(groupRead.statusCode).toBe(403);
+
+        // runtimeScope permits GET /v1/lmc/missions/hooks for normal sessions and blocks group-bots & PUT
+        expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'GET', '/v1/lmc/missions/hooks')).toBe(true);
+        expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'PUT', '/v1/lmc/missions/hooks')).toBe(false);
+        expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1', botMode: 'group' }, 'GET', '/v1/lmc/missions/hooks')).toBe(false);
+
+        // Corrupted hooks store fails closed (500) instead of silently dropping team blocking rules
+        writeFileSync(join(process.env.DATA_DIR!, 'lmc-mission-hooks.json'), '{not-json', 'utf8');
+        const corruptRead = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/missions/hooks',
+            headers: { authorization: `Bearer ${memberWeb}` },
+        });
+        expect(corruptRead.statusCode).toBe(500);
+        expect(corruptRead.json().code).toBe('mission_hooks_store_corrupted');
+
         await app.close();
     });
 });

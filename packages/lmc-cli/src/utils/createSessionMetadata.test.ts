@@ -1,14 +1,14 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxConfig } from '@/persistence';
 import { createSessionMetadata } from './createSessionMetadata';
 
 vi.mock('node:child_process', async (importOriginal) => ({
     ...await importOriginal<typeof import('node:child_process')>(),
-    execSync: vi.fn(),
+    execFileSync: vi.fn(),
 }));
 
-const mockedExecSync = vi.mocked(execSync);
+const mockedExecFileSync = vi.mocked(execFileSync);
 
 function createSandboxConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
     return {
@@ -29,8 +29,8 @@ function createSandboxConfig(overrides: Partial<SandboxConfig> = {}): SandboxCon
 
 describe('createSessionMetadata', () => {
     beforeEach(() => {
-        mockedExecSync.mockReset();
-        mockedExecSync.mockReturnValue('main\n');
+        mockedExecFileSync.mockReset();
+        mockedExecFileSync.mockReturnValue('main\n');
     });
 
     it('sets metadata.sandbox to the config when enabled', () => {
@@ -119,7 +119,7 @@ describe('createSessionMetadata', () => {
     });
 
     it('sets metadata.gitBranch when a git branch is detected', () => {
-        mockedExecSync.mockReturnValue('fix/session-status\n');
+        mockedExecFileSync.mockReturnValue('fix/session-status\n');
 
         const { metadata } = createSessionMetadata({
             flavor: 'codex',
@@ -127,13 +127,17 @@ describe('createSessionMetadata', () => {
         });
 
         expect(metadata.gitBranch).toBe('fix/session-status');
-        expect(mockedExecSync).toHaveBeenCalledWith('git rev-parse --abbrev-ref HEAD', expect.objectContaining({
-            cwd: process.cwd(),
-        }));
+        expect(mockedExecFileSync).toHaveBeenCalledWith(
+            'git',
+            ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', 'rev-parse', '--abbrev-ref', 'HEAD'],
+            expect.objectContaining({
+                cwd: process.cwd(),
+            }),
+        );
     });
 
     it('omits metadata.gitBranch when git is unavailable or detached', () => {
-        mockedExecSync.mockReturnValue('HEAD\n');
+        mockedExecFileSync.mockReturnValue('HEAD\n');
 
         const detached = createSessionMetadata({
             flavor: 'codex',
@@ -142,7 +146,7 @@ describe('createSessionMetadata', () => {
 
         expect(detached.metadata.gitBranch).toBeUndefined();
 
-        mockedExecSync.mockImplementation(() => {
+        mockedExecFileSync.mockImplementation(() => {
             throw new Error('not a git repository');
         });
 

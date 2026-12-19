@@ -110,4 +110,40 @@ describe('session resource content search', () => {
         const result = await searchSessionResources(root, scope => review.paths(scope), { query: 'needle', scope: 'turn', paths: ['unrelated.txt'] });
         expect(result).toMatchObject({ success: true, total: 1, matches: [{ path: 'new.txt' }] });
     }, 15000);
+
+    it('confines searchSessionResources on shared sessions against absolute paths, ../ traversal, and symlinks', async () => {
+        const memberRoot = await fixture();
+        const hostDir = await fixture();
+        const hostNotes = join(hostDir, 'owner-notes.txt');
+        await writeFile(hostNotes, 'SECRET_OWNER_NEEDLE\n');
+        await writeFile(join(memberRoot, 'mine.txt'), 'SECRET_OWNER_NEEDLE\n');
+        await symlink(hostNotes, join(memberRoot, 'escape-link.txt'));
+        const prevWs = process.env.LMC_SHARED_WORKSPACE_ROOT;
+        const prevUser = process.env.LMC_SHARED_USER_ROOT;
+        process.env.LMC_SHARED_WORKSPACE_ROOT = memberRoot;
+        process.env.LMC_SHARED_USER_ROOT = memberRoot;
+        try {
+            const res = await searchSessionResources(
+                memberRoot,
+                async () => [],
+                {
+                    query: 'SECRET_OWNER_NEEDLE',
+                    scope: 'all',
+                    paths: [hostNotes, 'escape-link.txt', 'mine.txt'],
+                },
+            );
+            expect(res.success).toBe(true);
+            if (!res.success) return;
+            expect(res.matches.map((m) => m.path)).toEqual(['mine.txt']);
+            expect(res.skipped).toEqual(expect.arrayContaining([
+                { path: hostNotes, reason: 'unreadable' },
+                { path: 'escape-link.txt', reason: 'unreadable' },
+            ]));
+        } finally {
+            if (prevWs === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            else process.env.LMC_SHARED_WORKSPACE_ROOT = prevWs;
+            if (prevUser === undefined) delete process.env.LMC_SHARED_USER_ROOT;
+            else process.env.LMC_SHARED_USER_ROOT = prevUser;
+        }
+    }, 15000);
 });

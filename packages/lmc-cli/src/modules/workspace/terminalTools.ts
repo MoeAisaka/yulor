@@ -4,6 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
 
 export interface ActiveTerminalMeta {
@@ -180,17 +181,23 @@ export class WorkspaceTerminalManager {
 
         if (ptyHost) {
             try {
-                const ptyEnv = { ...process.env, ...isolatedHomeEnv, ...(this.options.extraEnv ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+                const ptyEnv: NodeJS.ProcessEnv = { ...process.env, ...isolatedHomeEnv, ...(this.options.extraEnv ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor' };
                 const wrappedPty = wrapCommandForSharedLinuxSandbox(invocation.executable, invocation.args, {
                     engine: 'terminal',
                     cwd,
                     env: ptyEnv,
                     attachTty: true,
                 });
+                const ptySpawnCmd = !wrappedPty.sandboxed && ptyEnv.LMC_USER_SSH_BIN_DIR
+                    ? resolveExecutableFromCleanPath(wrappedPty.command, ptyEnv)
+                    : wrappedPty.command;
+                const ptyChildEnv = !wrappedPty.sandboxed && ptyEnv.LMC_USER_SSH_BIN_DIR
+                    ? buildSharedChildSshPathEnv(ptyEnv)
+                    : ptyEnv;
                 const helper = fork(ptyHost, [], {
                     cwd,
                     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-                    env: ptyEnv,
+                    env: ptyChildEnv,
                 });
                 entry = {
                     id,
@@ -241,9 +248,9 @@ export class WorkspaceTerminalManager {
                 });
                 helper.send({
                     type: 'start',
-                    executable: wrappedPty.command,
+                    executable: ptySpawnCmd,
                     args: wrappedPty.args,
-                    options: { name: 'xterm-256color', cols, rows, cwd },
+                    options: { name: 'xterm-256color', cols, rows, cwd, env: ptyChildEnv },
                 });
             } catch {
                 entry = this.spawnPipeTerminal(id, title, cwd, cols, rows, invocation, args);
@@ -284,10 +291,16 @@ export class WorkspaceTerminalManager {
             cwd,
             env: pipeEnv,
         });
-        const child = spawn(wrappedPipe.command, wrappedPipe.args, {
+        const pipeSpawnCmd = !wrappedPipe.sandboxed && pipeEnv.LMC_USER_SSH_BIN_DIR
+            ? resolveExecutableFromCleanPath(wrappedPipe.command, pipeEnv)
+            : wrappedPipe.command;
+        const pipeSpawnEnv = !wrappedPipe.sandboxed && pipeEnv.LMC_USER_SSH_BIN_DIR
+            ? buildSharedChildSshPathEnv(pipeEnv)
+            : pipeEnv;
+        const child = spawn(pipeSpawnCmd, wrappedPipe.args, {
             cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: pipeEnv,
+            env: pipeSpawnEnv,
         });
         const entry: ManagedTerminal = {
             id,

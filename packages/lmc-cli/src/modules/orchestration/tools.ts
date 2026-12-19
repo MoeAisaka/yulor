@@ -12,10 +12,14 @@ import { boardUpdate, boardOf } from './board';
 import { relationTo } from './roles';
 import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
 import { DELEGATION_LEDGER_LIMIT, type DelegationRecord } from 'lmc-wire';
-import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
+import { createManagedWorktree, createSandboxedSharedGitExec } from '@/modules/workspace/worktreeTools';
 import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
 import { parseConcurrencyLimitError } from '@/daemon/concurrencyLimits';
 import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
+import { scrubSharedSandboxEnv, wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { stripSharedMemberPathsFromEnv } from '@/daemon/sharedUserEnv';
+import { isSharedIsolatedProcess } from '@/modules/common/resourceFiles';
+import { getDisabledSshCommand, getEmptyHooksDir } from '@/modules/workspace/gitWorkflowHandlers';
 
 /**
  * The hub-and-workers tools, behind a port so they can run in either engine's
@@ -434,6 +438,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
     }
 
     if (isLocal) {
+        const isShared = Boolean(port.confinedRoot || isSharedIsolatedProcess());
         if (port.confinedRoot && !isInsideRoot(directory, port.confinedRoot)) {
             return fail('Requested worker directory is outside the confined member workspace.');
         }
@@ -447,6 +452,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                     name: args.name || args.duty,
                     branch: args.worktree_branch,
                     confinedRoot: port.confinedRoot,
+                    ...(isShared ? { gitExec: createSandboxedSharedGitExec(process.env) } : {}),
                 });
                 targetDirectory = wt.worktreePath;
                 createdWorktree = { worktreePath: wt.worktreePath, branch: wt.branch, branchCreated: wt.branchCreated };
@@ -458,9 +464,9 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         const result = await port.spawnLocal({ directory: targetDirectory, agent, modelMode: args.model, effortLevel: args.effort, permissionMode: args.permission_mode, hubSessionId: port.selfId, title });
         if (!result.success || !result.sessionId) {
             if (createdWorktree) {
-                await sh('git', ['worktree', 'remove', '--force', createdWorktree.worktreePath], directory, 30_000).catch(() => undefined);
+                await sh('git', ['worktree', 'remove', '--force', createdWorktree.worktreePath], directory, 30_000, { sharedConfined: isShared }).catch(() => undefined);
                 if (createdWorktree.branchCreated) {
-                    await sh('git', ['branch', '-D', createdWorktree.branch], directory, 15_000).catch(() => undefined);
+                    await sh('git', ['branch', '-D', createdWorktree.branch], directory, 15_000, { sharedConfined: isShared }).catch(() => undefined);
                 }
             }
             const limitHit = parseConcurrencyLimitError(result.error);
@@ -932,21 +938,123 @@ export function inScope(file: string, scope: string[]): boolean {
     });
 }
 
-const sh = (cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; out: string; spawnFailed: boolean }> => new Promise((resolve) => {
-    execFile(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
-        const errCode = error ? (error as NodeJS.ErrnoException & { code?: number | string }).code : undefined;
-        const numericCode = typeof errCode === 'number' ? errCode : undefined;
-        // A spawn-level failure (bad binary, EACCES, killed by timeout/signal)
-        // has no exit code of its own — the command never really ran, which is
-        // a different, worse fact than "ran and exited non-zero".
-        const spawnFailed = !!error && numericCode === undefined;
-        resolve({ code: numericCode ?? (error ? 1 : 0), out: `${stdout ?? ''}${stderr ?? ''}`, spawnFailed });
+const sh = async (
+    cmd: string,
+    args: string[],
+    cwd: string,
+    timeoutMs: number,
+    opts?: { sharedConfined?: boolean },
+): Promise<{ code: number; out: string; spawnFailed: boolean }> => {
+    const sharedConfined = Boolean(opts?.sharedConfined || isSharedIsolatedProcess());
+    let execCmd = cmd;
+    let execArgs = [...args];
+    let execEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+
+    if (sharedConfined) {
+        const cleanEnv = {
+            ...scrubSharedSandboxEnv(stripSharedMemberPathsFromEnv(process.env)),
+            GIT_TERMINAL_PROMPT: '0',
+        };
+        if (cmd === 'git') {
+            const safeHooksPath = process.platform === 'linux' ? '/dev/null' : getEmptyHooksDir();
+            const prefix = [
+                '--literal-pathspecs',
+                '-c', 'core.fsmonitor=false',
+                '-c', 'protocol.ext.allow=never',
+                '-c', 'core.quotePath=false',
+                '-c', `core.hooksPath=${safeHooksPath}`,
+                '-c', `core.sshCommand=${getDisabledSshCommand()}`,
+                '-c', 'commit.gpgsign=false',
+            ];
+            if (execArgs[0] === 'diff' && !execArgs.includes('--no-ext-diff')) {
+                execArgs = ['diff', '--no-ext-diff', '--no-textconv', ...execArgs.slice(1)];
+            }
+            execArgs = [...prefix, ...execArgs];
+        }
+
+        if (process.platform === 'linux') {
+            const wrapped = wrapCommandForSharedLinuxSandbox(execCmd, execArgs, {
+                engine: 'terminal',
+                cwd,
+                env: cleanEnv,
+            });
+            if (!wrapped.sandboxed) {
+                return {
+                    code: 1,
+                    out: `Shared orchestration command requires Linux bwrap sandbox (${wrapped.reason ?? 'unavailable'}).`,
+                    spawnFailed: true,
+                };
+            }
+            execCmd = wrapped.command;
+            execArgs = wrapped.args;
+            execEnv = cleanEnv;
+        } else {
+            if (cmd !== 'git') {
+                return {
+                    code: 1,
+                    out: 'Shared session review run commands require a Linux bwrap sandbox and are disabled on non-Linux shared hosts.',
+                    spawnFailed: true,
+                };
+            }
+            // Non-Linux shared host: disable configured repo filters fail-closed before executing git.
+            const cfgOut = await new Promise<{ ok: boolean; stdout: string; code: number | string | undefined }>((resolveCfg) => {
+                execFile(
+                    'git',
+                    ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', 'config', '--list', '--null'],
+                    { cwd, timeout: 5_000, maxBuffer: 1024 * 1024, windowsHide: true, env: cleanEnv },
+                    (err, stdout) => resolveCfg({
+                        ok: !err,
+                        stdout: String(stdout ?? ''),
+                        code: err ? (err as NodeJS.ErrnoException & { code?: number | string }).code : 0,
+                    }),
+                );
+            });
+            // Exit code 128 on non-git dirs is harmless (caller will see not-a-git-repo); any other config failure fails closed.
+            if (!cfgOut.ok && cfgOut.code !== 128) {
+                return { code: 1, out: 'Failed to inspect Git filter configuration fail-closed.', spawnFailed: true };
+            }
+            if (cfgOut.ok) {
+                const filterFlags: string[] = [];
+                const seen = new Set<string>();
+                for (const entry of cfgOut.stdout.split('\0')) {
+                    const nl = entry.indexOf('\n');
+                    const key = (nl >= 0 ? entry.slice(0, nl) : entry).trim();
+                    if (!key.startsWith('filter.')) continue;
+                    const m = /^filter\.([^.]+)\.(clean|smudge|process|required)$/i.exec(key);
+                    if (!m) {
+                        return { code: 1, out: `Unsupported Git filter configuration (${key}).`, spawnFailed: true };
+                    }
+                    const kind = m[2].toLowerCase();
+                    const normKey = `filter.${m[1]}.${kind}`;
+                    if (!seen.has(normKey)) {
+                        seen.add(normKey);
+                        filterFlags.push('-c', kind === 'required' ? `${normKey}=false` : `${normKey}=`);
+                    }
+                }
+                if (filterFlags.length > 0) {
+                    execArgs = [...filterFlags, ...execArgs];
+                }
+            }
+            execEnv = cleanEnv;
+        }
+    }
+
+    return await new Promise((resolveRun) => {
+        execFile(execCmd, execArgs, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: execEnv }, (error, stdout, stderr) => {
+            const errCode = error ? (error as NodeJS.ErrnoException & { code?: number | string }).code : undefined;
+            const numericCode = typeof errCode === 'number' ? errCode : undefined;
+            // A spawn-level failure (bad binary, EACCES, killed by timeout/signal)
+            // has no exit code of its own — the command never really ran, which is
+            // a different, worse fact than "ran and exited non-zero".
+            const spawnFailed = !!error && numericCode === undefined;
+            resolveRun({ code: numericCode ?? (error ? 1 : 0), out: `${stdout ?? ''}${stderr ?? ''}`, spawnFailed });
+        });
     });
-});
+};
 const tail = (text: string, lines = 40, chars = 2500) => text.trim().split('\n').slice(-lines).join('\n').slice(-chars);
 
-async function isGitRepo(cwd: string): Promise<boolean> {
-    return (await sh('git', ['rev-parse', '--is-inside-work-tree'], cwd, 15_000)).code === 0;
+async function isGitRepo(cwd: string, sharedConfined = false): Promise<boolean> {
+    return (await sh('git', ['rev-parse', '--is-inside-work-tree'], cwd, 15_000, { sharedConfined })).code === 0;
 }
 
 export interface ReviewChecks {
@@ -962,7 +1070,16 @@ export interface ReviewChecks {
     unverifiable: string[];
 }
 
-export async function runReviewChecks(cwd: string, args: ReviewReportArgs, taskScope: string[] | null, defaultBase: string | null = null, skipFileChecks = false): Promise<ReviewChecks> {
+export async function runReviewChecks(
+    cwd: string,
+    args: ReviewReportArgs,
+    taskScope: string[] | null,
+    defaultBase: string | null = null,
+    skipFileChecks = false,
+    sharedConfined = false,
+): Promise<ReviewChecks> {
+    const isShared = Boolean(sharedConfined || isSharedIsolatedProcess());
+    const shOpts = { sharedConfined: isShared };
     const checks: ReviewChecks = { files: [], outOfScope: [], runs: [], notes: [], unverifiable: [] };
     let workDir = cwd;
     let worktree: string | null = null;
@@ -970,14 +1087,14 @@ export async function runReviewChecks(cwd: string, args: ReviewReportArgs, taskS
     try {
         if (!skipFileChecks) {
             if (args.branch) {
-                const fetched = await sh('git', ['fetch', '--all', '--prune', '--quiet'], cwd, 180_000);
+                const fetched = await sh('git', ['fetch', '--all', '--prune', '--quiet'], cwd, 180_000, shOpts);
                 if (fetched.code !== 0) checks.notes.push(`fetch: ${tail(fetched.out, 3, 300)}`);
-                const ref = (await sh('git', ['rev-parse', '--verify', '--quiet', args.branch], cwd, 20_000)).code === 0 ? args.branch
-                    : (await sh('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/${args.branch}`], cwd, 20_000)).code === 0 ? `refs/remotes/${args.branch}`
+                const ref = (await sh('git', ['rev-parse', '--verify', '--quiet', args.branch], cwd, 20_000, shOpts)).code === 0 ? args.branch
+                    : (await sh('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/${args.branch}`], cwd, 20_000, shOpts)).code === 0 ? `refs/remotes/${args.branch}`
                     : null;
                 const remoteRef = ref ?? (await (async () => {
-                    const remotes = (await sh('git', ['remote'], cwd, 20_000)).out.trim().split('\n').filter(Boolean);
-                    for (const remote of remotes) if ((await sh('git', ['rev-parse', '--verify', '--quiet', `${remote}/${args.branch}`], cwd, 20_000)).code === 0) return `${remote}/${args.branch}`;
+                    const remotes = (await sh('git', ['remote'], cwd, 20_000, shOpts)).out.trim().split('\n').filter(Boolean);
+                    for (const remote of remotes) if ((await sh('git', ['rev-parse', '--verify', '--quiet', `${remote}/${args.branch}`], cwd, 20_000, shOpts)).code === 0) return `${remote}/${args.branch}`;
                     return null;
                 })());
                 if (!remoteRef) {
@@ -989,15 +1106,16 @@ export async function runReviewChecks(cwd: string, args: ReviewReportArgs, taskS
                 // A branch that carried an earlier accepted task is diffed from
                 // where that task left it, not from the merge-base — otherwise the
                 // earlier task's files show up out of scope for this one.
-                const base = args.base ?? defaultBase ?? (await sh('git', ['merge-base', 'HEAD', remoteRef], cwd, 20_000)).out.trim();
+                const base = args.base ?? defaultBase ?? (await sh('git', ['merge-base', 'HEAD', remoteRef], cwd, 20_000, shOpts)).out.trim();
                 checks.base = base;
-                checks.tip = (await sh('git', ['rev-parse', remoteRef], cwd, 20_000)).out.trim() || undefined;
-                const diff = await sh('git', ['diff', '--name-only', `${base}...${remoteRef}`], cwd, 60_000);
+                checks.tip = (await sh('git', ['rev-parse', remoteRef], cwd, 20_000, shOpts)).out.trim() || undefined;
+                const diff = await sh('git', ['diff', '--name-only', `${base}...${remoteRef}`], cwd, 60_000, shOpts);
                 checks.files = diff.out.trim().split('\n').filter(Boolean);
                 checks.notes.push(`${remoteRef} @ ${(checks.tip ?? '').slice(0, 10)} vs ${base.slice(0, 10)}: ${checks.files.length} file(s)`);
                 if (args.run?.length) {
-                    worktree = await mkdtemp(join(tmpdir(), 'lmc-review-'));
-                    const added = await sh('git', ['worktree', 'add', '--detach', worktree, remoteRef], cwd, 120_000);
+                    const baseTmp = isShared && process.env.TMPDIR?.trim() ? process.env.TMPDIR.trim() : tmpdir();
+                    worktree = await mkdtemp(join(baseTmp, 'lmc-review-'));
+                    const added = await sh('git', ['worktree', 'add', '--detach', worktree, remoteRef], cwd, 120_000, shOpts);
                     if (added.code !== 0) {
                         // The run commands would otherwise execute against cwd's own
                         // checkout, silently checking the wrong code — skip them
@@ -1010,9 +1128,9 @@ export async function runReviewChecks(cwd: string, args: ReviewReportArgs, taskS
                         skipRuns = true;
                     } else workDir = worktree;
                 }
-            } else if (await isGitRepo(cwd)) {
-                const diff = await sh('git', ['diff', '--name-only', 'HEAD'], cwd, 60_000);
-                const untracked = await sh('git', ['ls-files', '--others', '--exclude-standard'], cwd, 60_000);
+            } else if (await isGitRepo(cwd, isShared)) {
+                const diff = await sh('git', ['diff', '--name-only', 'HEAD'], cwd, 60_000, shOpts);
+                const untracked = await sh('git', ['ls-files', '--others', '--exclude-standard'], cwd, 60_000, shOpts);
                 checks.files = [...diff.out.trim().split('\n'), ...untracked.out.trim().split('\n')].filter(Boolean);
                 checks.notes.push(`working tree here: ${checks.files.length} file(s)`);
             } else {
@@ -1027,14 +1145,14 @@ export async function runReviewChecks(cwd: string, args: ReviewReportArgs, taskS
         }
         if (!skipRuns) {
             for (const command of args.run ?? []) {
-                const result = await sh('/bin/sh', ['-lc', command], workDir, 600_000);
+                const result = await sh('/bin/sh', ['-lc', command], workDir, 600_000, shOpts);
                 checks.runs.push({ command, code: result.code, tail: tail(result.out, 3, 400), spawnFailed: result.spawnFailed });
                 if (result.spawnFailed) checks.unverifiable.push(`could not execute: ${command}`);
             }
         }
     } finally {
         if (worktree) {
-            await sh('git', ['worktree', 'remove', '--force', worktree], cwd, 60_000);
+            await sh('git', ['worktree', 'remove', '--force', worktree], cwd, 60_000, shOpts);
             await rm(worktree, { recursive: true, force: true }).catch(() => undefined);
         }
     }
@@ -1056,11 +1174,12 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     const verdictOnly = skipFileChecks && !args.run?.length;
     if (verdictOnly && !args.verdict) return fail('A review or deploy task needs run commands or an explicit verdict when no branch is given');
     const repoDir = args.repo?.trim() || port.cwd;
+    const isShared = Boolean(port.confinedRoot || isSharedIsolatedProcess());
     if (port.confinedRoot && !isInsideRoot(repoDir, port.confinedRoot)) {
         return fail('Requested review repository path is outside the confined member workspace.');
     }
-    if (port.confinedRoot && (await isGitRepo(repoDir))) {
-        const commonRes = await sh('git', ['rev-parse', '--git-common-dir'], repoDir, 15_000);
+    if (port.confinedRoot && (await isGitRepo(repoDir, isShared))) {
+        const commonRes = await sh('git', ['rev-parse', '--git-common-dir'], repoDir, 15_000, { sharedConfined: isShared });
         if (commonRes.code === 0 && commonRes.out.trim()) {
             const commonPath = resolve(repoDir, commonRes.out.trim());
             const mainRoot = basename(commonPath) === '.git' ? dirname(commonPath) : commonPath;
@@ -1072,14 +1191,14 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     // A branch review needs a real checkout to fetch and diff against — with
     // none here, fail loudly with no verdict rather than run git commands
     // that can only report a false "not found".
-    if (args.branch && !(await isGitRepo(repoDir))) {
+    if (args.branch && !(await isGitRepo(repoDir, isShared))) {
         return fail(`${repoDir} is not a git checkout; pass repo pointing at it (e.g. repo: "/path/to/the/repo") so ${args.branch} can be fetched and diffed.`);
     }
     // The last accepted task on the same branch says where this one's changes begin.
     const previous = args.branch ? boardOf(metadata?.orchestration).find((e) => e.id !== args.id && e.branch === args.branch && e.state === 'accepted' && !!e.sha) : undefined;
     const checks: ReviewChecks = verdictOnly
         ? { files: [], outOfScope: [], runs: [], notes: [], unverifiable: [] }
-        : await runReviewChecks(repoDir, args, entry.scope ? entry.scope.split('\n').map((s) => s.trim()).filter(Boolean) : null, previous?.sha ?? null, skipFileChecks);
+        : await runReviewChecks(repoDir, args, entry.scope ? entry.scope.split('\n').map((s) => s.trim()).filter(Boolean) : null, previous?.sha ?? null, skipFileChecks, isShared);
     const automatic = checksPass(checks);
     const verdict: ReviewStatus = args.verdict ?? (automatic ? 'accepted' : 'rejected');
     const assessment = verdictOnly ? "by the hub's judgement; automatic checks skipped"

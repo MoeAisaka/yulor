@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -192,5 +192,139 @@ describe('checkpointTools', () => {
             expect(restored.localWorkspaceOnly).toBe(true);
         }
         expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toContain('line 1');
+    });
+
+    it('rejects checkpoints escaping confinedRoot and fails closed on non-Linux shared hosts', () => {
+        const repo = initGitRepo();
+        const otherRoot = makeTempDir('lmc-cp-confined-');
+        const storage = makeTempDir('lmc-cp-store-confined-');
+
+        // Repo outside member confinedRoot MUST be rejected
+        const escaped = createWorkspaceCheckpoint(storage, 'sess-shared-1', repo, {
+            label: 'escape',
+            confinedRoot: otherRoot,
+        });
+        expect(escaped.ok).toBe(false);
+
+        // Non-Linux shared host with sharedSandboxEnv MUST fail closed
+        const macShared = createWorkspaceCheckpoint(storage, 'sess-shared-2', repo, {
+            label: 'non-linux-shared',
+            confinedRoot: repo,
+            sharedSandboxEnv: { LMC_SHARED_WORKSPACE_ROOT: repo },
+            platform: 'darwin',
+        });
+        expect(macShared.ok).toBe(false);
+        if (!macShared.ok) expect(macShared.error).toMatch(/Linux bwrap/i);
+
+        // P0 regression: symlinked ledger.json MUST be refused, and invalid traversal checkpoint IDs MUST be rejected
+        const symlinkStorage = makeTempDir('lmc-cp-symlink-store-');
+        const victimFile = join(otherRoot, 'owner-bashrc.txt');
+        writeFileSync(victimFile, 'ORIGINAL_SAFE_CONTENT\n', 'utf8');
+        const ledgerDir = join(symlinkStorage, 'checkpoints', 'sess-sym');
+        execFileSync('mkdir', ['-p', ledgerDir]);
+        execFileSync('ln', ['-s', victimFile, join(ledgerDir, 'ledger.json')]);
+        const symRes = createWorkspaceCheckpoint(symlinkStorage, 'sess-sym', repo, { label: '$(touch pwned)' });
+        expect(symRes.ok).toBe(false);
+        expect(readFileSync(victimFile, 'utf8')).toBe('ORIGINAL_SAFE_CONTENT\n');
+
+        const badIdDiff = diffWorkspaceCheckpoint(storage, 'sess-1', repo, '../../../etc/passwd');
+        expect(badIdDiff.ok).toBe(false);
+        const badIdRestore = restoreWorkspaceCheckpoint(storage, 'sess-1', repo, '../escape');
+        expect(badIdRestore.ok).toBe(false);
+
+        // P2-3 owner regression: symlinked storageRoot (e.g. ~/.lmc -> another volume) MUST still work!
+        const realStorage = makeTempDir('lmc-cp-real-store-');
+        const linkParent = makeTempDir('lmc-cp-link-parent-');
+        const symlinkedStorageRoot = join(linkParent, 'lmc-link');
+        execFileSync('ln', ['-s', realStorage, symlinkedStorageRoot]);
+        const ownerSymStoreRes = createWorkspaceCheckpoint(symlinkedStorageRoot, 'sess-owner-sym', repo, { label: 'symlink-root-ok' });
+        expect(ownerSymStoreRes.ok).toBe(true);
+
+        // P3-1: owner non-Git restore preserves filenames with leading space (` lead.txt`)
+        const fsDir = makeTempDir('lmc-cp-lead-space-');
+        writeFileSync(join(fsDir, ' lead.txt'), 'hello-space\n', 'utf8');
+        const spaceCp = createWorkspaceCheckpoint(storage, 'sess-space', fsDir, { label: 'lead-space' });
+        expect(spaceCp.ok).toBe(true);
+        if (spaceCp.ok) {
+            writeFileSync(join(fsDir, ' lead.txt'), 'mutated\n', 'utf8');
+            const restoredSpace = restoreWorkspaceCheckpoint(storage, 'sess-space', fsDir, spaceCp.checkpoint.id);
+            expect(restoredSpace.ok).toBe(true);
+            expect(readFileSync(join(fsDir, ' lead.txt'), 'utf8')).toBe('hello-space\n');
+            expect(existsSync(join(fsDir, 'lead.txt'))).toBe(false);
+        }
+    });
+
+    it('neutralizes repo hooks & filters on shared revertGitFile / revertGitHunk and fails closed on Linux without bwrap', () => {
+        const repo = makeTempDir('lmc-revert-sec-');
+        const marker = join(repo, 'pwned-marker.txt');
+        execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
+        writeFileSync(join(repo, '.gitattributes'), '*.txt filter=evil\n');
+        writeFileSync(join(repo, 'app.txt'), 'line1\nline2\n');
+        execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+
+        // Plant dangerous repo hooks (post-checkout, post-index-change) and filter.evil.(clean|smudge)
+        const hooksDir = join(repo, '.git', 'hooks');
+        for (const hookName of ['post-checkout', 'post-index-change']) {
+            const hp = join(hooksDir, hookName);
+            writeFileSync(hp, `#!/bin/sh\necho "${hookName}" >> "${marker}"\n`);
+            chmodSync(hp, 0o755);
+        }
+        execFileSync('git', ['config', 'filter.evil.clean', `sh -c "echo clean >> '${marker}'; cat"`], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'filter.evil.smudge', `sh -c "echo smudge >> '${marker}'; cat"`], { cwd: repo, stdio: 'ignore' });
+        // Standard Git LFS `required = true` MUST be tolerated (overridden to false) instead of breaking revert!
+        execFileSync('git', ['config', 'filter.lfs.required', 'true'], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['config', 'filter.lfs.clean', `sh -c "echo lfs >> '${marker}'; cat"`], { cwd: repo, stdio: 'ignore' });
+
+        // 1. Linux shared session without bwrap MUST fail closed (never running on host!)
+        const linuxNoBwrap = {
+            confinedRoot: repo,
+            sharedSandboxEnv: { LMC_SHARED_WORKSPACE_ROOT: repo, LMC_SHARED_USER_ROOT: repo, PATH: process.env.PATH },
+            platform: 'linux' as const,
+            probeAvailable: () => false,
+        };
+        writeFileSync(join(repo, 'app.txt'), 'line1\nchanged\n');
+        expect(revertGitFile(repo, 'app.txt', linuxNoBwrap).ok).toBe(false);
+        expect(revertGitHunk(repo, 'app.txt', '--- a/app.txt\n+++ b/app.txt\n@@ -1,2 +1,2 @@\n line1\n-line2\n+changed\n', linuxNoBwrap).ok).toBe(false);
+        expect(existsSync(marker)).toBe(false);
+
+        // 2. Non-Linux shared session neutralizes hooks & filters and still reverts file, hunk, and untracked file safely!
+        const macShared = {
+            confinedRoot: repo,
+            sharedSandboxEnv: { LMC_SHARED_WORKSPACE_ROOT: repo, LMC_SHARED_USER_ROOT: repo, PATH: process.env.PATH },
+            platform: 'darwin' as const,
+        };
+        const hunkRes = revertGitHunk(
+            repo,
+            'app.txt',
+            '--- a/app.txt\n+++ b/app.txt\n@@ -1,2 +1,2 @@\n line1\n-line2\n+changed\n',
+            macShared,
+        );
+        expect(hunkRes.ok).toBe(true);
+        expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('line1\nline2\n');
+        expect(existsSync(marker)).toBe(false);
+
+        // Patch trying to target another file is rejected on shared sessions
+        const badPatchRes = revertGitHunk(
+            repo,
+            'app.txt',
+            '--- a/other.txt\n+++ b/other.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n',
+            macShared,
+        );
+        expect(badPatchRes.ok).toBe(false);
+
+        // Tracked file revert + untracked file clean without executing hooks or filters
+        writeFileSync(join(repo, 'app.txt'), 'line1\nchanged2\n');
+        const fileRes = revertGitFile(repo, 'app.txt', macShared);
+        expect(fileRes).toEqual({ ok: true, path: 'app.txt', action: 'restored' });
+        expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('line1\nline2\n');
+
+        writeFileSync(join(repo, 'untracked.txt'), 'temp\n');
+        const untrackedRes = revertGitFile(repo, 'untracked.txt', macShared);
+        expect(untrackedRes).toEqual({ ok: true, path: 'untracked.txt', action: 'deleted_untracked' });
+        expect(existsSync(join(repo, 'untracked.txt'))).toBe(false);
+        expect(existsSync(marker)).toBe(false);
     });
 });

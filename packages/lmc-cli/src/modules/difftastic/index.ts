@@ -20,7 +20,7 @@ export interface DifftasticOptions {
 /**
  * Get the platform-specific binary path
  */
-function getBinaryPath(): string {
+export function getDifftasticBinaryPath(): string {
     const platformName = platform();
     const binaryName = platformName === 'win32' ? 'difft.exe' : 'difft';
     return resolve(join(projectPath(), 'tools', 'unpacked', binaryName));
@@ -33,7 +33,7 @@ function getBinaryPath(): string {
  * @returns Promise with exit code, stdout and stderr
  */
 export function run(args: string[], options?: DifftasticOptions): Promise<DifftasticResult> {
-    const binaryPath = getBinaryPath();
+    const binaryPath = getDifftasticBinaryPath();
     
     return new Promise((resolve, reject) => {
         const child = spawn(binaryPath, args, {

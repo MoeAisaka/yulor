@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { FILE_ASSET_PART_SIZE, type FileDelivery } from 'lmc-wire';
@@ -119,5 +119,31 @@ describe('persistent file transport with actual files and encryption', () => {
         const inbox = new FileAssetInbox(port);
         try { await inbox.poll(); expect(receipts).toEqual([]); expect(pending).toHaveLength(1); }
         finally { await inbox.stop(); }
+    });
+
+    it('confines publishFileAsset on shared sessions against absolute paths, ../ traversal, and symlinks', async () => {
+        const hostDir = await mkdtemp(join(tmpdir(), 'yulor-host-secret-'));
+        const hostSecret = join(hostDir, 'owner-secret.txt');
+        await writeFile(hostSecret, 'HOST_PRIVATE_KEY');
+        await writeFile(join(source, 'report.txt'), 'ok');
+        await symlink(hostSecret, join(source, 'sym-secret.txt'));
+        const prevWs = process.env.LMC_SHARED_WORKSPACE_ROOT;
+        const prevUser = process.env.LMC_SHARED_USER_ROOT;
+        process.env.LMC_SHARED_WORKSPACE_ROOT = source;
+        process.env.LMC_SHARED_USER_ROOT = source;
+        try {
+            await expect(publishFileAsset(port, hostSecret)).rejects.toThrow(/共享访问/);
+            await expect(publishFileAsset(port, join('..', '..', basename(hostDir), 'owner-secret.txt'))).rejects.toThrow(/共享访问/);
+            await expect(publishFileAsset(port, 'sym-secret.txt')).rejects.toThrow(/共享访问/);
+            // Normal workspace file inside member root still publishes cleanly!
+            const saved = await publishFileAsset(port, 'report.txt');
+            expect(saved.name).toBe('report.txt');
+        } finally {
+            if (prevWs === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            else process.env.LMC_SHARED_WORKSPACE_ROOT = prevWs;
+            if (prevUser === undefined) delete process.env.LMC_SHARED_USER_ROOT;
+            else process.env.LMC_SHARED_USER_ROOT = prevUser;
+            await rm(hostDir, { recursive: true, force: true });
+        }
     });
 });

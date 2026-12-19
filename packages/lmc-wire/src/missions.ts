@@ -390,3 +390,116 @@ export function scrubMissionDisplayArgsDetailed(input: unknown, depth = 0): Scru
 export function scrubMissionDisplayArgs(input: unknown, depth = 0): Record<string, unknown> {
     return scrubMissionDisplayArgsDetailed(input, depth).args;
 }
+
+// ============================================================================
+// Phase B0-2: Deterministic Lifecycle Hooks & Closure-Aware Trust Ledger
+// ============================================================================
+
+export const MISSION_HOOK_EVENTS = ['preToolUse', 'postEdit', 'preCommit', 'onStop'] as const;
+export const MissionHookEventSchema = z.enum(MISSION_HOOK_EVENTS);
+export type MissionHookEvent = z.infer<typeof MissionHookEventSchema>;
+
+export const MISSION_HOOK_MODES = ['blocking', 'advisory'] as const;
+export const MissionHookModeSchema = z.enum(MISSION_HOOK_MODES);
+export type MissionHookMode = z.infer<typeof MissionHookModeSchema>;
+
+export const MissionHookRuleSchema = z.object({
+    id: z.string().regex(MISSION_ID_RE),
+    event: MissionHookEventSchema,
+    mode: MissionHookModeSchema.default('advisory'),
+    command: z.string().trim().min(1).max(2048),
+    tools: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    paths: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
+    timeoutSeconds: z.number().int().min(2).max(60).default(20),
+    source: z.enum(['repo', 'managed']).default('repo'),
+    enabled: z.boolean().default(true),
+    description: z.string().trim().max(240).optional(),
+}).strict();
+export type MissionHookRule = z.infer<typeof MissionHookRuleSchema>;
+
+export const MissionHookCoverageEntrySchema = z.object({
+    profile: z.enum([
+        'mission_gated_all_engines',
+        'interactive_default_or_plan',
+        'interactive_yolo_or_bypass',
+        'linux_shared_codex_sandbox_managed',
+    ]),
+    preToolUse: z.enum(['enforced', 'not_intercepted']),
+    postEdit: z.enum(['enforced', 'workspace_fallback']),
+    preCommit: z.literal('enforced'),
+    onStop: z.literal('enforced'),
+    /** Honest runtime wiring status: false until AutopilotRunner/commit-gate attaches DeterministicHookRunner in Phase B1. */
+    wiredInRuntime: z.boolean(),
+    note: z.string().min(1).max(400),
+});
+export type MissionHookCoverageEntry = z.infer<typeof MissionHookCoverageEntrySchema>;
+
+/**
+ * Honest hook enforcement matrix exposed by both CLI and server control plane:
+ * never falsely claims `preToolUse` blocks inside interactive `yolo`/`bypassPermissions`
+ * or Linux shared Codex `sandboxManagedByLmc` (`approvalPolicy: 'never'`) sessions,
+ * and truthfully reports `wiredInRuntime` until Phase B1 attaches the runner to live turns.
+ */
+export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] = [
+    {
+        profile: 'mission_gated_all_engines',
+        preToolUse: 'enforced',
+        postEdit: 'enforced',
+        preCommit: 'enforced',
+        onStop: 'enforced',
+        wiredInRuntime: false,
+        note: 'All three engines (Claude, Codex, Antigravity) enforce all 4 hook points once AutopilotRunner attaches DeterministicHookRunner in Phase B1.',
+    },
+    {
+        profile: 'interactive_default_or_plan',
+        preToolUse: 'enforced',
+        postEdit: 'enforced',
+        preCommit: 'enforced',
+        onStop: 'enforced',
+        wiredInRuntime: false,
+        note: 'Interactive sessions with tool approval enabled enforce preToolUse alongside control-plane preCommit and onStop hooks once wired in Phase B1.',
+    },
+    {
+        profile: 'interactive_yolo_or_bypass',
+        preToolUse: 'not_intercepted',
+        postEdit: 'workspace_fallback',
+        preCommit: 'enforced',
+        onStop: 'enforced',
+        wiredInRuntime: false,
+        note: 'Interactive bypass/yolo modes do not intercept individual tool calls; preCommit and onStop are enforced at the control plane once wired in Phase B1.',
+    },
+    {
+        profile: 'linux_shared_codex_sandbox_managed',
+        preToolUse: 'not_intercepted',
+        postEdit: 'workspace_fallback',
+        preCommit: 'enforced',
+        onStop: 'enforced',
+        wiredInRuntime: false,
+        note: 'Non-mission Linux shared Codex runs with sandboxManagedByLmc (approvalPolicy=never inside bwrap); managed preToolUse hooks require missionGated=true or an interceptable approval mode.',
+    },
+];
+
+export const ClosureTrustSnapshotSchema = z.object({
+    canonicalRepoRoot: z.string().min(1).max(512),
+    worktreeRoot: z.string().min(1).max(512),
+    closureDigest: z.string().regex(ACTION_DIGEST_HEX_RE),
+    fileHashes: z.record(z.string(), z.string()),
+    closureFiles: z.array(z.string()),
+    evaluatedAt: z.number().int().nonnegative(),
+});
+export type ClosureTrustSnapshot = z.infer<typeof ClosureTrustSnapshotSchema>;
+
+export const TrustLedgerEntrySchema = z.object({
+    accountId: z.string().min(1).max(128),
+    canonicalRepoRoot: z.string().min(1).max(512),
+    closureDigest: z.string().regex(ACTION_DIGEST_HEX_RE),
+    fileHashes: z.record(z.string(), z.string()),
+    approvedByWebAt: z.number().int().nonnegative(),
+    approvalId: z.string().regex(MISSION_ID_RE),
+    expiresAt: z.number().int().nonnegative().optional(),
+    updatedAt: z.number().int().nonnegative(),
+});
+export type TrustLedgerEntry = z.infer<typeof TrustLedgerEntrySchema>;
+
+export const MAX_BLOCKING_HOOK_STRIKES_PER_TURN = 3;
+export const MAX_ADVISORY_HOOK_INJECTIONS_PER_TURN = 3;

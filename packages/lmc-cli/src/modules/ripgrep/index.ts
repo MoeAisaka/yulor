@@ -16,6 +16,10 @@ export interface RipgrepOptions {
     cwd?: string
 }
 
+export function getRipgrepRunnerPath(): string {
+    return resolve(join(projectPath(), 'scripts', 'ripgrep_launcher.cjs'));
+}
+
 /**
  * Run ripgrep with the given arguments
  * @param args - Array of command line arguments to pass to ripgrep
@@ -23,7 +27,7 @@ export interface RipgrepOptions {
  * @returns Promise with exit code, stdout and stderr
  */
 export function run(args: string[], options?: RipgrepOptions): Promise<RipgrepResult> {
-    const RUNNER_PATH = resolve(join(projectPath(), 'scripts', 'ripgrep_launcher.cjs'));
+    const RUNNER_PATH = getRipgrepRunnerPath();
     return new Promise((resolve, reject) => {
         // Use cross-spawn so `node` resolves to `node.exe` on Windows (issue #1082).
         const child = crossSpawn('node', [RUNNER_PATH, JSON.stringify(args)], {

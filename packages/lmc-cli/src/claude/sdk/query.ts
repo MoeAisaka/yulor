@@ -7,7 +7,8 @@ import {
     scrubSharedSandboxEnv,
     shouldEnableSharedLinuxSandbox,
     wrapCommandForSharedLinuxSandbox,
-} from '@/daemon/linuxSandbox';
+} from '@/daemon/linuxSandbox'
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import { runtimeRelease, sdkRequire } from '@/runtime/managedRuntime';
 import { logger } from '@/ui/logger';
@@ -196,18 +197,25 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         sdkOptions.abortController = controller
     }
 
-    if (shouldEnableSharedLinuxSandbox(env)) {
+    if (shouldEnableSharedLinuxSandbox(env) || Boolean(env.LMC_USER_SSH_BIN_DIR?.trim())) {
         sdkOptions.spawnClaudeCodeProcess = (spawnOpts) => {
             const wrapped = wrapCommandForSharedLinuxSandbox(spawnOpts.command, spawnOpts.args, {
                 engine: 'claude',
                 cwd: spawnOpts.cwd ?? opts?.cwd,
                 env: spawnOpts.env,
             });
-            const child = spawn(wrapped.command, wrapped.args, {
+            const spawnCommand = !wrapped.sandboxed && spawnOpts.env.LMC_USER_SSH_BIN_DIR
+                ? resolveExecutableFromCleanPath(wrapped.command, spawnOpts.env)
+                : wrapped.command;
+            const spawnEnv = wrapped.sandboxed
+                ? scrubSharedSandboxEnv(spawnOpts.env)
+                : (spawnOpts.env.LMC_USER_SSH_BIN_DIR ? buildSharedChildSshPathEnv(spawnOpts.env) : spawnOpts.env);
+            const child = spawn(spawnCommand, wrapped.args, {
                 cwd: spawnOpts.cwd ?? opts?.cwd,
-                env: wrapped.sandboxed ? scrubSharedSandboxEnv(spawnOpts.env) : spawnOpts.env,
+                env: spawnEnv,
                 stdio: ['pipe', 'pipe', 'pipe'],
                 signal: spawnOpts.signal,
+                windowsHide: true,
             });
             // Drain stderr so custom spawnClaudeCodeProcess never blocks on a full 64 KB pipe buffer.
             child.stderr?.on('data', (chunk: Buffer | string) => {

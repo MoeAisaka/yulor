@@ -1,14 +1,16 @@
 import { execFileSync, type SpawnOptions as NodeSpawnOptions } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { MissionIsolationTier } from 'lmc-wire';
 import { configuration } from '@/configuration';
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from './sharedUserEnv';
 import { projectPath } from '@/projectPath';
 import { readRuntimeSelection } from '@/runtime/managedRuntime';
 import { logger } from '@/ui/logger';
 
 export type SharedLinuxSandboxMode = 'auto' | 'bwrap' | 'off';
-export type SharedLinuxSandboxEngine = 'claude' | 'codex' | 'agy' | 'terminal' | 'preview';
+export type SharedLinuxSandboxEngine = 'claude' | 'codex' | 'agy' | 'terminal' | 'preview' | 'mission';
 
 export interface SharedLinuxSandboxOptions {
     cwd?: string;
@@ -16,6 +18,14 @@ export interface SharedLinuxSandboxOptions {
     platform?: NodeJS.Platform;
     /** Identifies the launching engine so engine-scoped exceptions (Codex auth.json, Agy D-Bus) stay narrow. */
     engine?: SharedLinuxSandboxEngine;
+    /** When true, adds `--unshare-net` (used for mission hooks, acceptance tests, and unattended setup). */
+    unshareNet?: boolean;
+    /** When true, additionally strips host/control-plane credential env vars (`SSH_*`, `GH_TOKEN`, `LMC_*`, `NMEM_*`, etc.) and restricts RW mounts strictly to `confinedWorktreeRoot`. */
+    scrubMissionCreds?: boolean;
+    /** Optional worktree root strictly confined inside the member's provisioned workspace when `scrubMissionCreds` is true. */
+    confinedWorktreeRoot?: string;
+    /** When true (default in mission mode), keeps `.git` metadata strictly read-only. */
+    protectDotGit?: boolean;
     hostHomeDir?: string;
     lmcHomeDir?: string;
     projectDir?: string;
@@ -31,18 +41,23 @@ export interface SharedLinuxSandboxOptions {
     /** Optional filesystem probes for deterministic unit testing. */
     fsProbe?: {
         existsSync?: (p: string) => boolean;
-        lstatSync?: (p: string) => { isSymbolicLink: () => boolean; isDirectory: () => boolean };
+        lstatSync?: (p: string) => { isSymbolicLink: () => boolean; isDirectory: () => boolean; isFile?: () => boolean };
         realpathSync?: (p: string) => string;
         readdirSync?: (p: string) => string[];
+        readFileSync?: (p: string, enc: BufferEncoding) => string;
     };
     /** Optional availability probe override for deterministic unit testing. */
     probeAvailable?: (bwrapBin: string) => boolean;
+    /** Optional `--unshare-net` availability probe override for deterministic unit testing. */
+    probeNetAvailable?: (bwrapBin: string) => boolean;
 }
 
 export interface WrappedSandboxCommand {
     command: string;
     args: string[];
     sandboxed: boolean;
+    refused?: boolean;
+    tier?: MissionIsolationTier;
     reason?: string;
 }
 
@@ -167,6 +182,108 @@ export const SANDBOX_SCRUBBED_ENV_VARS = [
 ] as const;
 
 /**
+ * Explicit allowlist of safe, non-secret baseline environment variables permitted
+ * inside unattended Mission hooks, acceptance checks, and setup scripts.
+ * Using an allowlist prevents leakage of arbitrary credentials (`PGPASSWORD`,
+ * `MYSQL_PWD`, `DATABASE_URL`, `GOOGLE_APPLICATION_CREDENTIALS`, `GITLAB_PAT`,
+ * `npm_config__authToken`, `LMC_*`, `NMEM_*`, etc.).
+ */
+export const MISSION_ALLOWED_ENV_KEYS = new Set<string>([
+    'PATH',
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'SHELL',
+    'LANG',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TZ',
+    'TERM',
+    'COLORTERM',
+    'NO_COLOR',
+    'FORCE_COLOR',
+    'CI',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'SYSTEMROOT',
+    'WINDIR',
+    'COMSPEC',
+    'PATHEXT',
+    'OS',
+    'NUMBER_OF_PROCESSORS',
+    'PROCESSOR_ARCHITECTURE',
+    'NODE_ENV',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_DATA_HOME',
+]);
+
+const MISSION_ALLOWED_ENV_PREFIX_RE = /^(?:YULOR_HOOK_|YULOR_WORKTREE_|YULOR_REPO_ROOT$)/;
+
+/** Kept exported for diagnostics & bwrap explicit `--unsetenv` fallback. */
+export const MISSION_SCRUBBED_ENV_VARS = [
+    ...SANDBOX_SCRUBBED_ENV_VARS,
+    'SSH_AUTH_SOCK',
+    'SSH_AGENT_PID',
+    'SSH_ASKPASS',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'GIT_ASKPASS',
+    'GIT_TERMINAL_PROMPT',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_SYSTEM',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_SESSION_TOKEN',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'NPM_TOKEN',
+    'npm_config__authToken',
+    'PYPI_TOKEN',
+    'PGPASSWORD',
+    'MYSQL_PWD',
+    'DATABASE_URL',
+    'GITLAB_PAT',
+    'DOCKER_AUTH_CONFIG',
+    'KUBECONFIG',
+] as const;
+
+export function isMissionAllowedEnvKey(key: string): boolean {
+    if (MISSION_ALLOWED_ENV_KEYS.has(key) || MISSION_ALLOWED_ENV_KEYS.has(key.toUpperCase())) return true;
+    if (MISSION_ALLOWED_ENV_PREFIX_RE.test(key)) return true;
+    return false;
+}
+
+export function isMissionScrubbedEnvKey(key: string): boolean {
+    return !isMissionAllowedEnvKey(key);
+}
+
+export function scrubMissionSandboxEnv(
+    env: NodeJS.ProcessEnv,
+    extraSafeEnv?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
+    const next: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(env)) {
+        if (value === undefined) continue;
+        if (!isMissionAllowedEnvKey(key)) continue;
+        next[key] = value;
+    }
+    if (extraSafeEnv) {
+        for (const [key, value] of Object.entries(extraSafeEnv)) {
+            if (value === undefined) continue;
+            if (!isMissionAllowedEnvKey(key)) continue;
+            next[key] = value;
+        }
+    }
+    return next;
+}
+
+/**
  * Sensitive subpaths under `hostHomeDir` that must NEVER be auto-rebound even if
  * referenced via a plugin symlink or misconfigured env var.
  */
@@ -217,13 +334,79 @@ export function scrubSharedSandboxEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 }
 
 const bwrapAvailabilityCache = new Map<string, boolean>();
+const bwrapNetAvailabilityCache = new Map<string, boolean>();
+let cachedTrustedBwrapPath: string | null | undefined = undefined;
 let loggedFallbackOnce = false;
 let loggedCommandMaskedOnce = false;
 
+let loggedNoTrustedBwrapOnce = false;
+
+const TRUSTED_SYSTEM_BWRAP_PATHS = [
+    '/usr/bin/bwrap',
+    '/bin/bwrap',
+    '/usr/local/bin/bwrap',
+    '/run/current-system/sw/bin/bwrap',
+] as const;
+
 export function resetLinuxSandboxProbeCacheForTest(): void {
     bwrapAvailabilityCache.clear();
+    bwrapNetAvailabilityCache.clear();
+    cachedTrustedBwrapPath = undefined;
     loggedFallbackOnce = false;
     loggedCommandMaskedOnce = false;
+    loggedNoTrustedBwrapOnce = false;
+}
+
+/**
+ * Resolves `bwrap` strictly to an absolute path — NEVER returning bare `'bwrap'` so a
+ * shared member with `<userRoot>/.ssh/bin` first in `PATH` can never hijack sandbox launch.
+ * When `explicitOverride` is omitted (or bare `'bwrap'`), inspects fixed system locations
+ * and verifies root ownership (`uid === 0`), non-group/world-writable mode (`(mode & 0o022) === 0`),
+ * and safe root-owned parent directories all the way up to `/`.
+ */
+export function resolveTrustedBwrapBinary(explicitOverride?: string): string | null {
+    if (explicitOverride !== undefined) {
+        const trimmed = explicitOverride.trim();
+        if (trimmed && trimmed !== 'bwrap') {
+            return isAbsolute(trimmed) ? resolve(trimmed) : null;
+        }
+    }
+    if (cachedTrustedBwrapPath !== undefined) return cachedTrustedBwrapPath;
+
+    for (const candidate of TRUSTED_SYSTEM_BWRAP_PATHS) {
+        try {
+            const realBin = realpathSync(candidate);
+            const st = statSync(realBin);
+            if (!st.isFile() || (st.mode & 0o111) === 0) continue;
+            if (typeof st.uid === 'number' && st.uid !== 0) continue;
+            if ((st.mode & 0o022) !== 0) continue;
+
+            let safeParents = true;
+            for (const startPath of [candidate, realBin]) {
+                let cur = dirname(startPath);
+                while (cur && cur !== dirname(cur)) {
+                    const pst = statSync(cur);
+                    const isStickyNixStore = cur === '/nix/store'
+                        && pst.uid === 0
+                        && (pst.mode & 0o002) === 0
+                        && (pst.mode & 0o1000) !== 0;
+                    if (!isStickyNixStore && ((typeof pst.uid === 'number' && pst.uid !== 0) || (pst.mode & 0o022) !== 0)) {
+                        safeParents = false;
+                        break;
+                    }
+                    cur = dirname(cur);
+                }
+                if (!safeParents) break;
+            }
+            if (!safeParents) continue;
+            cachedTrustedBwrapPath = realBin;
+            return realBin;
+        } catch {
+            continue;
+        }
+    }
+    cachedTrustedBwrapPath = null;
+    return null;
 }
 
 export function resolveSharedLinuxSandboxMode(
@@ -247,13 +430,15 @@ export function isSharedSessionEnv(env: NodeJS.ProcessEnv = process.env): boolea
     return Boolean(ws || user);
 }
 
-export function probeBwrapAvailable(bwrapBin = 'bwrap'): boolean {
-    const cached = bwrapAvailabilityCache.get(bwrapBin);
+export function probeBwrapAvailable(bwrapBin?: string): boolean {
+    const resolvedBin = resolveTrustedBwrapBinary(bwrapBin);
+    if (!resolvedBin) return false;
+    const cached = bwrapAvailabilityCache.get(resolvedBin);
     if (cached !== undefined) return cached;
     let available = false;
     try {
         execFileSync(
-            bwrapBin,
+            resolvedBin,
             ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', '--', 'true'],
             { timeout: 3_000, stdio: 'ignore' },
         );
@@ -261,7 +446,27 @@ export function probeBwrapAvailable(bwrapBin = 'bwrap'): boolean {
     } catch {
         available = false;
     }
-    bwrapAvailabilityCache.set(bwrapBin, available);
+    bwrapAvailabilityCache.set(resolvedBin, available);
+    return available;
+}
+
+export function probeBwrapNetAvailable(bwrapBin?: string): boolean {
+    const resolvedBin = resolveTrustedBwrapBinary(bwrapBin);
+    if (!resolvedBin) return false;
+    const cached = bwrapNetAvailabilityCache.get(resolvedBin);
+    if (cached !== undefined) return cached;
+    let available = false;
+    try {
+        execFileSync(
+            resolvedBin,
+            ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', '--unshare-net', '--', 'true'],
+            { timeout: 3_000, stdio: 'ignore' },
+        );
+        available = true;
+    } catch {
+        available = false;
+    }
+    bwrapNetAvailabilityCache.set(resolvedBin, available);
     return available;
 }
 
@@ -306,7 +511,9 @@ export function isSensitiveHostPath(
     if (isPathInsideOrEqual(resolvedTarget, resolvedHost)) {
         const rel = relative(resolvedHost, resolvedTarget).split(sep).join('/');
         const firstSeg = rel.split('/')[0] ?? '';
-        if (firstSeg.startsWith('.lmc-')) {
+        // Exclude `.lmc-worktrees` (Git worktree checkout directory, never agent state/credentials)
+        // while continuing to block `.lmc`, `.lmc-company`, `.lmc-dev`, etc.
+        if (firstSeg.startsWith('.lmc-') && firstSeg !== '.lmc-worktrees') {
             return !isNarrowAllowedLmcPath;
         }
         for (const prefix of SENSITIVE_HOST_REL_PREFIXES) {
@@ -568,8 +775,14 @@ function buildSharedLinuxSandboxLayout(
         }
     }
 
-    // Mask `/run/user` so sibling sockets (ssh-agent, gnupg, etc.) stay hidden inside the sandbox.
-    addTmpfsMask('/run/user');
+    // Mask `/run` (and `/var/run` if non-symlink dir) so host sockets (`/run/docker.sock`,
+    // `/run/containerd/*`, `/run/podman/*`, `/run/dbus/*`, `/run/user/*`) stay unreachable.
+    // `--unshare-net` does NOT isolate Unix domain sockets in the mount namespace.
+    addTmpfsMask('/run');
+    addTmpfsMask('/var/run');
+    if (!tmpfsMasks.has('/run')) {
+        addTmpfsMask('/run/user');
+    }
 
     // Derive THIS member's provisioned RW roots before building RO/RW mounts.
     const memberAllowedRwRoots: string[] = [];
@@ -641,6 +854,32 @@ function buildSharedLinuxSandboxLayout(
         if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-accounts'))) return false;
         return true;
     };
+
+    // Preserve DNS resolution on systemd-resolved Linux hosts where `/etc/resolv.conf`
+    // symlinks into `/run/systemd/resolve/(stub-)resolv.conf`, ONLY when network is enabled.
+    if (opts.unshareNet !== true && existsFn('/etc/resolv.conf')) {
+        try {
+            if (lstatFn('/etc/resolv.conf').isSymbolicLink()) {
+                const realResolv = strictRealpath('/etc/resolv.conf', realFn);
+                if (
+                    realResolv
+                    && (realResolv.startsWith('/run/systemd/resolve/') || realResolv.startsWith('/run/NetworkManager/'))
+                    && (basename(realResolv) === 'resolv.conf' || basename(realResolv) === 'stub-resolv.conf')
+                    && existsFn(realResolv)
+                ) {
+                    roMounts.add(realResolv);
+                }
+            }
+        } catch {
+            // Ignore unreadable resolv.conf
+        }
+    }
+
+    // Preserve NixOS `/run/current-system` read-only if present so system binaries stay reachable
+    // while `/run/docker.sock` and `/run/user` remain masked.
+    if (existsFn('/run/current-system')) {
+        roMounts.add('/run/current-system');
+    }
 
     for (const rel of HOST_TOOLCHAIN_RO_REL_PATHS) {
         const toolchainPath = join(hostHome, rel);
@@ -741,22 +980,116 @@ function buildSharedLinuxSandboxLayout(
         return true;
     };
 
-    const rwCandidates: Array<string | undefined> = [
-        workspaceRoot,
-        userRoot,
-        cwdExists ? cwd : undefined,
-        env.CLAUDE_CONFIG_DIR,
-        env.CODEX_HOME,
-        env.HOME && safeRealpath(resolve(env.HOME), realFn) !== hostHome ? env.HOME : undefined,
-        env.TMPDIR,
-        env.XDG_CONFIG_HOME,
-        env.XDG_CACHE_HOME,
-        env.XDG_DATA_HOME,
-        env.LMC_USER_SSH_DIR,
-        env.LMC_USER_SSH_BIN_DIR,
-    ];
-    for (const candidate of rwCandidates) {
-        addIfExists(rwMounts, candidate, existsFn, realFn, { alsoBindRealpath: false, guard: rwGuard });
+    const rwCandidates: Array<string | undefined> = opts.scrubMissionCreds === true
+        ? [opts.confinedWorktreeRoot]
+        : [
+            workspaceRoot,
+            userRoot,
+            cwdExists ? cwd : undefined,
+            env.CLAUDE_CONFIG_DIR,
+            env.CODEX_HOME,
+            env.HOME && safeRealpath(resolve(env.HOME), realFn) !== hostHome ? env.HOME : undefined,
+            env.TMPDIR,
+            env.XDG_CONFIG_HOME,
+            env.XDG_CACHE_HOME,
+            env.XDG_DATA_HOME,
+            env.LMC_USER_SSH_DIR,
+        ];
+    // Overlay member's daemon-generated `.ssh/bin` wrapper directory READ-ONLY after RW mounts so
+    // sandboxed member code can execute `ssh`/`scp`/`sftp` wrappers but can NEVER plant binaries there.
+    let sharedReadOnlySshBinDir: string | null = null;
+    if (opts.scrubMissionCreds !== true && env.LMC_USER_SSH_BIN_DIR?.trim() && isAbsolute(env.LMC_USER_SSH_BIN_DIR.trim())) {
+        const rawSshBin = resolve(env.LMC_USER_SSH_BIN_DIR.trim());
+        if (existsFn(rawSshBin)) {
+            try {
+                const st = lstatFn(rawSshBin);
+                if (!st.isSymbolicLink() && st.isDirectory()) {
+                    const realSshBin = strictRealpath(rawSshBin, realFn);
+                    if (realSshBin && isInsideMemberAllowedRwRoots(realSshBin)) {
+                        sharedReadOnlySshBinDir = realSshBin;
+                    }
+                }
+            } catch {}
+        }
+    }
+    let sharedStandaloneProtectedDotGit: string | null = null;
+    if (opts.scrubMissionCreds === true) {
+        const wtRaw = opts.confinedWorktreeRoot?.trim();
+        if (!wtRaw || !isAbsolute(wtRaw) || !existsFn(wtRaw) || !rwGuard(wtRaw)) {
+            return null;
+        }
+        const wtReal = strictRealpath(wtRaw, realFn);
+        if (!wtReal) return null;
+        if (cwd && (!cwdExists || !isPathInsideOrEqual(safeRealpath(cwd, realFn), wtReal))) {
+            return null;
+        }
+        // Mask the member's parent userRoot/workspaceRoot so sibling repos and personal SSH keys stay hidden.
+        if (verifiedUserRoot && verifiedUserRoot !== wtReal && !isPathInsideOrEqual(verifiedUserRoot, wtReal)) {
+            addTmpfsMask(verifiedUserRoot);
+        }
+        if (verifiedWorkspaceRoot && verifiedWorkspaceRoot !== wtReal && !isPathInsideOrEqual(verifiedWorkspaceRoot, wtReal)) {
+            addTmpfsMask(verifiedWorkspaceRoot);
+        }
+        rwMounts.add(wtReal);
+
+        // Protect `.git` strictly read-only:
+        // - Standalone repo: overlay `.git` directory RO after binding `wtReal` RW.
+        // - Linked worktree: ALWAYS overlay the `.git` pointer file RO after binding `wtReal` RW so
+        //   sandboxed code cannot rewrite `gitdir:` to an attacker-controlled directory, AND verify
+        //   bidirectional `<commonDir>/worktrees/<name>/gitdir -> <wtReal>/.git` before binding `commonDir` RO.
+        const dotGitPath = join(wtReal, '.git');
+        const readFileFn = opts.fsProbe?.readFileSync ?? ((p: string, enc: BufferEncoding) => readFileSync(p, enc));
+        if (existsFn(dotGitPath)) {
+            try {
+                const st = lstatFn(dotGitPath);
+                if (!st.isSymbolicLink() && st.isDirectory()) {
+                    if (opts.protectDotGit !== false) {
+                        const realDotGit = strictRealpath(dotGitPath, realFn);
+                        if (realDotGit && isPathInsideOrEqual(realDotGit, wtReal)) {
+                            sharedStandaloneProtectedDotGit = realDotGit;
+                        }
+                    }
+                } else if (!st.isSymbolicLink()) {
+                    const realDotGitFile = strictRealpath(dotGitPath, realFn);
+                    if (opts.protectDotGit !== false && realDotGitFile && isPathInsideOrEqual(realDotGitFile, wtReal)) {
+                        sharedStandaloneProtectedDotGit = realDotGitFile;
+                    }
+                    const rawPtr = readFileFn(dotGitPath, 'utf8');
+                    const m = /^gitdir:\s*(.+)$/m.exec(rawPtr);
+                    if (m?.[1]?.trim() && realDotGitFile) {
+                        const gitDirCandidate = resolve(wtReal, m[1].trim());
+                        if (existsFn(gitDirCandidate) && !lstatFn(gitDirCandidate).isSymbolicLink()) {
+                            const realGitDir = strictRealpath(gitDirCandidate, realFn);
+                            if (realGitDir && basename(dirname(realGitDir)) === 'worktrees') {
+                                const backPtrPath = join(realGitDir, 'gitdir');
+                                let backLinkValid = false;
+                                if (existsFn(backPtrPath) && !lstatFn(backPtrPath).isSymbolicLink()) {
+                                    const backRaw = readFileFn(backPtrPath, 'utf8').trim();
+                                    const backTarget = backRaw ? strictRealpath(resolve(realGitDir, backRaw), realFn) : null;
+                                    backLinkValid = backTarget === realDotGitFile;
+                                }
+                                const commonDir = dirname(dirname(realGitDir));
+                                if (
+                                    backLinkValid
+                                    && basename(commonDir) === '.git'
+                                    && existsFn(commonDir)
+                                    && !lstatFn(commonDir).isSymbolicLink()
+                                    && isInsideMemberAllowedRwRoots(commonDir)
+                                ) {
+                                    roMounts.add(commonDir);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {
+                // Ignore unreadable .git pointer
+            }
+        }
+    } else {
+        for (const candidate of rwCandidates) {
+            addIfExists(rwMounts, candidate, existsFn, realFn, { alsoBindRealpath: false, guard: rwGuard });
+        }
     }
 
     // Codex-only: when `<CODEX_HOME>/auth.json` is a symlink to the host's `auth.json`
@@ -831,7 +1164,7 @@ function buildSharedLinuxSandboxLayout(
     }
 
     const memberHome = env.HOME?.trim();
-    if (memberHome && isAbsolute(memberHome)) {
+    if (opts.scrubMissionCreds !== true && memberHome && isAbsolute(memberHome)) {
         const resolvedMemberHome = resolve(memberHome);
         const memberHomeReal = strictRealpath(resolvedMemberHome, realFn);
         let memberHomeIsSymlink = true;
@@ -906,8 +1239,9 @@ function buildSharedLinuxSandboxLayout(
 
     // Resolve isolated per-member `/tmp` bind target: strictly a non-symlink directory inside `userRoot`
     // (falling back to an ephemeral `--tmpfs /tmp`, NEVER binding host `/tmp`).
+    // In `scrubMissionCreds` mode, always use ephemeral `--tmpfs /tmp`.
     let memberTmpBindDir: string | null = null;
-    const rawTmpDir = env.TMPDIR?.trim();
+    const rawTmpDir = opts.scrubMissionCreds === true ? undefined : env.TMPDIR?.trim();
     const tmpOwnerRoot = verifiedUserRoot ?? verifiedWorkspaceRoot;
     if (rawTmpDir && isAbsolute(rawTmpDir) && tmpOwnerRoot) {
         const normalizedTmp = resolve(rawTmpDir);
@@ -942,7 +1276,17 @@ function buildSharedLinuxSandboxLayout(
         // Detach controlling session for non-PTY processes.
         bwrapArgs.push('--new-session');
     }
-    for (const varName of SANDBOX_SCRUBBED_ENV_VARS) {
+    if (opts.unshareNet === true) {
+        bwrapArgs.push('--unshare-net');
+    }
+    const unsetVars = new Set<string>(SANDBOX_SCRUBBED_ENV_VARS);
+    if (opts.scrubMissionCreds === true) {
+        for (const v of MISSION_SCRUBBED_ENV_VARS) unsetVars.add(v);
+        for (const key of Object.keys(env)) {
+            if (isMissionScrubbedEnvKey(key)) unsetVars.add(key);
+        }
+    }
+    for (const varName of unsetVars) {
         bwrapArgs.push('--unsetenv', varName);
     }
 
@@ -954,6 +1298,18 @@ function buildSharedLinuxSandboxLayout(
     }
     for (const rwPath of prunedRw) {
         bwrapArgs.push('--bind', rwPath, rwPath);
+    }
+    if (sharedReadOnlySshBinDir) {
+        bwrapArgs.push('--ro-bind', sharedReadOnlySshBinDir, sharedReadOnlySshBinDir);
+        // Inject member's `.ssh/bin` wrapper directory ONLY inside the bwrap child's PATH
+        // (never in the unsandboxed host session process's PATH).
+        const basePath = (env.PATH ?? process.env.PATH ?? '/usr/bin:/bin')
+            .split(':')
+            .filter((seg) => seg && resolve(seg) !== sharedReadOnlySshBinDir);
+        bwrapArgs.push('--setenv', 'PATH', [sharedReadOnlySshBinDir, ...basePath].join(':'));
+    }
+    if (sharedStandaloneProtectedDotGit) {
+        bwrapArgs.push('--ro-bind', sharedStandaloneProtectedDotGit, sharedStandaloneProtectedDotGit);
     }
     if (cwdExists && cwd && isInsideMemberAllowedRwRoots(safeRealpath(cwd, realFn))) {
         bwrapArgs.push('--chdir', cwd);
@@ -1001,7 +1357,19 @@ export function wrapCommandForSharedLinuxSandbox(
         return { command, args: [...args], sandboxed: false, reason: 'not_shared_session' };
     }
 
-    const bwrapBin = opts.bwrapBin ?? 'bwrap';
+    const bwrapBin = resolveTrustedBwrapBinary(opts.bwrapBin);
+    if (!bwrapBin) {
+        if (mode === 'bwrap') {
+            throw new Error(
+                'Shared Linux sandbox required (LMC_SHARED_LINUX_SANDBOX=bwrap) but no trusted root-owned system bubblewrap (bwrap) binary was found.',
+            );
+        }
+        if (!loggedNoTrustedBwrapOnce) {
+            loggedNoTrustedBwrapOnce = true;
+            logger.warn('[linuxSandbox] No trusted root-owned system bubblewrap (bwrap) binary found in fixed system paths; falling back to env-level shared isolation');
+        }
+        return { command, args: [...args], sandboxed: false, reason: 'bwrap_unavailable' };
+    }
     const layout = buildSharedLinuxSandboxLayout(command, args, opts);
     if (!layout) {
         if (mode === 'bwrap') {
@@ -1025,7 +1393,9 @@ export function wrapCommandForSharedLinuxSandbox(
         return { command, args: [...args], sandboxed: false, reason: 'command_masked' };
     }
 
-    const probe = opts.probeAvailable ?? probeBwrapAvailable;
+    const probe = opts.unshareNet === true
+        ? (opts.probeNetAvailable ?? probeBwrapNetAvailable)
+        : (opts.probeAvailable ?? probeBwrapAvailable);
     if (!probe(bwrapBin)) {
         if (mode === 'bwrap') {
             throw new Error(
@@ -1062,8 +1432,17 @@ export function shouldEnableSharedLinuxSandbox(
     const existsFn = opts.fsProbe?.existsSync ?? existsSync;
     const primaryRoot = env.LMC_SHARED_WORKSPACE_ROOT?.trim() || env.LMC_SHARED_USER_ROOT?.trim();
     if (!primaryRoot || !existsFn(resolve(primaryRoot))) return false;
+    const bwrapBin = resolveTrustedBwrapBinary(opts.bwrapBin);
+    if (!bwrapBin) {
+        if (mode === 'bwrap') {
+            throw new Error(
+                'Shared Linux sandbox required (LMC_SHARED_LINUX_SANDBOX=bwrap) but no trusted root-owned system bubblewrap (bwrap) binary was found.',
+            );
+        }
+        return false;
+    }
     const probe = opts.probeAvailable ?? probeBwrapAvailable;
-    const ok = probe(opts.bwrapBin ?? 'bwrap');
+    const ok = probe(bwrapBin);
     if (!ok && mode === 'bwrap') {
         throw new Error(
             'Shared Linux sandbox required (LMC_SHARED_LINUX_SANDBOX=bwrap) but bubblewrap (bwrap) self-test failed on this host.',
@@ -1090,10 +1469,15 @@ export function createSharedLinuxSandboxSpawn(
                 cwd,
                 env: rawEnv,
             });
+            const spawnCmd = !wrapped.sandboxed && isSharedSessionEnv(rawEnv) && rawEnv.LMC_USER_SSH_BIN_DIR
+                ? resolveExecutableFromCleanPath(wrapped.command, rawEnv)
+                : wrapped.command;
             const finalOpts = wrapped.sandboxed
                 ? { ...options, env: scrubSharedSandboxEnv(rawEnv) }
-                : options;
-            return baseSpawn(wrapped.command, wrapped.args, finalOpts);
+                : (isSharedSessionEnv(rawEnv) && rawEnv.LMC_USER_SSH_BIN_DIR
+                    ? { ...options, env: buildSharedChildSshPathEnv(rawEnv) }
+                    : options);
+            return baseSpawn(spawnCmd, wrapped.args, finalOpts);
         }
         const options = (argsOrOpts && typeof argsOrOpts === 'object' ? argsOrOpts : {}) as NodeSpawnOptions;
         const cwd = typeof options.cwd === 'string' ? options.cwd : undefined;
@@ -1103,8 +1487,545 @@ export function createSharedLinuxSandboxSpawn(
             cwd,
             env: rawEnv,
         });
+        const spawnCmd = !wrapped.sandboxed && isSharedSessionEnv(rawEnv) && rawEnv.LMC_USER_SSH_BIN_DIR
+            ? resolveExecutableFromCleanPath(wrapped.command, rawEnv)
+            : wrapped.command;
         return wrapped.sandboxed
             ? baseSpawn(wrapped.command, wrapped.args, { ...options, env: scrubSharedSandboxEnv(rawEnv) })
-            : baseSpawn(command, options);
+            : (isSharedSessionEnv(rawEnv) && rawEnv.LMC_USER_SSH_BIN_DIR
+                ? baseSpawn(spawnCmd, [], { ...options, env: buildSharedChildSshPathEnv(rawEnv) })
+                : baseSpawn(command, options));
     }) as typeof import('node:child_process').spawn;
+}
+
+// ============================================================================
+// Phase B0-2: Linux Owner-Host Tier-A bwrap Sandbox & Mission Isolation Probe
+// ============================================================================
+
+export interface MissionLinuxSandboxOptions extends Omit<SharedLinuxSandboxOptions, 'engine' | 'scrubMissionCreds'> {
+    /** Canonical confined repository or worktree root exposed RW inside the sandbox. */
+    worktreeRoot: string;
+    /** Default `true`: enables `--unshare-net` for hooks, acceptance commands, and unattended setup. */
+    unshareNet?: boolean;
+    /** Default `true`: keeps standalone `.git` or linked `gitCommonDir` strictly read-only so hooks cannot tamper with `.git/hooks` or `.git/config`. */
+    protectDotGit?: boolean;
+    /** Optional dedicated non-symlink temp directory to bind at `/tmp`; defaults to ephemeral `--tmpfs /tmp`. */
+    isolatedTmpDir?: string;
+    /** When `true`, refuses execution instead of falling back to Tier-B process/env isolation when bwrap is unavailable. */
+    requireSandbox?: boolean;
+}
+
+/**
+ * Probes the live host's genuine Mission isolation tier for server attestation
+ * (`hostAttestedIsolationTier`). Verifies not only `bwrap` execution but also that a real
+ * sandbox layout can actually be constructed for the current host home / worktree
+ * (e.g., never attests Tier A when running as root `/root` or with an invalid layout).
+ */
+export function probeMissionLinuxSandboxTier(
+    opts: Pick<
+        SharedLinuxSandboxOptions,
+        'env' | 'platform' | 'bwrapBin' | 'hostHomeDir' | 'lmcHomeDir' | 'fsProbe' | 'probeAvailable' | 'probeNetAvailable'
+    > & {
+        worktreeRoot?: string;
+        requireNetIsolation?: boolean;
+    } = {},
+): MissionIsolationTier {
+    const platform = opts.platform ?? process.platform;
+    if (platform !== 'linux') return 'tier_b_process_env';
+    const env = opts.env ?? process.env;
+    const bwrapBin = resolveTrustedBwrapBinary(opts.bwrapBin);
+    if (!bwrapBin) return 'tier_b_process_env';
+    const probeBase = opts.probeAvailable ?? probeBwrapAvailable;
+    const probeNet = opts.probeNetAvailable ?? probeBwrapNetAvailable;
+    const ok = probeBase(bwrapBin) && (opts.requireNetIsolation === false || probeNet(bwrapBin));
+    if (!ok) return 'tier_b_process_env';
+
+    const realFn = opts.fsProbe?.realpathSync ?? realpathSync;
+    const hostHome = safeRealpath(resolve(opts.hostHomeDir ?? os.homedir()), realFn);
+    if (!hostHome || hostHome === '/' || PROTECTED_TOP_DIRS.has(hostHome)) {
+        return 'tier_b_process_env';
+    }
+
+    if (isSharedSessionEnv(env)) {
+        if (resolveSharedLinuxSandboxMode(env) === 'off') return 'tier_b_process_env';
+        if (opts.worktreeRoot) {
+            const layout = buildSharedLinuxSandboxLayout('true', [], {
+                ...opts,
+                cwd: opts.worktreeRoot,
+                confinedWorktreeRoot: opts.worktreeRoot,
+                engine: 'mission',
+                unshareNet: opts.requireNetIsolation !== false,
+                scrubMissionCreds: true,
+            });
+            if (!layout || layout.commandMaskedPath) return 'tier_b_process_env';
+        }
+        return 'shared_linux_bwrap';
+    }
+
+    if (opts.worktreeRoot) {
+        const layout = buildMissionOwnerLinuxSandboxLayout('true', [], {
+            ...opts,
+            worktreeRoot: opts.worktreeRoot,
+            unshareNet: opts.requireNetIsolation !== false,
+        });
+        if (!layout || layout.commandMaskedPath) return 'tier_b_process_env';
+    }
+    return 'tier_a_linux_bwrap';
+}
+
+function buildMissionOwnerLinuxSandboxLayout(
+    command: string,
+    args: readonly string[],
+    opts: MissionLinuxSandboxOptions,
+): BuiltSandboxLayout | null {
+    const platform = opts.platform ?? process.platform;
+    if (platform !== 'linux') return null;
+
+    const env = opts.env ?? process.env;
+    const existsFn = opts.fsProbe?.existsSync ?? existsSync;
+    const lstatFn = opts.fsProbe?.lstatSync ?? lstatSync;
+    const realFn = opts.fsProbe?.realpathSync ?? realpathSync;
+    const readFileFn = opts.fsProbe?.readFileSync ?? ((p: string, enc: BufferEncoding) => readFileSync(p, enc));
+
+    const hostHomeRaw = resolve(opts.hostHomeDir ?? os.homedir());
+    const hostHome = safeRealpath(hostHomeRaw, realFn);
+    if (!hostHome || hostHome === '/' || PROTECTED_TOP_DIRS.has(hostHome)) return null;
+
+    const lmcHomeRaw = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
+    const lmcHomeDir = safeRealpath(lmcHomeRaw, realFn);
+
+    const worktreeRaw = opts.worktreeRoot?.trim();
+    if (!worktreeRaw || !isAbsolute(worktreeRaw) || !existsFn(worktreeRaw)) return null;
+    try {
+        const wtSt = lstatFn(resolve(worktreeRaw));
+        if (wtSt.isSymbolicLink() || !wtSt.isDirectory()) return null;
+    } catch {
+        return null;
+    }
+    const realWorktree = strictRealpath(worktreeRaw, realFn);
+    if (!realWorktree || realWorktree === '/' || PROTECTED_TOP_DIRS.has(realWorktree)) return null;
+    if (realWorktree === hostHome || realWorktree === lmcHomeDir) return null;
+    if (isPathInsideOrEqual(hostHome, realWorktree) || isPathInsideOrEqual(lmcHomeDir, realWorktree)) return null;
+    if (isSensitiveHostPath(realWorktree, hostHome, lmcHomeDir)) return null;
+
+    const cwd = opts.cwd ? resolve(opts.cwd) : realWorktree;
+    if (!existsFn(cwd)) return null;
+    const realCwd = strictRealpath(cwd, realFn);
+    if (!realCwd || !isPathInsideOrEqual(realCwd, realWorktree)) return null;
+
+    // 1. Mask host $HOME, external lmcHomeDir, and `/run` (`/var/run`) so host credentials and
+    // Unix sockets (`/run/docker.sock`, `/run/containerd/*`, `/run/user/*`) are completely invisible.
+    const tmpfsMasks = new Set<string>();
+    const addTmpfsMask = (dirPath: string) => {
+        try {
+            if (!existsFn(dirPath)) return;
+            const st = lstatFn(dirPath);
+            if (st.isSymbolicLink() || !st.isDirectory()) return;
+            tmpfsMasks.add(dirPath);
+        } catch {
+            // Skip unreadable path
+        }
+    };
+    addTmpfsMask(hostHome);
+    if (hostHomeRaw !== hostHome) addTmpfsMask(hostHomeRaw);
+    if (!isPathInsideOrEqual(lmcHomeDir, hostHome) && isDedicatedMaskDir(lmcHomeDir, realWorktree)) {
+        addTmpfsMask(lmcHomeDir);
+    }
+    addTmpfsMask('/run');
+    addTmpfsMask('/var/run');
+    if (!tmpfsMasks.has('/run')) {
+        addTmpfsMask('/run/user');
+    }
+
+    // 2. Collect strictly safe read-only host toolchains, runtime releases, and command paths.
+    const roMounts = new Set<string>();
+    const isSafeRoPath = (p: string) => {
+        const rp = strictRealpath(p, realFn);
+        if (!rp) return false;
+        if (isSensitiveHostPath(rp, hostHome, lmcHomeDir)) return false;
+        if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-profiles'))) return false;
+        if (isPathInsideOrEqual(rp, join(lmcHomeDir, 'shared-accounts'))) return false;
+        return true;
+    };
+
+    // Preserve DNS resolution on systemd-resolved Linux hosts where `/etc/resolv.conf`
+    // symlinks into `/run/systemd/resolve/(stub-)resolv.conf`, ONLY when network is enabled.
+    if (opts.unshareNet !== true && existsFn('/etc/resolv.conf')) {
+        try {
+            if (lstatFn('/etc/resolv.conf').isSymbolicLink()) {
+                const realResolv = strictRealpath('/etc/resolv.conf', realFn);
+                if (
+                    realResolv
+                    && (realResolv.startsWith('/run/systemd/resolve/') || realResolv.startsWith('/run/NetworkManager/'))
+                    && (basename(realResolv) === 'resolv.conf' || basename(realResolv) === 'stub-resolv.conf')
+                    && existsFn(realResolv)
+                ) {
+                    roMounts.add(realResolv);
+                }
+            }
+        } catch {
+            // Ignore unreadable resolv.conf
+        }
+    }
+
+    // Preserve NixOS `/run/current-system` read-only if present so system binaries stay reachable
+    // while `/run/docker.sock` and `/run/user` remain masked.
+    if (existsFn('/run/current-system')) {
+        roMounts.add('/run/current-system');
+    }
+
+    for (const rel of HOST_TOOLCHAIN_RO_REL_PATHS) {
+        const toolchainPath = join(hostHome, rel);
+        const toolchainGuard = rel === '.local/bin'
+            ? (p: string) => {
+                const rp = strictRealpath(p, realFn);
+                if (!rp) return false;
+                if (isSensitiveHostPath(rp, hostHome, lmcHomeDir, { allowExplicitToolchainRel: '.local/bin' })) return false;
+                return true;
+            }
+            : isSafeRoPath;
+        addIfExists(roMounts, toolchainPath, existsFn, realFn, { guard: toolchainGuard });
+    }
+
+    const agentProjectDir = resolve(opts.projectDir ?? projectPath());
+    if (
+        (isPathInsideOrEqual(agentProjectDir, hostHome) || isPathInsideOrEqual(agentProjectDir, lmcHomeDir))
+        && agentProjectDir !== lmcHomeDir
+    ) {
+        addIfExists(roMounts, agentProjectDir, existsFn, realFn);
+    }
+    const runtimeReleasesDir = join(lmcHomeDir, 'runtime-releases');
+    if (isPathInsideOrEqual(runtimeReleasesDir, hostHome) || tmpfsMasks.has(lmcHomeDir)) {
+        addIfExists(roMounts, runtimeReleasesDir, existsFn, realFn);
+    }
+    for (const releaseDir of collectSelectedRuntimeReleaseDirs(opts)) {
+        if (isPathInsideOrEqual(releaseDir, hostHome) || isPathInsideOrEqual(releaseDir, lmcHomeDir)) {
+            addIfExists(roMounts, releaseDir, existsFn, realFn, { guard: isSafeRoPath });
+        }
+    }
+
+    const nodeExec = opts.nodeExecPath ?? process.execPath;
+    if (nodeExec && isAbsolute(nodeExec) && isPathInsideOrEqual(safeRealpath(nodeExec, realFn), hostHome)) {
+        const nodePrefixDir = dirname(dirname(safeRealpath(nodeExec, realFn)));
+        if (nodePrefixDir !== hostHome && isSafeRoPath(nodePrefixDir)) {
+            addIfExists(roMounts, nodePrefixDir, existsFn, realFn, { guard: isSafeRoPath });
+        }
+    }
+
+    const cmdLogical = resolveCommandOnPath(command, env, existsFn);
+    const cmdReal = cmdLogical ? safeRealpath(cmdLogical, realFn) : null;
+    for (const cmdPath of [cmdLogical, cmdReal]) {
+        if (!cmdPath) continue;
+        const underMasked = [...tmpfsMasks].some((m) => isPathInsideOrEqual(cmdPath, m));
+        if (!underMasked) continue;
+        const nmDir = findEnclosingNodeModulesDir(cmdPath);
+        if (nmDir && isSafeRoPath(nmDir)) {
+            addIfExists(roMounts, nmDir, existsFn, realFn, { guard: isSafeRoPath });
+        }
+        const cmdDir = dirname(cmdPath);
+        if (cmdDir !== hostHome && cmdDir !== lmcHomeDir && isSafeRoPath(cmdDir)) {
+            addIfExists(roMounts, cmdDir, existsFn, realFn, { guard: isSafeRoPath });
+        } else if (isSafeRoPath(cmdPath)) {
+            addIfExists(roMounts, cmdPath, existsFn, realFn, { guard: isSafeRoPath });
+        }
+    }
+
+    // Protect `.git` strictly read-only:
+    // - Standalone repo: overlay `.git` directory RO after binding `realWorktree` RW.
+    // - Linked worktree: ALWAYS overlay the `.git` pointer file RO after binding `realWorktree` RW so
+    //   hooks cannot rewrite `gitdir:` to an attacker-controlled directory, AND verify the reverse
+    //   `<commonDir>/worktrees/<name>/gitdir -> <realWorktree>/.git` link before binding `commonDir` RO.
+    let standaloneProtectedDotGit: string | null = null;
+    const dotGitPath = join(realWorktree, '.git');
+    if (existsFn(dotGitPath)) {
+        try {
+            const st = lstatFn(dotGitPath);
+            if (!st.isSymbolicLink() && st.isDirectory()) {
+                if (opts.protectDotGit !== false) {
+                    const realDotGit = strictRealpath(dotGitPath, realFn);
+                    if (realDotGit && isPathInsideOrEqual(realDotGit, realWorktree)) {
+                        standaloneProtectedDotGit = realDotGit;
+                    }
+                }
+            } else if (!st.isSymbolicLink()) {
+                const realDotGitFile = strictRealpath(dotGitPath, realFn);
+                if (opts.protectDotGit !== false && realDotGitFile && isPathInsideOrEqual(realDotGitFile, realWorktree)) {
+                    standaloneProtectedDotGit = realDotGitFile;
+                }
+                const rawPtr = readFileFn(dotGitPath, 'utf8');
+                const m = /^gitdir:\s*(.+)$/m.exec(rawPtr);
+                if (m?.[1]?.trim() && realDotGitFile) {
+                    const gitDirCandidate = resolve(realWorktree, m[1].trim());
+                    if (existsFn(gitDirCandidate) && !lstatFn(gitDirCandidate).isSymbolicLink()) {
+                        const realGitDir = strictRealpath(gitDirCandidate, realFn);
+                        if (realGitDir && basename(dirname(realGitDir)) === 'worktrees') {
+                            const backPtrPath = join(realGitDir, 'gitdir');
+                            let backLinkValid = false;
+                            if (existsFn(backPtrPath) && !lstatFn(backPtrPath).isSymbolicLink()) {
+                                const backRaw = readFileFn(backPtrPath, 'utf8').trim();
+                                const backTarget = backRaw ? strictRealpath(resolve(realGitDir, backRaw), realFn) : null;
+                                backLinkValid = backTarget === realDotGitFile;
+                            }
+                            const commonDir = dirname(dirname(realGitDir));
+                            if (
+                                backLinkValid
+                                && basename(commonDir) === '.git'
+                                && existsFn(commonDir)
+                                && !lstatFn(commonDir).isSymbolicLink()
+                                && !isSensitiveHostPath(commonDir, hostHome, lmcHomeDir)
+                                && commonDir !== hostHome
+                                && commonDir !== lmcHomeDir
+                            ) {
+                                roMounts.add(commonDir);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Ignore unreadable .git pointer
+        }
+    }
+
+    // 3. Strictly confine RW access to the canonical worktreeRoot (and optional isolatedTmpDir).
+    const rwMounts = [realWorktree];
+    roMounts.delete(realWorktree);
+
+    let tmpBindDir: string | null = null;
+    if (opts.isolatedTmpDir?.trim() && isAbsolute(opts.isolatedTmpDir.trim()) && existsFn(opts.isolatedTmpDir.trim())) {
+        const normTmp = resolve(opts.isolatedTmpDir.trim());
+        try {
+            const st = lstatFn(normTmp);
+            if (!st.isSymbolicLink() && st.isDirectory()) {
+                const realTmp = strictRealpath(normTmp, realFn);
+                if (
+                    realTmp
+                    && realTmp !== '/tmp'
+                    && realTmp !== hostHome
+                    && realTmp !== lmcHomeDir
+                    && !isSensitiveHostPath(realTmp, hostHome, lmcHomeDir)
+                ) {
+                    tmpBindDir = realTmp;
+                }
+            }
+        } catch {
+            // Fall back to ephemeral --tmpfs /tmp
+        }
+    }
+
+    let commandMaskedPath: string | undefined;
+    for (const checkPath of [cmdLogical, cmdReal]) {
+        if (checkPath && !isPathVisibleUnderMounts(checkPath, tmpfsMasks, roMounts, rwMounts)) {
+            commandMaskedPath = checkPath;
+            break;
+        }
+    }
+
+    const unshareNet = opts.unshareNet !== false;
+    const bwrapArgs: string[] = [
+        '--ro-bind', '/', '/',
+        '--dev', '/dev',
+        '--tmpfs', '/dev/shm',
+        '--proc', '/proc',
+        ...(tmpBindDir ? ['--bind', tmpBindDir, '/tmp'] : ['--tmpfs', '/tmp']),
+        '--die-with-parent',
+        '--unshare-pid',
+    ];
+    if (!opts.attachTty) {
+        bwrapArgs.push('--new-session');
+    }
+    if (unshareNet) {
+        bwrapArgs.push('--unshare-net');
+    }
+
+    const unsetVars = new Set<string>(MISSION_SCRUBBED_ENV_VARS);
+    for (const key of Object.keys(env)) {
+        if (isMissionScrubbedEnvKey(key)) unsetVars.add(key);
+    }
+    for (const varName of unsetVars) {
+        bwrapArgs.push('--unsetenv', varName);
+    }
+
+    for (const maskDir of sortPathsByDepth(tmpfsMasks)) {
+        bwrapArgs.push('--tmpfs', maskDir);
+    }
+    for (const roPath of sortPathsByDepth(roMounts)) {
+        bwrapArgs.push('--ro-bind', roPath, roPath);
+    }
+    bwrapArgs.push('--bind', realWorktree, realWorktree);
+    if (standaloneProtectedDotGit) {
+        // Overlay standalone `.git` read-only AFTER binding the worktree RW so hooks/tests
+        // cannot overwrite `.git/hooks` or `.git/config`.
+        bwrapArgs.push('--ro-bind', standaloneProtectedDotGit, standaloneProtectedDotGit);
+    }
+    bwrapArgs.push('--chdir', realCwd);
+    bwrapArgs.push('--', command, ...args);
+    return { bwrapArgs, commandMaskedPath };
+}
+
+export function buildMissionOwnerLinuxSandboxArgs(
+    command: string,
+    args: readonly string[],
+    opts: MissionLinuxSandboxOptions,
+): string[] | null {
+    return buildMissionOwnerLinuxSandboxLayout(command, args, opts)?.bwrapArgs ?? null;
+}
+
+/**
+ * Wraps Mission hooks, acceptance checks, unattended `scripts.setup`, or Linux Tier-A commands:
+ * - On shared-member hosts: **fail-closed on non-Linux or unavailable `bwrap`**; on Linux runs inside
+ *   member `bwrap` with `--unshare-net` (default) and full credential scrubbing.
+ * - On Linux owner hosts: runs inside Tier-A owner `bwrap` (stripping `$HOME`/`.lmc`/`.ssh`/`.config/gh`
+ *   and defaulting to `--unshare-net`), exposing RW strictly to `worktreeRoot`.
+ * - On macOS/Windows owner hosts: returns Tier-B (`sandboxed: false`, `tier: 'tier_b_process_env'`)
+ *   unless `requireSandbox: true` (callers MUST still pass `scrubMissionSandboxEnv`).
+ */
+export function wrapCommandForMissionLinuxSandbox(
+    command: string,
+    args: readonly string[],
+    opts: MissionLinuxSandboxOptions,
+): WrappedSandboxCommand {
+    const platform = opts.platform ?? process.platform;
+    const env = opts.env ?? process.env;
+    const unshareNet = opts.unshareNet !== false;
+    const bwrapBin = resolveTrustedBwrapBinary(opts.bwrapBin);
+
+    // Shared-member hosts ALWAYS fail closed without Linux bwrap isolation.
+    if (isSharedSessionEnv(env)) {
+        if (platform !== 'linux') {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: 'shared_host_requires_linux_bwrap',
+            };
+        }
+        if (resolveSharedLinuxSandboxMode(env) === 'off') {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: 'shared_linux_sandbox_disabled',
+            };
+        }
+        if (!bwrapBin) {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: 'bwrap_unavailable',
+            };
+        }
+        const sharedLayout = buildSharedLinuxSandboxLayout(command, args, {
+            ...opts,
+            cwd: opts.cwd ?? opts.worktreeRoot,
+            confinedWorktreeRoot: opts.worktreeRoot,
+            protectDotGit: opts.protectDotGit,
+            engine: 'mission',
+            unshareNet,
+            scrubMissionCreds: true,
+        });
+        if (!sharedLayout || sharedLayout.commandMaskedPath) {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: sharedLayout?.commandMaskedPath ? 'command_masked' : 'shared_layout_invalid',
+            };
+        }
+        const probe = unshareNet
+            ? (opts.probeNetAvailable ?? probeBwrapNetAvailable)
+            : (opts.probeAvailable ?? probeBwrapAvailable);
+        if (!probe(bwrapBin)) {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: unshareNet ? 'bwrap_unshare_net_unavailable' : 'bwrap_unavailable',
+            };
+        }
+        return {
+            command: bwrapBin,
+            args: sharedLayout.bwrapArgs,
+            sandboxed: true,
+            tier: 'shared_linux_bwrap',
+        };
+    }
+
+    // Non-Linux owner hosts -> honest Tier-B (process/env scrubbing) unless sandbox strictly required.
+    if (platform !== 'linux') {
+        if (opts.requireSandbox === true) {
+            return {
+                command,
+                args: [...args],
+                sandboxed: false,
+                refused: true,
+                tier: 'tier_b_process_env',
+                reason: 'non_linux_host_lacks_tier_a_bwrap',
+            };
+        }
+        return {
+            command,
+            args: [...args],
+            sandboxed: false,
+            tier: 'tier_b_process_env',
+            reason: 'non_linux_tier_b',
+        };
+    }
+
+    // Linux owner host -> Tier-A bwrap sandbox. Fail closed on Linux whenever a valid
+    // sandbox cannot be constructed unless caller explicitly opted into Tier-B fallback.
+    const failClosedOnLinux = opts.requireSandbox !== false;
+    if (!bwrapBin) {
+        return {
+            command,
+            args: [...args],
+            sandboxed: false,
+            ...(failClosedOnLinux ? { refused: true } : {}),
+            tier: 'tier_b_process_env',
+            reason: 'bwrap_unavailable',
+        };
+    }
+    const ownerLayout = buildMissionOwnerLinuxSandboxLayout(command, args, opts);
+    if (!ownerLayout || ownerLayout.commandMaskedPath) {
+        return {
+            command,
+            args: [...args],
+            sandboxed: false,
+            ...(failClosedOnLinux ? { refused: true } : {}),
+            tier: 'tier_b_process_env',
+            reason: ownerLayout?.commandMaskedPath ? 'command_masked' : 'owner_layout_invalid',
+        };
+    }
+
+    const probe = unshareNet
+        ? (opts.probeNetAvailable ?? probeBwrapNetAvailable)
+        : (opts.probeAvailable ?? probeBwrapAvailable);
+    if (!probe(bwrapBin)) {
+        return {
+            command,
+            args: [...args],
+            sandboxed: false,
+            ...(failClosedOnLinux ? { refused: true } : {}),
+            tier: 'tier_b_process_env',
+            reason: unshareNet ? 'bwrap_unshare_net_unavailable' : 'bwrap_unavailable',
+        };
+    }
+
+    return {
+        command: bwrapBin,
+        args: ownerLayout.bwrapArgs,
+        sandboxed: true,
+        tier: 'tier_a_linux_bwrap',
+    };
 }

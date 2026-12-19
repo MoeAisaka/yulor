@@ -2,18 +2,21 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
     ACTION_DIGEST_HEX_RE,
+    MISSION_HOOK_COVERAGE_MATRIX,
     MISSION_ID_RE,
     MissionAutonomyLevelSchema,
     MissionBudgetSchema,
     MissionEngineSchema,
     MissionHandoffSnapshotSchema,
+    MissionHookRuleSchema,
     MissionIsolationTierSchema,
     MissionPacingPolicySchema,
     MissionScheduleConfigSchema,
 } from 'lmc-wire';
-import { AccessError } from '../access/policy';
+import { AccessError, isFullAdmin } from '../access/policy';
 import { isPendingApprovalBlocked } from '../access/pendingApproval';
 import { readSessionCookies } from '../sessionCookies';
+import { managedMissionHooksStore } from './hooksStore';
 import { missionStore } from './store';
 
 export interface MissionRouteDeps {
@@ -130,6 +133,10 @@ const checkpointSyncBodySchema = z.object({
         checkpointId: z.string().max(128).optional(),
         approvalId: z.string().max(128).optional(),
     }).strict().optional(),
+}).strict();
+
+const replaceManagedHooksBodySchema = z.object({
+    hooks: z.array(MissionHookRuleSchema).max(50),
 }).strict();
 
 function bearerToken(req: FastifyRequest): string {
@@ -253,6 +260,62 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             }
             return { account, tokenKind: verified.kind, extras: verified.extras };
         };
+
+        // --- Managed Deterministic Lifecycle Hooks & Honest Coverage Matrix ---
+        // Registered BEFORE `/v1/lmc/missions/:id` so static paths take precedence.
+        scope.get('/v1/lmc/missions/hooks/coverage', async (req) => {
+            const rawToken = bearerToken(req);
+            const verified = rawToken ? await deps.verifyToken(rawToken) : null;
+            if (verified && isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止访问自主任务钩子接口');
+            }
+            if (verified?.kind === 'session') {
+                await requireRuntimeAuth(req);
+            } else {
+                await requireOwnerOrWebAuth(req);
+            }
+            return {
+                ok: true,
+                coverageMatrix: MISSION_HOOK_COVERAGE_MATRIX,
+            };
+        });
+
+        scope.get('/v1/lmc/missions/hooks', async (req) => {
+            const rawToken = bearerToken(req);
+            const verified = rawToken ? await deps.verifyToken(rawToken) : null;
+            if (verified && isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止访问自主任务钩子接口');
+            }
+            if (verified?.kind === 'session') {
+                await requireRuntimeAuth(req);
+            } else {
+                await requireOwnerOrWebAuth(req);
+            }
+            const data = managedMissionHooksStore.listManagedHooks();
+            return {
+                ok: true,
+                hooks: data.hooks,
+                updatedAt: data.updatedAt,
+                updatedBy: data.updatedBy,
+                coverageMatrix: MISSION_HOOK_COVERAGE_MATRIX,
+            };
+        });
+
+        scope.put('/v1/lmc/missions/hooks', async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            if (!isFullAdmin(account.role)) {
+                throw new AccessError(403, 'admin_required', '仅主管理员可在网页会话中修改团队托管生命周期钩子');
+            }
+            const body = replaceManagedHooksBodySchema.parse(req.body ?? {});
+            const saved = managedMissionHooksStore.replaceManagedHooks(account.id, body.hooks);
+            return {
+                ok: true,
+                hooks: saved.hooks,
+                updatedAt: saved.updatedAt,
+                updatedBy: saved.updatedBy,
+                coverageMatrix: MISSION_HOOK_COVERAGE_MATRIX,
+            };
+        });
 
         // --- Read & Draft creation ---
         scope.get('/v1/lmc/missions', async (req) => {

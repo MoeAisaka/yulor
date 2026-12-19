@@ -1,5 +1,6 @@
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import { codexExecutable } from '@/runtime/managedRuntime';
 import { resolveCodexSharedAccountIsolation } from '@/daemon/sharedAccountIsolation';
 import { validateCodexServiceTier, type CodexServiceTier } from './serviceTier';
@@ -777,21 +778,28 @@ export class CodexAppServerClient {
         }
 
         const launch = this.sandboxEnabled
-            ? { command, args }
+            ? { command, args, sandboxed: false }
             : wrapCommandForSharedLinuxSandbox(command, args, {
                 engine: 'codex',
                 cwd: this.isolationOptions?.workspaceDir || process.cwd(),
                 env,
             });
 
-        logger.debug(`[CodexAppServer] Spawning: ${launch.command} ${launch.args.join(' ')}`);
+        const spawnCommand = !launch.sandboxed && env.LMC_USER_SSH_BIN_DIR
+            ? resolveExecutableFromCleanPath(launch.command, env)
+            : launch.command;
+        const spawnEnv = !launch.sandboxed && env.LMC_USER_SSH_BIN_DIR
+            ? buildSharedChildSshPathEnv(env)
+            : env;
+
+        logger.debug(`[CodexAppServer] Spawning: ${spawnCommand} ${launch.args.join(' ')}`);
 
         const epoch = ++this.processEpoch;
         // Use cross-spawn so npm-installed wrappers (codex.cmd / codex.ps1) resolve on Windows.
         // Native child_process.spawn fails with ENOENT for .cmd shims (issues #980, #1016).
-        const proc = crossSpawn(launch.command, launch.args, {
+        const proc = crossSpawn(spawnCommand, launch.args, {
             stdio: ['pipe', 'pipe', 'pipe'],
-            env,
+            env: spawnEnv,
             windowsHide: true,
             // npm's `codex` shim starts the native app-server as a child. Keep
             // that tree in its own process group so shutdown does not leave the

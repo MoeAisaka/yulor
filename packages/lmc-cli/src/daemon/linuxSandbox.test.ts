@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+    buildMissionOwnerLinuxSandboxArgs,
     buildSharedLinuxSandboxArgs,
     isSensitiveHostPath,
+    probeMissionLinuxSandboxTier,
     resetLinuxSandboxProbeCacheForTest,
     resolveSharedLinuxSandboxMode,
+    resolveTrustedBwrapBinary,
     SANDBOX_SCRUBBED_ENV_VARS,
+    scrubMissionSandboxEnv,
     scrubSharedSandboxEnv,
+    wrapCommandForMissionLinuxSandbox,
     wrapCommandForSharedLinuxSandbox,
 } from './linuxSandbox';
 
@@ -214,10 +219,12 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
                 CODEX_HOME: codexHome,
             },
             fsProbe,
+            bwrapBin: '/usr/bin/bwrap',
             probeAvailable: () => true,
         });
 
         expect(wrapped.sandboxed).toBe(true);
+        expect(wrapped.command).toBe('/usr/bin/bwrap');
         const joined = wrapped.args.join(' ');
         // Managed release directory + runtime-releases are mounted RO so `.bin/codex` and native binary packages stay visible
         expect(joined).toContain(`--ro-bind ${codexRelease} ${codexRelease}`);
@@ -241,6 +248,7 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
             runtimeReleaseDirs: [],
             env: { LMC_SHARED_WORKSPACE_ROOT: memberRoot, LMC_SHARED_USER_ROOT: memberRoot },
             fsProbe,
+            bwrapBin: '/usr/bin/bwrap',
             probeAvailable: () => true,
         });
         expect(autoRes).toEqual({ command: maskedBin, args: [], sandboxed: false, reason: 'command_masked' });
@@ -256,6 +264,7 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
                     LMC_SHARED_LINUX_SANDBOX: 'bwrap',
                 },
                 fsProbe,
+                bwrapBin: '/usr/bin/bwrap',
                 probeAvailable: () => true,
             }),
         ).toThrow(/masked inside sandbox/i);
@@ -602,5 +611,294 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
             fsProbe,
         });
         expect(args).toBeNull();
+    });
+
+    it('builds Linux owner Tier-A Mission bwrap sandbox with --unshare-net, RO .git protection, and credential env scrubbing', () => {
+        const hostHome = '/home/owner';
+        const lmcHome = '/home/owner/.lmc';
+        const worktree = '/home/owner/projects/demo';
+        const dotGit = `${worktree}/.git`;
+        const fsProbe = createVirtualFs([
+            hostHome,
+            lmcHome,
+            `${hostHome}/.ssh`,
+            `${hostHome}/.config/gh`,
+            `${hostHome}/.local/bin`,
+            '/run/user',
+            worktree,
+            dotGit,
+        ]);
+
+        const args = buildMissionOwnerLinuxSandboxArgs('/usr/bin/node', ['scripts/check.mjs'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            worktreeRoot: worktree,
+            runtimeReleaseDirs: [],
+            env: {
+                PATH: '/usr/bin',
+                GH_TOKEN: 'ghp_owner_secret',
+                SSH_AUTH_SOCK: '/run/user/1000/ssh-agent',
+                LMC_AUTH_TOKEN: 'tok_secret',
+                NMEM_API_KEY: 'nmem_secret',
+            },
+            fsProbe,
+        });
+
+        expect(args).not.toBeNull();
+        const joined = args!.join(' ');
+        expect(joined).toContain('--unshare-pid');
+        expect(joined).toContain('--unshare-net');
+        expect(joined).toContain('--tmpfs /tmp');
+        expect(joined).toContain(`--tmpfs ${hostHome}`);
+        expect(joined).toContain('--tmpfs /run/user');
+        expect(joined).toContain(`--bind ${worktree} ${worktree}`);
+        expect(joined).toContain(`--ro-bind ${dotGit} ${dotGit}`);
+        // `.git` RO overlay MUST appear AFTER `--bind worktree worktree` so hooks cannot tamper with `.git/hooks`
+        expect(joined.indexOf(`--bind ${worktree} ${worktree}`)).toBeLessThan(joined.indexOf(`--ro-bind ${dotGit} ${dotGit}`));
+        expect(joined).toContain('--unsetenv GH_TOKEN');
+        expect(joined).toContain('--unsetenv SSH_AUTH_SOCK');
+        expect(joined).toContain('--unsetenv LMC_AUTH_TOKEN');
+        expect(joined).toContain('--unsetenv NMEM_API_KEY');
+        expect(joined).not.toContain(`${hostHome}/.ssh`);
+        expect(joined).not.toContain(`${hostHome}/.config/gh`);
+
+        const scrubbed = scrubMissionSandboxEnv({
+            PATH: '/usr/bin',
+            GH_TOKEN: 'secret',
+            LMC_SERVER: 'https://x',
+            NMEM_TOKEN: 'nmem',
+            HAPPY_SECRET: 'h',
+            CUSTOM_API_KEY: 'k',
+            YULOR_HOOK_EVENT: 'preCommit',
+        });
+        expect(scrubbed.PATH).toBe('/usr/bin');
+        expect(scrubbed.YULOR_HOOK_EVENT).toBe('preCommit');
+        expect(scrubbed.GH_TOKEN).toBeUndefined();
+        expect(scrubbed.LMC_SERVER).toBeUndefined();
+        expect(scrubbed.NMEM_TOKEN).toBeUndefined();
+        expect(scrubbed.HAPPY_SECRET).toBeUndefined();
+        expect(scrubbed.CUSTOM_API_KEY).toBeUndefined();
+    });
+
+    it('confines Linux shared-member Mission hooks strictly to worktreeRoot (hiding personal SSH & CLI profiles) and fails closed on non-Linux shared hosts', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc';
+        const memberUserRoot = '/data/shared-users/bob';
+        const memberWs = `${memberUserRoot}/ws`;
+        const memberWt = `${memberWs}/.lmc-worktrees/repo/task-1`;
+        const memberSsh = `${memberUserRoot}/.ssh`;
+        const memberCodex = `${lmcHome}/shared-profiles/acct-bob/codex`;
+        const fsProbe = createVirtualFs([
+            hostHome,
+            lmcHome,
+            '/data/shared-users',
+            memberUserRoot,
+            memberWs,
+            memberWt,
+            memberSsh,
+            memberCodex,
+            '/run/user',
+        ]);
+        const sharedEnv = {
+            PATH: '/usr/bin',
+            LMC_SHARED_USER_ROOT: memberUserRoot,
+            LMC_SHARED_WORKSPACE_ROOT: memberWs,
+            LMC_USER_SSH_DIR: memberSsh,
+            CODEX_HOME: memberCodex,
+            GH_TOKEN: 'ghp_secret',
+        };
+
+        // Linux shared mission runs inside bwrap with --unshare-net, ONLY worktree RW, personal SSH/Codex hidden!
+        const wrappedLinux = wrapCommandForMissionLinuxSandbox('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            worktreeRoot: memberWt,
+            runtimeReleaseDirs: [],
+            env: sharedEnv,
+            fsProbe,
+            bwrapBin: '/usr/bin/bwrap',
+            probeAvailable: () => true,
+            probeNetAvailable: () => true,
+        });
+        expect(wrappedLinux.sandboxed).toBe(true);
+        expect(wrappedLinux.command).toBe('/usr/bin/bwrap');
+        expect(wrappedLinux.tier).toBe('shared_linux_bwrap');
+        const joined = wrappedLinux.args.join(' ');
+        expect(joined).toContain('--unshare-net');
+        expect(joined).toContain(`--bind ${memberWt} ${memberWt}`);
+        expect(joined).not.toContain(`--bind ${memberSsh}`);
+        expect(joined).not.toContain(`--bind ${memberCodex}`);
+        expect(joined).not.toContain(`--bind ${memberUserRoot} ${memberUserRoot}`);
+
+        // Non-Linux shared host MUST fail closed (`refused: true`)
+        const wrappedMacShared = wrapCommandForMissionLinuxSandbox('/usr/bin/node', ['-v'], {
+            platform: 'darwin',
+            worktreeRoot: memberWt,
+            env: sharedEnv,
+        });
+        expect(wrappedMacShared.sandboxed).toBe(false);
+        expect(wrappedMacShared.refused).toBe(true);
+        expect(wrappedMacShared.reason).toBe('shared_host_requires_linux_bwrap');
+
+        // Genuine live isolation tier probing
+        expect(probeMissionLinuxSandboxTier({ platform: 'darwin' })).toBe('tier_b_process_env');
+        expect(probeMissionLinuxSandboxTier({
+            platform: 'linux',
+            hostHomeDir: '/home/owner',
+            env: {},
+            bwrapBin: '/usr/bin/bwrap',
+            probeAvailable: () => true,
+            probeNetAvailable: () => true,
+        })).toBe('tier_a_linux_bwrap');
+        expect(probeMissionLinuxSandboxTier({
+            platform: 'linux',
+            hostHomeDir: '/home/host',
+            env: sharedEnv,
+            bwrapBin: '/usr/bin/bwrap',
+            probeAvailable: () => true,
+            probeNetAvailable: () => true,
+        })).toBe('shared_linux_bwrap');
+    });
+
+    it('closes P1-1 (.git pointer RO + bidirectional check), P1-2 (/run docker.sock mask + resolv.conf), P1-3 (root Tier-A fail-closed), and P2-7 (env allowlist)', () => {
+        const hostHome = '/home/owner';
+        const lmcHome = '/home/owner/.lmc';
+        const wt = '/home/owner/.lmc-worktrees/repo/task-1';
+        const validCommonGit = '/home/owner/repo/.git';
+        const validWtGitDir = `${validCommonGit}/worktrees/task-1`;
+        const forgedGitDir = '/home/owner/other-repo/.git/worktrees/fake';
+
+        // 1. Linked worktree with valid bidirectional `.git` -> `.git` pointer file is bound RO AND `commonDir` is bound RO
+        const validFiles = new Map<string, string>([
+            [`${wt}/.git`, `gitdir: ${validWtGitDir}\n`],
+            [`${validWtGitDir}/gitdir`, `${wt}/.git\n`],
+        ]);
+        const validFs = {
+            ...createVirtualFs([
+                hostHome, lmcHome, '/run', '/run/docker.sock', '/run/user',
+                wt, `${wt}/.git`, validCommonGit, `${validCommonGit}/worktrees`, validWtGitDir, `${validWtGitDir}/gitdir`,
+            ]),
+            lstatSync: (p: string) => ({
+                isSymbolicLink: () => false,
+                isDirectory: () => p !== `${wt}/.git` && p !== `${validWtGitDir}/gitdir` && p !== '/run/docker.sock',
+            }),
+            readFileSync: (p: string) => validFiles.get(p) ?? '',
+        };
+        const validArgs = buildMissionOwnerLinuxSandboxArgs('/usr/bin/node', ['check.js'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            worktreeRoot: wt,
+            runtimeReleaseDirs: [],
+            env: {
+                PATH: '/usr/bin',
+                PGPASSWORD: 'pg_secret',
+                MYSQL_PWD: 'my_secret',
+                DATABASE_URL: 'postgres://u:p@h/db',
+                GOOGLE_APPLICATION_CREDENTIALS: '/home/owner/gcp.json',
+                GITLAB_PAT: 'glpat-secret',
+                npm_config__authToken: 'npm_secret',
+            },
+            fsProbe: validFs,
+        });
+        expect(validArgs).not.toBeNull();
+        const validJoined = validArgs!.join(' ');
+        // P1-1: `.git` pointer file mounted RO AFTER `--bind wt wt`, and validated commonDir mounted RO
+        expect(validJoined).toContain(`--ro-bind ${wt}/.git ${wt}/.git`);
+        expect(validJoined.indexOf(`--bind ${wt} ${wt}`)).toBeLessThan(validJoined.indexOf(`--ro-bind ${wt}/.git ${wt}/.git`));
+        expect(validJoined).toContain(`--ro-bind ${validCommonGit} ${validCommonGit}`);
+        // P1-2: `/run` masked completely (blocks `/run/docker.sock`)
+        expect(validJoined).toContain('--tmpfs /run');
+        // P2-7: non-allowlisted credentials explicitly `--unsetenv`d
+        for (const leaked of ['PGPASSWORD', 'MYSQL_PWD', 'DATABASE_URL', 'GOOGLE_APPLICATION_CREDENTIALS', 'GITLAB_PAT', 'npm_config__authToken']) {
+            expect(validJoined).toContain(`--unsetenv ${leaked}`);
+        }
+        const scrubbed = scrubMissionSandboxEnv({
+            PATH: '/usr/bin',
+            PGPASSWORD: 'p',
+            MYSQL_PWD: 'm',
+            DATABASE_URL: 'd',
+            GOOGLE_APPLICATION_CREDENTIALS: 'g',
+            GITLAB_PAT: 'pat',
+            npm_config__authToken: 'tok',
+            YULOR_HOOK_EVENT: 'preCommit',
+        });
+        expect(Object.keys(scrubbed).sort()).toEqual(['PATH', 'YULOR_HOOK_EVENT']);
+
+        // 2. Forged `.git` pointing to another repo without matching back-pointer -> NEVER mounts target `.git`, still binds pointer file RO!
+        const forgedFiles = new Map<string, string>([
+            [`${wt}/.git`, `gitdir: ${forgedGitDir}\n`],
+            [`${forgedGitDir}/gitdir`, '/home/owner/other-repo/.git\n'],
+        ]);
+        const forgedFs = {
+            ...createVirtualFs([
+                hostHome, lmcHome, '/run', wt, `${wt}/.git`, '/home/owner/other-repo/.git', forgedGitDir, `${forgedGitDir}/gitdir`,
+            ]),
+            lstatSync: (p: string) => ({
+                isSymbolicLink: () => false,
+                isDirectory: () => p !== `${wt}/.git` && p !== `${forgedGitDir}/gitdir`,
+            }),
+            readFileSync: (p: string) => forgedFiles.get(p) ?? '',
+        };
+        const forgedArgs = buildMissionOwnerLinuxSandboxArgs('/usr/bin/node', ['check.js'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            worktreeRoot: wt,
+            runtimeReleaseDirs: [],
+            env: { PATH: '/usr/bin' },
+            fsProbe: forgedFs,
+        });
+        expect(forgedArgs!.join(' ')).toContain(`--ro-bind ${wt}/.git ${wt}/.git`);
+        expect(forgedArgs!.join(' ')).not.toContain('/home/owner/other-repo/.git');
+
+        // 3. P1-3: Running as root (`/root` hostHome) MUST NOT attest Tier A AND MUST refuse unsandboxed execution on Linux!
+        expect(probeMissionLinuxSandboxTier({
+            platform: 'linux',
+            hostHomeDir: '/root',
+            env: {},
+            probeAvailable: () => true,
+            probeNetAvailable: () => true,
+        })).toBe('tier_b_process_env');
+        const rootWrapped = wrapCommandForMissionLinuxSandbox('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: '/root',
+            worktreeRoot: '/srv/demo',
+            env: { PATH: '/usr/bin' },
+            fsProbe: createVirtualFs(['/root', '/srv/demo']),
+            bwrapBin: '/usr/bin/bwrap',
+            probeAvailable: () => true,
+            probeNetAvailable: () => true,
+        });
+        expect(rootWrapped.sandboxed).toBe(false);
+        expect(rootWrapped.refused).toBe(true);
+
+        // P0 regression: resolveTrustedBwrapBinary NEVER returns bare 'bwrap' or relative paths,
+        // and member's `.ssh/bin` wrapper directory is overlaid RO inside bwrap so members cannot plant binaries there!
+        expect(resolveTrustedBwrapBinary('./bwrap')).toBeNull();
+        expect(resolveTrustedBwrapBinary('bwrap')).not.toBe('bwrap');
+        const memberRoot = '/data/shared-users/bob';
+        const sshBin = `${memberRoot}/.ssh/bin`;
+        const sshFs = createVirtualFs(['/home/host', '/data/shared-users', memberRoot, `${memberRoot}/.ssh`, sshBin, '/run']);
+        const sshArgs = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: '/home/host',
+            runtimeReleaseDirs: [],
+            env: {
+                LMC_SHARED_USER_ROOT: memberRoot,
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+                LMC_USER_SSH_DIR: `${memberRoot}/.ssh`,
+                LMC_USER_SSH_BIN_DIR: sshBin,
+                PATH: `${sshBin}:/usr/bin`,
+            },
+            fsProbe: sshFs,
+        });
+        expect(sshArgs).not.toBeNull();
+        const sshJoined = sshArgs!.join(' ');
+        expect(sshJoined).toContain(`--ro-bind ${sshBin} ${sshBin}`);
+        expect(sshJoined).toContain(`--setenv PATH ${sshBin}:/usr/bin`);
+        expect(sshJoined.indexOf(`--bind ${memberRoot} ${memberRoot}`)).toBeLessThan(sshJoined.indexOf(`--ro-bind ${sshBin} ${sshBin}`));
     });
 });

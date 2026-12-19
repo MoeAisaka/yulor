@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { INTERACTIVE_BLOCK_MAX_BYTES } from 'lmc-wire';
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
+import { shouldEnableSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { createHttpKvClient, type KvClient } from '@/modules/yulor/routines';
-import { getSessionWorktreeStatus, runManageWorktree, type ManageWorktreeArgs } from './worktreeTools';
+import {
+    createSandboxedSharedGitExec,
+    getSessionWorktreeStatus,
+    runManageWorktree,
+    type ManageWorktreeArgs,
+} from './worktreeTools';
 import {
     createWorkspaceCheckpoint,
     diffWorkspaceCheckpoint,
@@ -290,6 +296,54 @@ export function createWorkspaceSessionHub(
         if (!isSharedRestricted()) return undefined;
         return options.sharedTerminalEnv?.LMC_SHARED_WORKSPACE_ROOT || process.env.LMC_SHARED_WORKSPACE_ROOT || cwd;
     })();
+    const sharedEffectiveEnv: NodeJS.ProcessEnv | undefined = isSharedRestricted()
+        ? { ...process.env, ...(options.sharedTerminalEnv ?? {}) }
+        : undefined;
+    const canUseSharedLinuxBwrapWorkspace = (): boolean => {
+        if (!isSharedRestricted() || !sharedConfinedRoot || !sharedEffectiveEnv) return false;
+        return shouldEnableSharedLinuxSandbox(sharedEffectiveEnv);
+    };
+    const readActiveMissionId = (): string | undefined => {
+        const mid = readClientMetadata()?.missionId;
+        return typeof mid === 'string' && mid.trim() ? mid.trim() : undefined;
+    };
+    // For shared-member sessions, store checkpoint ledgers strictly in host-only
+    // `<lmcHomeDir>/shared-checkpoints/<memberAccountId>` (which Linux bwrap masks behind
+    // `--tmpfs <lmcHomeDir>`), NEVER inside any member-writable workspace or profile directory.
+    const checkpointStorageRoot: string | null = (() => {
+        if (!isSharedRestricted()) return storageRoot;
+        const safeSeg = /^[A-Za-z0-9._-]+$/;
+        const rawAcct = options.sharedTerminalEnv?.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim()
+            || process.env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim()
+            || (() => {
+                const profileCandidate = options.sharedTerminalEnv?.CLAUDE_CONFIG_DIR
+                    || options.sharedTerminalEnv?.CODEX_HOME
+                    || process.env.CLAUDE_CONFIG_DIR
+                    || process.env.CODEX_HOME;
+                if (!profileCandidate?.trim()) return '';
+                const m = /[\\/]shared-profiles[\\/]([^\\/]+)/.exec(profileCandidate.trim());
+                return m?.[1] ?? '';
+            })();
+        if (!rawAcct || rawAcct === '.' || rawAcct === '..' || !safeSeg.test(rawAcct)) {
+            return null;
+        }
+        return join(storageRoot, 'shared-checkpoints', rawAcct);
+    })();
+    const canUseSharedLinuxBwrapCheckpoints = (): boolean =>
+        canUseSharedLinuxBwrapWorkspace() && checkpointStorageRoot !== null;
+    const resolveScopedMissionId = (requested?: string): string | undefined => {
+        const active = readActiveMissionId();
+        if (isSharedRestricted()) return active;
+        return requested?.trim() || active;
+    };
+    const resolveWorktreeGitExec = () =>
+        isSharedRestricted() && sharedEffectiveEnv
+            ? createSandboxedSharedGitExec(sharedEffectiveEnv)
+            : undefined;
+    const checkpointSandboxOpts = () =>
+        isSharedRestricted() && sharedConfinedRoot && sharedEffectiveEnv
+            ? { confinedRoot: sharedConfinedRoot, sharedSandboxEnv: sharedEffectiveEnv }
+            : {};
     const terminalManager = new WorkspaceTerminalManager(cwd, {
         ...(sharedConfinedRoot ? {
             confinedRoot: sharedConfinedRoot,
@@ -484,10 +538,10 @@ export function createWorkspaceSessionHub(
         async manageWorktree(args) {
             const refused = refuseMutating('manage_worktree');
             if (refused) return refused;
-            if (isSharedRestricted()) {
-                return { text: 'Refused: Git worktree management is disabled on shared device sessions.', isError: true };
+            if (isSharedRestricted() && !canUseSharedLinuxBwrapWorkspace()) {
+                return { text: 'Refused: Git worktree management on shared device sessions requires Linux bwrap isolation.', isError: true };
             }
-            return runManageWorktree(cwd, args, undefined, { confinedRoot: sharedConfinedRoot });
+            return runManageWorktree(cwd, args, resolveWorktreeGitExec(), { confinedRoot: sharedConfinedRoot });
         },
 
         async submitPlan(args) {
@@ -625,24 +679,40 @@ export function createWorkspaceSessionHub(
         async createCheckpoint(args) {
             const refused = refuseMutating('create_checkpoint');
             if (refused) return refused;
-            if (isSharedRestricted()) {
-                return { text: 'Refused: Workspace checkpoints are disabled on shared device sessions.', isError: true };
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { text: 'Refused: Workspace checkpoints on shared device sessions require Linux bwrap isolation.', isError: true };
             }
-            const res = createWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, {
+            const missionId = readActiveMissionId();
+            const res = createWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, {
                 label: args.label,
                 reason: args.reason,
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
             });
             if (!res.ok) return { text: res.error, isError: true };
             return { text: JSON.stringify({ ok: true, checkpoint: res.checkpoint }, null, 2), isError: false };
         },
 
         async listCheckpoints(args) {
-            const checkpoints = listWorkspaceCheckpoints(storageRoot, client.sessionId, args.limit ?? 20);
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { text: JSON.stringify({ ok: true, count: 0, checkpoints: [] }, null, 2), isError: false };
+            }
+            const missionId = readActiveMissionId();
+            const checkpoints = listWorkspaceCheckpoints(checkpointStorageRoot, client.sessionId, args.limit ?? 20, {
+                ...(missionId ? { missionId } : {}),
+            });
             return { text: JSON.stringify({ ok: true, count: checkpoints.length, checkpoints }, null, 2), isError: false };
         },
 
         async diffCheckpoint(args) {
-            const res = diffWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, args.id, args.max_chars ?? 24_000);
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { text: 'Refused: Workspace checkpoints on shared device sessions require Linux bwrap isolation.', isError: true };
+            }
+            const missionId = readActiveMissionId();
+            const res = diffWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, args.id, args.max_chars ?? 24_000, {
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
+            });
             if (!res.ok) return { text: res.error, isError: true };
             return {
                 text: JSON.stringify({
@@ -661,11 +731,14 @@ export function createWorkspaceSessionHub(
         async restoreCheckpoint(args) {
             const refused = refuseMutating('restore_checkpoint');
             if (refused) return refused;
-            if (isSharedRestricted()) {
-                return { text: 'Refused: Restoring workspace checkpoints is disabled on shared device sessions.', isError: true };
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { text: 'Refused: Restoring workspace checkpoints on shared device sessions requires Linux bwrap isolation.', isError: true };
             }
-            const res = restoreWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, args.id, {
+            const missionId = readActiveMissionId();
+            const res = restoreWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, args.id, {
                 backupCurrent: args.backup_current !== false,
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
             });
             if (!res.ok) return { text: res.error, isError: true };
             return { text: JSON.stringify(res, null, 2), isError: false };
@@ -889,29 +962,38 @@ export function createWorkspaceSessionHub(
         client.rpcHandlerManager.registerHandler('interactive-panel-get', (params) => hub.handleInteractivePanelGet(params ?? {}));
         client.rpcHandlerManager.registerHandler('plan-submit-review', (params) => hub.handlePlanSubmitReview(params ?? {}));
         client.rpcHandlerManager.registerHandler('worktree-status', async () => {
-            if (isSharedRestricted()) return { isGitRepo: false, isWorktree: false };
-            return getSessionWorktreeStatus(cwd);
+            if (isSharedRestricted() && !canUseSharedLinuxBwrapWorkspace()) return { isGitRepo: false, isWorktree: false };
+            return getSessionWorktreeStatus(cwd, resolveWorktreeGitExec());
         });
         client.rpcHandlerManager.registerHandler('worktree-merge', async (params: { strategy?: 'merge' | 'ff-only' | 'squash'; base_ref?: string }) => {
-            if (isSharedRestricted()) return { ok: false, error: 'Disabled on shared device sessions' };
+            if (isSharedRestricted() && !canUseSharedLinuxBwrapWorkspace()) return { ok: false, error: 'Disabled on shared device sessions without Linux bwrap isolation' };
             const res = await runManageWorktree(cwd, {
                 action: 'merge',
                 strategy: params?.strategy ?? 'merge',
                 ...(params?.base_ref ? { base_ref: params.base_ref } : {}),
-            }, undefined, { confinedRoot: sharedConfinedRoot });
+            }, resolveWorktreeGitExec(), { confinedRoot: sharedConfinedRoot });
             return res.isError ? { ok: false, error: res.text } : { ok: true, result: JSON.parse(res.text) };
         });
         client.rpcHandlerManager.registerHandler('worktree-cleanup', async (params: { delete_branch?: boolean; force?: boolean }) => {
-            if (isSharedRestricted()) return { ok: false, error: 'Disabled on shared device sessions' };
+            if (isSharedRestricted() && !canUseSharedLinuxBwrapWorkspace()) return { ok: false, error: 'Disabled on shared device sessions without Linux bwrap isolation' };
             const res = await runManageWorktree(cwd, {
                 action: 'cleanup',
                 delete_branch: params?.delete_branch === true,
                 force: params?.force === true,
-            }, undefined, { confinedRoot: sharedConfinedRoot });
+            }, resolveWorktreeGitExec(), { confinedRoot: sharedConfinedRoot });
             return res.isError ? { ok: false, error: res.text } : { ok: true, result: JSON.parse(res.text) };
         });
-        client.rpcHandlerManager.registerHandler('checkpoint-list', async (params: { limit?: number }) => {
-            return { ok: true, checkpoints: listWorkspaceCheckpoints(storageRoot, client.sessionId, params?.limit ?? 30) };
+        client.rpcHandlerManager.registerHandler('checkpoint-list', async (params: { limit?: number; missionId?: string }) => {
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { ok: true, checkpoints: [] };
+            }
+            const missionId = resolveScopedMissionId(params?.missionId);
+            return {
+                ok: true,
+                checkpoints: listWorkspaceCheckpoints(checkpointStorageRoot, client.sessionId, params?.limit ?? 30, {
+                    ...(missionId ? { missionId } : {}),
+                }),
+            };
         });
         /**
          * Execution-side guard for user-initiated workspace write RPCs (from Web/App UI).
@@ -935,37 +1017,53 @@ export function createWorkspaceSessionHub(
             sharedTerminalEnv: options.sharedTerminalEnv,
             untrustedRepo: isSharedRestricted(),
         });
-        client.rpcHandlerManager.registerHandler('checkpoint-create', async (params: { label?: string; reason?: string }) => {
-            const refused = refuseUserWorkspaceWriteRpc('checkpoint-create', { allowShared: false });
+        client.rpcHandlerManager.registerHandler('checkpoint-create', async (params: { label?: string; reason?: string; missionId?: string; pinnedBaseline?: boolean }) => {
+            const refused = refuseUserWorkspaceWriteRpc('checkpoint-create', { allowShared: canUseSharedLinuxBwrapCheckpoints() });
             if (refused) return refused;
-            return createWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, {
+            if (!checkpointStorageRoot) return { ok: false, error: 'Refused: isolated checkpoint storage unavailable.' };
+            const missionId = resolveScopedMissionId(params?.missionId);
+            return createWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, {
                 label: params?.label,
                 reason: params?.reason,
+                ...(params?.pinnedBaseline === true ? { pinnedBaseline: true } : {}),
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
             });
         });
-        client.rpcHandlerManager.registerHandler('checkpoint-diff', async (params: { id?: string; maxChars?: number }) => {
+        client.rpcHandlerManager.registerHandler('checkpoint-diff', async (params: { id?: string; maxChars?: number; missionId?: string }) => {
             if (!params?.id) return { ok: false, error: 'Missing checkpoint id' };
-            return diffWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, params.id, params?.maxChars ?? 24_000);
+            if ((isSharedRestricted() && !canUseSharedLinuxBwrapCheckpoints()) || !checkpointStorageRoot) {
+                return { ok: false, error: 'Refused: checkpoint diff on shared hosts requires Linux bwrap isolation.' };
+            }
+            const missionId = resolveScopedMissionId(params?.missionId);
+            return diffWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, params.id, params?.maxChars ?? 24_000, {
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
+            });
         });
-        client.rpcHandlerManager.registerHandler('checkpoint-restore', async (params: { id?: string; backupCurrent?: boolean }) => {
-            const refused = refuseUserWorkspaceWriteRpc('checkpoint-restore', { allowShared: false });
+        client.rpcHandlerManager.registerHandler('checkpoint-restore', async (params: { id?: string; backupCurrent?: boolean; missionId?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('checkpoint-restore', { allowShared: canUseSharedLinuxBwrapCheckpoints() });
             if (refused) return refused;
+            if (!checkpointStorageRoot) return { ok: false, error: 'Refused: isolated checkpoint storage unavailable.' };
             if (!params?.id) return { ok: false, error: 'Missing checkpoint id' };
-            return restoreWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, params.id, {
+            const missionId = resolveScopedMissionId(params?.missionId);
+            return restoreWorkspaceCheckpoint(checkpointStorageRoot, client.sessionId, cwd, params.id, {
                 backupCurrent: params?.backupCurrent !== false,
+                ...(missionId ? { missionId } : {}),
+                ...checkpointSandboxOpts(),
             });
         });
         client.rpcHandlerManager.registerHandler('git-revert-file', async (params: { path?: string }) => {
             const refused = refuseUserWorkspaceWriteRpc('git-revert-file', { allowShared: true });
             if (refused) return refused;
             if (!params?.path) return { ok: false, error: 'Missing file path' };
-            return revertGitFile(cwd, params.path);
+            return revertGitFile(cwd, params.path, checkpointSandboxOpts());
         });
         client.rpcHandlerManager.registerHandler('git-revert-hunk', async (params: { path?: string; patch?: string }) => {
             const refused = refuseUserWorkspaceWriteRpc('git-revert-hunk', { allowShared: true });
             if (refused) return refused;
             if (!params?.path || !params?.patch) return { ok: false, error: 'Missing path or patch' };
-            return revertGitHunk(cwd, params.path, params.patch);
+            return revertGitHunk(cwd, params.path, params.patch, checkpointSandboxOpts());
         });
         client.rpcHandlerManager.registerHandler('git-stage-file', async (params: { path?: string }) => {
             const refused = refuseUserWorkspaceWriteRpc('git-stage-file', { allowShared: true });

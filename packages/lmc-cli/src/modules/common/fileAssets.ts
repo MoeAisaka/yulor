@@ -5,7 +5,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import axios, { type AxiosInstance } from 'axios';
 import { FILE_ASSET_MAX_SIZE, FILE_ASSET_PART_SIZE, fileAssetManifestSchema, fileAssetRecordSchema, fileDeliveryPayloadSchema, fileDeliverySchema, type FileAssetManifest, type FileDelivery } from 'lmc-wire';
 import { decryptBlob, encryptBlob, encodeBase64, decodeBase64, getRandomBytes } from '@/api/encryption';
-import { resolveResourceFile } from './resourceFiles';
+import {
+    getSharedConfinementRoots,
+    isSharedIsolatedProcess,
+    isWithinCanonicalRoot,
+    resolveResourceFile,
+} from './resourceFiles';
 
 export type OwnerFileKey = { keyMode: 'sealed' | 'legacy'; ownerKey: string };
 export type SavedFile = { id: string; name: string; size: number; mimeType: string; cardPending?: boolean };
@@ -55,11 +60,28 @@ export async function publishFileAsset(
         throw error;
     });
     if (capability.data?.version !== 1) throw new Error('请先升级 LMC 中心以支持持久文件');
-    const path = await resolveResourceFile(port.root(), target);
-    const handle = await open(path, 'r');
+    const sharedIsolated = isSharedIsolatedProcess();
+    const sharedRoots = getSharedConfinementRoots();
+    const path = await resolveResourceFile(port.root(), target, sharedIsolated ? { confineToRoot: true, allowedRoots: sharedRoots } : undefined);
+    const openFlags = sharedIsolated && typeof constants.O_NOFOLLOW === 'number'
+        ? constants.O_RDONLY | constants.O_NOFOLLOW
+        : constants.O_RDONLY;
+    const handle = await open(path, openFlags);
     let uploadId: string | undefined;
     let complete = false;
     try {
+        if (sharedIsolated && process.platform === 'linux') {
+            // Post-open kernel dentry verification via /proc/self/fd/<fd> eliminates folder-swap
+            // TOCTOU races without buffering multi-gigabyte uploads in memory.
+            const canonicalRoots: string[] = [];
+            for (const r of [port.root(), ...sharedRoots]) {
+                try { canonicalRoots.push(await realpath(r)); } catch {}
+            }
+            const openedReal = await realpath(`/proc/self/fd/${handle.fd}`);
+            if (!canonicalRoots.some((allowed) => isWithinCanonicalRoot(openedReal, allowed))) {
+                throw new Error('共享访问仅允许读取当前会话工作目录内的文件');
+            }
+        }
         const initial = await handle.stat();
         if (!initial.isFile() || initial.size > FILE_ASSET_MAX_SIZE) throw new Error('仅支持不超过 2 GiB 的普通文件');
         const key = getRandomBytes(32), id = randomUUID();

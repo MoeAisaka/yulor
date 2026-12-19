@@ -3,7 +3,13 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+    scrubSharedSandboxEnv,
+    wrapCommandForSharedLinuxSandbox,
+    type SharedLinuxSandboxOptions,
+} from '@/daemon/linuxSandbox';
 import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
+import { getDisabledSshCommand, getEmptyHooksDir } from './gitWorkflowHandlers';
 import {
     runWorktreeSetup,
     runWorktreeTeardown,
@@ -41,7 +47,7 @@ export interface CreateWorktreeResult {
 export type GitExecFn = (cwd: string, args: string[], timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
 
 const defaultGitExec: GitExecFn = async (cwd, args, timeoutMs = 30_000) => {
-    const res = await execFileAsync('git', args, {
+    const res = await execFileAsync('git', ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...args], {
         cwd,
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
@@ -49,6 +55,49 @@ const defaultGitExec: GitExecFn = async (cwd, args, timeoutMs = 30_000) => {
     });
     return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
 };
+
+/**
+ * Creates a fail-closed Git executor for Linux shared-member sessions:
+ * neutralizes repo hooks, SSH, GPG, and external diff helpers and wraps `git` inside
+ * `wrapCommandForSharedLinuxSandbox` (`bwrap`). Refuses execution if `bwrap` is unavailable.
+ */
+export function createSandboxedSharedGitExec(
+    sharedEnv: NodeJS.ProcessEnv,
+    opts?: Pick<SharedLinuxSandboxOptions, 'platform' | 'bwrapBin' | 'probeAvailable' | 'fsProbe' | 'hostHomeDir' | 'lmcHomeDir'>,
+): GitExecFn {
+    return async (cwd, args, timeoutMs = 30_000) => {
+        const effectivePlatform = opts?.platform ?? process.platform;
+        // Inside Linux bwrap (`--dev /dev`), `/dev/null` is a non-writable character device
+        // so Git never executes repo hooks and an attacker cannot plant files under `/tmp`.
+        const safeHooksPath = effectivePlatform === 'linux' ? '/dev/null' : getEmptyHooksDir();
+        const neutralizedArgs = [
+            '-c', 'core.fsmonitor=false',
+            '-c', 'protocol.ext.allow=never',
+            '-c', 'core.quotePath=false',
+            '-c', `core.hooksPath=${safeHooksPath}`,
+            '-c', `core.sshCommand=${getDisabledSshCommand()}`,
+            '-c', 'commit.gpgsign=false',
+            ...args,
+        ];
+        const wrapped = wrapCommandForSharedLinuxSandbox('git', neutralizedArgs, {
+            ...opts,
+            cwd,
+            env: sharedEnv,
+            engine: 'terminal',
+        });
+        if (!wrapped.sandboxed) {
+            throw new Error(`Shared-host Git worktree requires Linux bwrap sandbox (${wrapped.reason ?? 'unavailable'}).`);
+        }
+        const res = await execFileAsync(wrapped.command, wrapped.args, {
+            cwd,
+            env: scrubSharedSandboxEnv(sharedEnv),
+            timeout: timeoutMs,
+            maxBuffer: 8 * 1024 * 1024,
+            windowsHide: true,
+        });
+        return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
+    };
+}
 
 export function sanitizeWorktreeSlug(input: string | undefined, fallbackPrefix = 'wt'): string {
     const cleaned = (input ?? '')
@@ -352,6 +401,9 @@ export async function runManageWorktree(
         if (args.action === 'diff') {
             const target = findTarget();
             const inspectDir = target?.path || (args.worktree_path?.trim() ? resolve(args.worktree_path.trim()) : repoDir);
+            if (confinedRoot && !isInsideRoot(inspectDir, confinedRoot)) {
+                return { text: 'Worktree operation failed: requested worktree path is outside the confined member workspace.', isError: true };
+            }
             const branchRef = args.branch?.trim() || target?.branch;
             let baseRef = args.base_ref?.trim();
             if (!baseRef) {
@@ -364,9 +416,9 @@ export async function runManageWorktree(
             }
             const maxChars = Math.min(64_000, Math.max(1000, args.max_chars ?? 24_000));
             const { stdout: status } = await gitExec(inspectDir, ['status', '--short']);
-            const { stdout: statOut } = await gitExec(inspectDir, ['diff', '--stat', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
-            const { stdout: committedDiff } = await gitExec(inspectDir, ['diff', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
-            const { stdout: workingDiff } = await gitExec(inspectDir, ['diff']).catch(() => ({ stdout: '' }));
+            const { stdout: statOut } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
+            const { stdout: committedDiff } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
+            const { stdout: workingDiff } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv']).catch(() => ({ stdout: '' }));
             const combined = [
                 `# Worktree Diff (${branchRef || inspectDir} vs ${baseRef})`,
                 '',
@@ -441,6 +493,9 @@ export async function runManageWorktree(
             const removePath = target?.path || args.worktree_path?.trim();
             if (!removePath) {
                 return { text: 'Cannot cleanup: specify worktree_path or branch of the linked worktree.', isError: true };
+            }
+            if (confinedRoot && !isInsideRoot(removePath, confinedRoot)) {
+                return { text: 'Worktree operation failed: requested cleanup path is outside the confined member workspace.', isError: true };
             }
             if (target?.isMain || resolve(removePath).toLowerCase() === resolve(mainRoot).toLowerCase()) {
                 return { text: 'Refused to remove the main repository working tree.', isError: true };

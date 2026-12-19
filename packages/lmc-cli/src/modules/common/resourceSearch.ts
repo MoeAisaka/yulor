@@ -1,9 +1,10 @@
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ResourceSearchRequestSchema, resourceExtension, resourcePathMatches, type ResourceSearchResponse, type ResourceSearchScope, type ResourceSearchSnippet, type ResourceSearchSkipReason } from 'lmc-wire';
 import { projectPath } from '@/projectPath';
-import { resolveResourceFile } from './resourceFiles';
+import { getSharedConfinementRoots, isSharedIsolatedProcess, resolveResourceFile } from './resourceFiles';
 
 type Extracted = { snippets: ResourceSearchSnippet[]; reason?: never } | { reason: ResourceSearchSkipReason; snippets?: never };
 // Bound concurrent parsers across all clients of a session process.
@@ -12,10 +13,16 @@ export function sensitiveResourcePath(path: string): boolean {
     return /(?:^|[/\\])(?:\.env(?:\..*)?|access\.key|credentials(?:\.json)?|id_rsa|id_ed25519)(?:$|[/\\])|\.(pem|p12|key)$/i.test(path);
 }
 
-export function searchResourceBody(path: string, extension: string, query: string, timeoutMs = 5000): Promise<Extracted> {
+export function searchResourceBody(
+    path: string,
+    extension: string,
+    query: string,
+    timeoutMs = 5000,
+    allowedRoots?: string[],
+): Promise<Extracted> {
     return new Promise(resolve => {
         const worker = new Worker(join(projectPath(), 'bin/resource-text-worker.mjs'), {
-            workerData: { path, extension, query }, execArgv: [],
+            workerData: { path, extension, query, ...(allowedRoots ? { allowedRoots } : {}) }, execArgv: [],
             resourceLimits: { maxOldGenerationSizeMb: 256 }, stdout: true, stderr: true,
         });
         // Third-party parser diagnostics must not enter the conversation/logs.
@@ -47,6 +54,15 @@ export async function searchSessionResources(root: string, readPaths: (scope: Re
         if (request.offset > 0 && request.snapshot !== snapshot) return { success: false, error: 'changed' };
         if (request.offset > selected.length) return { success: false, error: 'invalid' };
         const response: Extract<ResourceSearchResponse, { success: true }> = { success: true, matches: [], skipped: [], total: selected.length, scanned: request.offset, nextOffset: null, snapshot };
+        const sharedIsolated = isSharedIsolatedProcess();
+        const sharedRoots = getSharedConfinementRoots();
+        let canonicalAllowedRoots: string[] | undefined;
+        if (sharedIsolated) {
+            canonicalAllowedRoots = [];
+            for (const r of [root, ...sharedRoots]) {
+                try { canonicalAllowedRoots.push(await realpath(r)); } catch {}
+            }
+        }
         // Two files in parallel per batch keep the RPC below its normal timeout.
         const batch = selected.slice(request.offset, request.offset + 4);
         for (let i = 0; i < batch.length; i += 2) {
@@ -54,10 +70,14 @@ export async function searchSessionResources(root: string, readPaths: (scope: Re
                 const nameMatch = resourcePathMatches(path, request.query);
                 let result: Extracted;
                 try {
-                    const resolved = await resolveResourceFile(root, path);
+                    const resolved = await resolveResourceFile(
+                        root,
+                        path,
+                        sharedIsolated ? { confineToRoot: true, allowedRoots: sharedRoots } : undefined,
+                    );
                     result = sensitiveResourcePath(path) || sensitiveResourcePath(resolved)
                         ? { reason: 'sensitive' }
-                        : await searchResourceBody(resolved, resourceExtension(path), request.query);
+                        : await searchResourceBody(resolved, resourceExtension(path), request.query, 5000, canonicalAllowedRoots);
                 } catch { result = { reason: 'unreadable' }; }
                 if (result.reason) response.skipped.push({ path, reason: result.reason });
                 if (nameMatch || result.snippets?.length) response.matches.push({ path, nameMatch, snippets: result.snippets ?? [] });

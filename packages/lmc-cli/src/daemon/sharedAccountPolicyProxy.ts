@@ -1986,7 +1986,9 @@ export async function startSharedAccountPolicyRuntime(
                     sshConfigPath: userSshConfigPath,
                 });
             }
-            Object.assign(env, buildIsolatedSshEnv(sshInfo));
+            // Never prepend member-owned `.ssh/bin` onto the host session process's PATH;
+            // sandboxed child invocations inject `LMC_USER_SSH_BIN_DIR` via bwrap `--setenv PATH` only.
+            Object.assign(env, buildIsolatedSshEnv(sshInfo, { includeInPath: false }));
         } catch (sshErr) {
             logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
             env.SSH_AUTH_SOCK = '';

@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import {
     classifyIpAddress,
     isStrictlyPublicIp,
@@ -743,13 +744,19 @@ export class WorkspacePreviewManager {
                 ? [process.env.ComSpec || process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${[parsed.file, ...parsed.args].map((a) => /\s/.test(a) ? `"${a}"` : a).join(' ')}"`]]
                 : [parsed.file, parsed.args];
             const wrappedPreview = process.platform === 'win32'
-                ? { command: rawFile, args: rawArgv }
+                ? { command: rawFile, args: rawArgv, sandboxed: false }
                 : wrapCommandForSharedLinuxSandbox(rawFile, rawArgv, { engine: 'preview', cwd: targetCwd, env });
-            proc = spawn(wrappedPreview.command, wrappedPreview.args, {
+            const previewSpawnCmd = !wrappedPreview.sandboxed && env.LMC_USER_SSH_BIN_DIR
+                ? resolveExecutableFromCleanPath(wrappedPreview.command, env)
+                : wrappedPreview.command;
+            const previewSpawnEnv = !wrappedPreview.sandboxed && env.LMC_USER_SSH_BIN_DIR
+                ? buildSharedChildSshPathEnv(env)
+                : env;
+            proc = spawn(previewSpawnCmd, wrappedPreview.args, {
                 cwd: targetCwd,
                 shell: false,
                 stdio: ['ignore', 'pipe', 'pipe'],
-                env,
+                env: previewSpawnEnv,
                 ...(process.platform === 'win32' ? { windowsVerbatimArguments: true } : {}),
             });
             proc.on('error', (error) => {

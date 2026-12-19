@@ -153,6 +153,9 @@ export async function allowsRuntimeHttp(
     ) {
         return true;
     }
+    if (method === 'GET' && (pathname === '/v1/lmc/missions/hooks' || pathname === '/v1/lmc/missions/hooks/coverage')) {
+        return true;
+    }
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;

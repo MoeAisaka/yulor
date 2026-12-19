@@ -399,7 +399,9 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(codexRt.env.SSH_AUTH_SOCK).toBe('');
         expect(codexRt.env.GITHUB_TOKEN).toBe('');
         expect(codexRt.env.NPM_TOKEN).toBe('');
-        expect(codexRt.env.PATH.startsWith(codexRt.env.LMC_USER_SSH_BIN_DIR)).toBe(true);
+        expect(codexRt.env.LMC_USER_SSH_BIN_DIR).toBeTruthy();
+        expect(codexRt.env.GIT_SSH_COMMAND).toContain(codexRt.env.LMC_USER_SSH_BIN_DIR);
+        expect(codexRt.env.PATH ?? '').not.toContain(codexRt.env.LMC_USER_SSH_BIN_DIR);
 
         // Full local toolchain isolation (Git, TMP, XDG, npm, pip, gh, docker, port range)
         expect(codexRt.env.GIT_CONFIG_GLOBAL).toBe(join(codexRt.userRoot!, '.gitconfig'));

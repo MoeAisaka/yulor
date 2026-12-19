@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { NativeTerminalRelay, nativeComposerReady, type NativeScreen } from './terminalRelay';
 import { spawnHostedPty } from './ptyHost';
 import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 
 const require = createRequire(import.meta.url);
@@ -90,10 +91,16 @@ export async function startNativeInteractiveProcess(options: {
             env,
             attachTty: true,
         });
-        const spawnOptions = { cwd: options.cwd, env, cols: 100, rows: 40 };
+        const spawnCmd = !wrapped.sandboxed && env.LMC_USER_SSH_BIN_DIR
+            ? resolveExecutableFromCleanPath(wrapped.command, env)
+            : wrapped.command;
+        const spawnEnv = !wrapped.sandboxed && env.LMC_USER_SSH_BIN_DIR
+            ? buildSharedChildSshPathEnv(env)
+            : env;
+        const spawnOptions = { cwd: options.cwd, env: spawnEnv, cols: 100, rows: 40 };
         child = process.platform === 'win32'
-            ? await spawnHostedPty(options.executable, rawArgs, spawnOptions)
-            : pty.spawn(wrapped.command, wrapped.args, spawnOptions);
+            ? await spawnHostedPty(spawnCmd, rawArgs, spawnOptions)
+            : pty.spawn(spawnCmd, wrapped.args, spawnOptions);
     } catch (error) { await cleanup(); throw error; }
     child.onData((data: string) => {
         options.onOutput?.();

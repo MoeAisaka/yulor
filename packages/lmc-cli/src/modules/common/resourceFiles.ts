@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
+import { runSandboxedLinuxFsReadOp } from './sharedRpcGuards';
 const execFileAsync = promisify(execFile);
 export const RESOURCE_LIMIT = 100 * 1024 * 1024;
 const BLOCKED_SHARED_OPEN_EXTENSIONS = new Set([
@@ -32,6 +33,17 @@ export interface ResourceConfinementOptions {
     confineToRoot?: boolean;
     allowedRoots?: string[];
 }
+export function getSharedConfinementRoots(): string[] {
+    return [
+        process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+        process.env.LMC_SHARED_USER_ROOT?.trim(),
+    ].filter((v): v is string => Boolean(v));
+}
+
+export function isSharedIsolatedProcess(): boolean {
+    return getSharedConfinementRoots().length > 0 || Boolean(process.env.LMC_USER_SSH_BIN_DIR?.trim());
+}
+
 export async function resolveResourceFile(
     root: string,
     target: string,
@@ -40,9 +52,11 @@ export async function resolveResourceFile(
     if (typeof target !== 'string' || !target || target.length > 4096 || target.includes('\0') || isUrlLike(target)) throw new Error('无效的文件路径');
     const canonicalBase = await realpath(root);
     const path = await realpath(resolve(canonicalBase, target));
-    if (opts?.confineToRoot) {
+    const sharedRoots = getSharedConfinementRoots();
+    const mustConfine = opts?.confineToRoot === true || isSharedIsolatedProcess();
+    if (mustConfine) {
         const canonicalRoots: string[] = [canonicalBase];
-        for (const extra of opts.allowedRoots ?? []) {
+        for (const extra of [...(opts?.allowedRoots ?? []), ...sharedRoots]) {
             if (!extra) continue;
             try {
                 canonicalRoots.push(await realpath(extra));
@@ -126,7 +140,8 @@ export function registerResourceHandlers(manager: RpcHandlerManager, root: strin
                 process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
                 process.env.LMC_SHARED_USER_ROOT?.trim(),
             ].filter((v): v is string => Boolean(v));
-            const confined = Boolean(data?.__lmcSharedScope) || sharedEnvRoots.length > 0;
+            const isSharedIsolated = sharedEnvRoots.length > 0 || Boolean(process.env.LMC_USER_SSH_BIN_DIR?.trim());
+            const confined = Boolean(data?.__lmcSharedScope) || isSharedIsolated;
             if (root === null && confined) {
                 throw new Error('共享访问仅允许通过会话工作目录读取文件');
             }
@@ -142,6 +157,25 @@ export function registerResourceHandlers(manager: RpcHandlerManager, root: strin
                 const offset = data.offset ?? 0;
                 const chunkSize = 192 * 1024;
                 try {
+                    if (isSharedIsolated && process.platform === 'linux') {
+                        if (typeof data.path !== 'string' || !data.path || data.path.length > 4096 || data.path.includes('\0') || isUrlLike(data.path)) {
+                            throw new Error('无效的文件路径');
+                        }
+                        const sandboxed = await runSandboxedLinuxFsReadOp({
+                            op: 'readResourceChunk',
+                            targetPath: data.path,
+                            workingDirectory: root!,
+                            allowedRoots: [root!, ...sharedEnvRoots],
+                            offset,
+                            expectedRevision: data.revision,
+                            chunkSize,
+                            limit: RESOURCE_LIMIT,
+                        });
+                        if (!sandboxed.success) {
+                            throw new Error(sandboxed.error || '文件读取失败');
+                        }
+                        return sandboxed;
+                    }
                     return { success: true, ...await readResourceChunk(root ?? '/', data.path, offset, data.revision, chunkSize, confineOpts) };
                 } catch (localErr) {
                     // Only the session owner may fall back to their own personal-PC Companion;
