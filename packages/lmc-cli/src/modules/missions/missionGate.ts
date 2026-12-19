@@ -741,6 +741,7 @@ export interface MissionGateControllerOptions {
     completeExecuting: (approvalId: string, expectedEpoch: number) => Promise<void>;
     parkForApproval?: (payload: MissionParkPayload) => Promise<void>;
     getActiveGrant?: () => PendingApproval | undefined;
+    now?: () => number;
 }
 
 function unwrapLease(raw: MissionLease | HostCachedLease | null): MissionLease | null {
@@ -763,12 +764,13 @@ export class MissionGateController {
         const rawLease = this.opts.getLease();
         const lease = unwrapLease(rawLease);
 
+        const nowMs = this.opts.now ? this.opts.now() : Date.now();
         // 1. Green tools: zero-RTT local skew-safe lease duration check.
-        if (tier === 'green' && isMissionLeaseUsable(rawLease)) {
+        if (tier === 'green' && isMissionLeaseUsable(rawLease, nowMs)) {
             return { allowed: true, tier };
         }
         // 2. Lease must exist AND not be locally expired before Yellow/Red can proceed.
-        if (!lease || !isMissionLeaseUsable(rawLease, Date.now(), 0)) {
+        if (!lease || !isMissionLeaseUsable(rawLease, nowMs, 0)) {
             return { allowed: false, tier, parked: false, reason: 'mission lease unavailable or expired' };
         }
         const epoch = await this.opts.expectedEpoch();

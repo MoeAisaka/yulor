@@ -30,6 +30,7 @@ import { assertModelSelectionAllowed, type EffectiveMemberPolicy } from '../memb
 import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
+import { missionStore } from '../../missions/store';
 import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmMarkdown, updateInteractiveCard, type BotReplyTimers } from './botReply';
 import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
@@ -390,9 +391,9 @@ export function buildBotUserRecord(input: {
     };
 }
 
-/** `/sessions`, `/switch`, `/use ...`, `/model ...` and `/effort ...`: commands that exist in single chat only. */
+/** `/sessions`, `/switch`, `/use ...`, `/model ...`, `/effort ...` and `/mission ...`: commands that exist in single chat only. */
 export function isDmOnlyCommand(command: string): boolean {
-    return command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use)(?:\s|$)/.test(command);
+    return command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use|mission)(?:\s|$)/.test(command);
 }
 
 /** `0`-`8` when that is the whole message (full-width digits included), otherwise null. */
@@ -2432,6 +2433,23 @@ export function createDingtalkBotBridge(deps: {
                 if (command === '/sessions' || command === '/switch') await handleSessionsCommand(inbound, sender);
                 else if (command.startsWith('/use')) await say(inbound, '用法：`/use 编号`，编号为 `/sessions` 列表中的 1 到 8，`/use 0` 回到默认承接会话。');
                 else if (command.startsWith('/model')) await handleModelCommand(inbound, sender, runtime, access, command.slice('/model'.length).trim() || null);
+                else if (command.startsWith('/mission')) {
+                    const goalText = inbound.typed.slice('/mission'.length).trim();
+                    if (!goalText) {
+                        await say(inbound, '用法：`/mission 任务目标`，仅创建自主推进草稿（不会自动启动），需在 Yulor 网页端核对后手动启动。');
+                    } else {
+                        try {
+                            const draft = missionStore.createDraft(sender.accountId, {
+                                title: goalText.slice(0, 80),
+                                goal: goalText.slice(0, 4000),
+                                createdByChannel: 'dingtalk_dm',
+                            });
+                            await say(inbound, `已创建自主推进草稿 \`${draft.id}\`（状态：draft，不会自动启动）。请打开 Yulor 网页端核对预算与隔离等级后手动启动。`);
+                        } catch (err) {
+                            await say(inbound, `创建自主推进草稿失败：${err instanceof Error ? err.message : '请稍后重试'}`);
+                        }
+                    }
+                }
                 else await handleEffortCommand(inbound, sender, runtime, access, command.slice('/effort'.length).trim());
             }
             return;

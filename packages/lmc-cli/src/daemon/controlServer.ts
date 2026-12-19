@@ -41,7 +41,7 @@ export function startDaemonControlServer({
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
-  resumeSession?: (sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy' }) => Promise<SpawnSessionResult>;
+  resumeSession?: (sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy'; allowFreshWhenUnstarted?: boolean }) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   onHappySessionWebhook: (sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => void;
   controlToken?: string;
@@ -297,6 +297,7 @@ export function startDaemonControlServer({
           effort: z.string().optional(),
           permissionMode: z.string().optional(),
           engine: z.enum(['claude', 'codex', 'agy']).optional(),
+          allowFreshWhenUnstarted: z.boolean().optional(),
         }),
         response: {
           200: z.object({
@@ -315,9 +316,15 @@ export function startDaemonControlServer({
         reply.code(500);
         return { success: false, error: 'Daemon does not support local session resume' };
       }
-      const { sessionId, model, effort, permissionMode, engine } = request.body;
+      const { sessionId, model, effort, permissionMode, engine, allowFreshWhenUnstarted } = request.body;
       logger.debug(`[CONTROL SERVER] Resume session request: ${sessionId}`);
-      const result = await resumeSession(sessionId, { model, effort, permissionMode, engine });
+      const result = await resumeSession(sessionId, {
+        model,
+        effort,
+        permissionMode,
+        engine,
+        allowFreshWhenUnstarted: allowFreshWhenUnstarted ?? true,
+      });
       if (result.type === 'success') {
         return { success: true, sessionId: result.sessionId ?? sessionId };
       }

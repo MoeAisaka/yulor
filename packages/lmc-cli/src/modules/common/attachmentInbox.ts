@@ -1,7 +1,8 @@
-import { mkdir, writeFile, access } from 'node:fs/promises';
+import { mkdir, open, access, lstat, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { join, extname, basename } from 'node:path';
+import { join, extname, basename, relative, isAbsolute } from 'node:path';
 import { configuration } from '@/configuration';
+import { isSharedIsolatedProcess } from '@/modules/common/resourceFiles';
 import { logger } from '@/ui/logger';
 
 export interface InboxAttachment { data: Uint8Array; mimeType: string; name: string; file?: { path: string; size: number } }
@@ -40,12 +41,43 @@ async function writable(dir: string): Promise<boolean> {
  * agent home when the project directory is missing or read-only. The inbox
  * is created with its own .gitignore so attachments never end up committed.
  */
+function isWithinCanonicalDir(root: string, target: string): boolean {
+    const rel = relative(root, target);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+async function assertSafeInboxDirectory(projectRoot: string, dir: string): Promise<void> {
+    const lst = await lstat(dir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+        throw new Error('附件收件目录不可使用符号链接');
+    }
+    const canonRoot = await realpath(projectRoot);
+    const canonDir = await realpath(dir);
+    if (!isWithinCanonicalDir(canonRoot, canonDir) || canonDir !== join(canonRoot, '.lmc-inbox')) {
+        throw new Error('附件收件目录越界，已拒绝写入');
+    }
+}
+
+async function writeExclusiveNoFollow(filePath: string, data: Buffer | string, mode = 0o600): Promise<void> {
+    const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+    const handle = await open(filePath, flags, mode);
+    try {
+        await handle.writeFile(data);
+    } finally {
+        await handle.close();
+    }
+}
+
 export async function resolveInboxDir(projectPath: string | null | undefined, sessionId: string): Promise<string> {
     if (projectPath && await writable(projectPath)) {
         const dir = join(projectPath, '.lmc-inbox');
         await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch(() => undefined);
+        await assertSafeInboxDirectory(projectPath, dir);
+        await writeExclusiveNoFollow(join(dir, '.gitignore'), '*\n', 0o644).catch(() => undefined);
         return dir;
+    }
+    if (isSharedIsolatedProcess()) {
+        throw new Error('共享隔离会话工作目录不可写，已拒绝回落写入宿主机目录');
     }
     const dir = join(configuration.lmcHomeDir, 'inbox', safeAttachmentName(sessionId, 'session'));
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -72,7 +104,7 @@ export async function saveAttachmentsToInbox(
         for (let collision = 0; ; collision++) {
             const path = join(dir, `${base}${collision ? `-${collision + 1}` : ''}${ext}`);
             try {
-                await writeFile(path, Buffer.from(att.data), { flag: 'wx', mode: 0o600 });
+                await writeExclusiveNoFollow(path, Buffer.from(att.data), 0o600);
                 saved.push({ name, path, size: att.data.length, isImage: looksLikeImage(att.data) });
                 break;
             } catch (error) {

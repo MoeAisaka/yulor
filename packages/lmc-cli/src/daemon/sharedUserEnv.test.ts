@@ -30,7 +30,10 @@ import {
     SHARED_RULES_BEGIN,
     syncSharedAccountSshProfile,
     syncSharedUserRulesFiles,
+    clearForbiddenAgentHostsCache,
     validateLanSshTarget,
+    writeForbiddenAgentHostsCache,
+    readForbiddenAgentHostsCache,
     writeSharedLanDevices,
 } from './sharedUserEnv';
 
@@ -255,6 +258,20 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             expect(res.ok).toBe(false);
         }
 
+        // Cross-cluster registered Agent host IPs & hostnames must also be refused
+        for (const agentHost of ['192.0.2.88', 'agent-node-2', 'agent-node-2.local']) {
+            const blocked = await validateLanSshTarget({
+                alias: 'other-node',
+                host: agentHost,
+                username: 'alice',
+                hostOwnIps: ownIps,
+                hostName: 'my-host',
+                extraBlockedHosts: ['192.0.2.88', 'agent-node-2.lan'],
+                skipDnsCheck: true,
+            });
+            expect(blocked.ok).toBe(false);
+        }
+
         const okRes = await validateLanSshTarget({
             alias: 'work-pc',
             host: '192.0.2.99',
@@ -263,6 +280,7 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             os: 'windows',
             hostOwnIps: ownIps,
             hostName: 'my-host',
+            extraBlockedHosts: ['192.0.2.88', 'agent-node-2.lan'],
             skipDnsCheck: true,
         });
         expect(okRes).toEqual({
@@ -274,6 +292,91 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             username: 'alice',
             os: 'windows',
         });
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Agent Host Takeover');
+
+        // Per-account host-owned forbidden-agent-hosts cache isolates member A from member B and admins
+        const cacheRoot = makeTempDir('lmc-forbidden-cache-');
+        writeForbiddenAgentHostsCache(cacheRoot, 'acct-a', ['192.0.2.77', 'cluster-node-3.lan']);
+        expect(readForbiddenAgentHostsCache(cacheRoot, 'acct-a')).toEqual(['192.0.2.77', 'cluster-node-3.lan']);
+        expect(readForbiddenAgentHostsCache(cacheRoot, 'acct-b')).toEqual([]);
+        const cachedIpBlockedA = await validateLanSshTarget({
+            alias: 'cached-node',
+            host: '192.0.2.77',
+            username: 'alice',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            lmcHomeDir: cacheRoot,
+            accountId: 'acct-a',
+            skipDnsCheck: true,
+        });
+        expect(cachedIpBlockedA.ok).toBe(false);
+        // Member B and full admins (no account cache) are NOT blocked by Member A's list
+        const notBlockedB = await validateLanSshTarget({
+            alias: 'b-own-pc',
+            host: '192.0.2.77',
+            username: 'bob',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            lmcHomeDir: cacheRoot,
+            accountId: 'acct-b',
+            skipDnsCheck: true,
+        });
+        expect(notBlockedB.ok).toBe(true);
+        const notBlockedAdmin = await validateLanSshTarget({
+            alias: 'admin-pc',
+            host: '192.0.2.77',
+            username: 'admin',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            lmcHomeDir: cacheRoot,
+            skipDnsCheck: true,
+        });
+        expect(notBlockedAdmin.ok).toBe(true);
+        const cachedNameBlocked = await validateLanSshTarget({
+            alias: 'cached-name',
+            host: 'cluster-node-3.local',
+            username: 'alice',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            lmcHomeDir: cacheRoot,
+            accountId: 'acct-a',
+            skipDnsCheck: true,
+        });
+        expect(cachedNameBlocked.ok).toBe(false);
+        clearForbiddenAgentHostsCache(cacheRoot, 'acct-a');
+        expect(readForbiddenAgentHostsCache(cacheRoot, 'acct-a')).toEqual([]);
+        const personalAllowed = await validateLanSshTarget({
+            alias: 'alice-pc',
+            host: '192.0.2.101',
+            username: 'alice',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            lmcHomeDir: cacheRoot,
+            accountId: 'acct-a',
+            skipDnsCheck: true,
+        });
+        expect(personalAllowed.ok).toBe(true);
+
+        // Memoized DNS resolution for blocked hostnames makes subsequent calls near-instant (<50ms)
+        await validateLanSshTarget({
+            alias: 'dns-warm',
+            host: '192.0.2.101',
+            username: 'alice',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            extraBlockedHosts: ['nonexistent-cluster-node.invalid'],
+        });
+        const tStart = Date.now();
+        const fastRes = await validateLanSshTarget({
+            alias: 'dns-hit',
+            host: '192.0.2.101',
+            username: 'alice',
+            hostOwnIps: ownIps,
+            hostName: 'my-host',
+            extraBlockedHosts: ['nonexistent-cluster-node.invalid'],
+        });
+        expect(fastRes.ok).toBe(true);
+        expect(Date.now() - tStart).toBeLessThan(50);
     });
 
     it('syncs clean all-member rules into AGENTS.md and CLAUDE.md while preserving user custom notes', () => {

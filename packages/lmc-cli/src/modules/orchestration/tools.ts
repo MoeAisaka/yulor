@@ -646,14 +646,17 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     if (measured.exceeds) {
         return fail(`Task envelope exceeds size limit (${measured.chars}/${ENVELOPE_LIMITS.taskTotal} chars, ${measured.utf8Bytes}/${ENVELOPE_LIMITS.taskMaxUtf8Bytes} UTF-8 bytes). Shorten goal/acceptance or write the detailed spec to a workspace file and reference its path instead of risking truncation.`);
     }
-    // Persist the reservation before mail. Strict CAS re-runs these checks on
-    // the latest metadata; unknown delivery can retry only the same identity.
+    // Persist the reservation before wake/mail. Strict CAS re-runs these checks on
+    // the latest metadata; if waking an offline worker or sending mail fails, roll back
+    // our exact dispatch reservation so the hub is never locked out or left hanging.
+    let prevLedgerEntry: DelegationRecord | undefined;
     try {
         await port.updateMetadata(m => {
             if ((m as Metadata & { delegationMigration?: unknown }).delegationMigration !== undefined) throw new Error('Hub migration is pending; no new task may be dispatched.');
             if (relationTo(m.orchestration, args.sessionId) !== 'worker') throw new Error('Worker binding changed.');
             const ledger = m.delegationLedger ?? {};
             const old = ledger[args.id] as DelegationRecord | undefined;
+            prevLedgerEntry = old ? { ...old } : undefined;
             if (old?.conflicted) throw new Error('Conflicting task ownership was preserved during migration; continue DIRECT.');
             const row = entryOf(m, args.id);
             const lastAttempt = Math.max(old?.attempt ?? 0, row?.attempt ?? 0);
@@ -683,105 +686,133 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     } catch (error) { return fail(error instanceof Error ? error.message : 'Could not reserve delegation; no task sent.'); }
     const reservation = port.metadata()?.delegationLedger?.[args.id];
     if (!reservation || reservation.dispatch !== task.fields.dispatch) return fail('Reservation not confirmed; no task sent.');
-    task.fields.budget = `${args.budget_minutes! * 60000} ms total; deadline=${reservation.deadline}; one return maximum; report once at a safe boundary, never kill active work.`;
-    const text = formatTaskEnvelope(task);
-    const sent = await port.sendMail(args.sessionId, text);
-    if (!sent.ok) return fail(`Could not deliver the task: ${sent.error}`);
-    await recordOnBoard(port, text, args.sessionId);
 
-    // If the bound worker already auto-archived between spawn_worker and assign_task,
-    // automatically wake it so the task mail never strands in an offline mailbox.
+    const rollbackLedgerReservation = async () => {
+        await port.updateMetadata((m) => {
+            const ledger = { ...(m.delegationLedger ?? {}) };
+            const cur = ledger[args.id] as DelegationRecord | undefined;
+            if (!cur || cur.dispatch !== task.fields.dispatch) return m;
+            if (prevLedgerEntry) ledger[args.id] = prevLedgerEntry;
+            else delete ledger[args.id];
+            return { ...m, delegationLedger: ledger };
+        }).catch(() => undefined);
+    };
+
+    // If the bound worker already auto-archived or exited between spawn_worker and assign_task,
+    // wake it BEFORE sending mail and fail loudly (rolling back the ledger) if auto-wake fails,
+    // so task mail NEVER strands in a dead mailbox leaving the hub waiting forever.
     let wakeNote = '';
     if (port.listPeers) {
+        let liveIds: Set<string> | null = null;
         try {
-            const liveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
-            if (!liveIds.has(args.sessionId)) {
-                const latestMeta = port.metadata();
-                const binding = latestMeta?.orchestration?.role === 'hub'
-                    ? latestMeta.orchestration.workers.find((w) => w.sessionId === args.sessionId)
-                    : undefined;
-                const workerMachine = binding?.machine?.trim();
-                const workerIsLocal = !workerMachine
-                    || workerMachine === port.machineId
-                    || workerMachine.toLowerCase() === port.machineName().toLowerCase();
-                if (workerIsLocal && port.resumeLocal) {
-                    const woken = await port.resumeLocal({
-                        sessionId: args.sessionId,
-                        model: args.model,
-                        effort: args.effort,
+            liveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
+        } catch {
+            wakeNote = ' (Note: could not verify peer liveness during dispatch.)';
+        }
+        if (liveIds && !liveIds.has(args.sessionId)) {
+            const latestMeta = port.metadata();
+            const binding = latestMeta?.orchestration?.role === 'hub'
+                ? latestMeta.orchestration.workers.find((w) => w.sessionId === args.sessionId)
+                : undefined;
+            const workerMachine = binding?.machine?.trim();
+            const workerIsLocal = !workerMachine
+                || workerMachine === port.machineId
+                || workerMachine.toLowerCase() === port.machineName().toLowerCase()
+                || (port.localMachineAliases?.().some((a) => a.trim().toLowerCase() === workerMachine.toLowerCase()) ?? false);
+            if (workerIsLocal) {
+                if (!port.resumeLocal) {
+                    await rollbackLedgerReservation();
+                    return fail(`Worker ${args.sessionId} is offline/archived and local auto-wake is unavailable. No task was sent and the delegation ledger was rolled back; spawn a replacement worker or take over DIRECT.`);
+                }
+                const woken = await port.resumeLocal({
+                    sessionId: args.sessionId,
+                    model: args.model,
+                    effort: args.effort,
+                    permissionMode: args.permission_mode,
+                    engine: binding?.agent,
+                }).catch((err) => ({
+                    success: false as const,
+                    error: err instanceof Error ? err.message : String(err),
+                }));
+                if (!woken.success) {
+                    await rollbackLedgerReservation();
+                    return fail(`Worker ${args.sessionId} is offline/archived and auto-wake failed (${woken.error ?? 'resume refused'}). No task was sent and the delegation ledger was rolled back; spawn a replacement worker or take over DIRECT.`);
+                }
+                wakeNote = ` (Worker ${args.sessionId} had auto-archived and was automatically woken to pick up this task.)`;
+            } else if (workerMachine) {
+                let handledDirectWake = false;
+                if (port.spawnRemote) {
+                    const woken = await port.spawnRemote({
+                        machine: workerMachine,
+                        directory: binding?.directory || port.cwd,
+                        agent: binding?.agent ?? 'claude',
+                        model: args.model!,
+                        effort: args.effort!,
                         permissionMode: args.permission_mode,
-                        engine: binding?.agent,
-                    }).catch(() => ({ success: false as const }));
+                        hubSessionId: port.selfId,
+                        title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
+                        resumeSessionId: args.sessionId,
+                        resumeOnly: true,
+                    }).catch((err): SpawnRemoteResult => ({
+                        success: false,
+                        error: err instanceof Error ? err.message : String(err),
+                    }));
                     if (woken.success) {
-                        wakeNote = ` (Worker ${args.sessionId} had auto-archived and was automatically woken to pick up this task.)`;
+                        handledDirectWake = true;
+                        wakeNote = ` (Worker ${args.sessionId} on "${woken.machineName ?? binding?.machineName ?? workerMachine}" had auto-archived and was automatically woken directly to pick up this task.)`;
+                    } else if (!woken.fallbackToAppRelay) {
+                        await rollbackLedgerReservation();
+                        return fail(`Remote worker ${args.sessionId} on "${binding?.machineName ?? workerMachine}" is offline and direct auto-wake failed (${woken.error ?? 'unavailable'}). No task was sent and the delegation ledger was rolled back; spawn a replacement worker or take over DIRECT.`);
                     }
-                } else if (!workerIsLocal && workerMachine) {
-                    let handledDirectWake = false;
-                    if (port.spawnRemote) {
-                        const woken = await port.spawnRemote({
+                }
+                if (!handledDirectWake) {
+                    const nowMs = port.now?.() ?? Date.now();
+                    const existingWake = latestMeta?.orchestration?.role === 'hub'
+                        ? (latestMeta.orchestration.spawnRequests ?? []).find((r) =>
+                            r.resumeSessionId === args.sessionId
+                            && (r.state === 'pending' || r.state === 'claimed')
+                            && r.requestedAt > nowMs - 120_000,
+                        )
+                        : undefined;
+                    if (existingWake) {
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
+                    } else {
+                        const wakeRequest: SpawnRequest = {
+                            id: randomUUID().slice(0, 8),
                             machine: workerMachine,
                             directory: binding?.directory || port.cwd,
                             agent: binding?.agent ?? 'claude',
-                            model: args.model!,
-                            effort: args.effort!,
+                            model: args.model,
+                            effort: args.effort,
                             permissionMode: args.permission_mode,
-                            hubSessionId: port.selfId,
                             title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
                             resumeSessionId: args.sessionId,
-                            resumeOnly: true,
-                        }).catch((err): SpawnRemoteResult => ({
-                            success: false,
-                            error: err instanceof Error ? err.message : String(err),
-                        }));
-                        if (woken.success) {
-                            handledDirectWake = true;
-                            wakeNote = ` (Worker ${args.sessionId} on "${woken.machineName ?? binding?.machineName ?? workerMachine}" had auto-archived and was automatically woken directly to pick up this task.)`;
-                        } else if (!woken.fallbackToAppRelay) {
-                            handledDirectWake = true;
-                            wakeNote = ` (Worker ${args.sessionId} on "${binding?.machineName ?? workerMachine}" appears offline and direct auto-wake failed: ${woken.error ?? 'unavailable'}; the task mail is queued durably until it reconnects.)`;
-                        }
-                    }
-                    if (!handledDirectWake) {
-                        const nowMs = port.now?.() ?? Date.now();
-                        const existingWake = latestMeta?.orchestration?.role === 'hub'
-                            ? (latestMeta.orchestration.spawnRequests ?? []).find((r) =>
-                                r.resumeSessionId === args.sessionId
-                                && (r.state === 'pending' || r.state === 'claimed')
-                                && r.requestedAt > nowMs - 120_000,
-                            )
-                            : undefined;
-                        if (existingWake) {
-                            wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
-                        } else {
-                            const wakeRequest: SpawnRequest = {
-                                id: randomUUID().slice(0, 8),
-                                machine: workerMachine,
-                                directory: binding?.directory || port.cwd,
-                                agent: binding?.agent ?? 'claude',
-                                model: args.model,
-                                effort: args.effort,
-                                permissionMode: args.permission_mode,
-                                title: binding?.title || `worker-${args.sessionId.slice(0, 8)}`,
-                                resumeSessionId: args.sessionId,
-                                requestedAt: nowMs,
-                                state: 'pending',
-                            };
-                            await port.updateMetadata((m) => {
-                                if (m.orchestration?.role !== 'hub') return m;
-                                const rest = (m.orchestration.spawnRequests ?? [])
-                                    .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
-                                    .slice(-19);
-                                return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
-                            }).catch(() => undefined);
-                            wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
-                        }
+                            requestedAt: nowMs,
+                            state: 'pending',
+                        };
+                        await port.updateMetadata((m) => {
+                            if (m.orchestration?.role !== 'hub') return m;
+                            const rest = (m.orchestration.spawnRequests ?? [])
+                                .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
+                                .slice(-19);
+                            return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
+                        }).catch(() => undefined);
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
                     }
                 }
             }
-        } catch {
-            // Best-effort wake check; mail is already queued durably.
         }
     }
+
+    task.fields.budget = `${args.budget_minutes! * 60000} ms total; deadline=${reservation.deadline}; one return maximum; report once at a safe boundary, never kill active work.`;
+    const text = formatTaskEnvelope(task);
+    const sent = await port.sendMail(args.sessionId, text);
+    if (!sent.ok) {
+        // Keep the delegation ledger reservation intact on ambiguous sendMail failure (e.g. 15s ack timeout)
+        // so retrying the exact same assignment preserves idempotent dispatch identity without duplicate work.
+        return fail(`Could not confirm task delivery: ${sent.error}`);
+    }
+    await recordOnBoard(port, text, args.sessionId);
 
     return ok(`Task ${args.id} (attempt ${attempt}) dispatched to ${args.sessionId} and recorded on the board.${wakeNote} The worker's report will arrive as [from your worker …] mail; end your turn once parallel local work is done for automatic wakeup (or call await_report if staying in-turn — never block with native schedule/sleep timers), then review it with review_report.`);
 }

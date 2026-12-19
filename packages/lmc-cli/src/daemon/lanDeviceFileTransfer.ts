@@ -595,6 +595,8 @@ function pickDisambiguatedName(baseName: string, existingNames: Set<string>, cas
 
 async function triggerRemoteOpenViaCompanion(opts: {
     userSshDir: string;
+    lmcHomeDir?: string;
+    accountId?: string;
     alias: string;
     osKind: SharedLanDeviceEntry['os'];
     filePath: string;
@@ -620,6 +622,8 @@ async function triggerRemoteOpenViaCompanion(opts: {
     }
     const res = await invokeLanCompanionAction({
         userSshDir: opts.userSshDir,
+        lmcHomeDir: opts.lmcHomeDir,
+        accountId: opts.accountId,
         alias: opts.alias,
         action: 'exec',
         params: { command },
@@ -662,6 +666,8 @@ export async function browseBoundLanDeviceDirectories(opts: {
         for (const p of tryPaths) {
             const res = await invokeLanCompanionAction({
                 userSshDir: sshInfo.sshDir,
+                lmcHomeDir: opts.lmcHomeDir,
+                accountId: opts.accountId,
                 alias: device.alias,
                 action: 'fs_list',
                 params: { path: p, limit: 200 },
@@ -839,6 +845,8 @@ export async function saveFileToBoundLanDevice(opts: {
     if (device.companion?.installed && device.companion.authToken && buf.length <= COMPANION_INLINE_WRITE_MAX_BYTES) {
         const existingRes = await invokeLanCompanionAction({
             userSshDir: sshInfo.sshDir,
+            lmcHomeDir: opts.lmcHomeDir,
+            accountId: opts.accountId,
             alias: device.alias,
             action: 'fs_list',
             params: { path: effectiveDirHint, limit: 500, includeHidden: true },
@@ -878,6 +886,8 @@ export async function saveFileToBoundLanDevice(opts: {
         const remoteFilePath = pathLib.join(resolvedDirHint, candidateName);
         const writeRes = await invokeLanCompanionAction({
             userSshDir: sshInfo.sshDir,
+            lmcHomeDir: opts.lmcHomeDir,
+            accountId: opts.accountId,
             alias: device.alias,
             action: 'fs_write',
             params: {
@@ -894,6 +904,8 @@ export async function saveFileToBoundLanDevice(opts: {
             const finalName = pathLib.basename(finalPath);
             const actionRes = await triggerRemoteOpenViaCompanion({
                 userSshDir: sshInfo.sshDir,
+                lmcHomeDir: opts.lmcHomeDir,
+                accountId: opts.accountId,
                 alias: device.alias,
                 osKind: device.os,
                 filePath: finalPath,
@@ -953,6 +965,8 @@ export async function saveFileToBoundLanDevice(opts: {
         if (device.companion?.installed && device.companion.authToken) {
             const actionRes = await triggerRemoteOpenViaCompanion({
                 userSshDir: sshInfo.sshDir,
+                lmcHomeDir: opts.lmcHomeDir,
+                accountId: opts.accountId,
                 alias: device.alias,
                 osKind: device.os,
                 filePath: finalPath,
@@ -1212,6 +1226,8 @@ export async function scanBoundLanDeviceWorkspaceSkills(opts: {
     if (device.companion?.installed && device.companion.authToken) {
         const res = await invokeLanCompanionAction({
             userSshDir: sshInfo.sshDir,
+            lmcHomeDir: opts.lmcHomeDir,
+            accountId: opts.accountId,
             alias: device.alias,
             action: 'skills_scan',
             params: { path: rawPath, maxSkills },

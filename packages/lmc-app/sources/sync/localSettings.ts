@@ -37,6 +37,10 @@ export const LocalSettingsSchema = z.object({
 
     // First-run coach marks: which step the tour is on, or null once it is done.
     onboardingStep: z.enum(['device', 'session']).nullable().describe('Remaining first-run step, null once the tour is finished'),
+
+    // Opt-ins. Both stay off until the person turns them on for this device.
+    missionMorningBriefEnabled: z.boolean().describe('Show the mission morning brief section'),
+    voiceBrowserSpeechEnabled: z.boolean().describe('Use the desktop browser speech service when no server transcription is configured'),
 });
 
 //
@@ -74,6 +78,8 @@ export const localSettingsDefaults: LocalSettings = {
     dismissedSwitchErrors: {},
     browserPrivacyHintSeen: false,
     onboardingStep: null,
+    missionMorningBriefEnabled: false,
+    voiceBrowserSpeechEnabled: false,
 };
 Object.freeze(localSettingsDefaults);
 

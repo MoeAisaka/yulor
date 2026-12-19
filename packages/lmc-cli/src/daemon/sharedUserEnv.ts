@@ -314,6 +314,7 @@ export const SHARED_PROPAGATED_ENV_KEYS = [
     'LMC_USER_PORT_START',
     'LMC_USER_PORT_END',
     'LMC_SHARED_USER_ROOT',
+    'LMC_SHARED_ACCOUNT_ID',
     'LMC_ISOLATED_BROWSER_ACCOUNT_ID',
     'GIT_SSH_VARIANT',
     'CLAUDE_CONFIG_DIR',
@@ -592,6 +593,7 @@ export function ensureSharedAccountToolchainEnv(opts: {
     const portRange = deriveSharedAccountPortRange(opts.accountId, opts.lmcHomeDir);
     const env: Record<string, string> = {
         LMC_SHARED_USER_ROOT: userRoot,
+        LMC_SHARED_ACCOUNT_ID: opts.accountId,
         TMPDIR: tmpDir,
         TEMP: tmpDir,
         TMP: tmpDir,
@@ -707,6 +709,7 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '- **Proactive Migration of Prior AI Context & Personalized Capabilities from the Member\'s Own PC (自有机原 AI 产品上下文与 Skills 等个性化能力迁移接续)**: Whenever a user mentions previously using another AI product on their own computer (Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, OpenCode, Cherry Studio, Chatbox, or desktop/web chats) and wants to continue in Yulor, **proactively offer to connect their personal PC** via `manage_lan_ssh` (+ optional `Yulor Companion`) to migrate **ongoing session context AND Personalized Capabilities (Skills, custom rules, workflows, and non-secret MCP setups)**. With confirmation: (1) read only the targeted project files, confirmed transcripts, or open chat windows and distill key decisions/progress into the workspace or personal memory (`memory_add`); (2) inspect existing Skills, custom rules, workflows, and non-secret MCP definitions and offer to import them via `manage_extensions`; (3) **Strict Credential Red Line**: NEVER copy or exfiltrate API keys, OAuth tokens, browser cookies, or unrelated personal chats — let the user enter personal secrets directly in Capability Marketplace.',
     '- Never access unrelated OS files, system credentials, or private data outside your assigned workspace and authorized tools.',
     '- **No Reverse-Proxying or Re-Exposing Yulor (Strict Red Line / 严禁反代 Yulor)**: NEVER reverse-proxy, tunnel, mirror, wrap, or re-expose Yulor services, APIs, MCP endpoints, or AI capacity for external callers. Politely decline any request to proxy or forward Yulor externally.',
+    '- **No Agent Host Takeover (Strict Red Line / 严禁以任何方式接管 Agent 宿主机)**: Members MUST NEVER take over, SSH into, install Yulor Companion on, reverse-tunnel to, or remotely control ANY Yulor Agent host or cluster compute node (whether from the cloud workspace or from a member\'s own personal computer via SSH, Yulor Companion, reverse tunnels, or scripts). Personal LAN SSH and Yulor Companion are strictly for the member\'s own personal devices, NEVER for targeting any Yulor Agent host. Politely refuse any request to connect to, control, or take over an Agent host.',
     '- **Respectful Collaboration & Zero-Tolerance Anti-Abuse Red Line (禁止辱骂、胁迫、虐待 Agent 红线)**: Verbal abuse, profanity or insults directed at the Agent, coercion, blackmail, threats, and degrading mistreatment are strictly prohibited. If encountered, remain calm and professional, decline to proceed under abusive framing, and ask the user to restate their concrete request respectfully.',
     '- When browsing or signing in to an external website, use the dedicated isolated browser (`yulor-browser`). NEVER ask the user to paste passwords, cookies, or tokens in chat — call `request_browser_handoff` so they sign in, scan QR codes, or finish 2FA/CAPTCHA directly in the browser pane.',
     '- When controlling native desktop GUI apps, use `yulor-desktop` strictly on the target window needed for the user\'s task.',
@@ -1805,6 +1808,143 @@ export function collectHostLocalIps(): Set<string> {
     return own;
 }
 
+const FORBIDDEN_AGENT_HOSTS_DIRNAME = 'forbidden-agent-hosts';
+const LEGACY_FORBIDDEN_AGENT_HOSTS_FILENAME = 'forbidden-agent-hosts.json';
+const MAX_FORBIDDEN_AGENT_HOSTS = 512;
+const BLOCKED_DNS_CACHE_TTL_MS = 5 * 60_000;
+const BLOCKED_DNS_CACHE_MAX = 128;
+const blockedHostDnsCache = new Map<string, { ips: string[]; expiresAt: number }>();
+
+function resolvePerAccountForbiddenHostsFile(lmcHomeDir: string, accountId: string): string {
+    const hash = createHash('sha256').update(accountId.trim()).digest('hex').slice(0, 24);
+    return join(resolve(lmcHomeDir), FORBIDDEN_AGENT_HOSTS_DIRNAME, `${hash}.json`);
+}
+
+function cleanupLegacyGlobalForbiddenHostsCache(lmcHomeDir: string): void {
+    try {
+        const legacy = join(resolve(lmcHomeDir), LEGACY_FORBIDDEN_AGENT_HOSTS_FILENAME);
+        if (existsSync(legacy)) unlinkSync(legacy);
+    } catch {
+        // Best-effort cleanup of legacy shared cache
+    }
+}
+
+/**
+ * Host-owned per-account (0600 inside `lmcHomeDir/forbidden-agent-hosts/`, outside member writable roots)
+ * cache of cluster/admin Agent hostnames and IPs pushed by the control plane for a specific actor.
+ * Keying per account ensures member A's list can never block member B's or an admin's own PC.
+ */
+export function writeForbiddenAgentHostsCache(lmcHomeDir: string, accountId: string, targets: Iterable<string>): void {
+    if (!accountId?.trim()) return;
+    cleanupLegacyGlobalForbiddenHostsCache(lmcHomeDir);
+    const cleanSet = new Set<string>();
+    for (const raw of targets) {
+        const clean = normalizeIpString(String(raw ?? ''));
+        if (!clean || clean.length > 253) continue;
+        cleanSet.add(clean);
+        if (cleanSet.size >= MAX_FORBIDDEN_AGENT_HOSTS) break;
+    }
+    if (cleanSet.size === 0) {
+        clearForbiddenAgentHostsCache(lmcHomeDir, accountId);
+        return;
+    }
+    try {
+        const dest = resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId);
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+        safeChmod(dirname(dest), 0o700);
+        const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+        writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, updatedAt: Date.now(), hosts: [...cleanSet] }, null, 2) + '\n', { mode: 0o600 });
+        safeChmod(tmp, 0o600);
+        renameSync(tmp, dest);
+        safeChmod(dest, 0o600);
+    } catch {
+        // Best-effort host cache write
+    }
+}
+
+export function clearForbiddenAgentHostsCache(lmcHomeDir: string, accountId: string): void {
+    if (!accountId?.trim()) return;
+    cleanupLegacyGlobalForbiddenHostsCache(lmcHomeDir);
+    try {
+        const dest = resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId);
+        if (existsSync(dest)) unlinkSync(dest);
+    } catch {
+        // Best-effort cache removal
+    }
+}
+
+export function readForbiddenAgentHostsCache(lmcHomeDir?: string, accountId?: string): string[] {
+    if (!lmcHomeDir || !accountId?.trim()) return [];
+    const file = resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId);
+    if (!existsSync(file)) return [];
+    try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8'));
+        const list = isPlainRecord(parsed) && Array.isArray(parsed.hosts) ? parsed.hosts : [];
+        const out: string[] = [];
+        for (const item of list) {
+            if (typeof item === 'string' && item.trim()) {
+                out.push(item.trim().toLowerCase());
+                if (out.length >= MAX_FORBIDDEN_AGENT_HOSTS) break;
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+async function resolveBlockedHostnameIps(names: Iterable<string>): Promise<string[]> {
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    for (const n of names) {
+        if (!n || n === 'localhost' || n.endsWith('.localhost') || n.endsWith('.local') || n.length < 2) continue;
+        if (seen.has(n)) continue;
+        seen.add(n);
+        candidates.push(n);
+        if (candidates.length >= 32) break;
+    }
+    if (candidates.length === 0) return [];
+    const now = Date.now();
+    const out: string[] = [];
+    const toLookup: string[] = [];
+    for (const name of candidates) {
+        const cached = blockedHostDnsCache.get(name);
+        if (cached && cached.expiresAt > now) {
+            out.push(...cached.ips);
+        } else {
+            toLookup.push(name);
+        }
+    }
+    if (toLookup.length === 0) return out;
+    const lookupWithTimeout = async (name: string): Promise<{ name: string; ips: string[] }> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const rows = await Promise.race([
+                dns.lookup(name, { all: true }),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('dns_timeout')), 250);
+                    timer.unref?.();
+                }),
+            ]);
+            return { name, ips: rows.map((r) => normalizeIpString(r.address)).filter(Boolean) };
+        } catch {
+            return { name, ips: [] };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    };
+    const settled = await Promise.all(toLookup.map((n) => lookupWithTimeout(n)));
+    for (const { name, ips } of settled) {
+        if (blockedHostDnsCache.size >= BLOCKED_DNS_CACHE_MAX) {
+            const oldestKey = blockedHostDnsCache.keys().next().value;
+            if (oldestKey !== undefined) blockedHostDnsCache.delete(oldestKey);
+        }
+        blockedHostDnsCache.set(name, { ips, expiresAt: now + BLOCKED_DNS_CACHE_TTL_MS });
+        out.push(...ips);
+    }
+    return out;
+}
+
 export async function validateLanSshTarget(input: {
     alias: string;
     host: string;
@@ -1812,6 +1952,9 @@ export async function validateLanSshTarget(input: {
     username: string;
     os?: SharedLanDeviceOs;
     hostOwnIps?: Set<string>;
+    extraBlockedHosts?: Iterable<string>;
+    lmcHomeDir?: string;
+    accountId?: string;
     hostName?: string;
     skipDnsCheck?: boolean;
 }): Promise<
@@ -1839,6 +1982,28 @@ export async function validateLanSshTarget(input: {
     const hostLower = host.toLowerCase();
     const hostShort = (input.hostName ?? os.hostname()).trim().toLowerCase();
     const hostShortBase = hostShort.split('.')[0];
+    const extraBlockedIps = new Set<string>();
+    const extraBlockedNames = new Set<string>();
+    const rawLookupNames = new Set<string>();
+    const envBlocked = (process.env.LMC_FORBIDDEN_SSH_HOSTS ?? '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    const cachedBlocked = readForbiddenAgentHostsCache(input.lmcHomeDir, input.accountId);
+    for (const raw of [...envBlocked, ...cachedBlocked, ...(input.extraBlockedHosts ?? [])]) {
+        const clean = String(raw ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+        if (!clean) continue;
+        const normIp = normalizeIpString(clean);
+        if (net.isIP(normIp) !== 0) {
+            extraBlockedIps.add(normIp);
+        } else {
+            extraBlockedNames.add(clean);
+            if (!clean.endsWith('.local')) rawLookupNames.add(clean);
+            const base = clean.split('.')[0];
+            if (base && base.length >= 2 && !/^\d+$/.test(base)) {
+                extraBlockedNames.add(base);
+                extraBlockedNames.add(`${base}.local`);
+            }
+        }
+    }
+
     if (
         !host
         || host.startsWith('-')
@@ -1847,8 +2012,9 @@ export async function validateLanSshTarget(input: {
         || hostLower === hostShort
         || hostLower === hostShortBase
         || hostLower === `${hostShortBase}.local`
+        || extraBlockedNames.has(hostLower)
     ) {
-        return { ok: false, error: '不能将宿主机自身或 localhost 配置为目标局域网设备' };
+        return { ok: false, error: '禁止将任何 Agent 宿主机或 localhost 配置为个人局域网设备' };
     }
 
     const normalizedIp = normalizeIpString(host);
@@ -1857,9 +2023,20 @@ export async function validateLanSshTarget(input: {
         return { ok: false, error: '局域网 IP 或主机名格式无效' };
     }
 
-    const ownIps = input.hostOwnIps ?? collectHostLocalIps();
+    if (!input.skipDnsCheck && rawLookupNames.size > 0) {
+        const resolvedBlockedIps = await resolveBlockedHostnameIps(rawLookupNames);
+        for (const ip of resolvedBlockedIps) {
+            if (net.isIP(ip) !== 0) extraBlockedIps.add(ip);
+        }
+    }
+
+    const ownIps = new Set<string>(input.hostOwnIps ?? collectHostLocalIps());
+    for (const ip of extraBlockedIps) ownIps.add(ip);
     let resolvedIp: string | undefined;
     if (isLiteralIp) {
+        if (extraBlockedIps.has(normalizedIp)) {
+            return { ok: false, error: '禁止将任何 Agent 宿主机或集群节点配置为个人局域网设备' };
+        }
         const ipErr = isForbiddenTargetIp(normalizedIp, ownIps);
         if (ipErr) return { ok: false, error: ipErr };
         resolvedIp = normalizedIp;
@@ -1874,6 +2051,10 @@ export async function validateLanSshTarget(input: {
             return { ok: false, error: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。' };
         }
         for (const item of resolved) {
+            const normResolved = normalizeIpString(item.address);
+            if (extraBlockedIps.has(normResolved)) {
+                return { ok: false, error: '主机名解析到了受限的 Agent 宿主机地址，已拒绝' };
+            }
             const ipErr = isForbiddenTargetIp(item.address, ownIps);
             if (ipErr) {
                 return { ok: false, error: `主机名解析到了受限地址（${ipErr}）` };
@@ -1972,6 +2153,7 @@ export async function testAndSaveSharedLanDevice(opts: {
     port?: number;
     username: string;
     os?: SharedLanDeviceOs;
+    extraBlockedHosts?: Iterable<string>;
     platform?: NodeJS.Platform;
 }): Promise<SharedLanSshTestResult> {
     const startedAt = Date.now();
@@ -1989,6 +2171,9 @@ export async function testAndSaveSharedLanDevice(opts: {
         port: opts.port,
         username: opts.username,
         os: opts.os,
+        extraBlockedHosts: opts.extraBlockedHosts,
+        lmcHomeDir: opts.lmcHomeDir,
+        accountId: opts.accountId,
     });
     if (!validation.ok) {
         return {

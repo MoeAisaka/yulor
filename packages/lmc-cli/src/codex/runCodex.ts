@@ -2152,17 +2152,21 @@ export async function runCodex(opts: {
                     effort: effectiveTurnEffort,
                     ...(effectiveTurnMode.fastMode !== undefined ? { serviceTier: effectiveTurnMode.fastMode ? 'fast' : 'default' } : {}),
                     extraInputItems: imageInputs.inputItems,
-                    onStarted: () => goalLock.inLock(() => createCodexAutomaticGoal(automaticGoalText, {
-                        policy: automaticGoals,
-                        supported: client.supportsGoalActions(),
-                        permissionMode: automaticGoalPermissionMode,
-                        isTurnActive: () => client.threadId === activeThreadId && client.hasPendingTurnCompletion(),
-                        getGoal: () => client.getGoal({ threadId: activeThreadId }),
-                        setGoal: async (objective) => {
-                            const result = await client.setGoal({ threadId: activeThreadId, objective, status: 'active' });
-                            updateCodexGoalState({ type: 'thread_goal_updated', threadId: activeThreadId, goal: result.goal });
-                        },
-                    })),
+                    onStarted: () => goalLock.inLock(() => {
+                        const meta = session.getMetadata();
+                        return createCodexAutomaticGoal(automaticGoalText, {
+                            policy: automaticGoals,
+                            supported: client.supportsGoalActions(),
+                            permissionMode: automaticGoalPermissionMode,
+                            missionId: meta?.missionGated === true ? meta?.missionId : undefined,
+                            isTurnActive: () => client.threadId === activeThreadId && client.hasPendingTurnCompletion(),
+                            getGoal: () => client.getGoal({ threadId: activeThreadId }),
+                            setGoal: async (objective) => {
+                                const result = await client.setGoal({ threadId: activeThreadId, objective, status: 'active' });
+                                updateCodexGoalState({ type: 'thread_goal_updated', threadId: activeThreadId, goal: result.goal });
+                            },
+                        });
+                    }),
                 });
                 first = false;
                 fileDeliveryInstructionsInjected = true;

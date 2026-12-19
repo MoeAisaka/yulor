@@ -11,6 +11,7 @@ import {
     MissionHookRuleSchema,
     MissionIsolationTierSchema,
     MissionPacingPolicySchema,
+    MissionPauseReasonSchema,
     MissionScheduleConfigSchema,
 } from 'lmc-wire';
 import { AccessError, isFullAdmin } from '../access/policy';
@@ -138,6 +139,34 @@ const checkpointSyncBodySchema = z.object({
 const replaceManagedHooksBodySchema = z.object({
     hooks: z.array(MissionHookRuleSchema).max(50),
 }).strict();
+
+const pacingCheckBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    subscriptionFingerprint: z.string().min(1).max(128).optional(),
+    activeHumanSessionsOnSlot: z.number().int().nonnegative().max(1000).optional(),
+    consecutiveTurns: z.number().int().nonnegative().max(1000).optional(),
+    poolLoadRatio: z.number().min(0).max(1).optional(),
+    timeZone: z.string().max(64).optional(),
+}).strict();
+
+const transitionBodySchema = z.object({
+    daemonInstanceId: z.string().min(4).max(128),
+    expectedEpoch: z.number().int().positive(),
+    nextStatus: z.enum(['waiting_quota', 'waiting_schedule', 'blocked', 'completed', 'paused']),
+    pauseReason: MissionPauseReasonSchema.optional(),
+    blockedReason: z.string().max(500).optional(),
+    nextWakeAt: z.number().int().positive().optional(),
+    lastOutput: z.string().max(4096).optional(),
+    summary: z.string().max(500).optional(),
+}).strict();
+
+const wakeBodySchema = z.object({
+    source: z.literal('schedule').optional(),
+}).strict();
+
+const WEBHOOK_RATE_WINDOW_MS = 60_000;
+const WEBHOOK_MAX_ATTEMPTS_PER_WINDOW = 30;
 
 function bearerToken(req: FastifyRequest): string {
     const auth = req.headers.authorization;
@@ -317,6 +346,14 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             };
         });
 
+        // --- Optional Morning Brief (must be registered BEFORE `/v1/lmc/missions/:id`) ---
+        scope.get('/v1/lmc/missions/morning-brief', async (req) => {
+            const { account } = await requireOwnerOrWebAuth(req);
+            const rawHours = Number((req.query as Record<string, unknown> | undefined)?.windowHours ?? 24);
+            const windowHours = Number.isFinite(rawHours) ? rawHours : 24;
+            return { ok: true, brief: missionStore.buildMorningBrief(account.id, windowHours) };
+        });
+
         // --- Read & Draft creation ---
         scope.get('/v1/lmc/missions', async (req) => {
             const { account } = await requireOwnerOrWebAuth(req);
@@ -407,6 +444,13 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             return { ok: true, mission };
         });
 
+        scope.post('/v1/lmc/missions/:id/webhook-secret', { bodyLimit: 4 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const result = missionStore.rotateWebhookSecret(account.id, id);
+            return { ok: true, mission: result.mission, webhookSecret: result.webhookSecret };
+        });
+
         const runtimeBinding = (tokenKind: string, extras: any) => (
             tokenKind === 'session'
                 ? {
@@ -466,6 +510,82 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const body = checkpointSyncBodySchema.parse(req.body ?? {});
             const mission = missionStore.syncRuntimeProgress(account.id, id, body, runtimeBinding(tokenKind, extras));
             return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/pacing-check', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = pacingCheckBodySchema.parse(req.body ?? {});
+            const result = missionStore.evaluateAndRecordPacing(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission: result.mission, pacingDecision: result.pacingDecision, serverNowMs: Date.now() };
+        });
+
+        scope.post('/v1/lmc/missions/:id/transition', { bodyLimit: 16 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            const body = transitionBodySchema.parse(req.body ?? {});
+            const mission = missionStore.transitionRuntimeStatus(account.id, id, body, runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+
+        scope.post('/v1/lmc/missions/:id/wake', { bodyLimit: 4 * 1024 }, async (req) => {
+            const { account, tokenKind, extras } = await requireRuntimeAuth(req);
+            const { id } = req.params as { id: string };
+            wakeBodySchema.parse(req.body ?? {});
+            const mission = missionStore.wakeScheduledMission(account.id, id, 'schedule', Date.now(), runtimeBinding(tokenKind, extras));
+            return { ok: true, mission };
+        });
+
+        // External HMAC-signed webhook trigger (Tier-A Linux bwrap only; raw body preserved for exact HMAC verification).
+        const webhookBuckets = new Map<string, { count: number; until: number }>();
+        const MAX_WEBHOOK_BUCKETS = 1024;
+        scope.register(async (webhookScope) => {
+            webhookScope.addContentTypeParser(
+                'application/json',
+                { parseAs: 'string', bodyLimit: 64 * 1024 },
+                (_req, body, done) => done(null, body),
+            );
+            webhookScope.addContentTypeParser(
+                'text/plain',
+                { parseAs: 'string', bodyLimit: 64 * 1024 },
+                (_req, body, done) => done(null, body),
+            );
+            webhookScope.post('/v1/lmc/missions/:id/webhook', { bodyLimit: 64 * 1024 }, async (req) => {
+                const { id } = req.params as { id: string };
+                if (!MISSION_ID_RE.test(id)) {
+                    throw new AccessError(400, 'invalid_mission_id', '任务 ID 格式无效');
+                }
+                const now = Date.now();
+                const rateKey = `${req.ip || 'unknown'}:${id}`;
+                if (webhookBuckets.size >= MAX_WEBHOOK_BUCKETS && !webhookBuckets.has(rateKey)) {
+                    for (const [k, v] of webhookBuckets) {
+                        if (v.until <= now) webhookBuckets.delete(k);
+                    }
+                    while (webhookBuckets.size >= MAX_WEBHOOK_BUCKETS) {
+                        const oldestKey = webhookBuckets.keys().next().value;
+                        if (oldestKey === undefined) break;
+                        webhookBuckets.delete(oldestKey);
+                    }
+                }
+                const existing = webhookBuckets.get(rateKey);
+                const bucket = existing && existing.until > now
+                    ? existing
+                    : { count: 0, until: now + WEBHOOK_RATE_WINDOW_MS };
+                if (bucket.count >= WEBHOOK_MAX_ATTEMPTS_PER_WINDOW) {
+                    throw new AccessError(429, 'webhook_rate_limited', 'Webhook 调用过于频繁，请稍后重试');
+                }
+                bucket.count += 1;
+                webhookBuckets.set(rateKey, bucket);
+
+                const rawBody = typeof req.body === 'string'
+                    ? req.body
+                    : (req.body ? JSON.stringify(req.body) : '');
+                const sig = typeof req.headers['x-yulor-webhook-signature'] === 'string'
+                    ? req.headers['x-yulor-webhook-signature']
+                    : undefined;
+                const { mission } = missionStore.triggerWebhook(id, rawBody, sig, now);
+                return { ok: true, missionId: mission.id, status: mission.status, autonomyLevel: mission.autonomyLevel };
+            });
         });
     });
 }

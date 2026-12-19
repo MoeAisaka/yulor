@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,5 +56,28 @@ describe('attachment inbox', () => {
         expect(saved.map(items => items.length)).toEqual([1, 1]);
         expect(saved[0][0].path).not.toBe(saved[1][0].path);
         expect(await Promise.all(saved.map(items => readFile(items[0].path, 'utf8')))).toEqual(['first image', 'second image']);
+    });
+
+    it('refuses symlinked .lmc-inbox escape and blocks host home fallback inside shared isolated sessions', async () => {
+        const dir = await project();
+        const outside = await project();
+        await symlink(outside, join(dir, '.lmc-inbox'));
+        await expect(saveAttachmentsToInbox(
+            [{ data: new TextEncoder().encode('escape'), mimeType: 'text/plain', name: 'evil.txt' }],
+            { projectPath: dir, sessionId: 's-sym', now },
+        )).rejects.toThrow(/符号链接/);
+        expect(await readdir(outside)).toEqual([]);
+
+        const prevShared = process.env.LMC_SHARED_WORKSPACE_ROOT;
+        process.env.LMC_SHARED_WORKSPACE_ROOT = dir;
+        try {
+            await expect(saveAttachmentsToInbox(
+                [{ data: new TextEncoder().encode('fallback'), mimeType: 'text/plain', name: 'f.txt' }],
+                { projectPath: '/nonexistent/shared/dir', sessionId: 's-shared', now },
+            )).rejects.toThrow(/宿主机/);
+        } finally {
+            if (prevShared === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            else process.env.LMC_SHARED_WORKSPACE_ROOT = prevShared;
+        }
     });
 });

@@ -977,4 +977,40 @@ describe('await_report and queued report cleanup', () => {
         expect(spawnLocal).toHaveBeenCalledTimes(1);
         expect(spawnRemote).not.toHaveBeenCalled();
     });
+
+    it('fails loudly and rolls back the delegation ledger without stranding mail when auto-waking an offline worker fails', async () => {
+        const sendMail = vi.fn(async () => ({ ok: true as const }));
+        const resumeLocal = vi.fn(async () => ({
+            success: false,
+            error: 'Request failed: /resume-session, HTTP 500: missing thread ID',
+        }));
+        const p = port(
+            {
+                orchestration: {
+                    role: 'hub',
+                    workers: [{ sessionId: 'W-dead', boundAt: 1, by: 'auto', machine: 'M1', agent: 'codex', title: '【编码】dead' }],
+                },
+            } as unknown as Metadata,
+            {
+                listPeers: async () => [],
+                resumeLocal,
+                sendMail,
+            },
+        );
+        const res = await assignTask(p, {
+            sessionId: 'W-dead',
+            id: 'no-silent-hang',
+            goal: 'do work',
+            scope: 'src',
+            acceptance: 'pass',
+            model: 'gpt-5.6-terra',
+            effort: 'high',
+            budget_minutes: 15,
+        });
+        expect(res.isError).toBe(true);
+        expect(res.text).toContain('auto-wake failed');
+        expect(res.text).toContain('HTTP 500: missing thread ID');
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(p.metadata()?.delegationLedger?.['no-silent-hang']).toBeUndefined();
+    });
 });

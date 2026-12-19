@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { scrubSharedSandboxEnv, wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { stripSharedMemberPathsFromEnv } from '@/daemon/sharedUserEnv';
+import type { DeterministicHookRunner } from '@/modules/missions/deterministicHooks';
 
 /**
  * Execution-side Git delivery workflow RPC handlers:
@@ -29,6 +30,9 @@ export interface GitWorkflowContext {
     confinedRoot?: string;
     sharedTerminalEnv?: Record<string, string>;
     untrustedRepo?: boolean;
+    missionHookRunner?: DeterministicHookRunner;
+    missionId?: string;
+    turnId?: string;
 }
 
 const PROTECTED_BRANCHES = new Set(['main', 'master', 'production', 'prod', 'release']);
@@ -545,6 +549,33 @@ export async function commitStagedChanges(
     });
     if (stagedCheck.ok) {
         return { ok: false, error: 'No staged changes to commit' };
+    }
+
+    if (ctx.missionHookRunner) {
+        const namesRes = await runGit(ctx, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only'], {
+            cwd: repo.root,
+            neutralizeHooks: true,
+            disableSsh: true,
+        });
+        const stagedFiles = namesRes.ok
+            ? namesRes.stdout.split('\n').map((s) => s.trim()).filter(Boolean)
+            : [];
+        const hookRes = await ctx.missionHookRunner.runEvent({
+            event: 'preCommit',
+            turnId: ctx.turnId ?? 'commit',
+            worktreeRoot: repo.root,
+            cwd: repo.root,
+            missionId: ctx.missionId,
+            changedPaths: stagedFiles,
+        });
+        if (hookRes.decision === 'deny') {
+            return {
+                ok: false,
+                error: hookRes.trustFailureReason
+                    || hookRes.outcomes.find((o) => o.mode === 'blocking' && !o.ok)?.outputTail
+                    || 'Blocked by deterministic preCommit lifecycle hook',
+            };
+        }
     }
 
     // Owner interactive commits preserve native repo hooks (husky / pre-commit / secret scanners)

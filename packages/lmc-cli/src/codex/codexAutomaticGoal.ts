@@ -6,11 +6,12 @@ export async function createCodexAutomaticGoal(text: string, opts: {
     policy: AutomaticGoalPolicy;
     supported: boolean;
     permissionMode?: string;
+    missionId?: string;
     isTurnActive: () => boolean;
     getGoal: () => Promise<{ goal: ThreadGoal | null }>;
     setGoal: (objective: string) => Promise<void>;
 }): Promise<void> {
-    if (!opts.supported || opts.permissionMode === 'plan' || !detectAutomaticGoal(text) || !opts.isTurnActive()) return;
+    if (opts.missionId || !opts.supported || opts.permissionMode === 'plan' || !detectAutomaticGoal(text) || !opts.isTurnActive()) return;
     const { goal } = await opts.getGoal();
     // Unknown, paused, blocked or budget-limited goals are never overwritten.
     if (goal !== null && goal.status !== 'complete') return;

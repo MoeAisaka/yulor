@@ -49,6 +49,13 @@ import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/w
 import { registerDirectSqlToolsOnMcpServer } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import type { DirectSqlServerSpec } from '@/modules/sqlReadonly/sqlGuard';
 import {
+    handleRequestMissionCompletion,
+    handleUpdateMissionProgress,
+    REQUEST_MISSION_COMPLETION_TOOL,
+    UPDATE_MISSION_PROGRESS_TOOL,
+    type MissionToolPort,
+} from '@/modules/missions/missionTools';
+import {
     createHttpYulorPort,
     runAdminManageMarketplace,
     runAdminManageMembers,
@@ -83,6 +90,7 @@ export interface HandoffPort {
 /** Full capability set; the registration test keeps this aligned with the actual server. */
 export const HAPPY_MCP_TOOL_NAMES = [
     'change_title', 'list_sessions', 'send_to_session', 'submit_handoff', 'read_session_transcript', 'recall_interactive_block', 'publish_file', 'share_file',
+    'update_mission_progress', 'request_mission_completion',
     ...ORCHESTRATION_TOOL_NAMES,
     ...YULOR_PLATFORM_TOOL_NAMES,
     ...WORKSPACE_TOOL_NAMES,
@@ -164,6 +172,7 @@ export function createMcpServer(
         excludeAccountTools?: boolean;
         directSqlServers?: DirectSqlServerSpec[];
         isGroupBot?: boolean;
+        missionPort?: MissionToolPort | null;
     },
 ): McpServer {
     const mcp = new McpServer({
@@ -439,6 +448,28 @@ export function createMcpServer(
         registerDirectSqlToolsOnMcpServer(mcp, actorOptions.directSqlServers);
     }
 
+    const missionPort = actorOptions?.missionPort ?? null;
+    if (offered('update_mission_progress')) {
+        mcp.registerTool('update_mission_progress', UPDATE_MISSION_PROGRESS_TOOL, async (args) => {
+            try {
+                const res = await handleUpdateMissionProgress(missionPort, args as any);
+                return { content: [{ type: 'text' as const, text: res.text }], isError: res.isError };
+            } catch (error) {
+                return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
+            }
+        });
+    }
+    if (offered('request_mission_completion')) {
+        mcp.registerTool('request_mission_completion', REQUEST_MISSION_COMPLETION_TOOL, async (args) => {
+            try {
+                const res = await handleRequestMissionCompletion(missionPort, args as any);
+                return { content: [{ type: 'text' as const, text: res.text }], isError: res.isError };
+            } catch (error) {
+                return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
+            }
+        });
+    }
+
     return mcp;
 }
 
@@ -458,6 +489,8 @@ export interface OrchestrationHost {
     isGroupBot?: boolean;
     /** Live permission mode of the engine, read when a mutating workspace tool runs. */
     getPermissionMode?: () => string | undefined;
+    /** Optional Autopilot Mission runtime port bound to this session. */
+    missionPort?: MissionToolPort | null;
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
@@ -790,6 +823,23 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 excludeAccountTools: isLegacyOverrideMember,
                 directSqlServers: host?.directSqlServers,
                 isGroupBot: host?.isGroupBot === true,
+                missionPort: host?.missionPort ?? {
+                    getMissionId: () => {
+                        const meta = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
+                        return typeof meta?.missionId === 'string' && meta.missionId.trim() ? meta.missionId.trim() : null;
+                    },
+                    updateProgress: async ({ missionId }) => ({
+                        ok: false,
+                        code: 'mission_runtime_not_attached',
+                        error: `Mission runtime is not attached for ${missionId}; progress was not recorded.`,
+                    }),
+                    requestCompletion: async ({ missionId }) => ({
+                        ok: false,
+                        code: 'mission_runtime_not_attached',
+                        completed: false,
+                        error: `Mission runtime is not attached for ${missionId}; deterministic onStop hook verification did not run.`,
+                    }),
+                },
             },
         );
         try {

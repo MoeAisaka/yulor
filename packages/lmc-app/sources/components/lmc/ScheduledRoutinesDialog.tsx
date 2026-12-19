@@ -23,6 +23,10 @@ import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { UtilityDialog } from './UtilityDialog';
+import { MissionsDashboard } from './MissionsDashboard';
+import { MissionSegmented } from './missionUi';
+import { countPendingApprovals } from './missionsViewModel';
+import { useMissions } from '@/sync/missionsStore';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 import {
@@ -67,10 +71,16 @@ function makeEmptyDraft(defaultSessionId: string): DraftRoutine {
     };
 }
 
+export type ScheduledRoutinesTab = 'missions' | 'mine' | 'team';
+
 export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDialog({
     onClose,
+    initialTab = 'mine',
+    focusMissionId,
 }: {
     onClose?: () => void;
+    initialTab?: ScheduledRoutinesTab;
+    focusMissionId?: string;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -101,7 +111,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     const [notice, setNotice] = React.useState<string | null>(null);
     const adminOverview = useAdminSharingOverview(allSessions.length);
     const canViewTeam = adminOverview.isAdmin || adminOverview.isCoAdmin;
-    const [viewMode, setViewMode] = React.useState<'mine' | 'team'>('mine');
+    const [viewMode, setViewMode] = React.useState<ScheduledRoutinesTab>(initialTab);
+    const pendingApprovals = countPendingApprovals(useMissions(30_000).missions);
     const [teamSummary, setTeamSummary] = React.useState<AdminRoutinesSummary | null>(null);
     const [teamLoading, setTeamLoading] = React.useState(false);
     const now = Date.now();
@@ -294,45 +305,30 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
 
     return (
         <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
+            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'missions' ? 10 : 0 }}>
+                <MissionSegmented
+                    testID="routines-scope"
+                    value={viewMode}
+                    onChange={setViewMode}
+                    options={[
+                        { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
+                        { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
+                        ...(canViewTeam ? [{ value: 'team' as const, label: t('lmc.missions.tabTeam') }] : []),
+                    ]}
+                />
+            </View>
+            {viewMode === 'missions' ? (
+                <MissionsDashboard
+                    focusMissionId={focusMissionId}
+                    onOpenSession={(sessionId) => {
+                        onClose?.();
+                        navigateToSession(sessionId);
+                    }}
+                />
+            ) : (
+                <>
             <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                {canViewTeam ? (
-                    <View
-                        testID="routines-scope-switch"
-                        style={{
-                            flexDirection: 'row',
-                            borderRadius: 10,
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                            backgroundColor: theme.colors.surfaceHigh,
-                            padding: 2,
-                            gap: 2,
-                        }}
-                    >
-                        {(['mine', 'team'] as const).map((mode) => {
-                            const active = viewMode === mode;
-                            const label = mode === 'mine'
-                                ? `本人 (${routines.length})`
-                                : `全员汇总${teamSummary ? ` (${teamSummary.totalRoutines})` : ''}`;
-                            return (
-                                <Pressable
-                                    key={mode}
-                                    testID={`routines-scope-${mode}`}
-                                    onPress={() => setViewMode(mode)}
-                                    style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 5,
-                                        borderRadius: 8,
-                                        backgroundColor: active ? colors.brand : 'transparent',
-                                    }}
-                                >
-                                    <Text style={{ fontSize: 12.5, color: active ? colors.onBrand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                        {label}
-                                    </Text>
-                                </Pressable>
-                            );
-                        })}
-                    </View>
-                ) : (
+                {!canViewTeam && (
                     <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
                         {notice ?? `${routines.length} · ${t('lmc.workspace.routinesSaved')}`}
                     </Text>
@@ -828,6 +824,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                     </>
                 )}
             </ScrollView>
+                </>
+            )}
         </UtilityDialog>
     );
 });
@@ -836,6 +834,15 @@ export function openScheduledRoutines() {
     Modal.show({
         component: ScheduledRoutinesDialog,
         props: {},
+        blurBackdrop: true,
+    });
+}
+
+/** Opens straight on the missions tab, with one mission brought to the top. */
+export function openMissionsDashboard(focusMissionId?: string) {
+    Modal.show({
+        component: ScheduledRoutinesDialog,
+        props: { initialTab: 'missions', focusMissionId },
         blurBackdrop: true,
     });
 }

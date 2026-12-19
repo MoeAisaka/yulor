@@ -34,7 +34,8 @@ export class AutomaticGoalPolicy {
     private lock = new AsyncLock();
     constructor(private path: string) {}
 
-    async claim(text: string, opts: { supported: boolean; available: boolean; permissionMode?: string }): Promise<string | null> {
+    async claim(text: string, opts: { supported: boolean; available: boolean; permissionMode?: string; missionId?: string }): Promise<string | null> {
+        if (opts.missionId) return null;
         const objective = detectAutomaticGoal(text);
         if (!objective || !opts.supported || !opts.available || opts.permissionMode === 'plan') return null;
         return this.lock.inLock(async () => {

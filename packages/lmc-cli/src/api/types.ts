@@ -156,6 +156,8 @@ export const MachineMetadataSchema = z.object({
   codexServiceTier: z.boolean().optional(),
   codexContextLimits: z.boolean().optional(),
   host: z.string(),
+  /** Non-loopback, non-link-local LAN/overlay IP addresses published by the host daemon for anti-takeover enforcement. */
+  lanAddresses: z.array(z.string().max(64)).max(32).optional().catch(undefined),
   platform: z.string(),
   // Renaming happy -> lmc on the wire is staged: readers accept both first,
   // writers send both second, the old names go last. Both are declared because

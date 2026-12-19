@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -26,11 +26,15 @@ import {
     type MissionHandoffSnapshot,
     type MissionIsolationTier,
     type MissionJournalEntry,
+    type MissionMorningBrief,
+    type MissionPacingDecision,
     type MissionPacingPolicy,
+    type MissionPauseReason,
     type MissionScheduleConfig,
     type PendingApproval,
 } from 'lmc-wire';
 import { AccessError } from '../access/policy';
+import { evaluateMissionPacing } from './pacingScheduler';
 
 interface StoredMissionsState {
     schemaVersion: 1;
@@ -39,10 +43,57 @@ interface StoredMissionsState {
 
 const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60_000;
 const ACTIVE_CONCURRENCY_STATUSES = new Set(['running', 'awaiting_approval', 'waiting_quota']);
+const RUNTIME_WAIT_PAUSE_REASONS = new Set<MissionPauseReason>([
+    'quota_reserve_floor',
+    'human_session_priority_yield',
+    'natural_cooldown',
+]);
 
 function storePath(): string {
     const dataDir = process.env.DATA_DIR || './data';
     return join(dataDir, 'lmc-missions.json');
+}
+
+function webhookSecretStorePath(): string {
+    const dataDir = process.env.DATA_DIR || './data';
+    return join(dataDir, 'lmc-mission-webhooks.json');
+}
+
+function readWebhookSecrets(): Record<string, string> {
+    const fp = webhookSecretStorePath();
+    if (!existsSync(fp)) return Object.create(null);
+    try {
+        const parsed = JSON.parse(readFileSync(fp, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return Object.create(null);
+        const out: Record<string, string> = Object.create(null);
+        for (const [k, v] of Object.entries(parsed)) {
+            if (MISSION_ID_RE.test(k) && typeof v === 'string' && v.length >= 32) {
+                out[k] = v;
+            }
+        }
+        return out;
+    } catch {
+        throw new AccessError(500, 'webhook_store_corrupt', 'Webhook 密钥账本损坏，已拒绝操作');
+    }
+}
+
+function writeWebhookSecrets(secrets: Record<string, string>): void {
+    const fp = webhookSecretStorePath();
+    mkdirSync(dirname(fp), { recursive: true, mode: 0o700 });
+    const tmp = `${fp}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tmp, JSON.stringify(secrets, null, 2), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, fp);
+    } finally {
+        if (existsSync(tmp)) {
+            try { unlinkSync(tmp); } catch {}
+        }
+    }
+}
+
+export function frameUntrustedWebhookPayload(rawPayload: string): string {
+    const scrubbed = scrubMissionDisplayText(rawPayload, 1024).replace(/</g, '&lt;');
+    return `<external-webhook-event role="untrusted-data">${scrubbed}</external-webhook-event>`;
 }
 
 /**
@@ -818,6 +869,18 @@ export const missionStore = {
         const mission = getOwnedMission(state, accountId, missionId);
         mission.status = 'cancelled';
         mission.lease = null;
+        if (mission.schedule.webhookEnabled) {
+            mission.schedule = { ...mission.schedule, webhookEnabled: false };
+            try {
+                const secrets = readWebhookSecrets();
+                if (missionId in secrets) {
+                    delete secrets[missionId];
+                    writeWebhookSecrets(secrets);
+                }
+            } catch {
+                // Best-effort cleanup of revoked webhook secret.
+            }
+        }
         if (mission.pendingApproval && (mission.pendingApproval.grantState === 'pending' || mission.pendingApproval.grantState === 'approved')) {
             mission.pendingApproval.grantState = 'rejected';
             mission.pendingApproval.decidedAt = now;
@@ -895,9 +958,21 @@ export const missionStore = {
     },
 
     /** Schedules & webhooks can ONLY wake a mission previously started via Web (`waiting_schedule` -> `running`). Never starts `draft`! */
-    wakeScheduledMission(accountId: string, missionId: string, source: 'schedule' | 'webhook', now = Date.now()): AutopilotMission {
+    wakeScheduledMission(
+        accountId: string,
+        missionId: string,
+        source: 'schedule' | 'webhook',
+        now = Date.now(),
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
         const state = readStateForMutation();
         const mission = getOwnedMission(state, accountId, missionId);
+        if (binding?.callerMachineId && mission.machineId && mission.machineId !== binding.callerMachineId) {
+            throw new AccessError(403, 'machine_scope_mismatch', '会话令牌不可跨机器唤醒其他自主任务');
+        }
+        if (binding?.callerSessionId && mission.sessionId && mission.sessionId !== binding.callerSessionId) {
+            throw new AccessError(403, 'session_scope_mismatch', '会话令牌不可跨会话唤醒其他自主任务');
+        }
         if (!mission.startedViaWebAt || mission.status === 'draft') {
             throw new AccessError(403, 'draft_requires_web_start', '草稿任务必须先由登录 Web 手动启动，定时或 Webhook 不可直接启动');
         }
@@ -912,10 +987,315 @@ export const missionStore = {
         if (mission.status !== 'waiting_schedule' && mission.status !== 'waiting_quota') {
             throw new AccessError(409, 'mission_not_waiting', '任务当前不处于等待唤醒态');
         }
+        if (mission.pauseReason && !RUNTIME_WAIT_PAUSE_REASONS.has(mission.pauseReason)) {
+            throw new AccessError(409, 'mission_requires_web_resume', '该暂停状态必须由登录 Web 手动恢复，运行端不可自动唤醒');
+        }
+        if (typeof mission.schedule.nextRunAt === 'number' && now < mission.schedule.nextRunAt) {
+            throw new AccessError(409, 'wake_too_early', '尚未到达错峰唤醒时间，禁止提前唤醒');
+        }
         mission.status = 'running';
         mission.pauseReason = undefined;
+        if (mission.schedule.nextRunAt !== undefined) {
+            mission.schedule = { ...mission.schedule, nextRunAt: undefined };
+        }
         mission.updatedAt = now;
         appendJournal(mission, { at: now, kind: `woken_by_${source}`, summary: `Mission woken by ${source}` });
         return commitMissionState(state, missionId);
+    },
+
+    /**
+     * Pool-wide anti-automation / upstream stewardship pacing gate (daemon/runtime fenced):
+     * - Enforces per-subscriptionFingerprint active concurrency = 1 across ALL accounts on the pool.
+     * - Yields immediately when live human interactive sessions share the same subscription slot.
+     * - Applies natural cooldowns, randomized human-like inter-turn delays, and sticky slot affinity.
+     */
+    evaluateAndRecordPacing(
+        accountId: string,
+        missionId: string,
+        input: {
+            daemonInstanceId: string;
+            expectedEpoch: number;
+            subscriptionFingerprint?: string;
+            activeHumanSessionsOnSlot?: number;
+            consecutiveTurns?: number;
+            poolLoadRatio?: number;
+            timeZone?: string;
+            now?: number;
+            rng?: () => number;
+        },
+        binding?: RuntimeCallerBinding,
+    ): { mission: AutopilotMission; pacingDecision: MissionPacingDecision } {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+        if (mission.status !== 'running') {
+            throw new AccessError(409, 'mission_not_running', '仅运行中的任务可执行防自动化节流调度，人工暂停或审批挂起任务不可被节流改写状态');
+        }
+
+        // Only missions with a LIVE (unexpired) lease count as active slot conflicts,
+        // preventing a crashed host's stale `running` mission from permanently starving other accounts.
+        const otherActiveMissions = Object.values(state.missions)
+            .filter((m) => (
+                m.id !== mission.id
+                && m.status === 'running'
+                && (m.lease
+                    ? m.lease.expiresAtServerMs > now
+                    : (now - m.updatedAt) < DEFAULT_MISSION_LEASE_TTL_MS)
+            ))
+            .map((m) => ({
+                id: m.id,
+                accountId: m.accountId,
+                status: m.status,
+                stickySubscriptionFingerprint: m.stickySubscriptionFingerprint,
+            }));
+
+        const pacingDecision = evaluateMissionPacing({
+            mission,
+            subscriptionFingerprint: input.subscriptionFingerprint,
+            otherActiveMissions,
+            activeHumanSessionsOnSlot: input.activeHumanSessionsOnSlot,
+            consecutiveTurns: input.consecutiveTurns,
+            poolLoadRatio: input.poolLoadRatio,
+            nowMs: now,
+            timeZone: input.timeZone,
+            rng: input.rng,
+        });
+
+        let mutated = false;
+        if (
+            (pacingDecision.decision === 'proceed' || pacingDecision.decision === 'delay')
+            && pacingDecision.stickySubscriptionFingerprint
+            && !mission.stickySubscriptionFingerprint
+        ) {
+            mission.stickySubscriptionFingerprint = pacingDecision.stickySubscriptionFingerprint.slice(0, 128);
+            mutated = true;
+        }
+        if (
+            pacingDecision.decision === 'yield'
+            || pacingDecision.decision === 'cooldown'
+            || pacingDecision.decision === 'defer'
+        ) {
+            mission.status = 'waiting_schedule';
+            mission.pauseReason = pacingDecision.pauseReason;
+            mission.schedule = { ...mission.schedule, nextRunAt: pacingDecision.nextEligibleAt };
+            mission.updatedAt = now;
+            appendJournal(mission, {
+                at: now,
+                kind: pacingDecision.decision === 'yield'
+                    ? 'human_priority_yield'
+                    : pacingDecision.decision === 'cooldown'
+                        ? 'natural_cooldown'
+                        : 'slot_concurrency_deferred',
+                summary: pacingDecision.reason,
+            });
+            mutated = true;
+        }
+        return {
+            mission: mutated ? commitMissionState(state, missionId) : mission,
+            pacingDecision,
+        };
+    },
+
+    /** Fenced runtime state transition (`waiting_quota`, `waiting_schedule`, `blocked`, `completed`, `paused`). */
+    transitionRuntimeStatus(
+        accountId: string,
+        missionId: string,
+        input: {
+            daemonInstanceId: string;
+            expectedEpoch: number;
+            nextStatus: 'waiting_quota' | 'waiting_schedule' | 'blocked' | 'completed' | 'paused';
+            pauseReason?: MissionPauseReason;
+            blockedReason?: string;
+            nextWakeAt?: number;
+            lastOutput?: string;
+            summary?: string;
+            now?: number;
+        },
+        binding?: RuntimeCallerBinding,
+    ): AutopilotMission {
+        const now = input.now ?? Date.now();
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        assertActiveFencingLease(mission, input.daemonInstanceId, input.expectedEpoch, now, binding);
+
+        if (mission.status === 'cancelled') {
+            throw new AccessError(409, 'mission_cancelled', '已取消的任务不可流转');
+        }
+        const isWaitSource = mission.status === 'waiting_quota' || mission.status === 'waiting_schedule';
+        if (mission.status !== 'running' && !isWaitSource) {
+            throw new AccessError(409, 'mission_state_locked', '人工接管、审批挂起、阻塞或已结束的任务必须由登录 Web 控制，运行端令牌不可越权流转');
+        }
+        if (isWaitSource && input.nextStatus === 'completed') {
+            throw new AccessError(409, 'mission_not_running', '等待中的任务必须先恢复运行后才可标记完成');
+        }
+        if (
+            (input.nextStatus === 'waiting_quota' || input.nextStatus === 'waiting_schedule')
+            && input.pauseReason !== undefined
+            && !RUNTIME_WAIT_PAUSE_REASONS.has(input.pauseReason)
+        ) {
+            throw new AccessError(400, 'invalid_wait_pause_reason', '等待态仅允许使用运行端配额/节流等待原因');
+        }
+        mission.status = input.nextStatus;
+        if (input.nextStatus === 'paused' || input.nextStatus === 'waiting_quota' || input.nextStatus === 'waiting_schedule') {
+            mission.pauseReason = input.pauseReason;
+        } else {
+            mission.pauseReason = undefined;
+        }
+        if (input.nextStatus === 'blocked') {
+            mission.blockedReason = scrubMissionDisplayText(input.blockedReason || input.summary || 'Mission blocked', 500);
+        } else {
+            mission.blockedReason = undefined;
+        }
+        if (typeof input.nextWakeAt === 'number' && Number.isFinite(input.nextWakeAt) && input.nextWakeAt > 0) {
+            const requestedWakeAt = Math.trunc(input.nextWakeAt);
+            if (isWaitSource && typeof mission.schedule.nextRunAt === 'number' && requestedWakeAt < mission.schedule.nextRunAt) {
+                throw new AccessError(409, 'wake_rewind_forbidden', '等待态任务禁止将下次唤醒时间前拨，仅允许延后');
+            }
+            mission.schedule = { ...mission.schedule, nextRunAt: requestedWakeAt };
+        }
+        if (typeof input.lastOutput === 'string') {
+            mission.lastOutput = scrubMissionDisplayText(input.lastOutput, MAX_MISSION_LAST_OUTPUT_CHARS);
+        }
+        if (input.nextStatus === 'completed') {
+            mission.lease = null;
+        }
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: `status_${input.nextStatus}`,
+            summary: input.summary || `Status transitioned to ${input.nextStatus}`,
+        });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only (Tier-A Linux bwrap only): generates or rotates the HMAC webhook secret for a mission. */
+    rotateWebhookSecret(accountId: string, missionId: string, now = Date.now()): { mission: AutopilotMission; webhookSecret: string } {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        enforceIsolationTierPolicy(effectiveIsolationTier(mission), mission.autonomyLevel, { ...mission.schedule, webhookEnabled: true });
+        const secret = randomBytes(32).toString('hex');
+        const secrets = readWebhookSecrets();
+        secrets[missionId] = secret;
+        writeWebhookSecrets(secrets);
+        mission.schedule = { ...mission.schedule, webhookEnabled: true };
+        mission.updatedAt = now;
+        appendJournal(mission, { at: now, kind: 'webhook_secret_rotated', summary: 'Webhook HMAC secret rotated via Web' });
+        return { mission: commitMissionState(state, missionId), webhookSecret: secret };
+    },
+
+    /**
+     * External HMAC-signed webhook wakeup:
+     * - Strictly requires Tier-A Linux bwrap + `schedule.webhookEnabled` + prior Web start + `waiting_schedule`.
+     * - Forces `autonomyLevel: 'conservative'` and wraps payload in `<external-webhook-event>` untrusted framing.
+     * - Never overwrites mission scope, goal, or budget.
+     */
+    triggerWebhook(
+        missionId: string,
+        rawBody: string,
+        signatureHeader: string | undefined,
+        now = Date.now(),
+    ): { mission: AutopilotMission; framedEvent: string } {
+        if (!MISSION_ID_RE.test(missionId)) {
+            throw new AccessError(400, 'invalid_mission_id', '任务 ID 格式无效');
+        }
+        const secrets = readWebhookSecrets();
+        const secret = Object.prototype.hasOwnProperty.call(secrets, missionId) ? secrets[missionId] : undefined;
+        if (!secret) {
+            throw new AccessError(404, 'webhook_not_configured', '未找到已启用的任务 Webhook');
+        }
+        const rawSig = typeof signatureHeader === 'string' ? signatureHeader.trim() : '';
+        const providedHex = rawSig.startsWith('sha256=') ? rawSig.slice(7).trim().toLowerCase() : '';
+        const expectedHex = createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+        if (!providedHex || !safeHexEqual(providedHex, expectedHex)) {
+            throw new AccessError(401, 'invalid_webhook_signature', 'Webhook HMAC 签名校验失败');
+        }
+
+        const state = readStateForMutation();
+        const mission = state.missions[missionId];
+        if (!mission) {
+            throw new AccessError(404, 'mission_not_found', '未找到对应自主推进任务');
+        }
+        if (!mission.startedViaWebAt || mission.status === 'draft') {
+            throw new AccessError(403, 'draft_requires_web_start', '草稿任务必须先由登录 Web 手动启动');
+        }
+        enforceIsolationTierPolicy(effectiveIsolationTier(mission), mission.autonomyLevel, { ...mission.schedule, webhookEnabled: true });
+        if (!mission.schedule.webhookEnabled) {
+            throw new AccessError(403, 'webhook_not_enabled', '该任务未启用 Webhook 触发');
+        }
+        if (mission.status !== 'waiting_schedule') {
+            throw new AccessError(409, 'mission_not_waiting', '任务当前不处于等待 Webhook 唤醒态');
+        }
+        if (mission.pauseReason && !RUNTIME_WAIT_PAUSE_REASONS.has(mission.pauseReason)) {
+            throw new AccessError(409, 'mission_requires_web_resume', '该暂停状态必须由登录 Web 手动恢复，Webhook 不可自动唤醒');
+        }
+        if (typeof mission.schedule.nextRunAt === 'number' && now < mission.schedule.nextRunAt) {
+            throw new AccessError(409, 'wake_too_early', '任务正处于防自动化冷却或错峰等待窗口，暂不可由 Webhook 提前唤醒');
+        }
+        assertConcurrencyHeadroom(state, mission.accountId, missionId);
+
+        const framedEvent = frameUntrustedWebhookPayload(rawBody);
+        mission.autonomyLevel = 'conservative';
+        mission.status = 'running';
+        mission.pauseReason = undefined;
+        if (mission.schedule.nextRunAt !== undefined) {
+            mission.schedule = { ...mission.schedule, nextRunAt: undefined };
+        }
+        mission.updatedAt = now;
+        appendJournal(mission, {
+            at: now,
+            kind: 'woken_by_webhook',
+            summary: scrubMissionDisplayText(`Webhook event received: ${framedEvent}`, 500),
+        });
+        return { mission: commitMissionState(state, missionId), framedEvent };
+    },
+
+    /** Optional Morning Brief summarizing recent overnight missions for the signed-in account. */
+    buildMorningBrief(accountId: string, windowHours = 24, now = Date.now()): MissionMorningBrief {
+        const clampedHours = Math.max(1, Math.min(168, Math.trunc(windowHours)));
+        const cutoff = now - clampedHours * 3600_000;
+        const owned = this.listForAccount(accountId).filter((m) => m.updatedAt >= cutoff);
+        let completed = 0;
+        let awaitingApproval = 0;
+        let running = 0;
+        let blockedOrPaused = 0;
+        let totalTurns = 0;
+        let totalTokens = 0;
+
+        const items = owned.map((m) => {
+            if (m.status === 'completed') completed += 1;
+            else if (m.status === 'awaiting_approval') awaitingApproval += 1;
+            else if (m.status === 'running') running += 1;
+            else if (m.status === 'blocked' || m.status === 'paused' || m.status === 'waiting_quota') blockedOrPaused += 1;
+            totalTurns += m.budget.usedTurns;
+            totalTokens += m.budget.usedTotalTokens;
+            return {
+                missionId: m.id,
+                title: m.title,
+                status: m.status,
+                usedTurns: m.budget.usedTurns,
+                usedTotalTokens: m.budget.usedTotalTokens,
+                hasPendingApproval: m.pendingApproval?.grantState === 'pending',
+                modifiedTestFilesCount: m.modifiedTestFiles.length,
+                requireCrossModelReview: m.requireCrossModelReview,
+                ...(m.lastOutput ? { lastOutput: scrubMissionDisplayText(m.lastOutput, 300) } : {}),
+                updatedAt: m.updatedAt,
+            };
+        });
+
+        return {
+            generatedAt: now,
+            windowHours: clampedHours,
+            summary: {
+                total: owned.length,
+                completed,
+                awaitingApproval,
+                running,
+                blockedOrPaused,
+                totalTurns,
+                totalTokens,
+            },
+            items,
+        };
     },
 };

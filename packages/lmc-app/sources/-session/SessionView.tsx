@@ -35,6 +35,10 @@ import { resolveMessageModeMeta, UnsupportedPermissionModeError } from '@/sync/m
 import { AgentContentView } from '@/components/AgentContentView';
 import { MobileGlassBackdrop } from '@/components/MobileGlass';
 import { AgentGoalBar, type AgentGoalAction } from '@/components/AgentGoalBar';
+import { openMissionsDashboard } from '@/components/lmc/ScheduledRoutinesDialog';
+import { useSessionMission } from '@/sync/missionsStore';
+import { useVoiceDictation } from '@/components/lmc/useVoiceDictation';
+import { VoiceDictationStatus } from '@/components/lmc/VoiceInputButton';
 import { AgentQuestionBanner } from '@/components/AgentQuestionBanner';
 import { AgentInput } from '@/components/AgentInput';
 import { useSessionDrawer } from '@/components/lmc/sessionDrawerStore';
@@ -2553,6 +2557,16 @@ export function SessionViewLoaded({
         });
     }, [sessionId, sharedCanConfigure, visibleAgentGoal?.text]);
 
+    // Note: `session.shared` is only true when viewing another account's shared session;
+    // a member's own session running on a shared cloud node has `session.shared === false`.
+    const sessionMission = useSessionMission(sessionId, !session.shared);
+    // Recognized speech is appended to the composer for review; it is never sent on its own.
+    const voiceDictation = useVoiceDictation({
+        scopeKey: sessionId,
+        enabled: sharedCanSend,
+        onText: (text) => composerHandleRef.current?.insertText(text),
+    });
+
     // Trigger session visibility and initialize git status sync
     React.useLayoutEffect(() => {
 
@@ -2622,6 +2636,7 @@ export function SessionViewLoaded({
     const composer = (
         <View onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined} {...({ dataSet: { lmcComposer: 'true' } } as object)}>
             <McpSyncStatusRow sessionId={sessionId} maxWidth={chatColumnWidth} onCancel={cancelMcpSync} />
+            <VoiceDictationStatus dictation={voiceDictation} maxWidth={chatColumnWidth} />
             <ChatComposer
                 composerHandleRef={composerHandleRef}
                 placeholder={!sharedCanSend ? t('lmc.sharing.sharedComposerReadOnlyHint') : t('session.inputPlaceholder')}
@@ -2649,6 +2664,8 @@ export function SessionViewLoaded({
                 sendFeedback={sendFeedback}
                 blockSend={isRig && session.thinking && session.metadata?.capabilities?.steering !== true}
                 onSend={handleSend}
+                onMicPress={voiceDictation.available ? voiceDictation.toggle : undefined}
+                isMicActive={voiceDictation.phase !== 'idle'}
                 queue={sharedCanSend ? queueProps : undefined}
                 onAbort={isDisconnected || !sharedCanStop || !rigCanAbort(session.metadata) ? undefined : handleAbort}
                 showAbortButton={sharedCanStop && rigCanAbort(session.metadata) && (
@@ -2731,13 +2748,15 @@ export function SessionViewLoaded({
                     <SessionAccessNotice access={policySelection.access} moving={movingSession} onContinue={handleContinueWhereAllowed} />
                 </CenteredInputWidth>
             ) : inactiveHint}
-            {visibleAgentGoal && sharedCanConfigure && (
+            {(visibleAgentGoal || sessionMission) && sharedCanConfigure && (
                 <AnimatedFade visible={showBottomDockDetails}>
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
                         <AgentGoalBar
-                            goal={visibleAgentGoal}
+                            goal={visibleAgentGoal ?? undefined}
                             onAction={handleGoalAction}
                             inFlightAction={goalActionInFlight}
+                            mission={sessionMission}
+                            onOpenMission={openMissionsDashboard}
                         />
                     </CenteredInputWidth>
                 </AnimatedFade>

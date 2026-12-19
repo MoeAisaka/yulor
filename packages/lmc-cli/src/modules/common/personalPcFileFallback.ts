@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, realpath, unlink } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { invokeLanCompanionAction } from '@/daemon/lanCompanion';
 import { readSharedLanDevices, type SharedLanDeviceEntry } from '@/daemon/sharedUserEnv';
 
@@ -163,6 +163,21 @@ export async function stagePersonalPcFileForPublish(opts: {
         }
     }
 
+    const canonWorkspace = await realpath(opts.workspaceRoot);
+    const stageDir = join(canonWorkspace, '.yulor-publish-stage');
+    try {
+        const st = await lstat(stageDir);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+            throw new Error('发布暂存目录不可使用符号链接');
+        }
+        const canonStage = await realpath(stageDir);
+        if (canonStage !== stageDir) {
+            throw new Error('发布暂存目录路径越界');
+        }
+    } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
+    }
+
     const rawBase = extractAnyOsBasename(opts.remotePath);
     const safeStageName = rawBase.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 80) || 'file';
     const stageRelPath = `.yulor-publish-stage/${randomUUID().slice(0, 8)}-${safeStageName}`;
@@ -172,7 +187,7 @@ export async function stagePersonalPcFileForPublish(opts: {
     for (const dev of candidates) {
         const res = await invoke({
             userSshDir,
-            workspaceRoot: opts.workspaceRoot,
+            workspaceRoot: canonWorkspace,
             alias: dev.alias,
             action: 'sync_to_workspace',
             params: {
@@ -182,18 +197,39 @@ export async function stagePersonalPcFileForPublish(opts: {
             timeoutMs: 30_000,
         });
         if (res.ok && res.data && typeof res.data.workspacePath === 'string') {
-            const stagedAbsPath = res.data.workspacePath;
+            const stagedAbsPath = resolve(res.data.workspacePath);
+            // Verify staged path is strictly inside `<canonWorkspace>/.yulor-publish-stage/` and is not a symlink
+            // before returning it or letting cleanup() unlink it.
+            let verifiedStaged = stagedAbsPath;
+            try {
+                const lst = await lstat(stagedAbsPath);
+                if (lst.isSymbolicLink()) {
+                    throw new Error('暂存发布文件不可为符号链接');
+                }
+                verifiedStaged = await realpath(stagedAbsPath);
+            } catch (err: any) {
+                if (err?.code !== 'ENOENT') throw err;
+                // Unit tests may mock invokeAction without creating a real file on disk; still enforce lexical containment.
+                verifiedStaged = stagedAbsPath;
+            }
+            const relFromStage = relative(stageDir, verifiedStaged);
+            if (!relFromStage || relFromStage.startsWith('..') || isAbsolute(relFromStage)) {
+                throw new Error('暂存发布文件路径越界，已拒绝');
+            }
             const resolvedRemote = typeof res.data.remotePath === 'string' && res.data.remotePath.trim()
                 ? res.data.remotePath.trim()
                 : opts.remotePath;
             return {
                 stagedRelPath: stageRelPath,
-                stagedAbsPath,
+                stagedAbsPath: verifiedStaged,
                 displayName: extractAnyOsBasename(resolvedRemote),
                 alias: dev.alias,
                 remotePath: resolvedRemote,
                 cleanup: async () => {
-                    await unlink(stagedAbsPath).catch(() => {});
+                    const relCheck = relative(stageDir, verifiedStaged);
+                    if (relCheck && !relCheck.startsWith('..') && !isAbsolute(relCheck)) {
+                        await unlink(verifiedStaged).catch(() => {});
+                    }
                 },
             };
         }

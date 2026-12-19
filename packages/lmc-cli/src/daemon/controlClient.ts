@@ -53,7 +53,9 @@ async function daemonPost(path: string, body?: any, timeoutMs = 10_000): Promise
       if (conflict?.code === SESSION_OWNERSHIP_CONFLICT) return conflict;
     }
     if (!response.ok) {
-      const errorMessage = `Request failed: ${path}, HTTP ${response.status}`;
+      const payload = await response.json().catch(() => null) as { error?: unknown } | null;
+      const detail = typeof payload?.error === 'string' && payload.error.trim() ? `: ${payload.error.trim()}` : '';
+      const errorMessage = `Request failed: ${path}, HTTP ${response.status}${detail}`;
       logger.debug(`[CONTROL CLIENT] ${errorMessage}`);
       return {
         error: errorMessage
@@ -159,8 +161,8 @@ export async function spawnDaemonSessionWith(options: { directory: string; agent
  * Wake an archived/stopped bound worker on the same machine so its native
  * conversation context is preserved without spawning a duplicate session.
  */
-export async function resumeDaemonSessionWith(options: { sessionId: string; model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy' }): Promise<{ success: boolean; sessionId?: string; error?: string }> {
-  const result = await daemonPost('/resume-session', options, SESSION_START_RPC_TIMEOUT_MS);
+export async function resumeDaemonSessionWith(options: { sessionId: string; model?: string; effort?: string; permissionMode?: string; engine?: 'claude' | 'codex' | 'agy'; allowFreshWhenUnstarted?: boolean }): Promise<{ success: boolean; sessionId?: string; error?: string }> {
+  const result = await daemonPost('/resume-session', { ...options, allowFreshWhenUnstarted: options.allowFreshWhenUnstarted ?? true }, SESSION_START_RPC_TIMEOUT_MS);
   if (result?.error) return { success: false, error: String(result.error) };
   return { success: !!result?.success, sessionId: result?.sessionId ?? options.sessionId, error: result?.success ? undefined : 'resume refused' };
 }

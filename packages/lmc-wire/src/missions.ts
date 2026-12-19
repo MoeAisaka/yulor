@@ -448,7 +448,7 @@ export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] =
         preCommit: 'enforced',
         onStop: 'enforced',
         wiredInRuntime: false,
-        note: 'All three engines (Claude, Codex, Antigravity) enforce all 4 hook points once AutopilotRunner attaches DeterministicHookRunner in Phase B1.',
+        note: 'Deterministic 4-point hook enforcement is implemented in AutopilotRunner and gitWorkflowHandlers; live daemon runner attachment is staged separately so interactive sessions stay unaffected.',
     },
     {
         profile: 'interactive_default_or_plan',
@@ -457,7 +457,7 @@ export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] =
         preCommit: 'enforced',
         onStop: 'enforced',
         wiredInRuntime: false,
-        note: 'Interactive sessions with tool approval enabled enforce preToolUse alongside control-plane preCommit and onStop hooks once wired in Phase B1.',
+        note: 'Ordinary non-mission interactive sessions remain untouched by default; mission-bound sessions enforce all 4 hook points live.',
     },
     {
         profile: 'interactive_yolo_or_bypass',
@@ -466,7 +466,7 @@ export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] =
         preCommit: 'enforced',
         onStop: 'enforced',
         wiredInRuntime: false,
-        note: 'Interactive bypass/yolo modes do not intercept individual tool calls; preCommit and onStop are enforced at the control plane once wired in Phase B1.',
+        note: 'Interactive bypass/yolo modes do not intercept individual tool calls; deterministic mission hooks apply to mission-gated sessions.',
     },
     {
         profile: 'linux_shared_codex_sandbox_managed',
@@ -475,7 +475,7 @@ export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] =
         preCommit: 'enforced',
         onStop: 'enforced',
         wiredInRuntime: false,
-        note: 'Non-mission Linux shared Codex runs with sandboxManagedByLmc (approvalPolicy=never inside bwrap); managed preToolUse hooks require missionGated=true or an interceptable approval mode.',
+        note: 'Non-mission Linux shared Codex runs with sandboxManagedByLmc (approvalPolicy=never inside bwrap); managed preToolUse hooks require missionGated=true.',
     },
 ];
 
@@ -503,3 +503,77 @@ export type TrustLedgerEntry = z.infer<typeof TrustLedgerEntrySchema>;
 
 export const MAX_BLOCKING_HOOK_STRIKES_PER_TURN = 3;
 export const MAX_ADVISORY_HOOK_INJECTIONS_PER_TURN = 3;
+
+// --- Phase B1: Anti-Automation Pacing, Morning Brief & Voice Proxy ---
+
+export const MissionPacingDecisionSchema = z.object({
+    decision: z.enum(['proceed', 'delay', 'cooldown', 'yield', 'defer']),
+    delayMs: z.number().int().nonnegative(),
+    nextEligibleAt: z.number().int().nonnegative(),
+    pauseReason: MissionPauseReasonSchema.optional(),
+    effectiveReserveFloorPct: z.number().int().min(5).max(80),
+    stickySubscriptionFingerprint: z.string().max(128).optional(),
+    reason: z.string().max(300),
+});
+export type MissionPacingDecision = z.infer<typeof MissionPacingDecisionSchema>;
+
+export const MissionMorningBriefItemSchema = z.object({
+    missionId: z.string().regex(MISSION_ID_RE),
+    title: z.string().max(160),
+    status: MissionStatusSchema,
+    usedTurns: z.number().int().nonnegative(),
+    usedTotalTokens: z.number().int().nonnegative(),
+    hasPendingApproval: z.boolean(),
+    modifiedTestFilesCount: z.number().int().nonnegative(),
+    requireCrossModelReview: z.boolean(),
+    lastOutput: z.string().max(300).optional(),
+    updatedAt: z.number().int().nonnegative(),
+});
+export type MissionMorningBriefItem = z.infer<typeof MissionMorningBriefItemSchema>;
+
+export const MissionMorningBriefSchema = z.object({
+    generatedAt: z.number().int().nonnegative(),
+    windowHours: z.number().int().min(1).max(168),
+    summary: z.object({
+        total: z.number().int().nonnegative(),
+        completed: z.number().int().nonnegative(),
+        awaitingApproval: z.number().int().nonnegative(),
+        running: z.number().int().nonnegative(),
+        blockedOrPaused: z.number().int().nonnegative(),
+        totalTurns: z.number().int().nonnegative(),
+        totalTokens: z.number().int().nonnegative(),
+    }),
+    items: z.array(MissionMorningBriefItemSchema),
+});
+export type MissionMorningBrief = z.infer<typeof MissionMorningBriefSchema>;
+
+export const VOICE_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+
+export const VoiceAdminConfigSchema = z.object({
+    enabled: z.boolean().default(false),
+    whisperBaseUrl: z.string().max(512).default(''),
+    model: z.string().max(128).default('whisper-1'),
+    language: z.string().max(32).default(''),
+    timeoutMs: z.number().int().min(3_000).max(120_000).default(30_000),
+    hasApiKey: z.boolean().default(false),
+    updatedAt: z.number().int().nonnegative().optional(),
+    updatedBy: z.string().max(128).optional(),
+});
+export type VoiceAdminConfig = z.infer<typeof VoiceAdminConfigSchema>;
+
+export const VoicePublicConfigSchema = z.object({
+    enabled: z.boolean(),
+    configured: z.boolean(),
+    maxAudioBytes: z.number().int().positive(),
+    model: z.string().max(128).optional(),
+    language: z.string().max(32).optional(),
+});
+export type VoicePublicConfig = z.infer<typeof VoicePublicConfigSchema>;
+
+export const VoiceTranscribeResponseSchema = z.object({
+    ok: z.literal(true),
+    text: z.string(),
+    language: z.string().optional(),
+    durationSec: z.number().nonnegative().optional(),
+});
+export type VoiceTranscribeResponse = z.infer<typeof VoiceTranscribeResponseSchema>;

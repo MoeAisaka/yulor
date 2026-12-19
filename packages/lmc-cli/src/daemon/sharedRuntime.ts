@@ -17,12 +17,14 @@ import {
     readConcurrencyLimits,
 } from './concurrencyLimits';
 import {
+    clearForbiddenAgentHostsCache,
     ensureSharedAccountSsh,
     exportSharedAccountSshProfile,
     removeSharedLanDevice,
     sanitizeLanDeviceForClient,
     sanitizeLanDevicesForClient,
     syncSharedAccountSshProfile,
+    writeForbiddenAgentHostsCache,
     testAndSaveSharedLanDevice,
     type SharedLanDeviceOs,
 } from './sharedUserEnv';
@@ -170,6 +172,7 @@ export function sharedSshHandler(deviceToken?: string) {
             mode?: unknown;
             reveal?: unknown;
             localNodeWinX64?: unknown;
+            forbiddenHostTargets?: unknown;
         } | null;
         if (!value || typeof value.accountId !== 'string' || !/^[\w-]{1,191}$/.test(value.accountId)) {
             throw new Error('Invalid shared SSH request');
@@ -208,7 +211,21 @@ export function sharedSshHandler(deviceToken?: string) {
             });
         }
 
+        const parseForbiddenHostTargets = (raw: unknown): string[] | undefined => {
+            if (!Array.isArray(raw)) return undefined;
+            const list = raw
+                .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                .slice(0, 512);
+            if (list.length > 0) {
+                writeForbiddenAgentHostsCache(configuration.lmcHomeDir, accountId, list);
+            } else {
+                clearForbiddenAgentHostsCache(configuration.lmcHomeDir, accountId);
+            }
+            return list.length > 0 ? list : undefined;
+        };
+
         if (action === 'status') {
+            parseForbiddenHostTargets(value.forbiddenHostTargets);
             const info = ensureSharedAccountSsh({
                 accountId,
                 accountUsername,
@@ -236,6 +253,7 @@ export function sharedSshHandler(deviceToken?: string) {
                 value.os === 'windows' || value.os === 'macos' || value.os === 'linux'
                     ? value.os
                     : undefined;
+            const forbiddenHostTargets = parseForbiddenHostTargets(value.forbiddenHostTargets);
             const res = await testAndSaveSharedLanDevice({
                 accountId,
                 accountUsername,
@@ -245,6 +263,7 @@ export function sharedSshHandler(deviceToken?: string) {
                 port,
                 username: value.username,
                 os: targetOs,
+                extraBlockedHosts: forbiddenHostTargets,
             });
             const portable = res.ok ? capturePortable() : null;
             return {
@@ -284,6 +303,7 @@ export function sharedSshHandler(deviceToken?: string) {
                     sha256: String((value.localNodeWinX64 as Record<string, unknown>).sha256 ?? ''),
                 }
                 : undefined;
+            const forbiddenHostTargets = parseForbiddenHostTargets(value.forbiddenHostTargets);
             const res = await installLanCompanionViaSsh({
                 accountId,
                 accountUsername,
@@ -294,6 +314,7 @@ export function sharedSshHandler(deviceToken?: string) {
                 allowBrowser: value.allowBrowser !== false,
                 ...(value.policy && typeof value.policy === 'object' ? { policy: value.policy as any } : {}),
                 ...(localNodeWinX64 ? { localNodeWinX64 } : {}),
+                ...(forbiddenHostTargets ? { extraBlockedHosts: forbiddenHostTargets } : {}),
             });
             const portable = res.ok ? capturePortable() : null;
             return {

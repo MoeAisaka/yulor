@@ -42,9 +42,10 @@ export async function prepareClaudeAutomaticGoal<T extends ClaudeGoalMessage>(in
     commands: string[];
     policy: AutomaticGoalPolicy;
     available: () => Promise<boolean>;
+    missionId?: string;
     onCommand?: (command: string) => void;
 }): Promise<T> {
-    if (!input.goalText || !detectAutomaticGoal(input.goalText) || input.mode.permissionMode === 'plan'
+    if (opts.missionId || !input.goalText || !detectAutomaticGoal(input.goalText) || input.mode.permissionMode === 'plan'
         || !opts.commands.some(command => command.replace(/^\//, '') === 'goal')) return input;
     const text = typeof input.message === 'string' ? input.message : input.message.find(block => block.type === 'text')?.text;
     // File inbox notes are also command arguments. Stay within the native

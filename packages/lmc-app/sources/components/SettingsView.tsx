@@ -18,6 +18,7 @@ import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngin
 import { LMC_SETTINGS_SECTIONS, openLmcSettings, type LmcSettingsSection } from '@/components/lmc/settings/LmcSettingsDialog';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
+import { VoiceAdminCard } from '@/components/lmc/VoiceAdminCard';
 
 const ROUTES: Record<LmcSettingsSection, string> = {
     general: '/settings/general',
@@ -120,6 +121,9 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                     />
                 </ItemGroup>
             )}
+
+            {/* Renders nothing unless this account or browser has a voice option to set. */}
+            <VoiceAdminCard />
 
             <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 24 }}>
                 <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}>

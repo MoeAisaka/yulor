@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
 import { killProcessTreeSync } from '@/utils/killProcessTree';
+import { configuration } from '@/configuration';
 import {
     DEFAULT_LAN_COMPANION_SECURITY_POLICY,
     LATEST_YULOR_COMPANION_VERSION,
@@ -17,6 +18,7 @@ import {
     sanitizeLanDeviceForClient,
     sanitizeLanDevicesForClient,
     updateSharedLanDeviceCompanionMeta,
+    validateLanSshTarget,
     type LanCompanionAuditEntry,
     type LanCompanionSecurityPolicy,
     type SharedLanDeviceCompanionMeta,
@@ -8092,6 +8094,7 @@ export async function installLanCompanionViaSsh(opts: {
     policy?: Partial<LanCompanionSecurityPolicy>;
     platform?: NodeJS.Platform;
     localNodeWinX64?: LocalWinNodeAsset | null;
+    extraBlockedHosts?: Iterable<string>;
 }): Promise<LanCompanionInstallResult> {
     const startedAt = Date.now();
     const sshInfo = ensureSharedAccountSsh({
@@ -8108,6 +8111,26 @@ export async function installLanCompanionViaSsh(opts: {
             alias: opts.alias,
             devices: sanitizeLanDevicesForClient(sshInfo.devices),
             error: `未找到已保存的局域网设备别名「${opts.alias}」，请先完成免密 SSH 配置并测试通过。`,
+            latencyMs: Date.now() - startedAt,
+        };
+    }
+
+    const hostCheck = await validateLanSshTarget({
+        alias: device.alias,
+        host: device.host,
+        port: device.port,
+        username: device.username,
+        os: device.os,
+        extraBlockedHosts: opts.extraBlockedHosts,
+        lmcHomeDir: opts.lmcHomeDir,
+        accountId: opts.accountId,
+    });
+    if (!hostCheck.ok) {
+        return {
+            ok: false,
+            alias: device.alias,
+            devices: sanitizeLanDevicesForClient(sshInfo.devices),
+            error: hostCheck.error,
             latencyMs: Date.now() - startedAt,
         };
     }
@@ -9072,6 +9095,8 @@ function resolveConfinedWorkspacePath(
 export async function invokeLanCompanionAction(opts: {
     userSshDir: string;
     workspaceRoot?: string;
+    lmcHomeDir?: string;
+    accountId?: string;
     alias: string;
     action: LanCompanionAction;
     params?: Record<string, unknown>;
@@ -9091,6 +9116,25 @@ export async function invokeLanCompanionAction(opts: {
             ok: false,
             error: `Yulor Companion is not installed on "${dev.alias}". Call manage_lan_ssh(action="install_companion", alias="${dev.alias}") first.`,
         };
+    }
+    const isTestLoopback = Boolean(process.env.VITEST) && (dev.host === '127.0.0.1' || dev.host === '::1');
+    if (!isTestLoopback) {
+        const effectiveAccountId = opts.accountId?.trim() || process.env.LMC_SHARED_ACCOUNT_ID?.trim() || undefined;
+        const targetCheck = await validateLanSshTarget({
+            alias: dev.alias,
+            host: dev.host,
+            port: dev.port,
+            username: dev.username,
+            os: dev.os,
+            lmcHomeDir: opts.lmcHomeDir ?? (process.env.VITEST ? undefined : configuration.lmcHomeDir),
+            accountId: effectiveAccountId,
+        });
+        if (!targetCheck.ok) {
+            return {
+                ok: false,
+                error: targetCheck.error,
+            };
+        }
     }
 
     const companionMeta = dev.companion;

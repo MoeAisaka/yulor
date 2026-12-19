@@ -2681,6 +2681,99 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return reply.send(buf);
         });
 
+        const normalizeBlockedTargetToken = (raw: string): string => {
+            const lower = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+            const zoneIdx = lower.indexOf('%');
+            const noZone = zoneIdx >= 0 ? lower.slice(0, zoneIdx) : lower;
+            if (noZone.startsWith('::ffff:')) {
+                const tail = noZone.slice('::ffff:'.length);
+                const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+                if (hexMatch) {
+                    const hi = parseInt(hexMatch[1], 16);
+                    const lo = parseInt(hexMatch[2], 16);
+                    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+                }
+                return tail;
+            }
+            return noZone;
+        };
+
+        const collectRegisteredAgentHostTargets = async (actorUserId?: string): Promise<string[]> => {
+            const targets = new Set<string>(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+            for (const raw of (process.env.LMC_AGENT_HOST_BLOCKLIST ?? '').split(/[\s,;]+/)) {
+                const clean = normalizeBlockedTargetToken(raw);
+                if (clean) targets.add(clean);
+            }
+            try {
+                const [machines, adminAccounts] = await Promise.all([
+                    db.machine.findMany({
+                        where: actorUserId ? { accountId: { not: actorUserId } } : undefined,
+                        select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+                        orderBy: { updatedAt: 'desc' },
+                        take: 512,
+                    }),
+                    db.account.findMany({
+                        where: { role: { in: ['admin', 'co_admin'] } },
+                        select: { id: true },
+                        take: 128,
+                    }),
+                ]);
+                const adminIds = new Set(adminAccounts.map((a) => a.id));
+                const clusterModes = clusterStore.listMachineModes(machines.map((m) => m.id));
+                // Strictly target shared cluster-mode hosts and admin/co-admin-owned Agent hosts
+                // (never ordinary members' personal laptops, preventing cross-member LAN IP collisions).
+                const agentHostMachines = machines
+                    .filter((m) => clusterModes[m.id] === 'cluster' || adminIds.has(m.accountId))
+                    .sort((a, b) => {
+                        const score = (m: { id: string; accountId: string }) =>
+                            (clusterModes[m.id] === 'cluster' ? 2 : 0) + (adminIds.has(m.accountId) ? 1 : 0);
+                        return score(b) - score(a);
+                    });
+                const ipRe = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+                for (const m of agentHostMachines) {
+                    if (!m.dataEncryptionKey || !m.metadata) continue;
+                    try {
+                        const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, m.metadata),
+                        )) as Record<string, unknown> | null;
+                        if (!meta || typeof meta !== 'object') continue;
+                        for (const field of [meta.host, meta.displayName, meta.hostname, meta.lanIp, meta.tailscaleIp]) {
+                            if (typeof field === 'string' && field.trim()) {
+                                const clean = normalizeBlockedTargetToken(field);
+                                if (!clean) continue;
+                                targets.add(clean);
+                                const short = clean.split('.')[0];
+                                if (short && short.length >= 2 && !/^\d+$/.test(short)) {
+                                    targets.add(short);
+                                    targets.add(`${short}.local`);
+                                }
+                            }
+                        }
+                        for (const list of [meta.lanAddresses, meta.ipAddresses]) {
+                            if (!Array.isArray(list)) continue;
+                            for (const ip of list) {
+                                if (typeof ip === 'string' && ip.trim()) {
+                                    const cleanIp = normalizeBlockedTargetToken(ip);
+                                    if (cleanIp) targets.add(cleanIp);
+                                }
+                            }
+                        }
+                        const metaStr = JSON.stringify(meta);
+                        for (const match of metaStr.matchAll(ipRe)) {
+                            targets.add(match[0]);
+                        }
+                    } catch {
+                        // Skip unreadable machine metadata
+                    }
+                }
+            } catch {
+                // Best-effort DB scan
+            }
+            return [...targets].slice(0, 512);
+        };
+
         scope.get('/v1/lmc/machines/:id/ssh', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
             const { id: machineId } = idSchema.parse(req.params);
@@ -2690,8 +2783,17 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可访问所属宿主机的个人 SSH 配置');
                 }
             }
+            const actorAcct = await db.account.findUnique({ where: { id: actor.userId }, select: { role: true } });
+            const isFullAdminActor = !multiAccountEnabled() || actorAcct?.role === 'admin';
+            const forbiddenHostTargets = isFullAdminActor ? [] : await collectRegisteredAgentHostTargets(actor.userId);
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
-            const response = await callMachineSharedSshRpc(actor.userId, machineId, { action: 'status' }, 15_000, actor.kind as 'web' | 'device' | 'session');
+            const response = await callMachineSharedSshRpc(
+                actor.userId,
+                machineId,
+                { action: 'status', forbiddenHostTargets },
+                15_000,
+                actor.kind as 'web' | 'device' | 'session',
+            );
             await captureAndFanoutPortableProfile(actor.userId, machineId, response, actor.kind as 'web' | 'device' | 'session');
             return response;
         });
@@ -2712,11 +2814,20 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 username: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/),
                 os: z.enum(['windows', 'macos', 'linux']).optional(),
             }).strict().parse(req.body);
+            const actorAcct = await db.account.findUnique({ where: { id: actor.userId }, select: { role: true } });
+            const isFullAdminActor = !multiAccountEnabled() || actorAcct?.role === 'admin';
+            const forbiddenHostTargets = isFullAdminActor ? [] : await collectRegisteredAgentHostTargets(actor.userId);
+            if (!isFullAdminActor) {
+                const normalizedTarget = normalizeBlockedTargetToken(input.host);
+                if (forbiddenHostTargets.includes(normalizedTarget)) {
+                    throw new AccessError(403, 'agent_host_takeover_forbidden', '禁止将任何 Yulor Agent 宿主机或集群节点配置为个人设备；成员不可通过 SSH 或增强组件接管宿主机');
+                }
+            }
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
-                { action: 'test-and-save', ...input },
+                { action: 'test-and-save', ...input, forbiddenHostTargets },
                 25_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
@@ -2811,6 +2922,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             if (actor.kind === 'session' && input?.policy !== undefined) {
                 throw new AccessError(403, 'session_policy_forbidden', '仅成员本人在控制台可修改个人电脑安全策略');
             }
+            const actorAcct = await db.account.findUnique({ where: { id: actor.userId }, select: { role: true } });
+            const isFullAdminActor = !multiAccountEnabled() || actorAcct?.role === 'admin';
+            const forbiddenHostTargets = isFullAdminActor ? [] : await collectRegisteredAgentHostTargets(actor.userId);
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
             const localNodeZip = resolveLocalWinNodeZip();
             const assetOrigin = resolveLanAssetOrigin(deps.origin);
@@ -2821,6 +2935,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     action: 'install-companion',
                     alias,
                     ...(input ?? {}),
+                    forbiddenHostTargets,
                     ...(localNodeZip ? {
                         localNodeWinX64: {
                             url: `${assetOrigin}/v1/lmc/ssh/assets/node-win-x64.zip`,

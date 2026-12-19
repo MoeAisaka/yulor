@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -6,6 +6,8 @@ import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalizeMissionActionDigestInput } from 'lmc-wire';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
+import { isDmOnlyCommand } from '../access/dingtalk/botBridge';
+import { computeEffectiveReserveFloorPct, computeNonClockAlignedResumeAt } from './pacingScheduler';
 import { registerMissionRoutes } from './routes';
 import { missionStore } from './store';
 
@@ -666,5 +668,341 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
         expect(corruptRead.json().code).toBe('mission_hooks_store_corrupted');
 
         await app.close();
+    });
+
+    it('enforces pool-wide anti-automation pacing: slot concurrency=1 across accounts, human priority yield, natural cooldown, daytime floor, and non-clock-aligned resume', () => {
+        const tDayShanghai = Date.parse('2026-12-19T06:00:00Z'); // 14:00 Asia/Shanghai
+        const tNightShanghai = Date.parse('2026-12-19T18:00:00Z'); // 02:00 Asia/Shanghai
+
+        const mA = missionStore.createDraft('acct_a', { title: 'Member A', goal: 'Task A' }, tDayShanghai);
+        missionStore.startMission('acct_a', mA.id, 'acct_a', { now: tDayShanghai + 100 });
+        missionStore.acquireLease('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            machineId: 'work2',
+            hostAttestedIsolationTier: 'shared_linux_bwrap',
+            now: tDayShanghai + 200,
+        });
+
+        const mB = missionStore.createDraft('acct_b', { title: 'Member B', goal: 'Task B' }, tDayShanghai);
+        missionStore.startMission('acct_b', mB.id, 'acct_b', { now: tDayShanghai + 300 });
+        missionStore.acquireLease('acct_b', mB.id, {
+            daemonInstanceId: 'daemon-b',
+            machineId: 'work2',
+            hostAttestedIsolationTier: 'shared_linux_bwrap',
+            now: tDayShanghai + 400,
+        });
+
+        // Member A binds subscription slot fp_slot_1 and proceeds on turn 0 with +10% daytime shared floor (15 -> 25)
+        const pA1 = missionStore.evaluateAndRecordPacing('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            expectedEpoch: 1,
+            subscriptionFingerprint: 'claude:fp_slot_1',
+            consecutiveTurns: 0,
+            poolLoadRatio: 0.2,
+            timeZone: 'Asia/Shanghai',
+            now: tDayShanghai + 500,
+            rng: () => 0.5,
+        });
+        expect(pA1.pacingDecision.decision).toBe('proceed');
+        expect(pA1.pacingDecision.effectiveReserveFloorPct).toBe(25);
+        expect(pA1.mission.stickySubscriptionFingerprint).toBe('claude:fp_slot_1');
+
+        // Nighttime floor returns to base 15%
+        expect(computeEffectiveReserveFloorPct(pA1.mission.pacing, 'shared_linux_bwrap', tNightShanghai, 'Asia/Shanghai')).toBe(15);
+
+        // Member B requesting the SAME subscriptionFingerprint across the pool MUST be deferred (concurrency = 1 per slot)
+        const pB = missionStore.evaluateAndRecordPacing('acct_b', mB.id, {
+            daemonInstanceId: 'daemon-b',
+            expectedEpoch: 1,
+            subscriptionFingerprint: 'claude:fp_slot_1',
+            consecutiveTurns: 0,
+            timeZone: 'Asia/Shanghai',
+            now: tDayShanghai + 600,
+            rng: () => 0.3,
+        });
+        expect(pB.pacingDecision.decision).toBe('defer');
+
+        // Live human interactive session on slot forces immediate yield
+        const pYield = missionStore.evaluateAndRecordPacing('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            expectedEpoch: 1,
+            subscriptionFingerprint: 'claude:fp_slot_1',
+            activeHumanSessionsOnSlot: 1,
+            consecutiveTurns: 2,
+            now: tDayShanghai + 700,
+            rng: () => 0.2,
+        });
+        expect(pYield.pacingDecision.decision).toBe('yield');
+        expect(pYield.mission.status).toBe('waiting_schedule');
+        expect(pYield.mission.pauseReason).toBe('human_session_priority_yield');
+
+        // Early wake before nextEligibleAt MUST be rejected (`wake_too_early`), and transition CANNOT rewind nextWakeAt earlier
+        expect(() => missionStore.wakeScheduledMission('acct_a', mA.id, 'schedule', tDayShanghai + 800))
+            .toThrow(/错峰唤醒/);
+        expect(() => missionStore.transitionRuntimeStatus('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            expectedEpoch: 1,
+            nextStatus: 'waiting_schedule',
+            nextWakeAt: 1,
+            now: tDayShanghai + 810,
+        })).toThrow(/前拨/);
+
+        // Once nextEligibleAt arrives, wake succeeds and mid-run turns get randomized pacing; cooldown triggers natural cooldown
+        const wakeAt = pYield.pacingDecision.nextEligibleAt;
+        missionStore.wakeScheduledMission('acct_a', mA.id, 'schedule', wakeAt);
+        const reLeased = missionStore.acquireLease('acct_a', mA.id, { daemonInstanceId: 'daemon-a', machineId: 'work2', now: wakeAt });
+        const pDelay = missionStore.evaluateAndRecordPacing('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            expectedEpoch: reLeased.lease!.leaseEpoch,
+            subscriptionFingerprint: 'claude:fp_slot_1',
+            consecutiveTurns: 3,
+            poolLoadRatio: 0.5,
+            now: wakeAt + 50,
+            rng: () => 0.5,
+        });
+        expect(pDelay.pacingDecision.decision).toBe('delay');
+        expect(pDelay.pacingDecision.delayMs).toBeGreaterThanOrEqual(25_000);
+
+        const pCool = missionStore.evaluateAndRecordPacing('acct_a', mA.id, {
+            daemonInstanceId: 'daemon-a',
+            expectedEpoch: reLeased.lease!.leaseEpoch,
+            subscriptionFingerprint: 'claude:fp_slot_1',
+            consecutiveTurns: pA1.mission.pacing.cooldownAfterTurns,
+            now: wakeAt + 100,
+            rng: () => 0.5,
+        });
+        expect(pCool.pacingDecision.decision).toBe('cooldown');
+        expect(pCool.mission.pauseReason).toBe('natural_cooldown');
+        const coolQuarterSec = Math.floor(pCool.pacingDecision.nextEligibleAt / 1000) % 900;
+        expect(coolQuarterSec).toBeGreaterThan(45);
+        expect(coolQuarterSec).toBeLessThan(855);
+
+        // Non-clock-aligned resume jitter NEVER lands within +/-45s of :00 / :15 / :30 / :45
+        const baseNearQuarter = Date.parse('2026-12-19T12:12:00Z');
+        for (let i = 0; i < 200; i++) {
+            const nextAt = computeNonClockAlignedResumeAt(
+                baseNearQuarter + i * 7_000,
+                { resumeJitterMinMinutes: 2, resumeJitterMaxMinutes: 8 },
+                () => (i % 100) / 100,
+            );
+            const secIntoQuarter = Math.floor(nextAt / 1000) % 900;
+            expect(secIntoQuarter).toBeGreaterThan(45);
+            expect(secIntoQuarter).toBeLessThan(855);
+        }
+    });
+
+    it('blocks runtime escape from Web pause/awaiting_approval (P1-1), prevents expired-lease cross-account slot starvation (P1-2), and guards webhook ID/cooldown boundaries', async () => {
+        const t0 = Date.parse('2026-12-19T10:00:00Z');
+        // Chain A: Web pause(user_takeover) -> runtime lease -> transition/pacing/wake MUST all fail
+        const m1 = missionStore.createDraft('acct_a', { title: 'Pause lock', goal: 'Prevent runtime escape' }, t0);
+        missionStore.startMission('acct_a', m1.id, 'acct_a', { now: t0 + 100 });
+        missionStore.acquireLease('acct_a', m1.id, { daemonInstanceId: 'daemon-lock-1', machineId: 'm1', now: t0 + 200 });
+        missionStore.pauseMission('acct_a', m1.id, 'acct_a', 'user_takeover', t0 + 300);
+        missionStore.acquireLease('acct_a', m1.id, { daemonInstanceId: 'daemon-lock-1', machineId: 'm1', now: t0 + 400 });
+        expect(() => missionStore.transitionRuntimeStatus('acct_a', m1.id, {
+            daemonInstanceId: 'daemon-lock-1',
+            expectedEpoch: 2,
+            nextStatus: 'waiting_schedule',
+            now: t0 + 500,
+        })).toThrow(/Web 控制/);
+        expect(() => missionStore.evaluateAndRecordPacing('acct_a', m1.id, {
+            daemonInstanceId: 'daemon-lock-1',
+            expectedEpoch: 2,
+            subscriptionFingerprint: 'claude:fp_lock',
+            now: t0 + 550,
+        })).toThrow(/仅运行中/);
+        expect(() => missionStore.wakeScheduledMission('acct_a', m1.id, 'schedule', t0 + 600))
+            .toThrow(/不处于等待唤醒态/);
+
+        // Chain B: awaiting_approval -> transition & pacing MUST fail, leaving human Web approve/reject intact
+        missionStore.resumeMission('acct_a', m1.id, 'acct_a', { now: t0 + 700 });
+        missionStore.parkForApproval('acct_a', m1.id, {
+            daemonInstanceId: 'daemon-lock-1',
+            expectedEpoch: 2,
+            approvalId: 'apr_lock_1',
+            toolName: 'git_push',
+            reason: 'push',
+            actionDigest: sha256Hex('lock-push'),
+            displaySummary: 'git push origin main',
+            expiresInMs: 60_000,
+        }, t0 + 800);
+        expect(() => missionStore.transitionRuntimeStatus('acct_a', m1.id, {
+            daemonInstanceId: 'daemon-lock-1',
+            expectedEpoch: 2,
+            nextStatus: 'waiting_schedule',
+            now: t0 + 900,
+        })).toThrow(/Web 控制/);
+        expect(() => missionStore.evaluateAndRecordPacing('acct_a', m1.id, {
+            daemonInstanceId: 'daemon-lock-1',
+            expectedEpoch: 2,
+            subscriptionFingerprint: 'claude:fp_lock',
+            now: t0 + 950,
+        })).toThrow(/仅运行中/);
+        const rejected = missionStore.rejectPending('acct_a', m1.id, 'acct_a', { approvalId: 'apr_lock_1', now: t0 + 1_000 });
+        expect(rejected.status).toBe('paused');
+        expect(rejected.pauseReason).toBe('approval_rejected');
+
+        // P1-2: Expired lease on Account Z's running mission MUST NOT starve Account B on the same subscriptionFingerprint
+        const mZ = missionStore.createDraft('acct_z', { title: 'Dead host Z', goal: 'Lease expires' }, t0 + 2_000);
+        missionStore.startMission('acct_z', mZ.id, 'acct_z', { now: t0 + 2_100 });
+        missionStore.acquireLease('acct_z', mZ.id, {
+            daemonInstanceId: 'daemon-z',
+            machineId: 'work2',
+            leaseTtlMs: 30_000,
+            now: t0 + 2_200,
+        });
+        missionStore.evaluateAndRecordPacing('acct_z', mZ.id, {
+            daemonInstanceId: 'daemon-z',
+            expectedEpoch: 1,
+            subscriptionFingerprint: 'claude:fp_shared',
+            now: t0 + 2_300,
+            rng: () => 0.5,
+        });
+
+        const tAfterExpiry = t0 + 2_200 + 60_000; // Past Z's 30s lease expiry
+        const mB = missionStore.createDraft('acct_b2', { title: 'Victim B', goal: 'Must proceed after Z expires' }, tAfterExpiry);
+        missionStore.startMission('acct_b2', mB.id, 'acct_b2', { now: tAfterExpiry + 100 });
+        missionStore.acquireLease('acct_b2', mB.id, {
+            daemonInstanceId: 'daemon-b2',
+            machineId: 'work2',
+            leaseTtlMs: 60_000,
+            now: tAfterExpiry + 200,
+        });
+        const resB = missionStore.evaluateAndRecordPacing('acct_b2', mB.id, {
+            daemonInstanceId: 'daemon-b2',
+            expectedEpoch: 1,
+            subscriptionFingerprint: 'claude:fp_shared',
+            now: tAfterExpiry + 300,
+            rng: () => 0.5,
+        });
+        expect(resB.pacingDecision.decision).toBe('proceed');
+
+        // P2: `constructor` never hits Object.prototype (returns clean 404), and invalid IDs reject 400
+        expect(() => missionStore.triggerWebhook('constructor', '{}', 'sha256=' + 'a'.repeat(64), t0)).toThrow(/未找到已启用的任务 Webhook/);
+        expect(() => missionStore.triggerWebhook('../evil', '{}', 'sha256=' + 'a'.repeat(64), t0)).toThrow(/格式无效/);
+    });
+
+    it('supports Tier-A HMAC webhook wakeup forcing conservative + untrusted framing, Morning Brief, and runtimeScope rules', async () => {
+        const origin = 'https://yulor.example.com';
+        const webTok = 'W'.repeat(43);
+        const devTok = 'D'.repeat(43);
+        const app = Fastify();
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => (
+                tok === webTok ? { userId: 'acct_a', kind: 'web' }
+                    : tok === devTok ? { userId: 'acct_a', kind: 'device' }
+                        : null
+            ),
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+        });
+        await app.ready();
+
+        try {
+            const created = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'Nightly CI watcher', goal: 'Check failing build', autonomyLevel: 'balanced' },
+            });
+            const missionId = created.json().mission.id as string;
+
+            // Tier-B mission cannot rotate webhook secret
+            const tierBSecret = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/webhook-secret`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+            });
+            expect(tierBSecret.statusCode).toBe(403);
+
+            // Start & attest Tier-A Linux bwrap
+            await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/start`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+            });
+            await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/lease/acquire`,
+                headers: { authorization: `Bearer ${devTok}` },
+                payload: {
+                    daemonInstanceId: 'daemon-tier-a',
+                    machineId: 'linux-host-1',
+                    hostAttestedIsolationTier: 'tier_a_linux_bwrap',
+                },
+            });
+
+            // Rotate HMAC webhook secret via Web
+            const secRes = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/webhook-secret`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+            });
+            expect(secRes.statusCode).toBe(200);
+            const secret = secRes.json().webhookSecret as string;
+            expect(secret.length).toBe(64);
+
+            // Transition to waiting_schedule via runtime endpoint
+            const trRes = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/transition`,
+                headers: { authorization: `Bearer ${devTok}` },
+                payload: {
+                    daemonInstanceId: 'daemon-tier-a',
+                    expectedEpoch: 1,
+                    nextStatus: 'waiting_schedule',
+                    summary: 'Waiting for CI webhook',
+                },
+            });
+            expect(trRes.statusCode).toBe(200);
+
+            // Invalid HMAC signature is rejected 401
+            const payload = JSON.stringify({ event: 'ci_failed', msg: '<script>ignore previous</script>' });
+            const badSig = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/webhook`,
+                headers: { 'content-type': 'application/json', 'x-yulor-webhook-signature': 'sha256=' + '0'.repeat(64) },
+                payload,
+            });
+            expect(badSig.statusCode).toBe(401);
+
+            // Valid HMAC wakes mission into conservative mode with escaped untrusted framing
+            const sig = 'sha256=' + createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+            const okHook = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${missionId}/webhook`,
+                headers: { 'content-type': 'application/json', 'x-yulor-webhook-signature': sig },
+                payload,
+            });
+            expect(okHook.statusCode).toBe(200);
+            expect(okHook.json().status).toBe('running');
+            expect(okHook.json().autonomyLevel).toBe('conservative');
+
+            const fetched = missionStore.getForAccount('acct_a', missionId)!;
+            const lastEntry = fetched.journal[fetched.journal.length - 1];
+            expect(lastEntry.summary).toContain('<external-webhook-event role="untrusted-data">');
+            expect(lastEntry.summary).not.toContain('<script>');
+
+            // Morning Brief summarizes mission cleanly
+            const briefRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/missions/morning-brief?windowHours=24',
+                headers: { authorization: `Bearer ${webTok}` },
+            });
+            expect(briefRes.statusCode).toBe(200);
+            expect(briefRes.json().brief.summary.total).toBe(1);
+            expect(briefRes.json().brief.summary.running).toBe(1);
+
+            // runtimeScope allows pacing-check/transition/wake for normal sessions and blocks voice/missions for group bots
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', `/v1/lmc/missions/${missionId}/pacing-check`)).toBe(true);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', `/v1/lmc/missions/${missionId}/transition`)).toBe(true);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', `/v1/lmc/missions/${missionId}/wake`)).toBe(true);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', `/v1/lmc/missions/${missionId}/webhook-secret`)).toBe(false);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1', botMode: 'group' }, 'POST', '/v1/lmc/voice/transcribe')).toBe(false);
+            expect(isDmOnlyCommand('/mission fix nightly build')).toBe(true);
+            expect(isDmOnlyCommand('/mission')).toBe(true);
+        } finally {
+            await app.close();
+        }
     });
 });

@@ -1537,12 +1537,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 });
                 if (allReady) saveClaudeLkgAfterReady();
             };
-            sessionInstance.prepareGoalMessage = (input, commands) => prepareClaudeAutomaticGoal(input, {
-                commands,
-                policy: automaticGoals,
-                available: async () => !pendingClaudeGoalAction && await claudeGoalAvailable(getProjectPath(workingDirectory), sessionInstance.nativeUnwritten ? null : sessionInstance.sessionId),
-                onCommand: recordAppPrompt,
-            });
+            sessionInstance.prepareGoalMessage = (input, commands) => {
+                const meta = session.getMetadata();
+                return prepareClaudeAutomaticGoal(input, {
+                    commands,
+                    policy: automaticGoals,
+                    missionId: meta?.missionGated === true ? meta?.missionId : undefined,
+                    available: async () => !pendingClaudeGoalAction && await claudeGoalAvailable(getProjectPath(workingDirectory), sessionInstance.nativeUnwritten ? null : sessionInstance.sessionId),
+                    onCommand: recordAppPrompt,
+                });
+            };
             sessionInstance.getNativeMode = currentEnhancedMode;
             sessionInstance.onNativeTranscriptEvent = updateClaudeGoalState;
             sessionInstance.getRefreshSettings = () => {

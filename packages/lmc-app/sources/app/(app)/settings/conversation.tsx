@@ -4,6 +4,7 @@ import { Item } from '@/components/Item';
 import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
+import { VoiceAdminCard } from '@/components/lmc/VoiceAdminCard';
 import { Switch } from '@/components/Switch';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { useSettingMutable } from '@/sync/storage';
@@ -150,7 +151,8 @@ export default function ConversationSettingsScreen() {
                         showDivider={false}
                     />
                 </ItemGroup>
-
+                {/* The desktop settings dialog shows this pane, so voice options live here too. */}
+                <VoiceAdminCard />
             </ItemList>
         </SettingsMenuHost>
     );

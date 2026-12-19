@@ -127,6 +127,45 @@ function shellescape(s: string): string {
     return "'" + s.replace(/'/g, "'\\''") + "'";
 }
 
+const VIRTUAL_IFACE_NAME_RE = /^(?:docker\d*|br-|veth|virbr|vmnet|vboxnet|cni\d*|flannel|cali|kube|podman|wsl|mihomo|clash|lo\d*$)/i;
+
+/** Collect real LAN/overlay IP addresses of this host (excluding loopback, link-local, Docker/VM bridges, and fake-IP ranges) for anti-takeover enforcement. */
+export function collectPublishedHostAddresses(): string[] {
+  const seen = new Set<string>();
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const [ifaceName, entries] of Object.entries(interfaces)) {
+      if (!entries) continue;
+      if (VIRTUAL_IFACE_NAME_RE.test(ifaceName)) continue;
+      for (const iface of entries) {
+        if (!iface.address || iface.internal) continue;
+        let addr = iface.address.trim().toLowerCase();
+        const zoneIdx = addr.indexOf('%');
+        if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
+        if (addr.startsWith('::ffff:')) addr = addr.slice('::ffff:'.length);
+        if (
+          !addr
+          || addr === '::1'
+          || addr === '::'
+          || addr === '0.0.0.0'
+          || addr.startsWith('127.')
+          || addr.startsWith('169.254.')
+          || addr.startsWith('198.18.')
+          || addr.startsWith('198.19.')
+          || addr.startsWith('fe80:')
+        ) {
+          continue;
+        }
+        seen.add(addr);
+        if (seen.size >= 32) return [...seen];
+      }
+    }
+  } catch {
+    // Best-effort interface enumeration
+  }
+  return [...seen];
+}
+
 // Prepare initial metadata
 // Suffix host with `-dev` for the HAPPY_VARIANT=dev variant so the dev daemon
 // is visually distinct from the stable one in the machine list (they otherwise
@@ -149,6 +188,7 @@ export const initialMachineMetadata: MachineMetadata = {
   codexServiceTier: true,
   codexContextLimits: true,
   host: os.hostname() + hostSuffix,
+  lanAddresses: collectPublishedHostAddresses(),
   platform: os.platform(),
   happyCliVersion: packageJson.version,
   lmcCliVersion: packageJson.version,
@@ -1059,15 +1099,21 @@ export async function startDaemon(): Promise<void> {
         // A switch relaunches as the other engine on a new native thread. The
         // stored flavor still names the engine that just exited; it is the new
         // runner that writes the new one, once it is actually up.
-        // An automatic MCP reload on a brand-new empty session (no native thread ID yet)
-        // also relaunches cleanly fresh without passing an invalid `--resume`.
+        // An automatic MCP reload or waking an unstarted/worker session that has not yet
+        // created a native thread ID (e.g. archived after a config rejection before turn 1)
+        // relaunches cleanly fresh on the same LMC session ID without passing an invalid `--resume`.
+        // Whenever a native thread ID exists, `--resume <id>` is strictly preserved.
         const target = effectiveOptions?.engine ?? metadata.flavor;
         const hasNativeThreadId = target === 'agy'
           ? Boolean(metadata.agyConversationId)
           : target === 'codex'
             ? Boolean(metadata.codexThreadId)
             : Boolean(metadata.claudeSessionId);
-        const startFreshWithoutNativeId = !isEngineSwitch && !hasNativeThreadId && Boolean(options?.autoReload);
+        const startFreshWithoutNativeId = !isEngineSwitch && !hasNativeThreadId && (
+          Boolean(options?.autoReload)
+          || Boolean(options?.allowFreshWhenUnstarted)
+          || metadata.orchestration?.role === 'worker'
+        );
         const launch = buildResumeLaunch(
           { id: happySessionId, active: true, metadata: { ...metadata, flavor: target } },
           { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: isEngineSwitch || startFreshWithoutNativeId },
@@ -1320,9 +1366,14 @@ export async function startDaemon(): Promise<void> {
           : target === 'codex'
             ? Boolean(metadata.codexThreadId)
             : Boolean(metadata.claudeSessionId);
+        const startFreshWithoutNativeId = !hasNativeThreadId && (
+          options.autoReload === true
+          || options.allowFreshWhenUnstarted === true
+          || metadata.orchestration?.role === 'worker'
+        );
         const launch = buildResumeLaunch(
           { id: sessionId, active: true, metadata: { ...metadata, flavor: target } },
-          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: options.engine !== undefined || (!hasNativeThreadId && options.autoReload === true) },
+          { startedBy: 'daemon', claudeStartingMode: 'remote', startFresh: options.engine !== undefined || startFreshWithoutNativeId },
         );
         await fs.access(launch.cwd);
         if (target === 'codex') {
@@ -1440,6 +1491,7 @@ export async function startDaemon(): Promise<void> {
     }
     const startupMachineMetadata: MachineMetadata = {
       ...initialMachineMetadata,
+      lanAddresses: collectPublishedHostAddresses(),
       defaultWorkspaceDir: currentDefaultWorkspaceDir,
       defaultDownloadDir: currentDefaultDownloadDir,
       engineLogin: { claude: true, codex: true, agy: Boolean(findAgyBin()) },

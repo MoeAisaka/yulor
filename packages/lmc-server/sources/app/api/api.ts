@@ -85,7 +85,7 @@ export async function startApi(opts: StartApiOptions = {}) {
         reply.header('X-Content-Type-Options', 'nosniff');
         reply.header('X-Frame-Options', 'DENY');
         reply.header('Referrer-Policy', 'same-origin');
-        reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        reply.header('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     });
 
     // Required for local-mode attachment uploads (PUT /v1/sessions/:id/attachments/:file).

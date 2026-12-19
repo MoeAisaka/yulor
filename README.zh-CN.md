@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.73` 里程碑新特性（`Agent 1.2.306`）**：**互联网全场景文件在线预览**（覆盖 30+ 办公/压缩包/图表/研发/通信格式：`.pptx`/`.odp`、带图 `.docx`、格式化分页 `.xlsx`/`.xls`、`.odt`/`.ods`/`.rtf`、`.zip`/`.tar`/`.tgz`/`.gz` 单层包内预览、自托管版本化 `pdf.js` 全端渲染、`.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`、`.ipynb`/`.har`/`.diff`/YAML-TOML-XML-plist 树/`.log`、`.epub`/`.eml`/`.ics`/`.vcf`/字幕/字体样张，分级 32/48/100 MiB 预览上限与只读 CodeMirror 高亮）、**多部门算力池与实时看板**（每池独立应急溢出开关、成员调池历史会话自动迁回、钉钉全量组织树递归同步、管理员独立「算力池实时看板」与按池/部门/成员三向统计）、**全栈四阶段纵深安全加固**（Linux 共享会话 `bwrap` 挂载/PID/TMPDIR 隔离、Yulor Companion `1.7.1` 无 Shell 文件打开与可选 `argv-allowlist`、分层 CSP、共创审核防篡改、大包前置鉴权与非 root 容器）、**贡献天梯 v3 与站内产品反馈板**（MySQL 分桶秒开、六维雷达与 7 维榜单、管理员三重反馈提醒、侧栏单行「会话｜项目」与全站纯 GPU 动效），以及**全类型时区定时巡检、1 GiB 跨机迁移预算与原生 Claude 超长消息落盘唤醒修复**。
+> **`v2.10.78` 里程碑新特性（`Agent 1.2.310`）**：**全员无人值守自主推进与确定性安全底座（Autopilot Missions）**（Web 独占鉴权与 CSRF 控制面、服务端单调时钟 Fencing 租约、默认拒绝三引擎红灯闸门、闭包感知 SHA-256 信任账本、确定性生命周期钩子、Linux 双态 `bwrap` 隔离沙箱、跨账号同订阅槽位并发 = 1 与人工让路/自然冷却/错峰唤醒防自动化节流、移动端红灯审批卡片与钉钉私聊 `/mission` 草稿入口）、**全栈双向语音转写**（仅完全管理员可配的自托管 Whisper 内存流式代理与可选桌面端浏览器语音识别）、**互联网全场景与专业文件在线预览二期**（纯前端零依赖 OLE2 `.doc`/`.ppt`/`.xls`、隔离 Worker `.psd`/`.tif`/`.sqlite`/`.parquet`、零外联 3D `.glb`/`.gltf`/`.stl`/`.obj`、`.ai`/`.heic` 及可选 LGPL `libheif-js` 外挂，覆盖 40+ 办公/设计/数据/压缩包/研发格式）、**研发交付闭环与按项目 E2EE 成本归因**（文件与块级暂存、安全推送/通用 PR、一键异构跨模型 Diff 复审、匿名 HMAC `projectKey` 与 `workerMaxEffort`）、**多部门算力池与实时看板**，以及 **Worker 自动唤醒根治与按账号隔离的宿主机防接管纵深防护**。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
