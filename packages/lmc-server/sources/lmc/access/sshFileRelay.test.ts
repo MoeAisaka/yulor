@@ -62,29 +62,46 @@ describe('sshFileRelayStore', () => {
             code: 'file_too_large',
         });
 
-        // Two chunked/max-sized uploads consume the full 96 MiB budget & 2 slots
-        const r1 = sshFileRelayStore.reserveUpload(undefined, now);
-        const r2 = sshFileRelayStore.reserveUpload(undefined, now);
-        expect(r1.ok).toBe(true);
-        expect(r2.ok).toBe(true);
-        if (!r1.ok || !r2.ok) return;
+        // Two chunked/max-sized uploads consume 200 MiB of the 256 MiB decoded budget
+        const reservations: Array<{ id: string; release: () => void }> = [];
+        for (let i = 0; i < 2; i++) {
+            const res = sshFileRelayStore.reserveUpload(undefined, now);
+            expect(res.ok).toBe(true);
+            if (!res.ok) return;
+            reservations.push(res.reservation);
+        }
 
-        // Third concurrent request is rejected before body parsing
+        // Third chunked (unknown Content-Length -> 100 MiB worst-case) exceeds 256 MiB budget
+        expect(sshFileRelayStore.reserveUpload(undefined, now)).toEqual({
+            ok: false,
+            code: 'relay_busy',
+        });
+
+        // Two more small uploads fill the remaining slots up to 4, then the 5th hits slot cap
+        for (let i = 0; i < 2; i++) {
+            const small = sshFileRelayStore.reserveUpload(1024, now);
+            expect(small.ok).toBe(true);
+            if (!small.ok) return;
+            reservations.push(small.reservation);
+        }
         expect(sshFileRelayStore.reserveUpload(1024, now)).toEqual({
             ok: false,
             code: 'relay_busy',
         });
 
-        // Converting r1 into a staged entry transfers its byte reservation cleanly without double counting
+        // Converting reservations[0] into a staged entry transfers its byte reservation cleanly without double counting
+        const [r1, ...rest] = reservations;
+        for (const r of rest.slice(1)) r.release();
+        const r2 = rest[0];
         const buf = Buffer.alloc(1024, 7);
-        expect(sshFileRelayStore.canAccept(buf.length, r1.reservation.id, now)).toEqual({ ok: true });
+        expect(sshFileRelayStore.canAccept(buf.length, r1.id, now)).toEqual({ ok: true });
         const staged = sshFileRelayStore.create({
             accountId: 'member-1',
             hostOwnerId: 'owner-host-1',
             machineId: 'machine-1',
             alias: 'office-win',
             buf,
-            reservationId: r1.reservation.id,
+            reservationId: r1.id,
             now,
         });
         expect(staged.ok).toBe(true);
@@ -93,9 +110,9 @@ describe('sshFileRelayStore', () => {
 
         // Cleanup restores slots & byte counters completely (release is idempotent)
         if (staged.ok) sshFileRelayStore.release(staged.ticket);
-        r1.reservation.release();
-        r1.reservation.release();
-        r2.reservation.release();
+        r1.release();
+        r1.release();
+        r2.release();
         expect(sshFileRelayStore.activeBytes).toBe(0);
         expect(sshFileRelayStore.reservedInFlightBytes).toBe(0);
         expect(sshFileRelayStore.activeUploadSlots).toBe(0);

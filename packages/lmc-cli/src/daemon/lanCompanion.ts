@@ -894,14 +894,14 @@ function detectDesktopAvailable(config) {
   return Boolean(info.display || info.waylandDisplay);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolveBody, rejectBody) => {
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        rejectBody(Object.assign(new Error('Request body exceeds 5MB limit'), { statusCode: 413 }));
+      if (total > maxBytes) {
+        rejectBody(Object.assign(new Error('Request body exceeds ' + Math.round(maxBytes / (1024 * 1024)) + 'MB limit'), { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -6086,7 +6086,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
     }
 
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, urlPath === '/rpc/file/open' ? 140 * 1024 * 1024 : MAX_BODY_BYTES);
     let result;
     switch (urlPath) {
       case '/rpc/fs/list': result = await handleFsList(body, policy); break;
@@ -6171,7 +6171,7 @@ const server = http.createServer(async (req, res) => {
             return { ok: false, error: 'missing_content' };
           }
           const buf = Buffer.from(body.contentBase64, 'base64');
-          if (buf.length > 48 * 1024 * 1024) {
+          if (buf.length > 100 * 1024 * 1024) {
             return { ok: false, error: 'file_too_large' };
           }
           const dir = path.join(os.homedir(), 'Downloads', 'Yulor');

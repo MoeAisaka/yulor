@@ -36,8 +36,8 @@ export type UploadedAttachment = {
 };
 
 export const MAX_IMAGES_PER_MESSAGE = 20;
-/** Images are model input. */
-export const MAX_FILE_SIZE = 10 * 1024 * 1024;
+/** Images are model input (25 MB accommodates high-res Retina PNGs and photos). */
+export const MAX_FILE_SIZE = 25 * 1024 * 1024;
 /** Anything else is delivered to the session's Mac; the center accepts 50MB. */
 export const MAX_ATTACHMENT_FILE_SIZE = 50 * 1024 * 1024;
 

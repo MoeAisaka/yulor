@@ -16,7 +16,7 @@ import type { LeaderboardUsageEvent, LeaderboardWindow } from './board';
 const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 export const SAFE_EXTERNAL_SOURCE_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_SOURCES = 32;
-const MAX_BUCKETS_PER_SOURCE = 50_000;
+const MAX_BUCKETS_PER_SOURCE = 250_000;
 const MAX_BUCKET_SPAN_MS = 24 * 3_600_000;
 const MAX_TIMESTAMP_MS = 9_000_000_000_000;
 const CHANNELS = ['yulor_web', 'dingtalk_dm', 'dingtalk_group'] as const;

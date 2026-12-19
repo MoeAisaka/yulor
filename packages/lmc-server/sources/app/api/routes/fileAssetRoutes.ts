@@ -37,7 +37,7 @@ export function fileAssetRoutes(app: Fastify) {
         const matches = (f: NonNullable<typeof existing>) => f.accountId === request.userId && f.size === BigInt(size) && f.keyMode === keyMode && Buffer.from(f.ownerKey).equals(bytes);
         if (existing) return matches(existing) ? reply.send({ id }) : reply.code(409).send({ error: 'File identity conflict' });
         // Bound abandoned uploads; this is a backstop, not a subscription quota.
-        if (await db.fileAsset.count({ where: { accountId: request.userId, state: 'uploading' } }) >= 32) return reply.code(429).send({ error: 'Too many unfinished uploads' });
+        if (await db.fileAsset.count({ where: { accountId: request.userId, state: 'uploading' } }) >= 128) return reply.code(429).send({ error: 'Too many unfinished uploads' });
         try {
             await db.fileAsset.create({ data: { id, accountId: request.userId, runtimeSessionId: (request as any).runtimeScope?.sessionId ?? null, size: BigInt(size), partCount: Math.max(1, Math.ceil(size / FILE_ASSET_PART_SIZE)), keyMode, ownerKey: bytes } });
         } catch (error) {

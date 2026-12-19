@@ -493,12 +493,12 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
         }
     });
 
-    it("enforces the per-session byte quota (default 4 GiB) with 413", async () => {
+    it("enforces the per-session byte quota (default 32 GiB) with 413", async () => {
         seedSession("s1", "u1");
         app = await createApp();
-        // Simulated stored usage just under the 4 GiB cap (the mock only reads lengths).
+        // Simulated stored usage just under the 32 GiB cap (the mock only reads lengths).
         const big = Buffer.alloc(1);
-        Object.defineProperty(big, 'length', { value: 4 * 1024 * 1024 * 1024 - 4 });
+        Object.defineProperty(big, 'length', { value: 32 * 1024 * 1024 * 1024 - 4 });
         state.uploads.set("sessions/s1/attachments/existing.enc", big);
         const res = await app.inject({
             method: "PUT",

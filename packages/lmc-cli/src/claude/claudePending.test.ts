@@ -26,4 +26,21 @@ const busy=[{message:'report from worker',hash:'new-model',mode:{model:'new-mode
 const busySession={...session,queue:{waitForMessagesAndGetAsString:async()=>busy.shift()}};
 const runBusy=factory(busySession,{handleModeChange:async()=>{}},{debug:()=>{}},async()=>[],()=>'',()=> 'image/png',decideQueryBoundary,new Map([['task',{}]]));
 expect((await runBusy.next())?.message).toBe('report from worker');
+
+// Oversized images (>7 MiB raw) must still land in the inbox without inlining a base64 image block
+// that would exceed Anthropic Vision's 10 MB base64 limit and poison the conversation.
+let largeSaves = 0;
+const largeBatches = [{
+    message: 'inspect large photo',
+    hash: 'old',
+    mode: { model: 'old' },
+    attachments: [{ name: 'huge.png', data: new Uint8Array(8 * 1024 * 1024), mimeType: 'image/png' }],
+}];
+const largeSession = { ...session, queue: { waitForMessagesAndGetAsString: async () => largeBatches.shift() } };
+const runLarge = factory(largeSession, { handleModeChange: async () => {} }, { debug: () => {} }, async () => { largeSaves++; return ['/tmp/huge.png']; }, () => '\n[saved:/tmp/huge.png]', () => 'image/png', decideQueryBoundary, new Map());
+const largeResult = await runLarge.next();
+expect(largeSaves).toBe(1);
+expect(largeResult.message).toHaveLength(1);
+expect(largeResult.message[0].type).toBe('text');
+expect(largeResult.message[0].text).toContain('/tmp/huge.png');
 });

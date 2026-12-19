@@ -745,8 +745,8 @@ export function CustomExtensionOverlay({
     const handleImportWebFile = React.useCallback(async (file: File | null | undefined) => {
         if (!file) return;
         setError(null);
-        if (file.size > 128 * 1024) {
-            setError(zh ? '文件大小超过 128 KB 上限，请精简后再导入' : 'File exceeds 128 KB limit');
+        if (file.size > 512 * 1024) {
+            setError(zh ? '文件大小超过 512 KB 上限，请精简后再导入' : 'File exceeds 512 KB limit');
             return;
         }
         try {

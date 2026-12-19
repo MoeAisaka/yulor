@@ -2720,8 +2720,8 @@ export const marketplaceStore = {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
         }
         const state = readState();
-        if (Object.keys(state.adminItems).length >= 200) {
-            throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 200 个自定义能力项');
+        if (Object.keys(state.adminItems).length >= 1000) {
+            throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 1000 个自定义能力项');
         }
         const id = input.id ?? slugifyId(`team-${input.kind}`, input.name);
         if (!SAFE_ITEM_ID_RE.test(id)) throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');

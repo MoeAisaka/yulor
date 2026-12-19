@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const MAX_LOCAL_OPEN_BYTES = 48 * 1024 * 1024;
+export const MAX_LOCAL_OPEN_BYTES = 100 * 1024 * 1024;
 const MAX_BROWSE_DIRS = 200;
 
 export type LocalFileOpenMode = 'save' | 'reveal' | 'open';
@@ -336,12 +336,12 @@ export async function saveAndOpenLocalFile(
 
     const estimatedBytes = Math.floor((params.contentBase64.length * 3) / 4);
     if (estimatedBytes > MAX_LOCAL_OPEN_BYTES + 1024) {
-        return { ok: false, error: '文件超过 48 MB 快捷打开上限，请改用浏览器直接下载。' };
+        return { ok: false, error: '文件超过 100 MB 快捷打开上限，请改用浏览器直接下载。' };
     }
 
     const buf = Buffer.from(params.contentBase64, 'base64');
     if (buf.length > MAX_LOCAL_OPEN_BYTES) {
-        return { ok: false, error: '文件超过 48 MB 快捷打开上限，请改用浏览器直接下载。' };
+        return { ok: false, error: '文件超过 100 MB 快捷打开上限，请改用浏览器直接下载。' };
     }
 
     const platform = options?.platform ?? process.platform;

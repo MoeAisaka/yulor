@@ -17,12 +17,17 @@ describe('buildResponseCsp and Fastify CSP hook behavior', () => {
         expect(csp).not.toContain("'unsafe-eval'");
         expect(csp).not.toMatch(/script-src[^;]*\bblob:/);
         expect(csp).not.toMatch(/script-src[^;]*\bdata:/);
+        expect(csp).toContain("img-src 'self' data: blob: https: http:");
+        expect(csp).toContain("media-src 'self' data: blob: https:");
         expect(csp).toContain("worker-src 'self' blob:");
         expect(csp).toContain("frame-src 'self' blob: data: http://localhost:* http://127.0.0.1:* https:");
-        expect(csp).toContain("connect-src 'self' blob: data: wss://yulor.example.test");
+        expect(csp).toContain("connect-src 'self' blob: data: https: wss: wss://yulor.example.test");
         expect(csp).toContain("object-src 'none'");
         expect(csp).toContain("base-uri 'self'");
         expect(csp).toContain("frame-ancestors 'none'");
+
+        const lanHttpCsp = buildResponseCsp('/', 'http://192.0.2.10:3005');
+        expect(lanHttpCsp).toContain("connect-src 'self' blob: data: https: wss: http: ws: ws://192.0.2.10:3005");
     });
 
     it('applies split CSP onRequest while allowing route-specific CSP overrides to win', async () => {

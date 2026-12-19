@@ -2,7 +2,7 @@
  * Image picker hook for attaching images to messages.
  *
  * Wraps expo-image-picker with permission handling and thumbhash generation.
- * Enforces limits: max 20 images per message, 10MB per file.
+ * Enforces limits: max 20 images per message, 25MB per image, 50MB per file.
  *
  * Note: fileSize from expo-image-picker is optional — some platforms do not
  * provide it (returns undefined → size=0). Such files pass the client-side

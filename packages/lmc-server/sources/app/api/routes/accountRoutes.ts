@@ -12,7 +12,7 @@ import { usageAnalyticsRoutes } from '../usageAnalytics';
 import { lmcAuth } from '@/lmc/auth';
 import { decryptSettingsBlob, detectCatastrophicSettingsWipe } from './accountSettingsGuard';
 
-const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+const AVATAR_MAX_BYTES = 8 * 1024 * 1024;
 
 export function accountRoutes(app: Fastify) {
     usageAnalyticsRoutes(app);
@@ -85,7 +85,7 @@ export function accountRoutes(app: Fastify) {
             if (!match) return reply.code(400).send({ error: 'Unsupported avatar image' });
             const bytes = Buffer.from(match[2], 'base64');
             if (bytes.length === 0 || bytes.length > AVATAR_MAX_BYTES) {
-                return reply.code(413).send({ error: 'Avatar image too large (max 2MB)' });
+                return reply.code(413).send({ error: 'Avatar image too large (max 8MB)' });
             }
             if (!isLocalStorage()) {
                 return reply.code(501).send({ error: 'Avatar upload requires local file storage' });

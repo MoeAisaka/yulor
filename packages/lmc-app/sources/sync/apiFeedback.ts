@@ -18,8 +18,8 @@ export type FeedbackSort = (typeof FEEDBACK_SORTS)[number];
 
 export const FEEDBACK_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type FeedbackImageType = (typeof FEEDBACK_IMAGE_TYPES)[number];
-export const FEEDBACK_MAX_IMAGES = 3;
-export const FEEDBACK_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+export const FEEDBACK_MAX_IMAGES = 6;
+export const FEEDBACK_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const FEEDBACK_TITLE_MIN = 2;
 export const FEEDBACK_TITLE_MAX = 120;
 export const FEEDBACK_DESCRIPTION_MAX = 4000;
@@ -151,8 +151,8 @@ export const createFeedback = (input: FeedbackCreateInput) =>
             env: input.env ?? null,
             attachments: input.attachments ?? [],
         }),
-        // Screenshots (up to 3 × 2 MB as base64) need more than the default 15s on slow links.
-        signal: AbortSignal.timeout(60_000),
+        // Screenshots (up to 6 × 10 MB as base64) need more than the default 15s on slow links.
+        signal: AbortSignal.timeout(120_000),
     });
 
 export const toggleFeedbackVote = (id: string) =>
@@ -202,7 +202,7 @@ export function revokeFeedbackAttachmentBlobUrl(blobUrl: string | null | undefin
 
 export type FeedbackImageRejection = 'type' | 'size' | 'count';
 
-/** Client-side mirror of the server's screenshot rules (PNG/JPEG/WEBP, ≤ 2 MB, ≤ 3). */
+/** Client-side mirror of the server's screenshot rules (PNG/JPEG/WEBP, ≤ 10 MB, ≤ 6). */
 export function validateFeedbackImage(file: { type?: string | null; size?: number | null }, existingCount: number): FeedbackImageRejection | null {
     if (existingCount >= FEEDBACK_MAX_IMAGES) return 'count';
     if (!file.type || !(FEEDBACK_IMAGE_TYPES as readonly string[]).includes(file.type)) return 'type';

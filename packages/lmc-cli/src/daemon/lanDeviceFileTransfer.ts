@@ -745,14 +745,14 @@ export async function fetchRelayFileBase64(opts: {
             {
                 responseType: 'arraybuffer',
                 headers: { Authorization: `Bearer ${opts.deviceToken}` },
-                timeout: 45_000,
+                timeout: 120_000,
                 maxContentLength: MAX_LOCAL_OPEN_BYTES + 1024 * 1024,
                 maxBodyLength: MAX_LOCAL_OPEN_BYTES + 1024 * 1024,
             },
         );
         const buf = Buffer.from(res.data);
         if (buf.length > MAX_LOCAL_OPEN_BYTES) {
-            return { ok: false, error: '文件超过 48 MB 传输上限，请改用「下载到此设备」。' };
+            return { ok: false, error: '文件超过 100 MB 传输上限，请改用「下载到此设备」。' };
         }
         return { ok: true, buf, contentBase64: buf.toString('base64') };
     } catch (err) {
@@ -821,11 +821,11 @@ export async function saveFileToBoundLanDevice(opts: {
     } else if (typeof opts.contentBase64 === 'string' && opts.contentBase64.trim()) {
         const est = Math.floor((opts.contentBase64.length * 3) / 4);
         if (est > MAX_LOCAL_OPEN_BYTES + 1024) {
-            return { ok: false, error: '文件超过 48 MB 传输上限，请改用「下载到此设备」。' };
+            return { ok: false, error: '文件超过 100 MB 传输上限，请改用「下载到此设备」。' };
         }
         buf = Buffer.from(opts.contentBase64, 'base64');
         if (buf.length > MAX_LOCAL_OPEN_BYTES) {
-            return { ok: false, error: '文件超过 48 MB 传输上限，请改用「下载到此设备」。' };
+            return { ok: false, error: '文件超过 100 MB 传输上限，请改用「下载到此设备」。' };
         }
         contentBase64 = opts.contentBase64;
     } else {
@@ -917,7 +917,7 @@ export async function saveFileToBoundLanDevice(opts: {
         }
     }
 
-    // 2. SSH atomic write path (handles > 3.8 MB files up to 48 MB & SSH-only bound PCs).
+    // 2. SSH atomic write path (handles > 3.8 MB files up to 100 MB & SSH-only bound PCs).
     const remoteCommand = device.os === 'windows'
         ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(buildWindowsSaveScript({ safeName, targetDir: rawTargetDir, defaultDownloadDir: rawDefaultDir }))}`
         : buildPosixSaveCommand({ safeName, targetDir: rawTargetDir, defaultDownloadDir: rawDefaultDir });
@@ -927,7 +927,7 @@ export async function saveFileToBoundLanDevice(opts: {
         alias: device.alias,
         remoteCommand,
         stdinText: contentBase64,
-        timeoutMs: 60_000,
+        timeoutMs: 120_000,
     });
     if (sshRes.timedOut) {
         return { ok: false, error: `向「${device.alias}」传输文件超时，请检查局域网连接后重试` };

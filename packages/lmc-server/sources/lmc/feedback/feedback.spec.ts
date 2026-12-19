@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
+import { connect as netConnect } from 'node:net';
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -308,7 +309,7 @@ describe('feedback board store and Fastify routes', () => {
             });
             expect(invalidAtLimit.statusCode).toBe(400);
 
-            // Missing token returns 401; >3 attachments & >2MiB attachment return 400
+            // Missing token returns 401; >6 attachments & >10MiB attachment return 400
             const unauth = await app.inject({ method: 'GET', url: '/v1/lmc/feedback' });
             expect(unauth.statusCode).toBe(401);
             const tooManyAtts = await app.inject({
@@ -317,12 +318,12 @@ describe('feedback board store and Fastify routes', () => {
                 headers: { authorization: 'Bearer member-a-web' },
                 payload: {
                     category: 'bug',
-                    title: 'Four attachments rejected',
-                    attachments: [1, 2, 3, 4].map(() => ({ mimeType: 'image/png', base64: VALID_PNG.toString('base64') })),
+                    title: 'Seven attachments rejected',
+                    attachments: [1, 2, 3, 4, 5, 6, 7].map(() => ({ mimeType: 'image/png', base64: VALID_PNG.toString('base64') })),
                 },
             });
             expect(tooManyAtts.statusCode).toBe(400);
-            const bigPng = Buffer.concat([VALID_PNG, Buffer.alloc(2 * 1024 * 1024 + 64, 1)]);
+            const bigPng = Buffer.concat([VALID_PNG, Buffer.alloc(10 * 1024 * 1024 + 64, 1)]);
             const tooLargeAtt = await app.inject({
                 method: 'POST',
                 url: '/v1/lmc/feedback',
@@ -335,6 +336,30 @@ describe('feedback board store and Fastify routes', () => {
             });
             expect(tooLargeAtt.statusCode).toBe(400);
             expect(readdirSync(dir).filter((f) => f !== 'aaaaaaaaaaaaaaaa.png')).toEqual([]);
+
+            // Unauthenticated malformed JSON must be rejected with 401 in onRequest BEFORE body parsing
+            const unauthCreate = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { 'content-type': 'application/json' },
+                payload: '{"broken":',
+            });
+            expect(unauthCreate.statusCode).toBe(401);
+
+            // Hi-res 3 MiB screenshot + up to 6 screenshots succeed under relaxed 10 MiB / 6-image limit
+            const hiResPng = Buffer.concat([VALID_PNG, Buffer.alloc(3 * 1024 * 1024, 2)]);
+            const okHiRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+                payload: {
+                    category: 'ux',
+                    title: 'Hi-res Retina screenshot accepted',
+                    attachments: [{ mimeType: 'image/png', base64: hiResPng.toString('base64') }],
+                },
+            });
+            expect(okHiRes.statusCode).toBe(201);
+            expect(feedbackStore.totalAttachmentBytes()).toBeGreaterThanOrEqual(hiResPng.length);
 
             // Group-bot attachment GET is 403
             const groupAtt = await app.inject({
@@ -532,6 +557,61 @@ describe('feedback board store and Fastify routes', () => {
             expect(realtimeIds).toEqual([['acc-admin', 'acc-coadmin', 'acc-coadmin-2']]);
             expect(webPushes.map((p) => p.accountId)).toEqual(['acc-admin', 'acc-coadmin', 'acc-coadmin-2']);
             expect(dingtalkDms).toEqual([{ userId: 'dt-admin', title: '新产品反馈 · Bug' }]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('does not leak admission slots when clients disconnect during async onRequest auth on a real TCP socket', async () => {
+        const app = Fastify();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => {
+                await new Promise((resolve) => setTimeout(resolve, 35));
+                return TOKENS[token] ?? null;
+            },
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => MEMBERS,
+            now: () => clock,
+        });
+        await app.listen({ port: 0, host: '127.0.0.1' });
+        try {
+            const addr = app.server.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            expect(port).toBeGreaterThan(0);
+
+            // Disconnect 6 times (> 4 max slots) while verifyToken is still awaiting.
+            for (let i = 0; i < 6; i++) {
+                await new Promise<void>((resolve, reject) => {
+                    const sock = netConnect({ host: '127.0.0.1', port }, () => {
+                        sock.write(
+                            'POST /v1/lmc/feedback HTTP/1.1\r\n'
+                            + `Host: 127.0.0.1:${port}\r\n`
+                            + 'Authorization: Bearer member-a-web\r\n'
+                            + 'Content-Type: application/json\r\n'
+                            + 'Content-Length: 4096\r\n'
+                            + '\r\n{"category":"bug","title":"aborted',
+                        );
+                        setTimeout(() => {
+                            sock.destroy();
+                            resolve();
+                        }, 10);
+                    });
+                    sock.on('error', reject);
+                });
+            }
+            // Wait for every in-flight auth promise to resolve after socket teardown.
+            await new Promise((resolve) => setTimeout(resolve, 90));
+
+            const ok = await fetch(`http://127.0.0.1:${port}/v1/lmc/feedback`, {
+                method: 'POST',
+                headers: {
+                    Authorization: 'Bearer member-a-web',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ category: 'bug', title: 'Slot still free after disconnects' }),
+            });
+            expect(ok.status).toBe(201);
         } finally {
             await app.close();
         }

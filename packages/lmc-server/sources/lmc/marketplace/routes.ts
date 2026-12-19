@@ -285,14 +285,14 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return probeMarketplaceMcpItem(target);
         });
 
-        scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 128 * 1024 }, async (req) => {
+        scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(CustomItemInputSchema, req.body);
             const item = marketplaceStore.createPersonalItem(actor.id, input, actor.role);
             return { item };
         });
 
-        scope.patch('/v1/lmc/marketplace/custom/:id', { bodyLimit: 128 * 1024 }, async (req) => {
+        scope.patch('/v1/lmc/marketplace/custom/:id', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
@@ -357,7 +357,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return result;
         });
 
-        scope.post('/v1/lmc/marketplace/workflows/:id/render', { bodyLimit: 32 * 1024 }, async (req) => {
+        scope.post('/v1/lmc/marketplace/workflows/:id/render', { bodyLimit: 256 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const body = parse(WorkflowRenderInputSchema, req.body ?? {});
@@ -388,7 +388,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             };
         });
 
-        scope.post('/v1/lmc/marketplace/prompt-optimize', { bodyLimit: 32 * 1024 }, async (req) => {
+        scope.post('/v1/lmc/marketplace/prompt-optimize', { bodyLimit: 256 * 1024 }, async (req) => {
             await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(PromptOptimizeInputSchema, req.body);
             return optimizePrompt(input);
@@ -421,7 +421,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return result;
         });
 
-        scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 128 * 1024 }, async (req) => {
+        scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireMarketplaceManager(req);
             const input = parse(CustomItemInputSchema, req.body);
             const created = marketplaceStore.createAdminCatalogItem(actor.id, input, actor.role);
@@ -433,7 +433,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { item: marketplaceStore.getView(actor.id, actor.role).items.find((i) => i.id === created.id) };
         });
 
-        scope.patch('/v1/lmc/marketplace/admin/items/:id', { bodyLimit: 128 * 1024 }, async (req) => {
+        scope.patch('/v1/lmc/marketplace/admin/items/:id', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
@@ -566,7 +566,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, isGroupBotSession(actor) ? { groupSafeOnly: true } : undefined);
         });
 
-        scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 2 * 1024 * 1024 }, async (req) => {
+        scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['device', 'session']);
             const report = parse(LocalInventoryReportSchema, req.body ?? {});
             return marketplaceStore.reportLocalInventory(actor.id, actor.role, report);

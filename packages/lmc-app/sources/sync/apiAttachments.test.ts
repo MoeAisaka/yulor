@@ -82,10 +82,10 @@ describe('requestAttachmentUpload', () => {
             credentials,
             'session-1',
             'photo.jpg',
-            11 * 1024 * 1024,
+            51 * 1024 * 1024,
         ));
 
-        expect(error.message).toBe('Attachment too large (max 10MB)');
+        expect(error.message).toBe('Attachment too large (max 50MB)');
         expect(getAttachmentDiagnostic(error)).toEqual({
             leg: 'request-upload',
             method: 'POST',

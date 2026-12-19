@@ -12,9 +12,9 @@ import { AccessError } from './policy';
 
 export const SAFE_SESSION_ID = /^[\w-]{1,191}$/;
 const SAFE_NATIVE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
-export const MAX_PUSH_BYTES = 4 * 1024 * 1024;
-export const MAX_FULL_PUSH_BYTES = 8 * 1024 * 1024;
-export const MAX_VAULT_BYTES = 64 * 1024 * 1024;
+export const MAX_PUSH_BYTES = 16 * 1024 * 1024;
+export const MAX_FULL_PUSH_BYTES = 32 * 1024 * 1024;
+export const MAX_VAULT_BYTES = 256 * 1024 * 1024;
 export const MAX_INCREMENTAL_CHUNKS = 32;
 export const STALE_VAULT_MS = 30 * 24 * 60 * 60 * 1000;
 

@@ -12,8 +12,9 @@ import { FEEDBACK_ATTACHMENT_MIMES, FEEDBACK_CATEGORIES, FEEDBACK_STATUSES } fro
  */
 
 export const MAX_FEEDBACK_ITEMS = 1_000;
-export const MAX_FEEDBACK_ATTACHMENT_BYTES = 2 * 1024 * 1024;
-export const MAX_FEEDBACK_ATTACHMENTS_PER_ITEM = 3;
+export const MAX_FEEDBACK_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_FEEDBACK_ATTACHMENTS_PER_ITEM = 6;
+export const MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_FEEDBACK_COMMENTS_PER_ITEM = 100;
 export const SAFE_ATTACHMENT_NAME_RE = /^[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/;
 
@@ -318,6 +319,16 @@ export const feedbackStore = {
 
     removeAttachments(attachments: readonly FeedbackAttachmentRecord[]): void {
         unlinkAttachments(attachments);
+    },
+
+    totalAttachmentBytes(): number {
+        let total = 0;
+        for (const item of loadItemsCached().items) {
+            for (const att of item.attachments) {
+                total += att.size;
+            }
+        }
+        return total;
     },
 
     ensureAttachmentDir(): string {

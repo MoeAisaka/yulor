@@ -147,10 +147,13 @@ function isBlockedPreviewHost(hostname: string): boolean {
 
 /** Dev-server executables preview_start may launch. Anything else (or a shell) is refused. */
 const PREVIEW_EXECUTABLE_ALLOWLIST: ReadonlySet<string> = new Set([
-    'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'deno',
-    'vite', 'next', 'nuxt', 'astro', 'expo',
-    'python', 'python3', 'uv', 'uvicorn', 'gunicorn', 'flask',
-    'ruby', 'bundle', 'go', 'cargo', 'php', 'java', 'dotnet',
+    'npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx', 'corepack', 'node', 'deno',
+    'vite', 'next', 'nuxt', 'astro', 'expo', 'storybook', 'turbo', 'nx', 'wrangler',
+    'webpack', 'parcel', 'rspack', 'vitepress', 'docusaurus', 'nodemon', 'concurrently',
+    'python', 'python3', 'uv', 'uvicorn', 'gunicorn', 'flask', 'fastapi', 'streamlit', 'gradio',
+    'poetry', 'pipenv', 'pdm', 'mkdocs', 'quarto',
+    'ruby', 'bundle', 'rails', 'jekyll', 'go', 'air', 'cargo', 'trunk', 'mdbook',
+    'php', 'java', 'gradle', 'mvn', 'dotnet', 'mix', 'hugo', 'flutter', 'dart',
     'http-server', 'serve', 'caddy', 'nginx', 'live-server', 'esbuild', 'tsx', 'ts-node',
 ]);
 /** Shell control syntax that never belongs in a dev-server command line. */
@@ -161,6 +164,7 @@ const PREVIEW_SHELL_METACHAR_RE = /;|&|\||`|\$\(|>|<|\r|\n|\0/;
  */
 const PREVIEW_WIN_METACHAR_RE = /[%^"\\()!]/;
 const PREVIEW_LOCAL_BIN_RE = /^\.\/node_modules\/\.bin\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PREVIEW_LOCAL_VENV_BIN_RE = /^\.\/\.?venv\/(?:bin|Scripts)\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 const PREVIEW_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/s;
 /** Leading KEY=VALUE assignments that could inject code into the launched runtime. */
 const PREVIEW_ENV_KEY_DENY_RE = new RegExp([
@@ -174,9 +178,48 @@ const PREVIEW_ENV_KEY_DENY_RE = new RegExp([
 ].join(''), 'i');
 /** Host variables kept for the dev server; everything else (tokens, keys, agent credentials) is dropped. */
 const PREVIEW_ENV_KEEP: ReadonlySet<string> = new Set([
-    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'NODE_ENV', 'PORT', 'HOST', 'LANG', 'TMPDIR', 'TEMP', 'TMP',
-    'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TERM', 'COLORTERM',
+    // Core OS, locale, terminal, and runtime defaults
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'NODE_ENV', 'PORT', 'HOST', 'LANG', 'TZ',
+    'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'FORCE_COLOR', 'NO_COLOR', 'CI',
+    // Windows system roots
+    'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES',
+    // XDG standard directories
+    'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
+    // Network proxy & CA bundle configuration for local/corporate dev servers
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+    // Non-secret language & toolchain root pointers
+    'GOPATH', 'GOROOT', 'GOMODCACHE', 'GOCACHE',
+    'CARGO_HOME', 'RUSTUP_HOME',
+    'VIRTUAL_ENV', 'CONDA_PREFIX', 'CONDA_DEFAULT_ENV', 'UV_CACHE_DIR',
+    'JAVA_HOME', 'DOTNET_ROOT', 'FLUTTER_ROOT', 'PUB_CACHE', 'ANDROID_HOME', 'ANDROID_SDK_ROOT',
+    'PNPM_HOME', 'NVM_DIR', 'VOLTA_HOME', 'FNM_DIR', 'BUN_INSTALL', 'DENO_DIR',
+    'HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY',
 ]);
+/** Prefix-forwarded frontend public config vars (still filtered by secret-name guard below). */
+const PREVIEW_ENV_PUBLIC_PREFIXES = ['VITE_', 'NEXT_PUBLIC_', 'EXPO_PUBLIC_', 'PUBLIC_'] as const;
+const PREVIEW_ENV_SECRET_NAME_RE = /(?:TOKEN|SECRET|KEY|PASS|PWD|CREDENTIAL|AUTH|COOKIE|PRIVATE|SESSION)/i;
+const PREVIEW_ENV_PROXY_URL_KEYS: ReadonlySet<string> = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']);
+
+function scrubProxyUrlCredentials(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+        try {
+            const parsed = new URL(trimmed);
+            if (!parsed.username && !parsed.password) return raw;
+            parsed.username = '';
+            parsed.password = '';
+            return parsed.toString();
+        } catch {
+            // Fall through to delimiter-based stripping for malformed proxy URLs.
+        }
+    }
+    // Scheme-less shorthand (e.g. alice:pw@proxy.local:8080) or malformed URL: strip userinfo before last '@'.
+    const at = trimmed.lastIndexOf('@');
+    return at >= 0 ? trimmed.slice(at + 1) : raw;
+}
 
 export type PreviewCommandParse =
     | { ok: true; file: string; args: string[]; env: Record<string, string> }
@@ -243,7 +286,12 @@ export function parsePreviewCommand(command: string, platform: NodeJS.Platform =
     const file = tokens[index];
     if (!file) return { ok: false, error: 'Preview command has no executable.' };
     const bare = platform === 'win32' ? file.toLowerCase().replace(/\.(cmd|exe|bat)$/, '') : file;
-    if (!PREVIEW_EXECUTABLE_ALLOWLIST.has(bare) && !PREVIEW_LOCAL_BIN_RE.test(file)) {
+    const venvMatch = PREVIEW_LOCAL_VENV_BIN_RE.exec(file);
+    const venvBare = venvMatch
+        ? (platform === 'win32' ? venvMatch[1].toLowerCase().replace(/\.(cmd|exe|bat)$/, '') : venvMatch[1])
+        : null;
+    const allowedLocalVenv = venvBare !== null && PREVIEW_EXECUTABLE_ALLOWLIST.has(venvBare);
+    if (!PREVIEW_EXECUTABLE_ALLOWLIST.has(bare) && !PREVIEW_LOCAL_BIN_RE.test(file) && !allowedLocalVenv) {
         return { ok: false, error: `Preview executable "${file}" is not an allowed dev server (e.g. npm, pnpm, yarn, npx, vite, next, python3, ./node_modules/.bin/<name>).` };
     }
     return { ok: true, file, args: tokens.slice(index + 1), env };
@@ -273,7 +321,11 @@ export function buildPreviewEnv(
     for (const [key, value] of Object.entries(base)) {
         if (typeof value !== 'string') continue;
         const upper = key.toUpperCase();
-        if (PREVIEW_ENV_KEEP.has(upper) || upper.startsWith('LC_')) put(key, value);
+        const isPublicPrefixed = PREVIEW_ENV_PUBLIC_PREFIXES.some((prefix) => upper.startsWith(prefix))
+            && !PREVIEW_ENV_SECRET_NAME_RE.test(upper);
+        if (PREVIEW_ENV_KEEP.has(upper) || upper.startsWith('LC_') || isPublicPrefixed) {
+            put(key, PREVIEW_ENV_PROXY_URL_KEYS.has(upper) ? scrubProxyUrlCredentials(value) : value);
+        }
     }
     for (const [key, value] of Object.entries(assigned)) put(key, value);
     for (const [key, value] of Object.entries(extra ?? {})) put(key, value);

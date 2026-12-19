@@ -37,10 +37,10 @@ const SAFE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
 const SAFE_SESSION_ID = /^[\w-]{1,191}$/;
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,191}$/;
 const HEAD_BYTES = 256;
-const MAX_APPEND_BYTES = 3 * 1024 * 1024;
-const MAX_FULL_BYTES = 7 * 1024 * 1024;
-const MAX_RAW_SNAPSHOT_BYTES = MAX_FULL_BYTES * 4; // 28 MiB raw cap before gzip
-const MAX_GUNZIP_OUTPUT_BYTES = 64 * 1024 * 1024; // Zip-bomb defense
+const MAX_APPEND_BYTES = 14 * 1024 * 1024;
+const MAX_FULL_BYTES = 30 * 1024 * 1024;
+const MAX_RAW_SNAPSHOT_BYTES = MAX_FULL_BYTES * 4; // 120 MiB raw cap before gzip
+const MAX_GUNZIP_OUTPUT_BYTES = 192 * 1024 * 1024; // Zip-bomb defense (>= raw snapshot cap)
 const OVERSIZE_BACKOFF_MS = 5 * 60_000;
 
 export interface ClusterSyncHttp {
@@ -50,11 +50,11 @@ export interface ClusterSyncHttp {
 
 export const axiosClusterHttp: ClusterSyncHttp = {
     async post(url, body, headers) {
-        const res = await axios.post(url, body, { headers, timeout: 15_000, validateStatus: () => true, maxBodyLength: 16 * 1024 * 1024 });
+        const res = await axios.post(url, body, { headers, timeout: 30_000, validateStatus: () => true, maxBodyLength: 48 * 1024 * 1024 });
         return { status: res.status, data: res.data };
     },
     async get(url, headers) {
-        const res = await axios.get(url, { headers, timeout: 30_000, validateStatus: () => true, maxContentLength: 96 * 1024 * 1024 });
+        const res = await axios.get(url, { headers, timeout: 60_000, validateStatus: () => true, maxContentLength: 384 * 1024 * 1024 });
         return { status: res.status, data: res.data };
     },
 };

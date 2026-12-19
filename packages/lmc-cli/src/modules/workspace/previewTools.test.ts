@@ -151,6 +151,10 @@ describe('previewTools', () => {
             ok: true, file: 'python3', args: ['-m', 'http.server', '8000', '--directory', 'my site'], env: {},
         });
         expect(parsePreviewCommand('./node_modules/.bin/vite --port 5173', 'darwin')).toMatchObject({ ok: true, file: './node_modules/.bin/vite' });
+        expect(parsePreviewCommand('./.venv/bin/uvicorn main:app --port 8000', 'darwin')).toMatchObject({ ok: true, file: './.venv/bin/uvicorn' });
+        expect(parsePreviewCommand('storybook dev -p 6006', 'darwin')).toMatchObject({ ok: true, file: 'storybook' });
+        expect(parsePreviewCommand('hugo server -D', 'darwin')).toMatchObject({ ok: true, file: 'hugo' });
+        expect(parsePreviewCommand('streamlit run app.py', 'linux')).toMatchObject({ ok: true, file: 'streamlit' });
         expect(parsePreviewCommand('npm.cmd run dev', 'win32')).toMatchObject({ ok: true, file: 'npm.cmd' });
 
         for (const bad of [
@@ -168,7 +172,7 @@ describe('previewTools', () => {
         ]) {
             expect(parsePreviewCommand(bad, 'darwin').ok, JSON.stringify(bad)).toBe(false);
         }
-        for (const bad of ['bash -c "npm run dev"', 'sh dev.sh', 'curl http://evil.example', '/bin/sh', '../node_modules/.bin/vite', './node_modules/.bin/../../evil', 'rm -rf /']) {
+        for (const bad of ['bash -c "npm run dev"', 'sh dev.sh', 'curl http://evil.example', '/bin/sh', '../node_modules/.bin/vite', './node_modules/.bin/../../evil', './.venv/bin/bash', 'rm -rf /']) {
             expect(parsePreviewCommand(bad, 'darwin').ok, bad).toBe(false);
         }
         expect(parsePreviewCommand('NODE_OPTIONS=--require=/tmp/x.js npm run dev', 'darwin').ok).toBe(false);
@@ -186,7 +190,18 @@ describe('previewTools', () => {
             HOME: '/home/u',
             LANG: 'en_US.UTF-8',
             LC_ALL: 'en_US.UTF-8',
+            TZ: 'Asia/Shanghai',
             TMPDIR: '/tmp',
+            HTTP_PROXY: 'http://alice:supersecret@127.0.0.1:7890',
+            HTTPS_PROXY: 'http://bob:pw@proxy.local:8080',
+            ALL_PROXY: 'alice:pw@proxy.internal:1080',
+            GOPATH: '/home/u/go',
+            VIRTUAL_ENV: '/home/u/proj/.venv',
+            VITE_API_BASE_URL: 'http://127.0.0.1:8080',
+            NEXT_PUBLIC_SITE_URL: 'http://localhost:3000',
+            VITE_ADMIN_SECRET_KEY: 'must-be-dropped',
+            NEXT_PUBLIC_API_TOKEN: 'must-be-dropped',
+            PUBLIC_AUTH_HEADER: 'must-be-dropped',
             ANTHROPIC_API_KEY: 'sk-ant-secret',
             OPENAI_API_KEY: 'sk-secret',
             HAPPY_HTTP_MCP_TOKEN: 'mcp-secret',
@@ -201,7 +216,15 @@ describe('previewTools', () => {
             HOME: '/home/u',
             LANG: 'en_US.UTF-8',
             LC_ALL: 'en_US.UTF-8',
+            TZ: 'Asia/Shanghai',
             TMPDIR: '/tmp',
+            HTTP_PROXY: 'http://127.0.0.1:7890/',
+            HTTPS_PROXY: 'http://proxy.local:8080/',
+            ALL_PROXY: 'proxy.internal:1080',
+            GOPATH: '/home/u/go',
+            VIRTUAL_ENV: '/home/u/proj/.venv',
+            VITE_API_BASE_URL: 'http://127.0.0.1:8080',
+            NEXT_PUBLIC_SITE_URL: 'http://localhost:3000',
             Path: 'C:\\Windows',
             LMC_SHARED_WORKSPACE_ROOT: '/member/ws',
             PORT: '4000',

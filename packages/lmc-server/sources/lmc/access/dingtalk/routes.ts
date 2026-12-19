@@ -331,7 +331,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
         scope.post('/v1/lmc/dingtalk/login/start', { bodyLimit: 2048 }, async (req, reply) => {
             requireFeature();
             if (req.headers.origin !== deps.origin) throw new AccessError(403, 'origin_invalid', '请求来源无效');
-            if (!allow('login:' + req.ip, 30)) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            if (!allow('login:' + req.ip, 120)) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
             const body = parse(startBody, req.body ?? {});
             const started = await deps.service.startAuthorization({ purpose: 'login' }, body.returnPath);
             reply.header('Set-Cookie', nonceCookie(started.nonce, 600));

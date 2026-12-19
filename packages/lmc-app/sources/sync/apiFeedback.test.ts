@@ -113,9 +113,10 @@ describe('apiFeedback contract', () => {
 
     it('mirrors server screenshot rules client-side', () => {
         expect(validateFeedbackImage({ type: 'image/png', size: 1000 }, 0)).toBeNull();
+        expect(validateFeedbackImage({ type: 'image/png', size: 5 * 1024 * 1024 }, 5)).toBeNull();
         expect(validateFeedbackImage({ type: 'image/gif', size: 1000 }, 0)).toBe('type');
-        expect(validateFeedbackImage({ type: 'image/webp', size: 2 * 1024 * 1024 + 1 }, 0)).toBe('size');
-        expect(validateFeedbackImage({ type: 'image/jpeg', size: 10 }, 3)).toBe('count');
+        expect(validateFeedbackImage({ type: 'image/webp', size: 10 * 1024 * 1024 + 1 }, 0)).toBe('size');
+        expect(validateFeedbackImage({ type: 'image/jpeg', size: 10 }, 6)).toBe('count');
         expect(stripDataUrlPrefix('data:image/png;base64,QUJD')).toBe('QUJD');
         expect(stripDataUrlPrefix('QUJD')).toBe('QUJD');
     });

@@ -112,7 +112,7 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
             if (error instanceof z.ZodError) return reply.code(400).send({ error: '消息格式无效' });
             return reply.code(500).send({ error: '协作操作未完成，请稍后重试' });
         });
-        scope.post('/v1/lmc/sessions/:id/commands', { bodyLimit: 512 * 1024 }, async req => {
+        scope.post('/v1/lmc/sessions/:id/commands', { bodyLimit: 4 * 1024 * 1024 }, async req => {
             const verified = await lmcAuth.verifyToken(req.headers.authorization?.replace(/^Bearer /, '') ?? '');
             if (verified?.kind !== 'web') throw new AccessError(401, 'web_required', '请使用 LMC 网页账号登录');
             const { id: sessionId } = paramsSchema.parse(req.params);
@@ -340,7 +340,7 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                 return { allowed };
             });
         });
-        scope.post('/v1/lmc/sessions/:id/action', { bodyLimit: 512 * 1024 }, async req => {
+        scope.post('/v1/lmc/sessions/:id/action', { bodyLimit: 4 * 1024 * 1024 }, async req => {
             const verified = await lmcAuth.verifyToken(req.headers.authorization?.replace(/^Bearer /, '') ?? '');
             if (verified?.kind !== 'web') throw new AccessError(401, 'web_required', '请使用 LMC 网页账号登录');
             const { id: sessionId } = paramsSchema.parse(req.params);

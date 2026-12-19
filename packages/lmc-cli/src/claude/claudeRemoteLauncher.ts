@@ -646,6 +646,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 const saved = await saveAttachmentsToInbox(attachments, { projectPath: session.path, sessionId: session.client.sessionId });
                                 const messageText = msg.message + formatInboxNote(saved);
                                 const contentBlocks: ContentBlockParam[] = [];
+                                // Anthropic Vision caps inline base64 images at 10 MB (~7.5 MB raw).
+                                // Above 7 MiB raw, keep the saved inbox path in messageText without inlining
+                                // so oversized high-res images never poison this turn or subsequent turns.
+                                const maxInlineImageBytes = 7 * 1024 * 1024;
                                 for (const att of attachments) {
                                     // Detect media type from the decrypted bytes' magic header
                                     // rather than trusting the wire-supplied mimeType. iOS image
@@ -657,6 +661,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                     const detected = detectClaudeImageMime(att.data);
                                     if (!detected) {
                                         logger.debug(`[remote] Attachment is not an image, delivered by path only: ${att.name}, claimed mimeType=${att.mimeType}`);
+                                        continue;
+                                    }
+                                    if (att.data.byteLength > maxInlineImageBytes) {
+                                        logger.debug(`[remote] Image exceeds Claude inline limit (${att.data.byteLength} bytes > ${maxInlineImageBytes}), delivered by path only: ${att.name}`);
                                         continue;
                                     }
                                     contentBlocks.push({

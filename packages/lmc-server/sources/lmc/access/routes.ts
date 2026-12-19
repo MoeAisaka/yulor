@@ -172,7 +172,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const attempt = existingAttempt && existingAttempt.expires > now
                 ? existingAttempt
                 : { count: 0, expires: now + 15 * 60_000 };
-            if (attempt.count >= 10) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
+            if (attempt.count >= 60) throw new AccessError(429, 'rate_limit', '尝试次数过多，请稍后重试');
             const rawBody = parse(z.object({
                 token: z.string(),
                 username: z.string(),

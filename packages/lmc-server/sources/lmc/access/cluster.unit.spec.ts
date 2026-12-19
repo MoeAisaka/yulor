@@ -256,7 +256,7 @@ describe('cluster session vault', () => {
         expect(() => pullClusterSyncChunks('a/b')).toThrowError(expect.objectContaining({ status: 400 }));
         pushClusterSyncChunk({ sessionId: 's3', accountId: 'u1', machineId: 'm1', body: body() });
         expect(() => pushClusterSyncChunk({ sessionId: 's3', accountId: 'u2', machineId: 'm1', body: body() })).toThrowError(expect.objectContaining({ status: 403 }));
-        const big = Buffer.alloc(4 * 1024 * 1024 + 1).toString('base64');
+        const big = Buffer.alloc(16 * 1024 * 1024 + 1).toString('base64');
         expect(() => pushClusterSyncChunk({ sessionId: 's3', accountId: 'u1', machineId: 'm1', body: body({ kind: 'append', byteOffset: 10, ciphertextBase64: big }) })).toThrowError(expect.objectContaining({ status: 413 }));
         expect(() => pushClusterSyncChunk({ sessionId: 's4', accountId: 'u1', machineId: 'm1', body: body({ codexRelPath: '../../x.jsonl' }) })).toThrow();
     });

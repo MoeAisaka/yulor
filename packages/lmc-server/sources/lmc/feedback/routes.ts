@@ -1,4 +1,4 @@
-import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
+import { createInFlightAdmission } from '@/app/api/bodyLimits';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { unlinkSync, writeFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ import {
     MAX_FEEDBACK_ATTACHMENT_BYTES,
     MAX_FEEDBACK_ATTACHMENTS_PER_ITEM,
     MAX_FEEDBACK_COMMENTS_PER_ITEM,
+    MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES,
     SAFE_ATTACHMENT_NAME_RE,
 } from './store';
 import {
@@ -46,7 +47,8 @@ const CREATE_MAX_PER_WINDOW = 20;
 const COMMENT_MAX_PER_WINDOW = 60;
 const RATE_LIMIT_MAP_MAX = 2_000;
 const SMALL_JSON_BODY_LIMIT = 64 * 1024;
-const MAX_BASE64_INPUT_LEN = 3_000_000; // > 2 MiB raw base64 (~2.8M chars)
+const FEEDBACK_CREATE_BODY_LIMIT = 90 * 1024 * 1024; // up to 6 x 10 MiB base64 screenshots + JSON
+const MAX_BASE64_INPUT_LEN = 14_000_000; // > 10 MiB raw base64 (~13.98M chars)
 
 const createRateWindows = new Map<string, number[]>();
 const commentRateWindows = new Map<string, number[]>();
@@ -167,7 +169,7 @@ function decodeAndValidateAttachments(
         }
         const buffer = Buffer.from(cleaned, 'base64');
         if (buffer.length === 0 || buffer.length > MAX_FEEDBACK_ATTACHMENT_BYTES) {
-            throw new AccessError(400, 'attachment_too_large', '单张截图大小不能超过 2 MB');
+            throw new AccessError(400, 'attachment_too_large', '单张截图大小不能超过 10 MB');
         }
         if (!matchesImageMagicBytes(buffer, item.mimeType)) {
             throw new AccessError(400, 'invalid_attachment', '仅支持真实的 PNG、JPEG 或 WEBP 图片');
@@ -343,65 +345,97 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             };
         });
 
-        scope.post('/v1/lmc/feedback', { bodyLimit: LARGE_JSON_BODY_LIMIT }, async (req, reply) => {
-            const actor = await requireAuth(req, ['web', 'device']);
-            const body = createFeedbackSchema.parse(req.body ?? {});
-            const decodedAttachments = decodeAndValidateAttachments(body.attachments);
-            const nowMs = now();
-            const memberMap = await loadMemberMap();
-            const author = memberMap.get(actor.id);
-            assertRateLimit(createRateWindows, actor.id, nowMs, CREATE_MAX_PER_WINDOW, '反馈提交过于频繁，请稍后再试');
+        const feedbackCreateAdmission = createInFlightAdmission(4);
+        const feedbackCreateAdmissions = new WeakMap<
+            object,
+            { actor: Awaited<ReturnType<typeof requireAuth>>; release: () => void }
+        >();
 
-            const storedAttachments: FeedbackAttachmentRecord[] = [];
-            const writtenPaths: string[] = [];
+        scope.post('/v1/lmc/feedback', {
+            bodyLimit: FEEDBACK_CREATE_BODY_LIMIT,
+            onRequest: async (req, reply) => {
+                // Authenticate and cap concurrency BEFORE Fastify reads or JSON-parses up to 90 MiB.
+                const actor = await requireAuth(req, ['web', 'device']);
+                const slot = feedbackCreateAdmission.acquire(req, reply);
+                if (!slot.ok) {
+                    throw slot.reason === 'closed'
+                        ? new AccessError(400, 'client_closed', '连接已断开')
+                        : new AccessError(503, 'feedback_busy', '当前反馈提交繁忙，请稍后重试');
+                }
+                feedbackCreateAdmissions.set(req, { actor, release: slot.release });
+            },
+        }, async (req, reply) => {
+            const admitted = feedbackCreateAdmissions.get(req);
             try {
-                if (decodedAttachments.length > 0) {
-                    const dir = feedbackStore.ensureAttachmentDir();
-                    for (const att of decodedAttachments) {
-                        const fileName = `${randomBytes(16).toString('hex')}.${att.ext}`;
-                        const targetPath = join(dir, fileName);
-                        writeFileSync(targetPath, att.buffer, { mode: 0o600, flag: 'wx' });
-                        writtenPaths.push(targetPath);
-                        storedAttachments.push({
-                            id: randomUUID(),
-                            fileName,
-                            mimeType: att.mimeType,
-                            size: att.buffer.length,
-                            createdAt: nowMs,
-                        });
-                    }
+                const actor = admitted?.actor ?? await requireAuth(req, ['web', 'device']);
+                const body = createFeedbackSchema.parse(req.body ?? {});
+                const decodedAttachments = decodeAndValidateAttachments(body.attachments);
+                const nowMs = now();
+                const memberMap = await loadMemberMap();
+                const author = memberMap.get(actor.id);
+                assertRateLimit(createRateWindows, actor.id, nowMs, CREATE_MAX_PER_WINDOW, '反馈提交过于频繁，请稍后再试');
+
+                const incomingAttachmentBytes = decodedAttachments.reduce((sum, att) => sum + att.buffer.length, 0);
+                if (
+                    incomingAttachmentBytes > 0
+                    && feedbackStore.totalAttachmentBytes() + incomingAttachmentBytes > MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES
+                ) {
+                    throw new AccessError(413, 'attachment_storage_full', '反馈截图总存储已达上限，请联系管理员清理历史反馈后再试');
                 }
 
-                const cleanEnv = body.env && Object.keys(body.env).length > 0 ? body.env : null;
-                const item: FeedbackItemRecord = {
-                    id: `fb_${randomBytes(6).toString('hex')}`,
-                    authorAccountId: actor.id,
-                    authorName: author?.displayName || actor.id.slice(0, 8),
-                    authorDepartment: author?.department?.topDeptName ?? null,
-                    category: body.category,
-                    status: 'open',
-                    title: body.title,
-                    description: body.description,
-                    env: cleanEnv,
-                    attachments: storedAttachments,
-                    voterIds: [actor.id],
-                    comments: [],
-                    fixedInVersion: null,
-                    adminNote: null,
-                    createdAt: nowMs,
-                    updatedAt: nowMs,
-                    statusUpdatedAt: null,
-                    statusUpdatedBy: null,
-                };
-                feedbackStore.add(item);
-                const view = toItemView(item, actor, memberMap);
-                void Promise.resolve().then(() => deps.onCreated?.(view)).catch(() => undefined);
-                return reply.code(201).send({ item: view });
-            } catch (err) {
-                for (const filePath of writtenPaths) {
-                    try { unlinkSync(filePath); } catch { /* best-effort */ }
+                const storedAttachments: FeedbackAttachmentRecord[] = [];
+                const writtenPaths: string[] = [];
+                try {
+                    if (decodedAttachments.length > 0) {
+                        const dir = feedbackStore.ensureAttachmentDir();
+                        for (const att of decodedAttachments) {
+                            const fileName = `${randomBytes(16).toString('hex')}.${att.ext}`;
+                            const targetPath = join(dir, fileName);
+                            writeFileSync(targetPath, att.buffer, { mode: 0o600, flag: 'wx' });
+                            writtenPaths.push(targetPath);
+                            storedAttachments.push({
+                                id: randomUUID(),
+                                fileName,
+                                mimeType: att.mimeType,
+                                size: att.buffer.length,
+                                createdAt: nowMs,
+                            });
+                        }
+                    }
+
+                    const cleanEnv = body.env && Object.keys(body.env).length > 0 ? body.env : null;
+                    const item: FeedbackItemRecord = {
+                        id: `fb_${randomBytes(6).toString('hex')}`,
+                        authorAccountId: actor.id,
+                        authorName: author?.displayName || actor.id.slice(0, 8),
+                        authorDepartment: author?.department?.topDeptName ?? null,
+                        category: body.category,
+                        status: 'open',
+                        title: body.title,
+                        description: body.description,
+                        env: cleanEnv,
+                        attachments: storedAttachments,
+                        voterIds: [actor.id],
+                        comments: [],
+                        fixedInVersion: null,
+                        adminNote: null,
+                        createdAt: nowMs,
+                        updatedAt: nowMs,
+                        statusUpdatedAt: null,
+                        statusUpdatedBy: null,
+                    };
+                    feedbackStore.add(item);
+                    const view = toItemView(item, actor, memberMap);
+                    void Promise.resolve().then(() => deps.onCreated?.(view)).catch(() => undefined);
+                    return reply.code(201).send({ item: view });
+                } catch (err) {
+                    for (const filePath of writtenPaths) {
+                        try { unlinkSync(filePath); } catch { /* best-effort */ }
+                    }
+                    throw err;
                 }
-                throw err;
+            } finally {
+                admitted?.release();
             }
         });
 

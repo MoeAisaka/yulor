@@ -57,7 +57,7 @@ export function fileShareRoutes(app: Fastify) {
         let share = await db.fileShare.findUnique({ where: { id: body.id } });
         if (share) return matches(share) ? shareJson(share, base) : reply.code(409).send({ error: 'Share identity conflict' });
         // A bounded backstop against accidental repeated creation, not a quota.
-        if (await db.fileShare.count({ where: { accountId: req.userId, revokedAt: null, expiresAt: { gt: new Date() } } }) >= 32) return reply.code(429).send({ error: 'Revoke an existing active share first' });
+        if (await db.fileShare.count({ where: { accountId: req.userId, revokedAt: null, expiresAt: { gt: new Date() } } }) >= 200) return reply.code(429).send({ error: 'Revoke an existing active share first' });
         try {
             share = await db.fileShare.create({ data: { id: body.id, accountId: req.userId, assetId: file.id, tokenHash: body.tokenHash, keyEnvelope, ttlHours: body.hours, expiresAt: new Date(Date.now() + body.hours * 3600_000) } });
         } catch (error) {
@@ -109,7 +109,7 @@ export function fileShareRoutes(app: Fastify) {
         if (parts.length !== manifest.parts.length || parts.some((p, i) => p.index !== i)) return reply.code(503).send({ error: 'Stored file is incomplete' });
         const headers = () => reply.type('application/octet-stream').header('Content-Disposition', "attachment; filename=download; filename*=UTF-8''" + encodeURIComponent(manifest.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))).header('Content-Length', manifest.size);
         if (req.method === 'HEAD') return headers().send(Readable.from([]));
-        if (downloads >= 8) return reply.code(429).send({ error: 'Too many downloads, please retry' });
+        if (downloads >= 64) return reply.code(429).send({ error: 'Too many downloads, please retry' });
         downloads++;
         let released = false;
         const release = () => { if (!released) { released = true; downloads--; } };

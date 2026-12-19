@@ -7,9 +7,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AccessError } from './policy';
 
-const MAX_BUNDLE_BYTES = 256 * 1024 * 1024; // 256 MiB compressed & encrypted cap
+const MAX_BUNDLE_BYTES = 1024 * 1024 * 1024; // 1 GiB compressed & encrypted cap
 const BUNDLE_TTL_MS = 10 * 60_000; // 10 minutes ephemeral TTL
-const MAX_BUNDLES_PER_ACCOUNT = 4;
+const MAX_BUNDLES_PER_ACCOUNT = 8;
 
 interface StoredBundleEntry {
     id: string;
@@ -60,7 +60,7 @@ function safeUnlink(filePath: string): void {
  *
  * Security & resource invariants:
  * - Server only ever receives opaque AES-256-GCM ciphertext (`application/octet-stream`).
- * - Streams directly to temp disk (zero RAM buffering), capped at 256 MiB.
+ * - Streams directly to temp disk (zero RAM buffering), capped at 1 GiB.
  * - Strictly same-account isolation, one-time-read auto-delete, 10-minute TTL.
  */
 export function registerMigrationBundleRoutes(app: FastifyInstance, deps: MigrationBundleRoutesDeps): void {
@@ -181,7 +181,7 @@ export function registerMigrationBundleRoutes(app: FastifyInstance, deps: Migrat
                     if (size > maxBytes) {
                         overflow = true;
                         stream.pause();
-                        fail(new AccessError(413, 'migration_bundle_too_large', '迁移包超过大小上限（256 MiB）'));
+                        fail(new AccessError(413, 'migration_bundle_too_large', '迁移包超过大小上限（1 GiB）'));
                         return;
                     }
                     hash.update(chunk);

@@ -22,14 +22,14 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB: LMC delivers arbitrary files to
 const PRESIGNED_TTL_SECONDS = 15 * 60; // 15 minutes (design spec)
 // Route body limit: the file plus slack for framing. The global API limit is far lower.
 export const ATTACHMENT_BODY_LIMIT = MAX_FILE_SIZE + 1024;
-// Per-session local-storage quota, so one session cannot fill the server's disk
-// while still giving long-lived interactive sessions plenty of headroom.
-export const MAX_SESSION_ATTACHMENT_FILES = 5_000;
-export const MAX_SESSION_ATTACHMENT_BYTES = 4 * 1024 * 1024 * 1024;
+// Per-session local-storage quota, so a runaway loop cannot fill the server's disk
+// while still comfortably accommodating multi-month sessions and multi-part large files (up to 2 GiB each).
+export const MAX_SESSION_ATTACHMENT_FILES = 20_000;
+export const MAX_SESSION_ATTACHMENT_BYTES = 32 * 1024 * 1024 * 1024;
 const MIN_SESSION_ATTACHMENT_FILES = 200;
-const UPPER_SESSION_ATTACHMENT_FILES = 100_000;
+const UPPER_SESSION_ATTACHMENT_FILES = 200_000;
 const MIN_SESSION_ATTACHMENT_BYTES = 256 * 1024 * 1024;
-const UPPER_SESSION_ATTACHMENT_BYTES = 64 * 1024 * 1024 * 1024;
+const UPPER_SESSION_ATTACHMENT_BYTES = 256 * 1024 * 1024 * 1024;
 
 function parseBoundedEnvInt(name: string, fallback: number, min: number, max: number): number {
     const raw = process.env[name]?.trim();
@@ -70,12 +70,11 @@ function withSessionUploadLock<T>(sessionId: string, task: () => Promise<T>): Pr
     return run;
 }
 
-// Per-user, per-process token bucket for request-upload. Best-effort flood
-// protection — on a multi-process deploy each instance counts independently,
-// so an attacker with N processes gets N×limit. Adequate as a backstop
-// against a single-client loop generating presigned URLs forever.
+// Per-user, per-process token bucket for request-upload. Sized above a full 2 GiB
+// multi-part upload (256 x 8 MiB parts) so large files transfer at full line speed
+// without hitting 429 stalls, while still stopping an infinite client loop.
 const UPLOAD_RATE_WINDOW_MS = 60_000;
-const UPLOAD_RATE_MAX = 60;
+const UPLOAD_RATE_MAX = 600;
 const uploadRateState = new Map<string, { count: number; windowStart: number }>();
 
 /**

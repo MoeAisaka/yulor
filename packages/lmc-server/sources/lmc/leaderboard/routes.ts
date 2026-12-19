@@ -1,3 +1,4 @@
+import { createInFlightAdmission } from '@/app/api/bodyLimits';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
@@ -235,14 +236,39 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             return { success: true, ...result };
         });
 
+        const externalUsageAdmission = createInFlightAdmission(4);
+        const externalUsageAdmissions = new WeakMap<
+            object,
+            { actor: Awaited<ReturnType<typeof requireAuth>>; release: () => void }
+        >();
+
         /** Replaces (or merges into) pre-bucketed external usage for multi-instance federation. Full administrators only. */
-        scope.put('/v1/lmc/leaderboard/external-usage', { bodyLimit: 10 * 1024 * 1024 }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
-            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
-            const input = ExternalUsagePushInputSchema.parse(req.body ?? {});
-            const result = externalUsageStore.put(actor.id, input, now());
-            boardCache.clear();
-            return { success: true, ...result };
+        scope.put('/v1/lmc/leaderboard/external-usage', {
+            bodyLimit: 32 * 1024 * 1024,
+            onRequest: async (req, reply) => {
+                // Authenticate admin role and cap concurrency BEFORE Fastify buffers or parses up to 32 MiB.
+                const actor = await requireAuth(req, ['web', 'device']);
+                if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+                const slot = externalUsageAdmission.acquire(req, reply);
+                if (!slot.ok) {
+                    throw slot.reason === 'closed'
+                        ? new AccessError(400, 'client_closed', '连接已断开')
+                        : new AccessError(503, 'external_usage_busy', '外部用量同步繁忙，请稍后重试');
+                }
+                externalUsageAdmissions.set(req, { actor, release: slot.release });
+            },
+        }, async (req) => {
+            const admitted = externalUsageAdmissions.get(req);
+            try {
+                const actor = admitted?.actor ?? await requireAuth(req, ['web', 'device']);
+                if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+                const input = ExternalUsagePushInputSchema.parse(req.body ?? {});
+                const result = externalUsageStore.put(actor.id, input, now());
+                boardCache.clear();
+                return { success: true, ...result };
+            } finally {
+                admitted?.release();
+            }
         });
 
         /** Removes a previously pushed external usage source. Full administrators only. */

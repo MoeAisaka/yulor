@@ -7,7 +7,7 @@ import { storage } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { isChineseLanguage } from '@/text';
 
-export const MAX_LOCAL_OPEN_BYTES = 48 * 1024 * 1024;
+export const MAX_LOCAL_OPEN_BYTES = 100 * 1024 * 1024;
 export type LocalSaveMode = 'save' | 'reveal' | 'open';
 
 export function normalizeBoundSshAliasKey(alias: string): string {
@@ -149,7 +149,7 @@ export async function openSavedFileInBrowserTab(fileId: string): Promise<void> {
         }
         if (file.manifest.size > MAX_LOCAL_OPEN_BYTES) {
             if (popup && !popup.closed) popup.close();
-            showToast(zh ? '文件超过 48 MB，正在改用浏览器直接下载…' : 'File exceeds 48 MB; starting browser download…', 'info');
+            showToast(zh ? '文件超过 100 MB，正在改用浏览器直接下载…' : 'File exceeds 100 MB; starting browser download…', 'info');
             await downloadFileAsset(file);
             return;
         }
@@ -202,8 +202,8 @@ export async function saveSavedFileToBoundDevice(
         const file = await getFileAsset(fileId);
         if (file.manifest.size > MAX_LOCAL_OPEN_BYTES) {
             const msg = zh
-                ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
-                : 'File exceeds 48 MB transfer limit; use Download here instead.';
+                ? '文件超过 100 MB 传输上限，请改用「下载到此设备」'
+                : 'File exceeds 100 MB transfer limit; use Download here instead.';
             showToast(msg, 'error');
             return { ok: false, error: msg };
         }

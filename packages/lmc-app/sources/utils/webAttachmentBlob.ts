@@ -14,12 +14,11 @@
  * from the `File` handle without calling `fetch(blob:)`.
  */
 import type { AttachmentPreview } from '@/sync/attachmentTypes';
-import { MAX_FILE_SIZE } from '@/sync/attachmentTypes';
 import { getAttachmentDiagnostic, errorMessageFromUnknown } from '@/sync/attachmentDiagnostics';
 import { getAttachmentUploadCopy } from '@/utils/lmc/attachmentUploadCopy';
 
-/** Files up to 10 MiB (all images and single-part docs) are snapshotted in memory. */
-export const WEB_ATTACHMENT_SNAPSHOT_MAX_BYTES = MAX_FILE_SIZE;
+/** Files up to 10 MiB are snapshotted in memory; larger files stream directly from their File handle. */
+export const WEB_ATTACHMENT_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024;
 
 /**
  * Snapshot a browser `File`/`Blob` on attach and verify that it is readable.

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '@/generated/client';
+import { isRequestClosed } from '@/app/api/bodyLimits';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
 import { accessTransaction } from './transaction';
@@ -2527,20 +2528,28 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             bodyLimit: MAX_SSH_RELAY_BODY_BYTES,
             onRequest: async (req, reply) => {
                 const actor = await identity(req.headers.authorization, ['web']);
+                if (isRequestClosed(req, reply)) {
+                    throw new AccessError(400, 'client_closed', '连接已断开');
+                }
                 const admission = sshFileRelayStore.reserveUpload(req.headers['content-length']);
                 if (!admission.ok) {
                     throw new AccessError(
                         admission.code === 'file_too_large' ? 413 : 503,
                         admission.code,
                         admission.code === 'file_too_large'
-                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            ? '文件超过 100 MB 传输上限，请改用「下载到此设备」'
                             : '当前文件传输中转繁忙，请稍后重试',
                     );
                 }
                 const { reservation } = admission;
-                saveFileUploadAdmissions.set(req, { actor, reservation });
                 reply.raw.once('close', reservation.release);
                 reply.raw.once('finish', reservation.release);
+                req.raw.once('aborted', reservation.release);
+                if (isRequestClosed(req, reply)) {
+                    reservation.release();
+                    throw new AccessError(400, 'client_closed', '连接已断开');
+                }
+                saveFileUploadAdmissions.set(req, { actor, reservation });
             },
         }, async req => {
             const admitted = saveFileUploadAdmissions.get(req);
@@ -2566,13 +2575,13 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         preCheck.code === 'file_too_large' ? 413 : 503,
                         preCheck.code,
                         preCheck.code === 'file_too_large'
-                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            ? '文件超过 100 MB 传输上限，请改用「下载到此设备」'
                             : '当前文件传输中转繁忙，请稍后重试',
                     );
                 }
                 const buf = Buffer.from(input.contentBase64, 'base64');
                 if (buf.length > MAX_SSH_RELAY_FILE_BYTES) {
-                    throw new AccessError(413, 'file_too_large', '文件超过 48 MB 传输上限，请改用「下载到此设备」');
+                    throw new AccessError(413, 'file_too_large', '文件超过 100 MB 传输上限，请改用「下载到此设备」');
                 }
 
                 const { host, deviceAlias } = await resolvePortableDeviceRelayHost(actor.userId, alias, input.hostMachineId);
@@ -2590,7 +2599,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         staged.code === 'file_too_large' ? 413 : 503,
                         staged.code,
                         staged.code === 'file_too_large'
-                            ? '文件超过 48 MB 传输上限，请改用「下载到此设备」'
+                            ? '文件超过 100 MB 传输上限，请改用「下载到此设备」'
                             : '当前文件传输中转繁忙，请稍后重试',
                     );
                 }
@@ -2608,7 +2617,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                             ...(input.defaultDownloadDir ? { defaultDownloadDir: input.defaultDownloadDir } : {}),
                             mode: input.mode ?? 'save',
                         },
-                        65_000,
+                        250_000,
                         'web',
                     );
                     await db.lmcAccessAudit.create({
@@ -3521,7 +3530,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         // verifies ownership, target-engine authorization, and member model policy fail-closed,
         // stops the outgoing runner, arms `pendingHandoff` with compiled transcript context,
         // and relaunches on the target engine with full rollback on failure.
-        scope.post('/v1/lmc/runtime/:id/switch-engine', { bodyLimit: 65_536 }, async req => {
+        scope.post('/v1/lmc/runtime/:id/switch-engine', { bodyLimit: 512 * 1024 }, async req => {
             const actor = await identity(req.headers.authorization, 'web');
             const { id: sessionId } = idSchema.parse(req.params);
             const parsedBody = switchEngineBodySchema.safeParse(req.body);
@@ -4230,7 +4239,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
             return { type: 'success', sessionId: created.id };
         });
-        scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 2 * 1024 * 1024 }, async req => {
+        scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 8 * 1024 * 1024 }, async req => {
             const runtime = await identity(req.headers.authorization, 'session');
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');

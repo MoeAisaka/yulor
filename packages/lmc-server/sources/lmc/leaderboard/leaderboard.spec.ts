@@ -471,6 +471,22 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         const afterRatio = (await get(app, '/v1/lmc/leaderboard', 'bob-web')).json();
         expect(afterRatio.me.inputs.knowledge).toMatchObject({ businessMemories: 10, totalMemories: 20, purityRatio: 0.5, crystalPurity: 0.5 });
         expect(afterRatio.me.knowledgePoints).toBe(80);
+
+        // Large external-usage PUT must reject unauthenticated / non-admin callers in onRequest BEFORE JSON parsing
+        const unauthExt = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/leaderboard/external-usage',
+            headers: { 'content-type': 'application/json' },
+            payload: '{"broken":',
+        });
+        expect(unauthExt.statusCode).toBe(401);
+        const memberExt = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/leaderboard/external-usage',
+            headers: { authorization: 'Bearer alice-web', 'content-type': 'application/json' },
+            payload: '{"broken":',
+        });
+        expect(memberExt.statusCode).toBe(403);
     });
 
     it('computes whole-team 6-axis normalization, unique top-3 medals, purity sample guard, and department invariance', () => {

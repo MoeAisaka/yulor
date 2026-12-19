@@ -287,6 +287,14 @@ describe('cluster routes fail-closed', () => {
 
     it('scopes sync vault push/pull to the session runner or run host owner', async () => {
         const a = app();
+        // Unauthenticated malformed JSON must be rejected with 401 in onRequest BEFORE body parsing
+        const unauthPush = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/sync/s1/push',
+            headers: { 'content-type': 'application/json' },
+            payload: '{"broken":',
+        });
+        expect(unauthPush.statusCode).toBe(401);
         const push = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/sync/s1/push', headers: auth('member-session'), payload: pushBody });
         expect(push.statusCode).toBe(200);
         expect(push.json()).toMatchObject({ seq: 1, leaseEpoch: 1 });

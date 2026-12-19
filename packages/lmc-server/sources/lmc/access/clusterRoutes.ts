@@ -1,3 +1,4 @@
+import { createInFlightAdmission } from '@/app/api/bodyLimits';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '@/storage/db';
@@ -536,12 +537,36 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             return { accountId: session.accountId, machineId: run?.machineId ?? 'owner' };
         };
 
-        scope.post('/v1/lmc/cluster/sync/:sessionId/push', { bodyLimit: 12 * 1024 * 1024 }, async req => {
-            const actor = await identity(req.headers.authorization, ['session', 'device']);
-            const { sessionId } = sessionParams.parse(req.params);
-            const body = ClusterSyncPushBodySchema.parse(req.body);
-            const access = await authorizeSync(actor, sessionId);
-            return pushClusterSyncChunk({ sessionId, accountId: access.accountId, machineId: access.machineId, body });
+        const clusterPushAdmission = createInFlightAdmission(8);
+        const clusterPushAdmissions = new WeakMap<
+            object,
+            { actor: Awaited<ReturnType<typeof identity>>; release: () => void }
+        >();
+
+        scope.post('/v1/lmc/cluster/sync/:sessionId/push', {
+            bodyLimit: 48 * 1024 * 1024,
+            onRequest: async (req, reply) => {
+                // Authenticate and cap concurrency BEFORE Fastify buffers or parses up to 48 MiB.
+                const actor = await identity(req.headers.authorization, ['session', 'device']);
+                const slot = clusterPushAdmission.acquire(req, reply);
+                if (!slot.ok) {
+                    throw slot.reason === 'closed'
+                        ? new AccessError(400, 'client_closed', '连接已断开')
+                        : new AccessError(503, 'cluster_sync_busy', '集群同步写入繁忙，请稍后重试');
+                }
+                clusterPushAdmissions.set(req, { actor, release: slot.release });
+            },
+        }, async req => {
+            const admitted = clusterPushAdmissions.get(req);
+            try {
+                const actor = admitted?.actor ?? await identity(req.headers.authorization, ['session', 'device']);
+                const { sessionId } = sessionParams.parse(req.params);
+                const body = ClusterSyncPushBodySchema.parse(req.body);
+                const access = await authorizeSync(actor, sessionId);
+                return pushClusterSyncChunk({ sessionId, accountId: access.accountId, machineId: access.machineId, body });
+            } finally {
+                admitted?.release();
+            }
         });
 
         scope.get('/v1/lmc/cluster/sync/:sessionId/pull', async req => {

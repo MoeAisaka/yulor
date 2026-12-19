@@ -185,16 +185,16 @@ describe('selectRpcTarget', () => {
 });
 
 describe('rpc-call per-socket token bucket', () => {
-    it('allows 120 calls per 10s burst, refills over time, and never throws on exhaustion', () => {
+    it('allows 600 calls per 10s burst, refills over time, and never throws on exhaustion', () => {
         let now = 1_000_000;
         const bucket = createRpcCallBucket(RPC_CALL_BUCKET_CAPACITY, 10_000, () => now);
-        for (let i = 0; i < 120; i += 1) expect(bucket.take()).toBe(true);
+        for (let i = 0; i < RPC_CALL_BUCKET_CAPACITY; i += 1) expect(bucket.take()).toBe(true);
         expect(bucket.take()).toBe(false);
-        now += 1_000; // 1s refills 12 calls.
-        for (let i = 0; i < 12; i += 1) expect(bucket.take()).toBe(true);
+        now += 1_000; // 1s refills 60 calls.
+        for (let i = 0; i < 60; i += 1) expect(bucket.take()).toBe(true);
         expect(bucket.take()).toBe(false);
         now += 60_000; // Never refills above capacity.
-        for (let i = 0; i < 120; i += 1) expect(bucket.take()).toBe(true);
+        for (let i = 0; i < RPC_CALL_BUCKET_CAPACITY; i += 1) expect(bucket.take()).toBe(true);
         expect(bucket.take()).toBe(false);
     });
 

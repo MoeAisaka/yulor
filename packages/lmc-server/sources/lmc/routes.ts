@@ -70,11 +70,12 @@ function safeHexEqual(a: string, b: string): boolean {
     return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_IP_ATTEMPTS = 120;
 const LOGIN_ACCOUNT_ATTEMPTS_PER_IP = 20;
 const LOGIN_ACCOUNT_ATTEMPTS_GLOBAL = 100;
 const PAIRING_RATE_WINDOW_MS = 5 * 60_000;
-const PAIRING_REQUESTS_PER_IP = 60;
-const PAIRING_POLLS_PER_IP = 900;
+const PAIRING_REQUESTS_PER_IP = 200;
+const PAIRING_POLLS_PER_IP = 3_600;
 function checkRateBucket(
     map: Map<string, { count: number; until: number }>,
     key: string,
@@ -1135,7 +1136,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     app.post('/v1/lmc/login',async(req,reply)=>{
         if(req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
-        if(!checkRateBucket(attempts,req.ip,10,15*60_000))return reply.code(429).send({error:'尝试次数过多，请稍后重试'});
+        if(!checkRateBucket(attempts,req.ip,LOGIN_IP_ATTEMPTS,LOGIN_WINDOW_MS))return reply.code(429).send({error:'尝试次数过多，请稍后重试'});
         const parsed=z.object({username:z.string().min(1).max(64),password:z.string().max(256)}).safeParse(req.body);
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
         const normalizedUser=parsed.data.username.trim().toLowerCase();

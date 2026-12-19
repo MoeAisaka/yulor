@@ -38,11 +38,14 @@ const loginOrigin = () => new URL(process.env.LMC_PUBLIC_ORIGIN || 'http://127.0
 const loginFrom = (app: ReturnType<typeof Fastify>, ip: string, username: string, password: string) =>
  app.inject({method:'POST',url:'/v1/lmc/login',remoteAddress:'127.0.0.1',headers:{origin:loginOrigin(),'x-forwarded-for':ip},payload:{username,password}});
 
-it('locks a user out per (IP, user) only: an attacker IP cannot lock the member out from their own address', async () => {
+it('locks a user out per (IP, user) only: an attacker IP cannot lock the member out from their own address or block colleagues behind a shared NAT IP', async () => {
  const app=Fastify({trustProxy: trustedProxies()});lmcAuthRoutes(app);
  try {
- for(let i=0;i<10;i++)expect((await loginFrom(app,'192.0.2.20','victim','wrong')).statusCode).toBe(401);
+ for(let i=0;i<20;i++)expect((await loginFrom(app,'192.0.2.20','victim','wrong')).statusCode).toBe(401);
  expect((await loginFrom(app,'192.0.2.20','victim','wrong')).statusCode).toBe(429);
+ // A colleague sharing the same office NAT IP can still sign in cleanly.
+ expect((await loginFrom(app,'192.0.2.20','colleague','valid')).statusCode).toBe(200);
+ // The victim can still sign in from another address.
  expect((await loginFrom(app,'192.0.2.21','victim','valid')).statusCode).toBe(200);
  } finally {await app.close();}
 });
@@ -58,19 +61,23 @@ it('caps distributed guessing of one user at 100 attempts per window across all 
  } finally {await app.close();}
 });
 
-it('rate-limits new device pairing requests per IP (60 / 5 min) while existing requests keep polling', async () => {
+it('rate-limits new device pairing requests per IP (200 / 5 min) while existing requests keep polling', async () => {
  pairingRows.clear();
  const app=Fastify({trustProxy: trustedProxies()});lmcAuthRoutes(app);
- const key = (i: number) => Buffer.alloc(32, i).toString('base64');
+ const key = (i: number) => {
+  const buf = Buffer.alloc(32, 0);
+  buf.writeUInt16BE(i, 0);
+  return buf.toString('base64');
+ };
  const proof = 'p'.repeat(43);
  const pair = (ip: string, publicKey: string) => app.inject({method:'POST',url:'/v1/auth/request',remoteAddress:'127.0.0.1',headers:{'x-forwarded-for':ip},payload:{publicKey,pollSecret:proof,supportsV2:true}});
  try {
- for(let i=0;i<60;i++)expect((await pair('192.0.2.30',key(i))).statusCode).toBe(200);
- const flooded = await pair('192.0.2.30',key(200));
+ for(let i=0;i<200;i++)expect((await pair('192.0.2.30',key(i))).statusCode).toBe(200);
+ const flooded = await pair('192.0.2.30',key(300));
  expect(flooded.statusCode).toBe(429);
  // A pending request from the same address can still be polled (the CLI polls once a second).
  for(let i=0;i<120;i++)expect((await pair('192.0.2.30',key(0))).json().state).toBe('requested');
  // Another address is unaffected.
- expect((await pair('192.0.2.31',key(201))).statusCode).toBe(200);
+ expect((await pair('192.0.2.31',key(301))).statusCode).toBe(200);
  } finally {await app.close();}
 });

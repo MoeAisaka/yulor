@@ -50,7 +50,7 @@ export interface ImportNativeSessionResult {
 }
 
 const SAFE_NATIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{3,127}$/;
-const MAX_COMPRESSED_BYTES = 250 * 1024 * 1024; // 250 MiB cap (< server 256 MiB)
+const MAX_COMPRESSED_BYTES = 1000 * 1024 * 1024; // 1000 MiB cap (< server 1 GiB)
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 
 export function isSafeNativeSessionId(id: unknown): id is string {
@@ -285,7 +285,7 @@ export async function packEncryptedNativeSessionFile(
         transform(chunk: Buffer, _enc, cb) {
             compressedBytes += chunk.length;
             if (compressedBytes > MAX_COMPRESSED_BYTES) {
-                cb(new Error('Native session exceeds 250 MiB compressed transfer limit'));
+                cb(new Error('Native session exceeds 1000 MiB compressed transfer limit'));
                 return;
             }
             hash.update(chunk);
@@ -424,7 +424,7 @@ export async function exportNativeSessionBundle(opts: {
                 },
                 maxBodyLength: Infinity,
                 maxContentLength: Infinity,
-                timeout: 120_000,
+                timeout: 600_000,
             },
         );
 
@@ -491,7 +491,7 @@ export async function importNativeSessionBundle(opts: {
                     Authorization: `Bearer ${opts.authToken}`,
                 },
                 responseType: 'stream',
-                timeout: 120_000,
+                timeout: 600_000,
             },
         );
         await pipeline(response.data, createWriteStream(encPath, { mode: 0o600, flags: 'wx' }));

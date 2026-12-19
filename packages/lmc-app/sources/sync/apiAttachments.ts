@@ -19,7 +19,7 @@ import {
 import { getServerUrl, rewriteLoopbackHost } from './serverConfig';
 import { appendFormFile } from './uploadFormFile';
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB (matches server ATTACHMENT_BODY_LIMIT)
 const DEFAULT_REQUEST_UPLOAD_RETRY_DELAYS_MS = [300, 900] as const;
 const DEFAULT_BLOB_UPLOAD_RETRY_DELAYS_MS = [400, 1200] as const;
 const RETRYABLE_UPLOAD_STATUSES = new Set([408, 502, 503, 504]);

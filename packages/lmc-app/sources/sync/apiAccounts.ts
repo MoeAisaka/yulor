@@ -867,7 +867,7 @@ export const saveFileToBoundSshDevice = (
         '/v1/lmc/ssh/devices/' + encodeURIComponent(alias) + '/save-file',
         {
             method: 'POST',
-            signal: AbortSignal.timeout(70_000),
+            signal: AbortSignal.timeout(300_000),
             body: JSON.stringify(payload),
         },
     );

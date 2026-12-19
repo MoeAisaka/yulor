@@ -1,11 +1,14 @@
 import { randomBytes } from 'node:crypto';
 
-export const MAX_SSH_RELAY_FILE_BYTES = 48 * 1024 * 1024;
-export const MAX_SSH_RELAY_BODY_BYTES = 68 * 1024 * 1024;
-const MAX_TOTAL_RELAY_BYTES = 96 * 1024 * 1024;
-const MAX_INFLIGHT_RELAY_UPLOADS = 2;
-const DEFAULT_TICKET_TTL_MS = 90_000;
-const RESERVATION_STALE_MS = 180_000;
+export const MAX_SSH_RELAY_FILE_BYTES = 100 * 1024 * 1024;
+export const MAX_SSH_RELAY_BODY_BYTES = 140 * 1024 * 1024;
+// Counts decoded bytes; base64 JSON parsing + decoded buffer can peak at ~3x decoded size,
+// so 256 MiB decoded keeps peak server RSS safely under ~800 MiB across up to 4 concurrent uploads.
+const MAX_TOTAL_RELAY_BYTES = 256 * 1024 * 1024;
+const MAX_INFLIGHT_RELAY_UPLOADS = 4;
+const DEFAULT_TICKET_TTL_MS = 180_000;
+// Safety-net stale cleanup; active requests release deterministically on reply close/finish/finally.
+const RESERVATION_STALE_MS = 600_000;
 
 export interface SshRelayEntry {
     ticket: string;

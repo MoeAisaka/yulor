@@ -177,8 +177,9 @@ async function waitForRoomMember(io: Server, room: string, maxMs: number, metric
 }
 
 // Per-socket rpc-call budget: a token bucket of RPC_CALL_BUCKET_CAPACITY calls that refills
-// continuously over RPC_CALL_BUCKET_WINDOW_MS. One looping client cannot flood daemons.
-export const RPC_CALL_BUCKET_CAPACITY = 120;
+// continuously over RPC_CALL_BUCKET_WINDOW_MS. Sized high enough for busy multi-pane / Hub
+// sessions while still stopping runaway infinite RPC loops.
+export const RPC_CALL_BUCKET_CAPACITY = 600;
 export const RPC_CALL_BUCKET_WINDOW_MS = 10_000;
 
 /** A continuously refilling token bucket; `take()` is false once the budget is spent. */

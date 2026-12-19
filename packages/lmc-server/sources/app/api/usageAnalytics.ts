@@ -475,7 +475,7 @@ export function buildTeamDepartmentUsage(
 }
 
 const TEAM_USAGE_PAGE_SIZE = 5000;
-const TEAM_USAGE_MAX_ROWS = 200_000;
+const TEAM_USAGE_MAX_ROWS = 1_000_000;
 
 /**
  * Empirically calibrated fallback estimate of outbound AI provider bytes, applied
@@ -632,7 +632,7 @@ export interface MemberResourceCardResponse {
 
 const ME_RESOURCE_CARD_WINDOW_HOURS = 72;
 const ME_RESOURCE_CARD_CACHE_TTL_MS = 15_000;
-const ME_RESOURCE_CARD_MAX_ROWS = 50_000;
+const ME_RESOURCE_CARD_MAX_ROWS = 200_000;
 const meResourceCardCache = new Map<string, { value: MemberResourceCardResponse; fetchedAt: number }>();
 
 export function resetUsageAnalyticsCachesForTests(): void {
