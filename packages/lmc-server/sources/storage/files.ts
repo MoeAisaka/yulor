@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import * as path from 'path';
 import { Client } from 'minio';
@@ -120,6 +120,81 @@ export async function putLocalFile(filePath: string, data: Buffer) {
         } finally {
             await fs.rm(temporary, { force: true });
         }
+    });
+}
+
+/** Thrown by `putLocalFileExclusive` when the target path already holds a file. */
+export class LocalFileConflictError extends Error {
+    readonly code = 'LOCAL_FILE_EXISTS';
+    readonly statusCode = 409;
+    constructor(readonly filePath: string) {
+        super('Local file already exists');
+        this.name = 'LocalFileConflictError';
+    }
+}
+
+/**
+ * Writes a local file only when nothing exists at the path yet, so a second upload can never
+ * overwrite (or race) the first. The bytes are first written to a private temporary file with
+ * `flag: 'wx'` and then published with an atomic hard link, so readers never see a partial
+ * file. Where hard links are unsupported the publish falls back to an exclusive copy.
+ * Throws `LocalFileConflictError` when the path is taken.
+ */
+export async function putLocalFileExclusive(filePath: string, data: Buffer): Promise<void> {
+    const fullPath = path.join(localFilesDir, filePath);
+    await localIO(async signal => {
+        await fs.mkdir(path.dirname(fullPath), { recursive: true });
+        signal.throwIfAborted();
+        const temporary = `${fullPath}.${randomUUID()}.tmp`;
+        try {
+            await fs.writeFile(temporary, data, { flag: 'wx', signal });
+            signal.throwIfAborted();
+            try {
+                await fs.link(temporary, fullPath);
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+                if (code === 'EEXIST') throw new LocalFileConflictError(filePath);
+                if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EMLINK'].includes(code ?? '')) throw error;
+                try {
+                    await fs.copyFile(temporary, fullPath, fsConstants.COPYFILE_EXCL);
+                } catch (copyError) {
+                    if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') throw new LocalFileConflictError(filePath);
+                    throw copyError;
+                }
+            }
+        } finally {
+            await fs.rm(temporary, { force: true });
+        }
+    });
+}
+
+/**
+ * Counts the finished files directly inside a local directory and their total size.
+ * In-flight `*.tmp` files are ignored; a missing directory is empty.
+ */
+export async function localDirUsage(dirPath: string): Promise<{ files: number; bytes: number }> {
+    const fullDir = path.join(localFilesDir, dirPath);
+    return localIO(async () => {
+        let entries: import('node:fs').Dirent[];
+        try {
+            entries = await fs.readdir(fullDir, { withFileTypes: true });
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: 0, bytes: 0 };
+            throw error;
+        }
+        let files = 0;
+        let bytes = 0;
+        for (const entry of entries) {
+            if (!entry.isFile() || entry.name.endsWith('.tmp')) continue;
+            try {
+                const stat = await fs.stat(path.join(fullDir, entry.name));
+                files += 1;
+                bytes += stat.size;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
+        }
+        return { files, bytes };
     });
 }
 

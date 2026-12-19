@@ -17,6 +17,7 @@ CONNECT_URL="${YULOR_CONNECT:-}"
 RUN_SETUP="${YULOR_SETUP:-0}"
 INSTALL_ROOT="${YULOR_CLI_DIR:-$HOME/.yulor/cli}"
 BIN_DIR="${YULOR_BIN_DIR:-$HOME/.local/bin}"
+SKIP_CHECKSUM="${YULOR_SKIP_CHECKSUM:-0}"
 
 usage() {
   cat <<'EOF'
@@ -30,7 +31,11 @@ Options:
   --setup           After installing, launch interactive `yulor setup` wizard
   --version <tag>   Release tag to install (default: latest)
   --bin-dir <dir>   Where to place the `yulor` command (default: ~/.local/bin)
+  --skip-checksum   Install without verifying SHA256SUMS.txt (same as YULOR_SKIP_CHECKSUM=1; not recommended)
   -h, --help        Show this help
+
+The download is verified against the release's SHA256SUMS.txt. A missing or unreachable
+checksum file, a missing entry or a mismatched hash aborts the install.
 EOF
 }
 
@@ -43,6 +48,7 @@ while [ $# -gt 0 ]; do
     --version=*) VERSION="${1#*=}"; shift ;;
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
     --bin-dir=*) BIN_DIR="${1#*=}"; shift ;;
+    --skip-checksum) SKIP_CHECKSUM="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -82,17 +88,29 @@ say "Downloading Yulor CLI (${VERSION}) from ${REPO}"
 curl -fsSL "${BASE_URL}/yulor-cli.tar.gz" -o "${TMP_DIR}/yulor-cli.tar.gz" \
   || die "Failed to download ${BASE_URL}/yulor-cli.tar.gz. Check https://github.com/${REPO}/releases"
 
-if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
-  EXPECTED="$(awk '$2 == "yulor-cli.tar.gz" { print $1 }' "${TMP_DIR}/SHA256SUMS.txt")"
-  if [ -n "$EXPECTED" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      ACTUAL="$(sha256sum "${TMP_DIR}/yulor-cli.tar.gz" | awk '{print $1}')"
-    else
-      ACTUAL="$(shasum -a 256 "${TMP_DIR}/yulor-cli.tar.gz" | awk '{print $1}')"
-    fi
-    [ "$EXPECTED" = "$ACTUAL" ] || die "SHA-256 checksum mismatch! Expected ${EXPECTED}, got ${ACTUAL}"
-    echo "Verified SHA-256: ${ACTUAL}"
+# Fail closed: install only a download whose SHA-256 matches the release's SHA256SUMS.txt.
+if [ "$SKIP_CHECKSUM" = "1" ]; then
+  printf '\n\033[33mwarning: YULOR_SKIP_CHECKSUM=1 -- installing WITHOUT SHA-256 verification (not recommended).\033[0m\n' >&2
+else
+  curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" \
+    || die "Could not download ${BASE_URL}/SHA256SUMS.txt, so the download cannot be verified. Refusing to install. Re-run later, or set YULOR_SKIP_CHECKSUM=1 to install unverified (not recommended)."
+  EXPECTED="$(awk '{ sub(/\r$/, "") } $2 == "yulor-cli.tar.gz" || $2 == "*yulor-cli.tar.gz" { print tolower($1); exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+  case "$EXPECTED" in
+    ????????????????????????????????????????????????????????????????) ;;
+    *) die "SHA256SUMS.txt has no valid entry for yulor-cli.tar.gz. Refusing to install. Set YULOR_SKIP_CHECKSUM=1 to install unverified (not recommended)." ;;
+  esac
+  case "$EXPECTED" in
+    *[!0-9a-f]*) die "SHA256SUMS.txt has a malformed hash for yulor-cli.tar.gz. Refusing to install." ;;
+  esac
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "${TMP_DIR}/yulor-cli.tar.gz" | awk '{print tolower($1)}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL="$(shasum -a 256 "${TMP_DIR}/yulor-cli.tar.gz" | awk '{print tolower($1)}')"
+  else
+    die "Neither sha256sum nor shasum is available to verify the download. Install one, or set YULOR_SKIP_CHECKSUM=1 to install unverified (not recommended)."
   fi
+  [ "$EXPECTED" = "$ACTUAL" ] || die "SHA-256 checksum mismatch! Expected ${EXPECTED}, got ${ACTUAL}. Refusing to install."
+  echo "Verified SHA-256: ${ACTUAL}"
 fi
 
 say "Installing to ${INSTALL_ROOT}"

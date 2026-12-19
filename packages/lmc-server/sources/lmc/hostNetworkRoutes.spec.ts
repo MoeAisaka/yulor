@@ -8,6 +8,7 @@ import { registerHostNetworkRoutes } from './hostNetworkRoutes';
 import {
     generateOfflineHostHardeningScript,
     HostNetworkValidationError,
+    psQuote,
 } from './hostNetworkScript';
 
 const ORIGIN = 'https://yulor.example.com';
@@ -596,5 +597,25 @@ describe('hostNetworkScript & hostNetworkRoutes', () => {
         } finally {
             await app.close();
         }
+    });
+});
+
+describe('psQuote', () => {
+    it('doubles ASCII and typographic single quotes so PowerShell cannot end the string early', () => {
+        expect(psQuote("it's")).toBe("'it''s'");
+        for (const q of ['\u2018', '\u2019', '\u201A', '\u201B']) {
+            const quoted = psQuote(`a${q}; Remove-Item -Recurse C:\\ ;${q}b`);
+            expect(quoted).toBe(`'a${q}${q}; Remove-Item -Recurse C:\\ ;${q}${q}b'`);
+            // Every quote-like character inside the literal appears in pairs.
+            const inner = quoted.slice(1, -1);
+            const runs = inner.match(/['\u2018\u2019\u201A\u201B]+/g) ?? [];
+            expect(runs.every((run) => run.length % 2 === 0)).toBe(true);
+        }
+        expect(psQuote('plain')).toBe("'plain'");
+    });
+
+    it('rejects control characters and newlines', () => {
+        expect(() => psQuote('a\nb')).toThrow();
+        expect(() => psQuote('a\u0000b')).toThrow();
     });
 });

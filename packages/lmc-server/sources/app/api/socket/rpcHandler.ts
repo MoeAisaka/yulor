@@ -176,7 +176,33 @@ async function waitForRoomMember(io: Server, room: string, maxMs: number, metric
     }
 }
 
+// Per-socket rpc-call budget: a token bucket of RPC_CALL_BUCKET_CAPACITY calls that refills
+// continuously over RPC_CALL_BUCKET_WINDOW_MS. One looping client cannot flood daemons.
+export const RPC_CALL_BUCKET_CAPACITY = 120;
+export const RPC_CALL_BUCKET_WINDOW_MS = 10_000;
+
+/** A continuously refilling token bucket; `take()` is false once the budget is spent. */
+export function createRpcCallBucket(
+    capacity = RPC_CALL_BUCKET_CAPACITY,
+    windowMs = RPC_CALL_BUCKET_WINDOW_MS,
+    now: () => number = Date.now,
+): { take: () => boolean } {
+    let tokens = capacity;
+    let last = now();
+    return {
+        take() {
+            const current = now();
+            tokens = Math.min(capacity, tokens + (Math.max(0, current - last) * capacity) / windowMs);
+            last = current;
+            if (tokens < 1) return false;
+            tokens -= 1;
+            return true;
+        },
+    };
+}
+
 export function rpcHandler(userId: string, socket: Socket, io: Server) {
+    const rpcCallBucket = createRpcCallBucket();
 
     socket.on('rpc-register', (data: any) => {
         try {
@@ -232,6 +258,11 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
         };
 
         try {
+            if (!rpcCallBucket.take()) {
+                finish('rate_limited');
+                callback?.({ ok: false, error: 'Too many RPC calls, slow down' });
+                return;
+            }
             if (!method || typeof method !== 'string') {
                 finish('invalid_params');
                 callback?.({ ok: false, error: 'Invalid parameters: method is required' });

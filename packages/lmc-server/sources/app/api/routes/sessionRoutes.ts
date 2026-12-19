@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { eventRouter, buildNewSessionUpdate, buildUpdateSessionUpdate, buildSessionActivityEphemeral } from "@/app/events/eventRouter";
 import { type Fastify } from "../types";
 import { db } from "@/storage/db";
@@ -289,6 +290,7 @@ export function sessionRoutes(app: Fastify) {
 
     // Create or load session by tag
     app.post('/v1/sessions', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         schema: {
             body: z.object({
                 tag: z.string(),

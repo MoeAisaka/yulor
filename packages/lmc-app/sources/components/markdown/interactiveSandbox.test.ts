@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 // jsdom is an existing test dependency without bundled TypeScript declarations.
 const { JSDOM } = require('jsdom') as { JSDOM: new (html: string, options: object) => { window: Window & typeof globalThis & { close(): void } } };
-import { isOverSandboxLimit, parseSandboxEvent, resolveInteractiveRef, wrapForSandbox, SANDBOX_CHANNEL } from './interactiveSandbox';
+import { isOverSandboxLimit, parseSandboxEvent, resolveInteractiveRef, wrapForSandbox, SANDBOX_CHANNEL, SANDBOX_FLAGS } from './interactiveSandbox';
 
 describe('interactive sandbox', () => {
+    it('keeps sandbox flags tightly restricted without allow-modals, same-origin, popups, or top-navigation', () => {
+        const flags = SANDBOX_FLAGS.split(/\s+/);
+        expect(flags).toContain('allow-scripts');
+        expect(flags).toContain('allow-forms');
+        expect(flags).not.toContain('allow-modals');
+        expect(flags).not.toContain('allow-same-origin');
+        expect(flags).not.toContain('allow-popups');
+        expect(flags).not.toContain('allow-top-navigation');
+    });
     it('puts the shim inside head, or creates one, without disturbing the page', () => {
         expect(wrapForSandbox('<!doctype html><html><head><title>t</title></head><body>x</body></html>')).toMatch(/^<!doctype html><html><head><script>.*<\/style><title>t<\/title>/s);
         expect(wrapForSandbox('<html lang="zh"><body>x</body></html>')).toMatch(/^<html lang="zh"><head><script>.*<\/head><body>x/s);

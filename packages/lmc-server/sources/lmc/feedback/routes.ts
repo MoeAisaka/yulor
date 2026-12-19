@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { unlinkSync, writeFileSync } from 'node:fs';
@@ -342,7 +343,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             };
         });
 
-        scope.post('/v1/lmc/feedback', { bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
+        scope.post('/v1/lmc/feedback', { bodyLimit: LARGE_JSON_BODY_LIMIT }, async (req, reply) => {
             const actor = await requireAuth(req, ['web', 'device']);
             const body = createFeedbackSchema.parse(req.body ?? {});
             const decodedAttachments = decodeAndValidateAttachments(body.attachments);

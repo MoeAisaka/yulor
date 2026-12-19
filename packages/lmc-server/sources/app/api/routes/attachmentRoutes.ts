@@ -16,10 +16,29 @@ import type { FastifyRequest } from 'fastify';
 import { trustedProxies } from '@/lmc/trustedProxies';
 import { readableSession } from '@/lmc/access/sessions';
 import { db } from '@/storage/db';
-import { s3client, s3bucket, isLocalStorage, readLocalFile, putLocalFile } from '@/storage/files';
+import { s3client, s3bucket, isLocalStorage, readLocalFile, putLocalFileExclusive, localDirUsage, LocalFileConflictError } from '@/storage/files';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB: LMC delivers arbitrary files to the session's Mac, not just images
 const PRESIGNED_TTL_SECONDS = 15 * 60; // 15 minutes (design spec)
+// Route body limit: the file plus slack for framing. The global API limit is far lower.
+export const ATTACHMENT_BODY_LIMIT = MAX_FILE_SIZE + 1024;
+// Per-session local-storage quota, so one session cannot fill the server's disk.
+export const MAX_SESSION_ATTACHMENT_FILES = 200;
+export const MAX_SESSION_ATTACHMENT_BYTES = 256 * 1024 * 1024;
+
+// Serializes quota check + write per session inside this process, so two parallel uploads
+// cannot both pass the quota check and together exceed it.
+const sessionUploadQueues = new Map<string, Promise<unknown>>();
+function withSessionUploadLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = sessionUploadQueues.get(sessionId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const settled = run.then(() => undefined, () => undefined);
+    sessionUploadQueues.set(sessionId, settled);
+    void settled.then(() => {
+        if (sessionUploadQueues.get(sessionId) === settled) sessionUploadQueues.delete(sessionId);
+    });
+    return run;
+}
 
 // Per-user, per-process token bucket for request-upload. Best-effort flood
 // protection — on a multi-process deploy each instance counts independently,
@@ -168,6 +187,7 @@ export function attachmentRoutes(app: Fastify) {
      * Only active when S3 is not configured.
      */
     app.put('/v1/sessions/:sessionId/attachments/:attachmentFile', {
+        bodyLimit: ATTACHMENT_BODY_LIMIT,
         schema: {
             params: z.object({
                 sessionId: z.string(),
@@ -176,8 +196,16 @@ export function attachmentRoutes(app: Fastify) {
             response: {
                 200: z.object({ ok: z.boolean() }),
                 404: z.object({ error: z.string() }),
+                409: z.object({ error: z.string() }),
                 413: z.object({ error: z.string() }),
             },
+        },
+        // Refuse an oversize declared body before any of it is read.
+        onRequest: async (request, reply) => {
+            const declared = request.headers['content-length'];
+            if (typeof declared === 'string' && /^\d+$/.test(declared) && Number(declared) > MAX_FILE_SIZE) {
+                return reply.code(413).send({ error: 'File too large (max 50MB)' });
+            }
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
@@ -204,8 +232,33 @@ export function attachmentRoutes(app: Fastify) {
             return reply.code(413).send({ error: 'File too large (max 50MB)' });
         }
 
-        const ref = `sessions/${sessionId}/attachments/${attachmentFile}`;
-        await putLocalFile(ref, body);
+        const dir = `sessions/${sessionId}/attachments`;
+        const ref = `${dir}/${attachmentFile}`;
+        // A retry of an upload that already landed (same bytes) stays idempotent;
+        // any other write to an existing name is an overwrite attempt and is refused.
+        const sameAsStored = async (): Promise<boolean> => {
+            const existing = await readLocalFile(ref).catch(() => null);
+            return existing !== null && existing.equals(body);
+        };
+        const outcome = await withSessionUploadLock(sessionId, async (): Promise<'ok' | 'quota' | 'conflict'> => {
+            const usage = await localDirUsage(dir);
+            if (usage.files >= MAX_SESSION_ATTACHMENT_FILES || usage.bytes + body.length > MAX_SESSION_ATTACHMENT_BYTES) {
+                return (await sameAsStored()) ? 'ok' : 'quota';
+            }
+            try {
+                await putLocalFileExclusive(ref, body);
+                return 'ok';
+            } catch (error) {
+                if (!(error instanceof LocalFileConflictError)) throw error;
+                return (await sameAsStored()) ? 'ok' : 'conflict';
+            }
+        });
+        if (outcome === 'quota') {
+            return reply.code(413).send({ error: 'Session attachment quota exceeded' });
+        }
+        if (outcome === 'conflict') {
+            return reply.code(409).send({ error: 'Attachment already exists' });
+        }
 
         return reply.send({ ok: true });
     });

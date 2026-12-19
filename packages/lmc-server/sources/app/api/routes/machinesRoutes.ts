@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { eventRouter } from "@/app/events/eventRouter";
 import { Fastify } from "../types";
 import { z } from "zod";
@@ -10,6 +11,7 @@ import { buildNewMachineUpdate, buildUpdateMachineUpdate, buildDeleteMachineUpda
 
 export function machinesRoutes(app: Fastify) {
     app.post('/v1/machines', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             body: z.object({

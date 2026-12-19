@@ -103,3 +103,24 @@ it('bounds waiting work and never starts queued operations after their deadline'
     await vi.advanceTimersByTimeAsync(0);
     expect(mkdir).toHaveBeenCalledTimes(2);
 });
+
+it('writes a local file exclusively: a second write to the same path is a typed conflict and never overwrites', async () => {
+    const files = await import('./files');
+    await files.loadFiles();
+    const first = Buffer.from('first');
+    await files.putLocalFileExclusive('sessions/one/attachments/x.enc', first);
+    const conflict = await files.putLocalFileExclusive('sessions/one/attachments/x.enc', Buffer.from('second')).catch((error) => error);
+    expect(conflict).toBeInstanceOf(files.LocalFileConflictError);
+    expect(conflict).toMatchObject({ code: 'LOCAL_FILE_EXISTS', statusCode: 409 });
+    expect(await files.readLocalFile('sessions/one/attachments/x.enc')).toEqual(first);
+    // Parallel writers: exactly one wins.
+    const results = await Promise.allSettled([
+        files.putLocalFileExclusive('sessions/one/attachments/race.enc', Buffer.from('a')),
+        files.putLocalFileExclusive('sessions/one/attachments/race.enc', Buffer.from('b')),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    // No temporaries are left behind and usage counts only finished files.
+    expect((await fs.readdir(join(directory, 'files/sessions/one/attachments'))).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    expect(await files.localDirUsage('sessions/one/attachments')).toEqual({ files: 2, bytes: first.length + 1 });
+    expect(await files.localDirUsage('sessions/missing/attachments')).toEqual({ files: 0, bytes: 0 });
+});

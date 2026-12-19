@@ -13,11 +13,13 @@ import {
     dingtalkBotStatus,
     dingtalkDepartments,
     dingtalkMessage,
+    isSafeDingtalkAuthorizeUrl,
     personalBotConfigGet,
     personalBotConfigPut,
     personalBotReconnect,
     personalBotStatus,
     sanitizePersonalBotSelfPatch,
+    startDingtalkBind,
     startDingtalkLogin,
 } from './apiDingtalk';
 import { putMemberDepartment } from './apiAccounts';
@@ -136,6 +138,24 @@ describe('DingTalk client helpers', () => {
         expect(calls[0].url).toBe('http://127.0.0.1:4193/v1/lmc/dingtalk/login/start');
         expect(JSON.parse(calls[0].body)).toEqual({ returnPath: '/session/abc?x=1' });
         expect(w.assigned).toEqual(['https://login.dingtalk.com/oauth2/auth?state=s']);
+    });
+
+    it('rejects non-HTTPS or credentialed authorize URLs for both login and bind without navigating', async () => {
+        expect(isSafeDingtalkAuthorizeUrl('https://login.dingtalk.com/oauth2/auth')).toBe(true);
+        for (const bad of [
+            'javascript:alert(1)',
+            'http://login.dingtalk.com/oauth2/auth',
+            'data:text/html,<script>alert(1)</script>',
+            'https://user:pass@login.dingtalk.com/oauth2/auth',
+            '',
+        ]) {
+            expect(isSafeDingtalkAuthorizeUrl(bad)).toBe(false);
+            const w = fakeWindow('http://127.0.0.1:4193/');
+            vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ authorizeUrl: bad }), { status: 200 }));
+            await expect(startDingtalkLogin()).rejects.toThrow();
+            await expect(startDingtalkBind()).rejects.toThrow();
+            expect(w.assigned).toEqual([]);
+        }
     });
 });
 

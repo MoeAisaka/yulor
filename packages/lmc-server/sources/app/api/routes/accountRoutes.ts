@@ -1,3 +1,4 @@
+import { PROFILE_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { eventRouter, buildUpdateAccountUpdate } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
 import { Fastify } from "../types";
@@ -51,6 +52,7 @@ export function accountRoutes(app: Fastify) {
      * "leave as is", explicit null clears it.
      */
     app.post('/v1/account/profile', {
+        bodyLimit: PROFILE_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             body: z.object({

@@ -776,23 +776,49 @@ function communityContentFromCustom(custom: StoredMemberCustomItem): Pick<
     };
 }
 
+/** Managers (admin and co-admin) publish their own shared items without a second reviewer. */
+function isCommunityManagerRole(role: AccountRole): boolean {
+    return canManageTeamCapabilities(role);
+}
+
 /**
- * Keeps the shared copy in step after its author edited the personal item. A changed MCP spec
- * goes back to review; other kinds stay as they are. Throws when the edit introduced a secret.
+ * Everything in a shared copy that changes what a subscriber's session runs or reads: the kind,
+ * the MCP spec (command, args, url, headers, env, fields), and the skill, workflow or context
+ * body. Name, description, category, icon and docs link are metadata and are left out.
+ */
+function communityFunctionalFingerprint(content: Pick<StoredCommunitySharedItem, 'kind' | 'mcp' | 'skill' | 'workflow' | 'context'>): string {
+    return JSON.stringify({
+        kind: content.kind,
+        mcp: content.mcp ?? null,
+        skill: content.skill ?? null,
+        workflow: content.workflow ?? null,
+        context: content.context ?? null,
+    });
+}
+
+/**
+ * Keeps the shared copy in step after its author edited the personal item. When a member author
+ * changes anything that affects what subscribers run (see `communityFunctionalFingerprint`), a
+ * published or rejected copy goes back to review, so subscribers never silently receive unreviewed
+ * content. A manager's edit only sends a changed MCP spec back to review. Metadata-only edits keep
+ * the current status. Throws when the edit introduced a secret.
  */
 function syncCommunityItemAfterEdit(
     state: StoredMarketplaceFile,
     accountId: string,
     custom: StoredMemberCustomItem,
+    role: AccountRole,
 ): void {
     const existing = state.communityItems?.[communityItemIdFor(accountId, custom.id)];
     if (!existing || existing.authorAccountId !== accountId) return;
     assertCommunityShareIsClean(custom);
     const content = communityContentFromCustom(custom);
-    const mcpChanged = custom.kind === 'mcp' && JSON.stringify(content.mcp ?? null) !== JSON.stringify(existing.mcp ?? null);
+    const needsReview = isCommunityManagerRole(role)
+        ? custom.kind === 'mcp' && JSON.stringify(content.mcp ?? null) !== JSON.stringify(existing.mcp ?? null)
+        : communityFunctionalFingerprint(content) !== communityFunctionalFingerprint(existing);
     const { nameEn: _n, descriptionEn: _d, icon: _i, docsUrl: _u, mcp: _m, skill: _s, workflow: _w, context: _c, ...kept } = existing;
     const next: StoredCommunitySharedItem = { ...kept, ...content, updatedAt: Date.now() };
-    if (mcpChanged && (existing.status === 'published' || existing.status === 'rejected')) {
+    if (needsReview && (existing.status === 'published' || existing.status === 'rejected')) {
         next.status = 'pending_review';
         delete next.rejectReason;
     }
@@ -2401,7 +2427,7 @@ export const marketplaceStore = {
             updatedAt: Date.now(),
         };
         // A shared item follows its source; an edit that would leak a secret is refused as a whole.
-        syncCommunityItemAfterEdit(state, accountId, acct.customItems[itemId]);
+        syncCommunityItemAfterEdit(state, accountId, acct.customItems[itemId], role);
         state.revision += 1;
         writeState(state);
 
@@ -2437,7 +2463,8 @@ export const marketplaceStore = {
 
     /**
      * Shares one of the account's own items with the whole team, or withdraws it.
-     * Skills, workflows and contexts are published at once; an MCP waits for a manager's review.
+     * A member's share of any kind waits for a manager's review; a manager's skill, workflow or
+     * context is published at once while their MCP still waits for review.
      * Sharing an item that is already shared refreshes the copy and is otherwise a no-op.
      */
     shareCustomItem(
@@ -2477,11 +2504,16 @@ export const marketplaceStore = {
             const authorName = author.name.trim().slice(0, 120) || '团队成员';
             const authorDepartment = author.department?.trim().slice(0, 128) || undefined;
             let status: CommunityItemStatus;
+            const manager = isCommunityManagerRole(role);
             if (!existing) {
-                status = custom.kind === 'mcp' ? 'pending_review' : 'published';
+                // A member's first share of any kind waits for a manager; managers only queue MCPs.
+                status = manager && custom.kind !== 'mcp' ? 'published' : 'pending_review';
             } else if (existing.status === 'taken_down') {
                 // Only a manager can bring back something a manager took down.
                 status = 'taken_down';
+            } else if (!manager) {
+                const unchanged = communityFunctionalFingerprint(content) === communityFunctionalFingerprint(existing);
+                status = unchanged && existing.status === 'published' ? 'published' : 'pending_review';
             } else if (custom.kind === 'mcp') {
                 const unchanged = JSON.stringify(content.mcp ?? null) === JSON.stringify(existing.mcp ?? null);
                 status = unchanged && existing.status === 'published' ? 'published' : 'pending_review';

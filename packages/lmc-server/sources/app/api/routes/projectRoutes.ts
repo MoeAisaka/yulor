@@ -5,6 +5,7 @@
  * client-encrypted. The server only indexes the caller-owned external id and
  * stores/serves opaque values.
  */
+import { LARGE_JSON_BODY_LIMIT, PROJECT_AVATAR_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { z } from 'zod';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -175,6 +176,7 @@ export function projectRoutes(app: Fastify) {
     }
 
     app.post('/v1/projects', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: { body: projectCreateBody },
     }, async (request, reply) => {
@@ -250,6 +252,7 @@ export function projectRoutes(app: Fastify) {
     });
 
     app.patch('/v1/projects/:projectId', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: { params: projectIdParams, body: projectPatchBody },
     }, async (request, reply) => {
@@ -302,6 +305,7 @@ export function projectRoutes(app: Fastify) {
     });
 
     app.patch('/v1/projects/:projectId/avatar', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: { params: projectIdParams, body: avatarActivateBody },
     }, async (request, reply) => {
@@ -454,6 +458,7 @@ export function projectRoutes(app: Fastify) {
     });
 
     app.put('/v1/projects/:projectId/avatar/:avatarFile', {
+        bodyLimit: PROJECT_AVATAR_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: { params: projectIdParams.extend({ avatarFile: z.string() }) },
     }, async (request, reply) => {

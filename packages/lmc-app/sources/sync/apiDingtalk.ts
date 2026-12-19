@@ -207,6 +207,17 @@ function currentReturnPath(): string {
     return `${pathname}${search}${hash}`.slice(0, 500) || '/';
 }
 
+/** DingTalk OAuth authorize endpoints are always HTTPS without embedded credentials. */
+export function isSafeDingtalkAuthorizeUrl(raw: unknown): raw is string {
+    if (typeof raw !== 'string') return false;
+    try {
+        const parsed = new URL(raw);
+        return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+    } catch {
+        return false;
+    }
+}
+
 export const dingtalkMe = () => dingtalkRequest<DingtalkMe>('/v1/lmc/dingtalk/me');
 
 /** Starts self-service binding and leaves the page for DingTalk. */
@@ -216,6 +227,9 @@ export async function startDingtalkBind(): Promise<void> {
         credentials: 'same-origin',
         body: JSON.stringify({ returnPath: currentReturnPath() }),
     });
+    if (!isSafeDingtalkAuthorizeUrl(authorizeUrl)) {
+        throw new Error(t('dingtalk.error.generic'));
+    }
     window.location.assign(authorizeUrl);
 }
 
@@ -229,8 +243,8 @@ export async function startDingtalkLogin(): Promise<void> {
         body: JSON.stringify({ returnPath: currentReturnPath() }),
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || typeof body.authorizeUrl !== 'string') {
-        throw new Error(body.code ? dingtalkMessage(body.code) : t('dingtalk.login.startFailed'));
+    if (!response.ok || !isSafeDingtalkAuthorizeUrl(body?.authorizeUrl)) {
+        throw new Error(body?.code ? dingtalkMessage(body.code) : t('dingtalk.login.startFailed'));
     }
     window.location.assign(body.authorizeUrl);
 }

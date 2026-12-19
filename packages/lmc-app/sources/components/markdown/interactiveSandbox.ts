@@ -7,10 +7,11 @@ export const SANDBOX_CHANNEL = 'lmc-ui';
 /**
  * What the sandboxed page may do. No same-origin, so it is an opaque origin
  * with no access to the app's storage or session; no navigation of the app,
- * no new windows. Scripts and forms inside the page are allowed, and so is
- * the network: a page may fetch a chart library or data (D30, 10-08).
+ * no new windows, and no blocking browser modals (`alert`/`confirm`/`prompt`).
+ * Scripts and forms inside the page are allowed, and so is the network: a page
+ * may fetch a chart library or data (D30, 10-08).
  */
-export const SANDBOX_FLAGS = 'allow-scripts allow-forms allow-modals';
+export const SANDBOX_FLAGS = 'allow-scripts allow-forms';
 
 /**
  * Prepended to the page. It reports the page's height so the block can fit it,

@@ -591,6 +591,7 @@ describe('OIDC SSO config, JWKS verification, client and routes', () => {
         const fake = createFakeRepo([
             { id: 'admin-1', role: 'admin', enabled: true },
             { id: 'member-2', role: 'member', enabled: true },
+            { id: 'coadmin-3', role: 'co_admin', enabled: true },
         ]);
         const memberBearer = 'member2-web-token-12345678901234567890123';
         fake.validWebHashes.set(createHash('sha256').update(memberBearer).digest('hex'), 'member-2');
@@ -698,5 +699,26 @@ describe('OIDC SSO config, JWKS verification, client and routes', () => {
         expect(adminMatchCalled).toBe(true);
         expect(adminCb).toEqual({ kind: 'error', code: 'not_bound', returnPath: '/' });
         expect(fake.bindings.has('admin-1')).toBe(false);
+
+        // Co-admin accounts are privileged too: an external claim match never auto-links them either.
+        let coAdminMatchCalled = false;
+        const coAdminService = createOidcService({
+            repo: fake.repo,
+            runtime: resolveOidcRuntime,
+            clientFor: (credentials) => createOidcClient({ credentials, fetch: fakeFetch, now: () => nowMs }),
+            origin: ORIGIN,
+            now: () => nowMs,
+            matchExistingAccount: async ({ dingtalkUserId }) => {
+                coAdminMatchCalled = dingtalkUserId === 'u-adm';
+                return { kind: 'matched', accountId: 'coadmin-3' };
+            },
+        });
+        const coStarted = await coAdminService.startAuthorization({ purpose: 'login' }, '/');
+        const coState = new URL(coStarted.authorizeUrl).searchParams.get('state')!;
+        const coCb = await coAdminService.handleCallback({ state: coState, code: 'c-coadm', error: undefined, nonce: coStarted.nonce });
+        expect(coAdminMatchCalled).toBe(true);
+        expect(coCb).toEqual({ kind: 'error', code: 'not_bound', returnPath: '/' });
+        expect(fake.bindings.has('coadmin-3')).toBe(false);
+        expect(fake.audits.some((a) => a.action === 'oidc.bind.auto_link' && a.targetId === 'coadmin-3')).toBe(false);
     });
 });

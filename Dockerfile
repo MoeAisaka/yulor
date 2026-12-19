@@ -40,7 +40,10 @@ RUN node packages/lmc-app/sources/scripts/prepareWebVendor.mjs \
 # Stage 2: Slim server runtime with isolated production dependencies
 FROM node:22-slim AS runner
 
-RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
+# Keep the prepared pnpm in a shared, world-readable location: the server runs as the
+# unprivileged `node` user, which cannot read root's home-directory corepack cache.
+ENV COREPACK_HOME=/usr/local/share/corepack
+RUN corepack enable && corepack prepare pnpm@10.11.0 --activate && chmod -R a+rX "$COREPACK_HOME"
 
 WORKDIR /repo
 
@@ -64,7 +67,7 @@ COPY packages/lmc-cli/tools packages/lmc-cli/tools
 # Install native build tools, install isolated server deps, then purge compilers in
 # the same layer so pnpm hardlinks stay intact without keeping gcc/make in the image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates openssl ffmpeg python3 make g++ \
+    && apt-get install -y --no-install-recommends ca-certificates openssl ffmpeg gosu python3 make g++ \
     && SKIP_LMC_WIRE_BUILD=1 pnpm install --frozen-lockfile \
          --filter lmc-server... \
          --config.node-linker=isolated \
@@ -78,7 +81,13 @@ RUN pnpm --filter lmc-wire --fail-if-no-match build
 
 COPY --from=web-builder /srv/web /srv/web
 COPY deploy/lmc/docker-entrypoint.sh /usr/local/bin/yulor-entrypoint.sh
-RUN sed -i 's/\r$//' /usr/local/bin/yulor-entrypoint.sh && chmod +x /usr/local/bin/yulor-entrypoint.sh && mkdir -p /srv/data
+# The entrypoint starts as root only to fix ownership of an existing (possibly root-owned) data
+# volume, then drops to `node` via gosu. /srv/data belongs to `node`; the code and web bundle
+# only need to be readable by it (checked here without rewriting file modes into a new layer).
+RUN sed -i 's/\r$//' /usr/local/bin/yulor-entrypoint.sh && chmod 0755 /usr/local/bin/yulor-entrypoint.sh \
+    && mkdir -p /srv/data && chown -R node:node /srv/data \
+    && gosu node sh -c 'test -r /repo/packages/lmc-server/package.json && test -r /srv/web/index.html && test -w /srv/data' \
+    && gosu node pnpm --version >/dev/null
 
 ENV NODE_ENV=production
 ENV LMC_BIND_HOST=0.0.0.0

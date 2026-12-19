@@ -133,10 +133,12 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -1437,15 +1439,17 @@ async function runWinPowerShell(ps, options = {}) {
       ...options,
     });
   }
-  const tmpPs1 = path.join(os.tmpdir(), 'yulor-ps-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.ps1');
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'yulor-ps-'));
+  const tmpPs1 = path.join(tmpDir, 'run.ps1');
   try {
-    writeFileSync(tmpPs1, '\\uFEFF' + ps, 'utf8');
+    try { chmodSync(tmpDir, 0o700); } catch {}
+    writeFileSync(tmpPs1, '\\uFEFF' + ps, { encoding: 'utf8', mode: 0o600 });
     return await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmpPs1], {
       windowsHide: true,
       ...options,
     });
   } finally {
-    try { unlinkSync(tmpPs1); } catch {}
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }
 

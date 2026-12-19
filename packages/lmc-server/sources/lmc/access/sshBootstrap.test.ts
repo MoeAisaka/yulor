@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     buildShortBootstrapCommands,
     clearLocalWinNodeZipCacheForTests,
@@ -11,6 +11,7 @@ import {
     resolveLocalWinNodeZip,
     resolveLocalWinOpenSshMsi,
     SshSetupTicketStore,
+    validateBootstrapTicketOrigin,
 } from './sshBootstrap';
 
 const tempDirs: string[] = [];
@@ -103,6 +104,50 @@ describe('sshBootstrap', () => {
 
         // Expired ticket returns null
         expect(store.get(ticket.token, 1_000_000 + 20 * 60_000)).toBeNull();
+    });
+
+    it('accepts only https or loopback http ticket origins unless insecure LAN http is explicitly allowed', () => {
+        const store = new SshSetupTicketStore();
+        const make = (origin: string) => store.create({ userId: 'u1', publicKey: TEST_PUBKEY, targetOs: 'linux', origin });
+        expect(make('https://yulor.example.com/').origin).toBe('https://yulor.example.com');
+        for (const loopback of ['http://127.0.0.1:4193', 'http://localhost:3005', 'http://[::1]:8080']) {
+            expect(make(loopback).origin).toBe(loopback);
+        }
+        expect(() => make('http://yulor.example.com')).toThrow('insecure_bootstrap_origin');
+        expect(() => make('http://192.0.2.10:4193')).toThrow('insecure_bootstrap_origin');
+        expect(() => make('ftp://yulor.example.com')).toThrow('invalid_bootstrap_origin');
+        expect(validateBootstrapTicketOrigin('http://192.0.2.10:4193', { LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP: '1' })).toBe('http://192.0.2.10:4193');
+        expect(() => validateBootstrapTicketOrigin('http://192.0.2.10:4193', { LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP: 'true' })).toThrow('insecure_bootstrap_origin');
+        vi.stubEnv('LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP', '1');
+        try {
+            expect(make('http://192.0.2.10:4193').origin).toBe('http://192.0.2.10:4193');
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('rejects quotes, backticks, $() substitution, newlines and control characters in ticket origins', () => {
+        const store = new SshSetupTicketStore();
+        const bad = [
+            "https://yulor.example.com'; calc",
+            'https://yulor.example.com`whoami`',
+            'https://$(whoami).example.com',
+            'https://yulor.example.com\n; rm -rf ~',
+            'https://yulor.example.com\r',
+            'https://yulor.example.com\u0001',
+            'https://yulor.example.com\u0085',
+            'https://yulor.example.com\u2019; calc',
+            'https://yulor.example.com\tx',
+        ];
+        for (const origin of bad) {
+            expect(() => store.create({ userId: 'u1', publicKey: TEST_PUBKEY, targetOs: 'windows', origin }), JSON.stringify(origin)).toThrow('invalid_bootstrap_origin');
+        }
+        // A ticket whose origin was tampered with after creation is refused at render time.
+        const ticket = store.create({ userId: 'u1', publicKey: TEST_PUBKEY, targetOs: 'windows', origin: 'https://yulor.example.com' });
+        const tampered = { ...ticket, origin: "https://yulor.example.com'+(iex 'calc')+'" };
+        expect(() => buildShortBootstrapCommands(tampered)).toThrow('invalid_bootstrap_origin');
+        expect(() => renderLanSshBootstrapScript(tampered, null)).toThrow('invalid_bootstrap_origin');
+        expect(() => buildShortBootstrapCommands({ ...ticket, origin: 'http://yulor.example.com' })).toThrow('insecure_bootstrap_origin');
     });
 
     it('renders Windows bootstrap script with local SHA-256-pinned MSI priority ahead of winget and Windows Update', () => {

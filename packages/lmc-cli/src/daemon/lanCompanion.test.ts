@@ -548,7 +548,12 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const script = buildYulorCompanionScript();
         expect(script).toContain('async function runWinPowerShell(ps, options = {})');
         expect(script).toContain("'-EncodedCommand', encoded");
+        expect(script).toContain("mkdtempSync(path.join(os.tmpdir(), 'yulor-ps-'))");
+        expect(script).toContain('chmodSync(tmpDir, 0o700)');
+        expect(script).toContain("{ encoding: 'utf8', mode: 0o600 }");
         expect(script).toContain("'-ExecutionPolicy', 'Bypass', '-File', tmpPs1");
+        expect(script).toContain('rmSync(tmpDir, { recursive: true, force: true })');
+        expect(script).not.toContain("'yulor-ps-' + process.pid");
         expect(script).toContain('public class YulorCap');
         expect(script).not.toContain('Add-Type -MemberDefinition "[DllImport(');
         expect(script).toContain('await runWinPowerShell(ps, { timeout: 15_000 })');

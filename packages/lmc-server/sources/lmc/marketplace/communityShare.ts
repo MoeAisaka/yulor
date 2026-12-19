@@ -13,7 +13,10 @@ export type CommunityShareFindingType =
     | 'private_key'
     | 'url_credentials'
     | 'managed_secret_reference'
-    | 'home_path';
+    | 'home_path'
+    | 'query_secret'
+    | 'jwt'
+    | 'webhook_url';
 
 export interface CommunityShareFinding {
     /** Which part of the item the match was found in, e.g. `skill.content` or `mcp.args`. */
@@ -30,6 +33,11 @@ const SECRET_PATTERNS: ReadonlyArray<{ type: CommunityShareFindingType; re: RegE
     { type: 'bearer_token', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i },
     { type: 'private_key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
     { type: 'url_credentials', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@${}]+:[^\s/@${}]+@/i },
+    // `?api_key=...` / `&token=...` style credentials baked into a URL. `${FIELD}` placeholders are allowed.
+    { type: 'query_secret', re: /(?:\?|&)(?:api[_-]?key|token|access[_-]?token|secret|key)=(?!\$\{)[^\s&"']{8,}/i },
+    { type: 'jwt', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+    { type: 'api_key', re: /\bAIza[0-9A-Za-z_-]{30,}/ },
+    { type: 'webhook_url', re: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/ },
     // A shared item is resolved with each subscriber's own vault, so it must never name a slot in it.
     { type: 'managed_secret_reference', re: /\$\{\s*(?:secret|yulor)\s*:/i },
     { type: 'home_path', re: /(?:^|[^A-Za-z0-9_])\/Users\/(?!Shared\b)[A-Za-z0-9._-]+/ },

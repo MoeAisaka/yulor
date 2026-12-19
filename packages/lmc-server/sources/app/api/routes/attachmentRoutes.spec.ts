@@ -46,6 +46,11 @@ const {
         lmcResourcePolicy: { findMany: vi.fn(async () => []) },
     };
 
+    class LocalFileConflictError extends Error {
+        readonly code = 'LOCAL_FILE_EXISTS';
+        constructor(readonly filePath: string) { super('Local file already exists'); }
+    }
+
     const filesMock = {
         s3client: {
             newPostPolicy: () => {
@@ -83,6 +88,22 @@ const {
         localFileExists: vi.fn(async (ref: string) => state.uploads.has(ref)),
         putLocalFile: vi.fn(async (filePath: string, data: Buffer) => {
             state.uploads.set(filePath, data);
+        }),
+        LocalFileConflictError,
+        putLocalFileExclusive: vi.fn(async (filePath: string, data: Buffer) => {
+            if (state.uploads.has(filePath)) throw new LocalFileConflictError(filePath);
+            state.uploads.set(filePath, data);
+        }),
+        localDirUsage: vi.fn(async (dirPath: string) => {
+            let files = 0;
+            let bytes = 0;
+            for (const [key, value] of state.uploads) {
+                if (key.startsWith(`${dirPath}/`) && !key.slice(dirPath.length + 1).includes('/')) {
+                    files += 1;
+                    bytes += value.length;
+                }
+            }
+            return { files, bytes };
         }),
     };
 
@@ -287,7 +308,7 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
         let rejectIO!: (error: Error) => void;
         let entered!: () => void;
         const started = new Promise<void>(resolve => { entered = resolve; });
-        filesMock.putLocalFile.mockImplementationOnce(() => {
+        filesMock.putLocalFileExclusive.mockImplementationOnce(() => {
             entered();
             return new Promise<void>((_, reject) => { rejectIO = reject; });
         });
@@ -349,6 +370,111 @@ describe("attachmentRoutes — PUT (local-mode upload)", () => {
             payload: Buffer.from("x"),
         });
         expect(res.statusCode).toBe(404);
+    });
+
+    it("refuses to overwrite an existing attachment with different bytes (409) but keeps identical retries idempotent", async () => {
+        seedSession("s1", "u1");
+        app = await createApp();
+        const put = (payload: Buffer) => app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/dup.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload,
+        });
+        expect((await put(Buffer.from("first"))).statusCode).toBe(200);
+        // Same bytes again (a client retry after a lost response): still OK, nothing changes.
+        expect((await put(Buffer.from("first"))).statusCode).toBe(200);
+        const overwrite = await put(Buffer.from("attacker-replacement"));
+        expect(overwrite.statusCode).toBe(409);
+        expect(state.uploads.get("sessions/s1/attachments/dup.enc")).toEqual(Buffer.from("first"));
+    });
+
+    it("rejects a declared Content-Length above 50MB with 413 before reading the body", async () => {
+        seedSession("s1", "u1");
+        app = await createApp();
+        const res = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/big.enc",
+            headers: {
+                "x-user-id": "u1",
+                "content-type": "application/octet-stream",
+                "content-length": String(50 * 1024 * 1024 + 1),
+            },
+            payload: Buffer.from("x"),
+        });
+        expect(res.statusCode).toBe(413);
+        expect(filesMock.putLocalFileExclusive).not.toHaveBeenCalledWith("sessions/s1/attachments/big.enc", expect.anything());
+        expect(state.uploads.has("sessions/s1/attachments/big.enc")).toBe(false);
+    });
+
+    it("accepts a body above the global API limit (route-level bodyLimit) and enforces the 50MB cap", async () => {
+        seedSession("s1", "u1");
+        app = await createApp();
+        const fiveMb = Buffer.alloc(5 * 1024 * 1024, 1);
+        const ok = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/five.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: fiveMb,
+        });
+        expect(ok.statusCode).toBe(200);
+        const tooBig = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/huge.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: Buffer.alloc(50 * 1024 * 1024 + 2048, 1),
+        });
+        expect(tooBig.statusCode).toBe(413);
+        expect(state.uploads.has("sessions/s1/attachments/huge.enc")).toBe(false);
+    });
+
+    it("enforces the per-session file-count quota (200 files) with 413", async () => {
+        seedSession("s1", "u1");
+        seedSession("s2", "u1");
+        app = await createApp();
+        for (let i = 0; i < 200; i += 1) {
+            state.uploads.set(`sessions/s1/attachments/seed-${i}.enc`, Buffer.from("x"));
+        }
+        const res = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/one-more.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: Buffer.from("y"),
+        });
+        expect(res.statusCode).toBe(413);
+        expect(state.uploads.has("sessions/s1/attachments/one-more.enc")).toBe(false);
+        // Quota is per session: another session is unaffected.
+        const other = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s2/attachments/first.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: Buffer.from("z"),
+        });
+        expect(other.statusCode).toBe(200);
+    });
+
+    it("enforces the per-session byte quota (256MB) with 413", async () => {
+        seedSession("s1", "u1");
+        app = await createApp();
+        // Simulated stored usage just under the cap (the mock only reads lengths).
+        const big = Buffer.alloc(1);
+        Object.defineProperty(big, 'length', { value: 256 * 1024 * 1024 - 4 });
+        state.uploads.set("sessions/s1/attachments/existing.enc", big);
+        const res = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/over.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: Buffer.from("12345678"),
+        });
+        expect(res.statusCode).toBe(413);
+        expect(res.json().error).toMatch(/quota/i);
+        const fits = await app.inject({
+            method: "PUT",
+            url: "/v1/sessions/s1/attachments/fits.enc",
+            headers: { "x-user-id": "u1", "content-type": "application/octet-stream" },
+            payload: Buffer.from("123"),
+        });
+        expect(fits.statusCode).toBe(200);
     });
 
     it("returns 404 for PUT in S3 mode (direct upload not available)", async () => {

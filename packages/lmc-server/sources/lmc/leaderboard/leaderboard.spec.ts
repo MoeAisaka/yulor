@@ -365,6 +365,8 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         marketplaceStore.createPersonalItem('acct_alice', { kind: 'skill', id: 'my-skill', name: 'Skill', description: '', category: 'custom', skill: { slug: 'shared-skill', content: 'Do the thing.' } });
         marketplaceStore.shareCustomItem('acct_alice', 'member', 'my-skill', true, { name: 'Alice' });
         const sharedId = communityItemIdFor('acct_alice', 'my-skill');
+        // A member's share waits for a manager's approval before others can subscribe.
+        marketplaceStore.reviewCommunityItem('acct_admin', sharedId, 'approve');
         marketplaceStore.updateSubscription('acct_bob', 'member', sharedId, { enabled: true });
         marketplaceStore.likeCommunityItem('acct_bob', sharedId, true);
         for (let i = 0; i < 5; i += 1) marketplaceStore.recordItemInvocation('acct_bob', sharedId);

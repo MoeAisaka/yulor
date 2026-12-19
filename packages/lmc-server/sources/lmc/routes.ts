@@ -38,7 +38,7 @@ import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypt
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
 import { registerTrafficEgressRoutes } from './access/trafficEgressRoutes';
 import { registerMigrationBundleRoutes } from './access/migrationBundleRoutes';
-import { registerBotTriggerRoutes } from './botTriggerRoutes';
+import { frameExternalWebhookPrompt, registerBotTriggerRoutes, WEBHOOK_DISPATCH_PERMISSION_MODE } from './botTriggerRoutes';
 import {
     pickTargetMachineFromMatches,
     registerOrchestrationSpawnRoutes,
@@ -69,6 +69,12 @@ function safeHexEqual(a: string, b: string): boolean {
     if (a.length !== b.length || a.length === 0) return false;
     return timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_ACCOUNT_ATTEMPTS_PER_IP = 20;
+const LOGIN_ACCOUNT_ATTEMPTS_GLOBAL = 100;
+const PAIRING_RATE_WINDOW_MS = 5 * 60_000;
+const PAIRING_REQUESTS_PER_IP = 60;
+const PAIRING_POLLS_PER_IP = 900;
 function checkRateBucket(
     map: Map<string, { count: number; until: number }>,
     key: string,
@@ -446,7 +452,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 ...(trigger.effort ? { effortLevel: trigger.effort } : {}),
                 useWorktree: trigger.useWorktree,
                 title,
-                prompt,
+                // Webhook content is attacker-influenced: frame it as untrusted data and never let it
+                // start a session with more than the default permission mode.
+                prompt: frameExternalWebhookPrompt(prompt, event),
+                permissionMode: WEBHOOK_DISPATCH_PERMISSION_MODE,
                 triggerId: trigger.id,
                 triggerName: trigger.name,
             };
@@ -1057,7 +1066,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
     });
     const attempts=new Map<string,{count:number,until:number}>();
+    // Per (IP, user): the normal lockout. Keyed by both so one client cannot lock a member out from
+    // everywhere (single-IP lockout DoS). Per user: a higher global cap that still stops a password
+    // guess spread over many addresses.
     const accountAttempts=new Map<string,{count:number,until:number}>();
+    const accountGlobalAttempts=new Map<string,{count:number,until:number}>();
+    // Device pairing: creating a pending request is limited per IP; polling an existing request with
+    // its proof gets a separate, roomier bucket because the CLI polls about once per second.
+    const pairingCreateAttempts=new Map<string,{count:number,until:number}>();
+    const pairingPollAttempts=new Map<string,{count:number,until:number}>();
     app.addHook('onRequest',async(req,reply)=>{
         if(req.headers.origin&&req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
     });
@@ -1128,7 +1145,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         const parsed=z.object({username:z.string().min(1).max(64),password:z.string().max(256)}).safeParse(req.body);
         if(!parsed.success)return reply.code(400).send({error:'请输入账号和密码'});
         const normalizedUser=parsed.data.username.trim().toLowerCase();
-        if(!checkRateBucket(accountAttempts,normalizedUser,20,15*60_000))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
+        if(!checkRateBucket(accountAttempts,`${req.ip}:${normalizedUser}`,LOGIN_ACCOUNT_ATTEMPTS_PER_IP,LOGIN_WINDOW_MS))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
+        if(!checkRateBucket(accountGlobalAttempts,normalizedUser,LOGIN_ACCOUNT_ATTEMPTS_GLOBAL,LOGIN_WINDOW_MS))return reply.code(429).send({error:'该账号登录尝试次数过多，请稍后重试'});
         // While both DingTalk and OIDC sign-in are off the original password path runs unchanged.
         let result:{token:string;secret:string}|null;
         if(!dingtalk.active()&&!oidc.active()){
@@ -1148,7 +1166,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             result=outcome.ok?{token:outcome.token,secret:outcome.secret}:null;
         }
         if(!result)return reply.code(401).send({error:'账号或密码错误'});
-        attempts.delete(req.ip);accountAttempts.delete(normalizedUser);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
+        attempts.delete(req.ip);accountAttempts.delete(`${req.ip}:${normalizedUser}`);reply.header('Set-Cookie',cookie(result.token,30*86400));return result;
     });
     app.get('/v1/lmc/session',async(req,reply)=>{
         reply.header('Cache-Control','no-store');
@@ -1182,6 +1200,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         const parsed=requestSchema.safeParse(req.body);if(!parsed.success)return reply.code(400).send({error:'Invalid pairing request'});
         const {publicKey,pollSecret,supportsV2}=parsed.data,hex=Buffer.from(publicKey,'base64').toString('hex');
         const existing=await db.terminalAuthRequest.findUnique({where:{publicKey:hex}});
+        if(!checkRateBucket(existing?pairingPollAttempts:pairingCreateAttempts,req.ip,existing?PAIRING_POLLS_PER_IP:PAIRING_REQUESTS_PER_IP,PAIRING_RATE_WINDOW_MS))return reply.code(429).send({error:'Too many pairing requests'});
         if(existing&&(existing.consumedAt||expired(existing.createdAt)))return reply.code(410).send({error:'配对已失效，请重新发起'});
         // Bound unapproved requests without an unbounded public registration table.
         if(!existing){

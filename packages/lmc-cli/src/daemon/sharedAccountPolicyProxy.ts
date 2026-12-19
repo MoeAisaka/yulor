@@ -1661,6 +1661,41 @@ function decodeThreadSegment(rawSegment: string): string | null {
     return decoded;
 }
 
+const CAPTURE_SPACE_SELECTOR_KEYS: ReadonlySet<string> = new Set([
+    'space',
+    'spaces',
+    'spaceid',
+    'spaceids',
+    'spaceref',
+    'spacerefs',
+    'spacekey',
+    'sharedspaceids',
+    'allspaces',
+    'targetspaceid',
+    'targetspaces',
+]);
+
+const CAPTURE_TOP_LEVEL_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+    'agentid',
+    'agentprofileid',
+    'hostagentid',
+]);
+
+function stripCaptureSpaceSelectors(value: unknown, isTopLevel: boolean, depth = 0): unknown {
+    if (depth > 16 || value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+        return value.map((item) => stripCaptureSpaceSelectors(item, false, depth + 1));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        const normalized = key.toLowerCase().replace(/[^a-z]/g, '');
+        if (CAPTURE_SPACE_SELECTOR_KEYS.has(normalized)) continue;
+        if (isTopLevel && CAPTURE_TOP_LEVEL_IDENTITY_KEYS.has(normalized)) continue;
+        out[key] = stripCaptureSpaceSelectors(val, false, depth + 1);
+    }
+    return out;
+}
+
 async function proxyScopedCaptureRequest(
     req: IncomingMessage,
     res: ServerResponse,
@@ -1722,10 +1757,11 @@ async function proxyScopedCaptureRequest(
                 sendJson(res, 400, { error: 'invalid_json_object' });
                 return;
             }
-            // Force target Space regardless of what the client submitted.
-            delete parsed.space;
-            parsed.space_id = target.spaceId;
-            bodyBuffer = Buffer.from(JSON.stringify(parsed), 'utf8');
+            // Strip every client-supplied Space/agent selector (including camelCase/nested forms)
+            // before forcing target Space.
+            const sanitized = stripCaptureSpaceSelectors(parsed, true) as Record<string, unknown>;
+            sanitized.space_id = target.spaceId;
+            bodyBuffer = Buffer.from(JSON.stringify(sanitized), 'utf8');
         } catch (error) {
             const statusCode = (error as { statusCode?: number } | null)?.statusCode;
             sendJson(res, statusCode === 413 ? 413 : 400, { error: 'invalid_capture_payload' });
@@ -1737,6 +1773,7 @@ async function proxyScopedCaptureRequest(
         Accept: 'application/json',
         APP: 'Google Antigravity',
         'X-Nmem-Space-Id': target.spaceId,
+        'x-nmem-space-protocol': 'exact-v1',
     };
     if (target.agentId) {
         upstreamHeaders['X-Nmem-Agent-Id'] = target.agentId;

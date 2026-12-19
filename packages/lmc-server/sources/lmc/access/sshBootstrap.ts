@@ -184,18 +184,40 @@ export function clearLocalWinNodeZipCacheForTests(): void {
     cachedNodeZip = null;
 }
 
+// Any C0/C1 control character, plus characters that could end or extend a quoted shell/PowerShell string
+// (ASCII and typographic single quotes, double quotes, backticks, `$`, separators and redirections).
+const UNSAFE_ORIGIN_CHARS_RE = /[\u0000-\u001f\u007f-\u009f'"`$\s;&|<>\u2018\u2019\u201A\u201B]/;
+
 export function sanitizeBootstrapOrigin(rawOrigin: string): string | null {
     const trimmed = rawOrigin.trim();
-    if (!trimmed || /['"`$\r\n\0\s;&|<>]/.test(trimmed)) return null;
+    if (!trimmed || UNSAFE_ORIGIN_CHARS_RE.test(rawOrigin) || /\$\(/.test(rawOrigin)) return null;
     try {
         const u = new URL(trimmed);
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
         const canonical = u.origin;
-        if (/['"`$\r\n\0\s;&|<>]/.test(canonical)) return null;
+        if (UNSAFE_ORIGIN_CHARS_RE.test(canonical)) return null;
         return canonical;
     } catch {
         return null;
     }
+}
+
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * The origin a setup ticket points its one-liner and script at. The script it serves is piped
+ * straight into a shell, so plain `http:` is only accepted for loopback hosts, unless an operator
+ * explicitly opts in with `LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP=1` (for example on an isolated LAN).
+ * Returns the canonical origin, or throws `invalid_bootstrap_origin` / `insecure_bootstrap_origin`.
+ */
+export function validateBootstrapTicketOrigin(rawOrigin: string, env: NodeJS.ProcessEnv = process.env): string {
+    const safe = sanitizeBootstrapOrigin(rawOrigin);
+    if (!safe) throw new Error('invalid_bootstrap_origin');
+    const url = new URL(safe);
+    if (url.protocol === 'https:') return safe;
+    if (url.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(url.hostname)) return safe;
+    if (url.protocol === 'http:' && env.LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP === '1') return safe;
+    throw new Error('insecure_bootstrap_origin');
 }
 
 function isPrivateLanIpv4(ip: string): boolean {
@@ -262,10 +284,7 @@ export class SshSetupTicketStore {
         if (!STRICT_SSH_PUBLIC_KEY_RE.test(safeKey)) {
             throw new Error('invalid_ssh_public_key');
         }
-        const safeOrigin = sanitizeBootstrapOrigin(opts.origin);
-        if (!safeOrigin) {
-            throw new Error('invalid_bootstrap_origin');
-        }
+        const safeOrigin = validateBootstrapTicketOrigin(opts.origin);
 
         // Enforce per-user and global ticket caps (evicting oldest entries first).
         const userTokens = Array.from(this.tickets.values())
@@ -345,7 +364,9 @@ export function buildShortBootstrapCommands(ticket: SshSetupTicket): {
     cmdOneLiner: string;
 } {
     const ext = ticket.targetOs === 'windows' ? 'ps1' : 'sh';
-    const scriptUrl = `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}.${ext}`;
+    // Re-checked here because the origin is interpolated into a quoted shell command.
+    const origin = validateBootstrapTicketOrigin(ticket.origin);
+    const scriptUrl = `${origin}/v1/lmc/ssh/setup/${ticket.token}.${ext}`;
     if (ticket.targetOs === 'windows') {
         return {
             scriptUrl,
@@ -373,8 +394,9 @@ export function renderLanSshBootstrapScript(
     assetOrigin?: string,
 ): string {
     const safeKey = ticket.publicKey.trim();
-    const reportUrl = `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}/report`;
-    const resolvedAssetOrigin = sanitizeBootstrapOrigin(assetOrigin ?? ticket.origin) ?? ticket.origin;
+    const ticketOrigin = validateBootstrapTicketOrigin(ticket.origin);
+    const reportUrl = `${ticketOrigin}/v1/lmc/ssh/setup/${ticket.token}/report`;
+    const resolvedAssetOrigin = sanitizeBootstrapOrigin(assetOrigin ?? ticketOrigin) ?? ticketOrigin;
 
     if (ticket.targetOs === 'windows') {
         const msiUrl = msiInfo ? `${resolvedAssetOrigin}/v1/lmc/ssh/assets/openssh-win64.msi` : null;

@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { readableSession } from '@/lmc/access/sessions';
 import { authorizeDeviceRun } from '@/lmc/access/deviceRuns';
 import { getMessageRouteDrainHandler } from '@/lmc/access/sessionDrainGrace';
@@ -129,6 +130,7 @@ export function v3SessionRoutes(app: Fastify) {
     });
 
     app.post('/v3/sessions/:sessionId/messages', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             params: z.object({

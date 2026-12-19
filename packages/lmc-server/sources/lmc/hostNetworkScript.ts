@@ -279,7 +279,9 @@ export function psQuote(value: string): string {
     if (hasControlChars(value)) {
         throw new HostNetworkValidationError('输入包含非法控制字符或换行符 / Input contains disallowed control characters.');
     }
-    return `'${value.replace(/'/g, `''`)}'`;
+    // PowerShell also ends a single-quoted string at the typographic single quotes
+    // U+2018, U+2019, U+201A and U+201B; double every one of them, like the ASCII quote.
+    return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;
 }
 
 /** Safe TOML basic string serializer: rejects control chars so single-line TOML cannot be broken. */

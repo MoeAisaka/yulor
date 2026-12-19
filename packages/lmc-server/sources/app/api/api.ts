@@ -1,3 +1,4 @@
+import { GLOBAL_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { canonicalPageRedirect } from '@/lmc/canonicalPageOrigin';
 import fastify from "fastify";
 import { trustedProxies } from "@/lmc/trustedProxies";
@@ -65,7 +66,8 @@ export async function startApi(opts: StartApiOptions = {}) {
         loggerInstance: logger,
         trustProxy: trustedProxies(),
         disableRequestLogging: isProduction,
-        bodyLimit: 1024 * 1024 * 100, // 100MB
+        // Small by default; routes that carry large payloads opt in with their own bodyLimit.
+        bodyLimit: GLOBAL_BODY_LIMIT,
     });
     app.register(import('@fastify/cors'), {
         origin: process.env.LMC_PUBLIC_ORIGIN || 'http://127.0.0.1:4193',

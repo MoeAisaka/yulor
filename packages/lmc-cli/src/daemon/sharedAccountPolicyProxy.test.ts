@@ -322,32 +322,59 @@ describe('sharedAccountPolicyProxy', () => {
         expect(delRes.status).toBe(403);
         expect(upstream.requests).toHaveLength(0);
 
-        // 3. GET /threads/<id>?space_id=default rewrites query string to member-space
+        // 3. GET /threads/<id>?space_id=default rewrites query string to member-space and pins exact-v1
         const getThreadRes = await fetch(`${runtime.env.NMEM_API_URL}/threads/antigravity-conv1?space_id=default`, {
             headers: authH,
         });
         expect(getThreadRes.status).toBe(200);
         expect(upstream.requests.at(-1)?.url).toBe('/threads/antigravity-conv1?space_id=member-space');
         expect(upstream.requests.at(-1)?.headers['x-nmem-api-key']).toBe('CAPTURE_MASTER_KEY');
+        expect(upstream.requests.at(-1)?.headers['x-nmem-space-id']).toBe('member-space');
+        expect(upstream.requests.at(-1)?.headers['x-nmem-space-protocol']).toBe('exact-v1');
 
-        // 4. POST /threads and reconcile-tail overwrite space_id even if client sends default
+        // 4. POST /threads and reconcile-tail strip every space/agent selector variant and pin exact-v1
         const postThreadRes = await fetch(`${runtime.env.NMEM_API_URL}/threads`, {
             method: 'POST',
             headers: authH,
-            body: JSON.stringify({ thread_id: 'antigravity-conv1', space_id: 'default', space: 'default', messages: [] }),
+            body: JSON.stringify({
+                thread_id: 'antigravity-conv1',
+                space_id: 'default',
+                spaceId: 'default',
+                space: 'default',
+                spaces: ['default'],
+                space_ids: ['default'],
+                target_space_id: 'default',
+                all_spaces: true,
+                agent_id: 'host-owner',
+                metadata: { space_id: 'default', keep: 'ok' },
+                messages: [],
+            }),
         });
         expect(postThreadRes.status).toBe(200);
-        const forwardedCreate = JSON.parse(upstream.requests.at(-1)!.body);
+        const postUpstream = upstream.requests.at(-1)!;
+        expect(postUpstream.headers['x-nmem-space-protocol']).toBe('exact-v1');
+        expect(postUpstream.headers['x-nmem-space-id']).toBe('member-space');
+        const forwardedCreate = JSON.parse(postUpstream.body);
         expect(forwardedCreate.space_id).toBe('member-space');
         expect(forwardedCreate.space).toBeUndefined();
+        expect(forwardedCreate.spaceId).toBeUndefined();
+        expect(forwardedCreate.spaces).toBeUndefined();
+        expect(forwardedCreate.space_ids).toBeUndefined();
+        expect(forwardedCreate.target_space_id).toBeUndefined();
+        expect(forwardedCreate.all_spaces).toBeUndefined();
+        expect(forwardedCreate.agent_id).toBeUndefined();
+        expect(forwardedCreate.metadata).toEqual({ keep: 'ok' });
 
         const reconcileRes = await fetch(`${runtime.env.NMEM_API_URL}/threads/antigravity-conv1/reconcile-tail`, {
             method: 'POST',
             headers: authH,
-            body: JSON.stringify({ space_id: 'default', messages: [] }),
+            body: JSON.stringify({ space_id: 'default', targetSpaceId: 'default', messages: [] }),
         });
         expect(reconcileRes.status).toBe(200);
-        expect(JSON.parse(upstream.requests.at(-1)!.body).space_id).toBe('member-space');
+        const reconcileBody = JSON.parse(upstream.requests.at(-1)!.body);
+        expect(reconcileBody.space_id).toBe('member-space');
+        expect(reconcileBody.targetSpaceId).toBeUndefined();
+        expect(upstream.requests.at(-1)?.headers['x-nmem-space-protocol']).toBe('exact-v1');
     });
 
     it('enforces host-managed MCP precedence over workspace .mcp.json across Claude, Codex, and Antigravity', () => {

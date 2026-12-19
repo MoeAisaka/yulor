@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { z } from "zod";
 import { Fastify } from "../types";
 import { db } from "@/storage/db";
@@ -411,6 +412,7 @@ export function kvRoutes(app: Fastify) {
 
     // PUT /v1/kv - Atomic batch mutation
     app.post('/v1/kv', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             body: z.object({

@@ -1,3 +1,4 @@
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { eventRouter, buildNewArtifactUpdate, buildUpdateArtifactUpdate, buildDeleteArtifactUpdate } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
 import { Fastify } from "../types";
@@ -123,6 +124,7 @@ export function artifactsRoutes(app: Fastify) {
 
     // POST /v1/artifacts - Create new artifact
     app.post('/v1/artifacts', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             body: z.object({
@@ -227,6 +229,7 @@ export function artifactsRoutes(app: Fastify) {
 
     // POST /v1/artifacts/:id - Update artifact with version control
     app.post('/v1/artifacts/:id', {
+        bodyLimit: LARGE_JSON_BODY_LIMIT,
         preHandler: app.authenticate,
         schema: {
             params: z.object({

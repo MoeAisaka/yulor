@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Server, Socket } from 'socket.io';
-import { rpcHandler, selectRpcTarget } from './rpcHandler';
+import { createRpcCallBucket, RPC_CALL_BUCKET_CAPACITY, rpcHandler, selectRpcTarget } from './rpcHandler';
 
 /**
  * Minimal in-memory stand-ins for Socket.IO: one fake socket per connection
@@ -181,5 +181,41 @@ describe('selectRpcTarget', () => {
 
     it('returns undefined for an empty room', () => {
         expect(selectRpcTarget([], method, 'x')).toBeUndefined();
+    });
+});
+
+describe('rpc-call per-socket token bucket', () => {
+    it('allows 120 calls per 10s burst, refills over time, and never throws on exhaustion', () => {
+        let now = 1_000_000;
+        const bucket = createRpcCallBucket(RPC_CALL_BUCKET_CAPACITY, 10_000, () => now);
+        for (let i = 0; i < 120; i += 1) expect(bucket.take()).toBe(true);
+        expect(bucket.take()).toBe(false);
+        now += 1_000; // 1s refills 12 calls.
+        for (let i = 0; i < 12; i += 1) expect(bucket.take()).toBe(true);
+        expect(bucket.take()).toBe(false);
+        now += 60_000; // Never refills above capacity.
+        for (let i = 0; i < 120; i += 1) expect(bucket.take()).toBe(true);
+        expect(bucket.take()).toBe(false);
+    });
+
+    it('answers a flooding socket with a clean error callback, per socket only', async () => {
+        const { connect } = createWorld();
+        const daemon = connect('daemon');
+        daemon.handlers.get('rpc-register')!({ method: 'machine-1:bash' });
+        await flush();
+        const flooder = connect('flooder');
+        const results: any[] = [];
+        for (let i = 0; i < RPC_CALL_BUCKET_CAPACITY + 5; i += 1) {
+            await flooder.handlers.get('rpc-call')!({ method: 'machine-1:bash', params: {} }, (r: any) => results.push(r));
+        }
+        const limited = results.filter((r) => r.ok === false && /too many rpc calls/i.test(r.error));
+        // Wall-clock refill during the loop may return a token or two on a slow machine.
+        expect(limited.length).toBeGreaterThanOrEqual(1);
+        expect(limited.length).toBeLessThanOrEqual(5);
+        expect(results.slice(0, RPC_CALL_BUCKET_CAPACITY).every((r) => r.ok === true)).toBe(true);
+        // A different socket of the same user keeps its own budget.
+        const other = connect('other');
+        const res = await new Promise<any>((resolve) => { void other.handlers.get('rpc-call')!({ method: 'machine-1:bash', params: {} }, resolve); });
+        expect(res.ok).toBe(true);
     });
 });

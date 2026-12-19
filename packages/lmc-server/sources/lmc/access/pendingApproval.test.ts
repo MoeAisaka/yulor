@@ -43,7 +43,8 @@ vi.mock('@/app/api/socket/artifactUpdateHandler', () => ({ artifactUpdateHandler
 vi.mock('@/app/api/socket/accessKeyHandler', () => ({ accessKeyHandler: vi.fn() }));
 
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
-import { startSocket } from '@/app/api/socket';
+import { startSocket, SOCKET_TOKEN_CACHE_TTL_MS } from '@/app/api/socket';
+import { authRevocations } from '@/lmc/auth';
 import { memberPolicyStore } from './memberPolicies';
 import { isPendingApprovalAllowedRoute, isPendingApprovalBlocked, PENDING_APPROVAL_CODE } from './pendingApproval';
 
@@ -323,5 +324,59 @@ describe('Socket.IO guard', () => {
         await packetMiddlewares[0](['rpc-call', {}], packetNext);
         expect(live.disconnect).toHaveBeenCalledWith(true);
         expect(packetNext).not.toHaveBeenCalled();
+    });
+
+    const connectLive = async (id: string) => {
+        const socket = handshake(id), next = vi.fn();
+        await mock.middleware(socket, next);
+        const packetMiddlewares: any[] = [];
+        const live = Object.assign(socket, {
+            id: `live-${id}`,
+            use: (fn: any) => packetMiddlewares.push(fn),
+            on: vi.fn(), once: vi.fn(), join: vi.fn(),
+            disconnect: vi.fn(),
+        });
+        mock.connection(live);
+        return { live, packet: (event = 'rpc-call') => { const n = vi.fn(); return packetMiddlewares[0]([event, {}], n).then(() => n); } };
+    };
+
+    it('reuses a positive token check for 5 seconds but still checks pending approval on every packet', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const { live, packet } = await connectLive(MEMBER);
+            mock.verify.mockClear();
+            expect(await packet()).toHaveBeenCalledExactlyOnceWith();
+            expect(await packet()).toHaveBeenCalledExactlyOnceWith();
+            expect(mock.verify).toHaveBeenCalledTimes(1);
+            // Pending approval is not cached: the very next packet within the TTL is refused.
+            memberPolicyStore.setApprovalPending(MEMBER, true, 'system');
+            expect(await packet()).not.toHaveBeenCalled();
+            expect(live.disconnect).toHaveBeenCalledWith(true);
+            expect(mock.verify).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('re-verifies after the TTL and immediately after any revocation event', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const { live, packet } = await connectLive(ADMIN);
+            mock.verify.mockClear();
+            await packet();
+            vi.setSystemTime(Date.now() + SOCKET_TOKEN_CACHE_TTL_MS + 1);
+            await packet();
+            expect(mock.verify).toHaveBeenCalledTimes(2);
+            // A revocation (even one naming another account) clears the cache at once.
+            const userHandler = (authRevocations.on as any).mock.calls.filter(([event]: [string]) => event === 'user').at(-1)[1];
+            mock.verify.mockResolvedValue(null);
+            userHandler('someone-else');
+            expect(live.disconnect).not.toHaveBeenCalled();
+            expect(await packet()).not.toHaveBeenCalled();
+            expect(mock.verify).toHaveBeenCalledTimes(3);
+            expect(live.disconnect).toHaveBeenCalledWith(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

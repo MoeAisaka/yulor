@@ -2349,12 +2349,24 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 throw new AccessError(400, 'ssh_public_key_required', '当前账号尚未初始化免密公钥，请刷新页面后重试');
             }
             const assetOrigin = resolveLanAssetOrigin(deps.origin);
-            const ticket = sshSetupTicketStore.create({
-                userId: actor.userId,
-                publicKey: resolvedPublicKey,
-                targetOs: input.targetOs,
-                origin: deps.origin,
-            });
+            let ticket: ReturnType<typeof sshSetupTicketStore.create>;
+            try {
+                ticket = sshSetupTicketStore.create({
+                    userId: actor.userId,
+                    publicKey: resolvedPublicKey,
+                    targetOs: input.targetOs,
+                    origin: deps.origin,
+                });
+            } catch (error) {
+                const code = error instanceof Error ? error.message : '';
+                if (code === 'insecure_bootstrap_origin') {
+                    throw new AccessError(400, code, '服务地址未使用 HTTPS，无法生成一键配置命令；请配置 HTTPS 公网地址，或由管理员显式设置 LMC_ALLOW_INSECURE_BOOTSTRAP_HTTP=1');
+                }
+                if (code === 'invalid_bootstrap_origin') {
+                    throw new AccessError(400, code, '服务地址格式无效，无法生成一键配置命令');
+                }
+                throw error;
+            }
             const msi = input.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
             const nodeZip = input.targetOs === 'windows' ? resolveLocalWinNodeZip() : null;
             const cmds = buildShortBootstrapCommands(ticket);

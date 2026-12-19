@@ -31,6 +31,9 @@ import { multiAccountEnabled } from '@/lmc/access/features';
 const lookupAccountRole = async (accountId: string) =>
     (await db.account.findUnique({ where: { id: accountId }, select: { role: true } }))?.role ?? null;
 
+/** How long one successful per-packet token check is reused on a socket. */
+export const SOCKET_TOKEN_CACHE_TTL_MS = 5_000;
+
 export function startSocket(app: Fastify) {
     const io = new Server(app.server, {
         cors: {
@@ -218,19 +221,28 @@ export function startSocket(app: Fastify) {
 
     io.on("connection", (socket) => {
         const token = socket.handshake.auth.token as string;
+        // A positive token check is reused for a few seconds so a busy socket does not hit the
+        // token store on every packet. Any revocation event clears it at once, and the pending-approval
+        // gate below is still evaluated on every packet.
+        let tokenVerifiedUntil = 0;
+        const clearTokenCache = () => { tokenVerifiedUntil = 0; };
         socket.use(async (packet, next) => {
             try {
-                if (!(await auth.verifyToken(token))) { socket.disconnect(true); return; }
+                if (Date.now() >= tokenVerifiedUntil) {
+                    tokenVerifiedUntil = 0;
+                    if (!(await auth.verifyToken(token))) { socket.disconnect(true); return; }
+                    tokenVerifiedUntil = Date.now() + SOCKET_TOKEN_CACHE_TTL_MS;
+                }
                 if (!socket.data.pendingApprovalExempt && multiAccountEnabled() && memberPolicyStore.isApprovalPending(socket.data.userId)) { socket.disconnect(true); return; }
                 if (socket.data.runtimeScope && !allowsRuntimePacket(socket.data.runtimeScope, packet)) return next(new Error('Runtime event rejected'));
                 next();
             } catch { socket.disconnect(true); }
         });
-        const revokeToken = (revoked: string) => { if (token === revoked) socket.disconnect(true); };
-        const revokeHash = (hash: string) => { if (createHash('sha256').update(token).digest('hex') === hash) socket.disconnect(true); };
-        const revokeUser = (user: string) => { if (socket.data.userId === user) socket.disconnect(true); };
+        const revokeToken = (revoked: string) => { clearTokenCache(); if (token === revoked) socket.disconnect(true); };
+        const revokeHash = (hash: string) => { clearTokenCache(); if (createHash('sha256').update(token).digest('hex') === hash) socket.disconnect(true); };
+        const revokeUser = (user: string) => { clearTokenCache(); if (socket.data.userId === user) socket.disconnect(true); };
         authRevocations.on('token', revokeToken); authRevocations.on('user', revokeUser); authRevocations.on('hash', revokeHash);
-        const validity = setInterval(() => { void auth.verifyToken(token).then(value => { if (!value) socket.disconnect(true); }).catch(() => socket.disconnect(true)); }, 30_000);
+        const validity = setInterval(() => { void auth.verifyToken(token).then(value => { if (!value) { clearTokenCache(); socket.disconnect(true); } }).catch(() => { clearTokenCache(); socket.disconnect(true); }); }, 30_000);
         (validity as unknown as NodeJS.Timeout).unref();
         socket.once('disconnect', () => { clearInterval(validity); authRevocations.off('token', revokeToken); authRevocations.off('user', revokeUser); authRevocations.off('hash', revokeHash); });
         const userId = socket.data.userId as string;

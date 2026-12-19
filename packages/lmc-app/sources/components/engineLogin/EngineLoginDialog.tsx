@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
@@ -19,6 +19,7 @@ import {
     type LoginEngine,
 } from 'lmc-wire';
 import { t } from '@/text';
+import { isSafeExternalUrl, openExternalUrl } from '@/utils/openExternalUrl';
 
 type Action = 'start' | 'check' | 'submit' | 'cancel';
 type PanelProps = {
@@ -120,9 +121,13 @@ export function EngineLoginPanel({ engine, host, online, deviceMode = false, flo
 
     const openOfficialPage = () => {
         if (canAuthorize && url) {
+            if (!isSafeExternalUrl(url)) {
+                setLinkError(true);
+                return;
+            }
             setLinkError(false);
             setOpenedOfficial(true);
-            void Linking.openURL(url).catch(() => setLinkError(true));
+            void openExternalUrl(url).catch(() => setLinkError(true));
         }
     };
 
