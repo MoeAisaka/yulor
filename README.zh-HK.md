@@ -114,32 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.37` 里程碑新特性（`Agent 1.2.284`）**：**「僅執行節點」CLI/模型分級治理與中樞自主多引擎調度**（整條 CLI 鎖定開關與單模型三態解耦、面向成員中樞嚴格脫敏的按引擎 `quotaHeadroom` 額度餘量，以及 `YULOR-HUB-AUTO-DISPATCH v2` 自主分工規則）、**權限與裝置即時撤權無感銜接**（單源啟動參數解析、原機離線或撤權時自動跨主機切換引擎遷移並攜帶上下文、無同引擎備機時 90 秒思考回合寬限保護、前端 `policySessionGuard` 與 4xx 拒發草稿回滾，及執行節點遇撤權自動換路新建）、**全域平台更新倒數膠囊與會話活性承接列**（關停前搶先廣播與歷史重啟 P80 預估、根級 32px 狀態膠囊、Antigravity 接入共用 `noProgress` 靜默診斷並移除永久灰字、修復運行中工具 2 秒誤判）、**跨機定時巡檢本機優先搶鎖與防借殼署名**（宿主機零延遲直投、遠端 30 秒高可用兜底、`kind: 'routine'` 獨立巡檢卡片），以及**Windows 視覺平齊、歷史字體遷移與心跳渲染隔離**（切換至現代原生系統介面與等寬程式碼字體棧並一次性平滑遷移存量 `MiSans`、恢復 Windows Chromium 細捲軸與 ClearType 清晰度、`sessionPresence` 心跳獨立渲染、按需懶啟動獨立 Chrome 生命週期及個人電腦彈窗精修）。
-
-### ✨ 核心體驗動圖速覽
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ 動態算力集群與優雅排空" width="100%" /><br />
-      <sub><strong>⚡ 動態算力集群與優雅排空</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 右側工作台、批註與上下文" width="100%" /><br />
-      <sub><strong>🧭 右側工作台、批註與上下文</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 智能檔案交付與遠端目錄儲存" width="100%" /><br />
-      <sub><strong>📦 智能檔案交付與遠端目錄儲存</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2 額度卡、動效與企業 SSO" width="100%" /><br />
-      <sub><strong>📊 2×2 額度卡、動效與企業 SSO</strong></sub>
-    </td>
-  </tr>
-</table>
+> **`v2.10.73` 里程碑新特性（`Agent 1.2.306`）**：**全場景線上檔案預覽升級**（涵蓋 30+ 辦公、壓縮檔、圖表、研發與通訊格式：`.pptx`/`.odp`、含圖 `.docx`、格式化分頁 `.xlsx`/`.xls`、`.odt`/`.ods`/`.rtf`、`.zip`/`.tar`/`.tgz`/`.gz` 單層包內預覽、自託管版本化 `pdf.js` 跨端渲染、`.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`、`.ipynb`/`.har`/`.diff`/YAML-TOML-XML-plist 樹/`.log`、`.epub`/`.eml`/`.ics`/`.vcf`/字幕/字體樣張，分級 32/48/100 MiB 上限與唯讀 CodeMirror 高亮）、**多部門算力池與即時看板**（每池緊急溢流開關、成員調池歷史會話自動遷回、釘釘全量組織樹同步、獨立算力池看板與三向統計）、**全端四階段縱深安全加固**（Linux 共享會話 `bwrap` 沙箱、Yulor Companion `1.7.1` 無 Shell 開啟與 `argv-allowlist`、分層 CSP、共創防竄改審核、大封包前置驗證與非 root 容器）、**貢獻天梯 v3 與站內回饋板**（MySQL 分桶秒開、全站純 GPU 動效與側欄單行工具列），以及**時區排程巡檢、1 GiB 跨機遷移預算與原生 Claude 超長訊息自動落盤喚醒修復**。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

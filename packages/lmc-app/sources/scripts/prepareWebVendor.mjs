@@ -80,7 +80,13 @@ try {
 }
 
 try {
-    const src = require.resolve('@lottiefiles/dotlottie-web/dist/dotlottie-player.wasm');
+    let src;
+    try {
+        src = require.resolve('@lottiefiles/dotlottie-web/dist/dotlottie-player.wasm');
+    } catch {
+        const reactRequire = createRequire(require.resolve('@lottiefiles/dotlottie-react/package.json'));
+        src = reactRequire.resolve('@lottiefiles/dotlottie-web/dist/dotlottie-player.wasm');
+    }
     if (copyFileIfChanged(src, resolve(appRoot, 'public/vendor/dotlottie/dotlottie-player.wasm'))) {
         console.log('[prepareWebVendor] Copied dotlottie-player.wasm -> public/vendor/dotlottie/');
     }

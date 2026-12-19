@@ -114,32 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Novedades en `v2.10.37` (`Agent 1.2.284`)**: **Gobernanza CLI/modelo solo para Workers y despacho autonomo del Hub** (interruptores CLI independientes y control trimodal por modelo, `quotaHeadroom` anonimizado por motor para Hubs no admin y `YULOR-HUB-AUTO-DISPATCH v2`), **Continuidad sin cortes ante revocacion en vivo de politicas y dispositivos** (resolucion unica de lanzamiento, reubicacion `switch-engine` entre hosts con resumen de contexto, gracia de 90s para turnos activos, `policySessionGuard` con recuperacion de borradores 4xx y creacion alternativa de Workers), **Capsula global de actualizacion y fila activa de estado de turno** (aviso previo al apagado con estimacion P80, capsula raiz de 32px, Antigravity integrado al diagnostico `noProgress` compartido y correccion de herramientas en ejecucion), **Reclamo local prioritario de rutinas programadas** (ejecucion inmediata en host propietario, respaldo remoto a 30s y tarjetas `kind: 'routine'`), mas **Paridad visual en Windows, migracion de fuentes y aislamiento de latidos** (fuentes nativas `Segoe UI Variable` / `Microsoft YaHei UI` / `Cascadia Mono` con migracion unica desde `MiSans`, barras Chromium finas, proteccion ClearType, aislamiento `sessionPresence`, ciclo diferido de Chrome y dialogo Personal PCs pulido).
-
-### ✨ Demostraciones interactivas
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Cluster dinamico y drenado" width="100%" /><br />
-      <sub><strong>⚡ Cluster dinamico y drenado</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 Stage 3 pestanas y revision" width="100%" /><br />
-      <sub><strong>🧭 Stage 3 pestanas y revision</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Entrega y guardado remoto" width="100%" /><br />
-      <sub><strong>📦 Entrega y guardado remoto</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 Cuotas 2×2 y aprobacion rapida" width="100%" /><br />
-      <sub><strong>📊 Cuotas 2×2 y aprobacion rapida</strong></sub>
-    </td>
-  </tr>
-</table>
+> **Novedades en `v2.10.73` (`Agent 1.2.306`)**: **Vista previa en linea de espectro completo** (30+ formatos de oficina, archivos comprimidos, diagramas, dev/ops y comunicacion: `.pptx`/`.odp`, `.docx` con imagenes, `.xlsx`/`.xls` formateados y paginados, `.odt`/`.ods`/`.rtf`, arbol `.zip`/`.tar`/`.tgz`/`.gz` con vista previa interna, `pdf.js` autoalojado versionado para movil y escritorio, `.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`, `.ipynb`/`.har`/`.diff`/arbol YAML-TOML-XML-plist/`.log`, `.epub`/`.eml`/`.ics`/`.vcf`/subtitulos/`FontFace`, limites 32/48/100 MiB y CodeMirror de solo lectura), **Pools de computo multidepartamento y panel en vivo** (desbordamiento de emergencia configurable a `default`, migracion automatica `pool_reassigned`, sincronizacion recursiva de departamentos, panel de salud/cuotas/disyuntores), **Endurecimiento de seguridad en 4 fases** (sandbox Linux `bwrap`, Yulor Companion `1.7.1` sin shell y `argv-allowlist`, CSP separada, revision anti-manipulacion comunitaria, guardas pre-auth y Docker no-root), **Tabla de contribucion v3 y tablero de feedback** (carga MySQL <50 ms, animaciones GPU), mas **rutinas con zona horaria, presupuesto de migracion 1 GiB y correccion de desbordamiento/despertar nativo de Claude**.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

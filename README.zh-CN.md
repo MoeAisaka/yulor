@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.37` 里程碑新特性（`Agent 1.2.284`）**：**「仅执行节点」CLI/模型分级治理与中枢自主多引擎调度**（整条 CLI 锁定开关与单模型三态解耦、面向成员中枢严格脱敏的按引擎 `quotaHeadroom` 额度余量，以及 `YULOR-HUB-AUTO-DISPATCH v2` 自主分工规则）、**权限与设备实时撤权无感衔接**（单源启动参数解析、原机离线或撤权时自动跨主机切引擎迁移并携带上下文、无同引擎备机时 90 秒思考回合宽限保护、前端 `policySessionGuard` 与 4xx 拒发草稿回滚，及执行节点遇撤权自动换路新建）、**全局平台更新倒计时胶囊与会话活性承接行**（关停前抢先广播与历史重启 P80 预估、根级 32px 状态胶囊、Antigravity 接入共用 `noProgress` 静默诊断并移除永久灰字、修复运行中工具 2 秒误判）、**跨机定时巡检本机优先抢锁与防借壳署名**（宿主机零延迟直投、远端 30 秒高可用兜底、`kind: 'routine'` 独立巡检卡片），以及**Windows 视觉平齐、历史字体迁移与心跳渲染隔离**（切换至现代原生系统界面与等宽代码字体栈并一次性平滑迁移存量 `MiSans`、恢复 Windows Chromium 细滚动条与 ClearType 清晰度、`sessionPresence` 心跳独立渲染、按需懒启动独立 Chrome 生命周期及个人电脑弹窗精修）。
+> **`v2.10.73` 里程碑新特性（`Agent 1.2.306`）**：**互联网全场景文件在线预览**（覆盖 30+ 办公/压缩包/图表/研发/通信格式：`.pptx`/`.odp`、带图 `.docx`、格式化分页 `.xlsx`/`.xls`、`.odt`/`.ods`/`.rtf`、`.zip`/`.tar`/`.tgz`/`.gz` 单层包内预览、自托管版本化 `pdf.js` 全端渲染、`.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`、`.ipynb`/`.har`/`.diff`/YAML-TOML-XML-plist 树/`.log`、`.epub`/`.eml`/`.ics`/`.vcf`/字幕/字体样张，分级 32/48/100 MiB 预览上限与只读 CodeMirror 高亮）、**多部门算力池与实时看板**（每池独立应急溢出开关、成员调池历史会话自动迁回、钉钉全量组织树递归同步、管理员独立「算力池实时看板」与按池/部门/成员三向统计）、**全栈四阶段纵深安全加固**（Linux 共享会话 `bwrap` 挂载/PID/TMPDIR 隔离、Yulor Companion `1.7.1` 无 Shell 文件打开与可选 `argv-allowlist`、分层 CSP、共创审核防篡改、大包前置鉴权与非 root 容器）、**贡献天梯 v3 与站内产品反馈板**（MySQL 分桶秒开、六维雷达与 7 维榜单、管理员三重反馈提醒、侧栏单行「会话｜项目」与全站纯 GPU 动效），以及**全类型时区定时巡检、1 GiB 跨机迁移预算与原生 Claude 超长消息落盘唤醒修复**。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

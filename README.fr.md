@@ -114,32 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Nouveautes `v2.10.37` (`Agent 1.2.284`)** : **Gouvernance CLI/modeles reserves aux Workers et dispatch autonome du Hub** (verrou CLI independant et controle tri-etat par modele, `quotaHeadroom` anonymise par moteur pour les Hubs non-admin et `YULOR-HUB-AUTO-DISPATCH v2`), **Continuite transparente en cas de revocation en direct de politiques ou d'appareils** (resolution unique des modes de lancement, relocation `switch-engine` inter-hotes avec contexte compile, grace de 90s pour les tours actifs, `policySessionGuard` avec restauration des brouillons 4xx et repli de creation Worker), **Pastille globale de compte a rebours de mise a jour et ligne d'activite de tour** (diffusion pre-arret avec estimation P80, pastille racine 32px, integration d'Antigravity au diagnostic `noProgress` partage et suivi des outils actifs par tour), **Prise locale prioritaire des routines planifiees** (execution immediate sur l'hote proprietaire, bascule distante apres 30s et cartes `kind: 'routine'`), plus **Parite visuelle Windows, migration vers les polices systeme et isolation des heartbeats** (polices natives `Segoe UI Variable` / `Microsoft YaHei UI` / `Cascadia Mono` avec migration unique depuis `MiSans`, barres Chromium fines, rendu respectueux de ClearType, separation `sessionPresence`, demarrage paresseux de Chrome et dialogue PC personnels epure).
-
-### ✨ Apercu interactif
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Cluster dynamique et bascule fluide" width="100%" /><br />
-      <sub><strong>⚡ Cluster dynamique et bascule fluide</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 Stage 3 onglets, revue et contexte" width="100%" /><br />
-      <sub><strong>🧭 Stage 3 onglets, revue et contexte</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Livraison et sauvegarde distante" width="100%" /><br />
-      <sub><strong>📦 Livraison et sauvegarde distante</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 Quotas 2×2 et gouvernance equipe" width="100%" /><br />
-      <sub><strong>📊 Quotas 2×2 et gouvernance equipe</strong></sub>
-    </td>
-  </tr>
-</table>
+> **Nouveautes `v2.10.73` (`Agent 1.2.306`)** : **Apercu de fichiers complet en ligne** (30+ formats bureautiques, archives, diagrammes, dev/ops et communication : `.pptx`/`.odp`, `.docx` avec images, `.xlsx`/`.xls` formates et pagines, `.odt`/`.ods`/`.rtf`, exploration `.zip`/`.tar`/`.tgz`/`.gz` avec apercu interne, `pdf.js` auto-heberge versionne pour mobile et bureau, `.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`, `.ipynb`/`.har`/`.diff`/arbres YAML-TOML-XML-plist/`.log`, `.epub`/`.eml`/`.ics`/`.vcf`/sous-titres/`FontFace`, paliers 32/48/100 Mio et CodeMirror en lecture seule), **Pools de calcul multi-departements et tableau de bord temps reel** (debordement d urgence configurable vers `default`, migration automatique `pool_reassigned`, synchro arborescente des departements, suivi sante/quotas/disjoncteurs), **Durcissement securite en 4 phases** (bac a sable Linux `bwrap`, Yulor Companion `1.7.1` sans shell et `argv-allowlist`, CSP separee, revue anti-altération du marche communautaire, garde pre-auth gros corps, Docker non-root), **Classement v3 et tableau de retours produit** (chargement MySQL <50 ms, animations GPU fluides), ainsi que **routines fuseau horaire, budget migration 1 Gio et correction de reveil/deversement natif Claude**.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

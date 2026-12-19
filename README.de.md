@@ -114,32 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **Neu in `v2.10.37` (`Agent 1.2.284`)**: **Worker-only CLI-/Modell-Governance &amp; autonomes Hub-Dispatch** (entkoppelte CLI-Sperrschalter und 3-stufige Modellrechte, datenschutzsicheres `quotaHeadroom` fuer Nicht-Admin-Hubs und `YULOR-HUB-AUTO-DISPATCH v2`), **Nahtlose Kontinuitaet bei Live-Rechte- &amp; Geraeteentzug** (Single-Source-Startaufloesung, hostuebergreifender `switch-engine`-Umzug mit Verlaufskontext, 90s-Schonfrist fuer aktive Zuege, `policySessionGuard` mit 4xx-Entwurfswiederherstellung und Worker-Fallback), **Globaler Plattform-Update-Countdown &amp; Turn-Liveness-Zeile** (Vor-Shutdown-Broadcast mit P80-Neustartprognose, 32px-Statuspille, Antigravity in gemeinsamer `noProgress`-Diagnose und korrigierte Werkzeug-Erkennung), **Lokal-erstes Routine-Claiming** (sofortige lokale Uebernahme, 30s-Remote-Failover, `kind: 'routine'`-Karten), sowie **Windows-Darstellungsparitaet, Systemschrift-Migration &amp; Heartbeat-Isolation** (moderne `Segoe UI Variable`-/ `Microsoft YaHei UI`-/ `Cascadia Mono`-Standards mit einmaliger `MiSans`-Migration, schlanke Chromium-Scrollbars, ClearType-Schutz, `sessionPresence`-Trennung, Lazy-Chrome-Lebenszyklus und aufgeraeumter Personal-PCs-Dialog).
-
-### ✨ Interaktive Vorschau
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ Dynamischer Cluster & Drain" width="100%" /><br />
-      <sub><strong>⚡ Dynamischer Cluster & Drain</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 3-Tab-Stage, Review & Kontext" width="100%" /><br />
-      <sub><strong>🧭 3-Tab-Stage, Review & Kontext</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 Dateiauslieferung & Remote-Ordner" width="100%" /><br />
-      <sub><strong>📦 Dateiauslieferung & Remote-Ordner</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2-Quotas & 1-Klick-Freigabe" width="100%" /><br />
-      <sub><strong>📊 2×2-Quotas & 1-Klick-Freigabe</strong></sub>
-    </td>
-  </tr>
-</table>
+> **Neu in `v2.10.73` (`Agent 1.2.306`)**: **Vollstaendige Online-Dateivorschau** (30+ Office-, Archiv-, Diagramm-, Dev/Ops- und Kommunikationsformate: `.pptx`/`.odp`, `.docx` mit Bildern, formatierte/paginierte `.xlsx`/`.xls`, `.odt`/`.ods`/`.rtf`, `.zip`/`.tar`/`.tgz`/`.gz`-Baum mit Inline-Vorschau, selbst gehostetes versioniertes `pdf.js` fuer Mobil &amp; Desktop, `.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`, `.ipynb`/`.har`/`.diff`/YAML-TOML-XML-plist-Baum/`.log`, `.epub`/`.eml`/`.ics`/`.vcf`/Untertitel/`FontFace`, gestaffelte 32/48/100 MiB Limits &amp; schreibgeschuetztes CodeMirror), **Abteilungs-Compute-Pools &amp; Live-Dashboard** (Notfall-Ueberlauf auf `default` je Pool, automatische `pool_reassigned`-Migration, rekursiver Abteilungssync, Live-Status fuer Kontingente &amp; Circuit-Breaker), **4-stufige Sicherheits-Haertung** (Linux `bwrap`-Sandbox, Yulor Companion `1.7.1` ohne Shell &amp; `argv-allowlist`, getrennte CSP, Manipulationsschutz fuer Community-Freigaben, Pre-Auth-Body-Limits &amp; Non-Root-Docker), **Beitrags-Rangliste v3 &amp; Feedback-Board** (MySQL-Bucket-Aggregation <50 ms, GPU-Animationen), sowie **Zeitzonen-Routinen, 1 GiB Migrationsbudget &amp; nativer Claude-Langtext-Spill/Wakeup-Fix**.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

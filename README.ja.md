@@ -114,32 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.37` マイルストーン新機能（`Agent 1.2.284`）**：**ワーカー専用 CLI/モデル権限統制＆ハブ自律マルチエンジン配車**（CLI 単位のワーカー専用ロックとモデル別 3 状態制御の分離、非管理者ハブ向け匿名化 `quotaHeadroom`、`YULOR-HUB-AUTO-DISPATCH v2`）、**リアルタイム権限・デバイス取消時のシームレス継続**（単一ソース起動解決、オフライン・取消時のホスト横断 `switch-engine` 移行、90 秒孤立ターン猶予、フロントエンド `policySessionGuard` と 4xx 下書き復元、ワーカー取消フォールバック）、**グローバル更新カウントダウンカプセル＆アクティブ応答ステータス行**（シャットダウン前事前ブロードキャストと P80 再起動予測、ルート 32px 状態カプセル、Antigravity の共通 `noProgress` 診断統合と 2 秒ツール誤判定修正）、**ローカル優先スケジュール巡回＆なりすまし防止リレー**（所有ホスト即時取得、30 秒リモートフェイルオーバー、`kind: 'routine'` カード）、および **Windows 描画品質・ネイティブフォント移行・ハートビート描画分離**（`Segoe UI Variable` / `Microsoft YaHei UI` / `Cascadia Mono` 既定化と既存 `MiSans` からの一回限り移行、スリム Chromium スクロールバー、ClearType 保護、`sessionPresence` 描画分離、独立 Chrome 遅延起動、個人 PC ダイアログ刷新）。
-
-### ✨ インタラクティブ・デモ
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/dynamic-cluster-routing.webp" alt="⚡ 動的クラスター＆無停止ドレイン" width="100%" /><br />
-      <sub><strong>⚡ 動的クラスター＆無停止ドレイン</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/workbench-stage-review.webp" alt="🧭 3タブ・ワークベンチ＆レビュー" width="100%" /><br />
-      <sub><strong>🧭 3タブ・ワークベンチ＆レビュー</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/features/smart-file-delivery.webp" alt="📦 スマート配信＆リモート保存先" width="100%" /><br />
-      <sub><strong>📦 スマート配信＆リモート保存先</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/features/quota-dashboard-motion.webp" alt="📊 2×2 クォータ＆チーム承認" width="100%" /><br />
-      <sub><strong>📊 2×2 クォータ＆チーム承認</strong></sub>
-    </td>
-  </tr>
-</table>
+> **`v2.10.73` マイルストーン新機能（`Agent 1.2.306`）**：**30 種類以上のフル対応オンラインファイルプレビュー**（`.pptx`/`.odp`、画像付き `.docx`、書式・ページ分割対応 `.xlsx`/`.xls`、`.odt`/`.ods`/`.rtf`、`.zip`/`.tar`/`.tgz`/`.gz` アーカイブ内プレビュー、セルフホスト版バージョン管理 `pdf.js`、`.xmind`/`.mmd`/`.excalidraw`/`.drawio`/`.lottie`、`.ipynb`/`.har`/`.diff`/YAML-TOML-XML-plist ツリー/`.log`、`.epub`/`.eml`/`.ics`/`.vcf`/字幕/フォント見本、32/48/100 MiB 段階上限と読み取り専用 CodeMirror）、**複数部門コンピュートプール＆リアルタイムダッシュボード**（プール単位の緊急フォールバック、所属変更時の自動セッション移行、DingTalk 部門ツリー再帰同期、プール健全性・枠・ブレーカー可視化）、**全層 4 段階セキュリティ強化**（Linux 共有セッション `bwrap` 隔離、Yulor Companion `1.7.1` シェルレス起動＆`argv-allowlist`、分離 CSP、コミュニティ審査改ざん防止、認証前大ボディ防御、非 root Docker）、**貢献リーダーボード v3＆製品フィードバックボード**（MySQL バケット高速集計、全画面 GPU モーション）、および**タイムゾーン対応定時巡回・1 GiB 移行予算・ネイティブ Claude 長文自動スピル＆ウェイクアップ修正**。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
