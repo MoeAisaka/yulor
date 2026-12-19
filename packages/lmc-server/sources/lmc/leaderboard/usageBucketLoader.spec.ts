@@ -227,4 +227,28 @@ describe('createLeaderboardUsageBucketLoader', () => {
         expect(degraded[0].accountId).toBe('acct_a');
         expect(query).toHaveBeenCalledTimes(2);
     });
+
+    it('decodes Prisma Decimal-like objects returned by MySQL aggregations', async () => {
+        const nowMs = Date.UTC(2026, 5, 15, 12, 0, 0);
+        const startMs = nowMs - 2 * MIN;
+        const endMs = startMs + 15_000;
+        const decimal = (n: number) => ({ toNumber: () => n, toString: () => String(n) });
+        const valueOfObj = (n: number) => ({ valueOf: () => n });
+        const query = vi.fn().mockResolvedValueOnce([
+            {
+                accountId: 'acct_dec',
+                channel: 'yulor_web',
+                minuteSlot: decimal(Math.floor(startMs / MIN)),
+                startMs: decimal(startMs),
+                endMs: valueOfObj(endMs),
+                requests: decimal(7),
+                tokens: decimal(987_654),
+            },
+        ]);
+        const loader = createLeaderboardUsageBucketLoader({ db: { $queryRawUnsafe: query }, now: () => nowMs });
+        const events = await loader.loadWindow({ sinceMs: null, untilMs: nowMs + 1 });
+        expect(events).toEqual([
+            { accountId: 'acct_dec', timestampMs: startMs, endTimestampMs: endMs, requests: 7, tokens: 987_654, channel: 'yulor_web' },
+        ]);
+    });
 });

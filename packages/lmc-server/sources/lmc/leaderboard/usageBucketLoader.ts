@@ -25,11 +25,11 @@ const FULL_RECONCILE_MS = 30 * MINUTE_MS;
 export interface RawUsageBucketRow {
     accountId: string | null;
     channel: string | null;
-    minuteSlot: bigint | number | string;
-    startMs: bigint | number | string;
-    endMs: bigint | number | string;
-    requests: bigint | number | string;
-    tokens: bigint | number | string;
+    minuteSlot: unknown;
+    startMs: unknown;
+    endMs: unknown;
+    requests: unknown;
+    tokens: unknown;
 }
 
 export interface UsageBucketQueryClient {
@@ -57,8 +57,8 @@ const BUCKET_SELECT_PROJECTION = `
                 THEN 'dingtalk_group'
             ELSE 'yulor_web'
         END AS channel,
-        FLOOR(TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', createdAt) / 60) AS minuteSlot,
-        FLOOR(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', createdAt) / 1000) AS tsMs,
+        TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', createdAt) DIV 60 AS minuteSlot,
+        TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', createdAt) DIV 1000 AS tsMs,
         CASE
             WHEN JSON_TYPE(JSON_EXTRACT(data, '$.tokens.total')) IN ('INTEGER', 'DOUBLE', 'DECIMAL')
                  AND CAST(JSON_EXTRACT(data, '$.tokens.total') AS DOUBLE) > 0
@@ -91,10 +91,19 @@ function buildBucketSql(hasSince: boolean): string {
 const FULL_BUCKET_SQL = buildBucketSql(false);
 const SINCE_BUCKET_SQL = buildBucketSql(true);
 
-function toSafeNumber(value: bigint | number | string | null | undefined): number {
+function toSafeNumber(value: unknown): number {
     if (typeof value === 'bigint') return Number(value);
     if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
     if (typeof value === 'string') {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+    }
+    if (value !== null && typeof value === 'object') {
+        const decimalLike = value as { toNumber?: () => number };
+        if (typeof decimalLike.toNumber === 'function') {
+            const parsed = decimalLike.toNumber();
+            return Number.isFinite(parsed) ? parsed : 0;
+        }
         const parsed = Number(value);
         return Number.isFinite(parsed) ? parsed : 0;
     }
