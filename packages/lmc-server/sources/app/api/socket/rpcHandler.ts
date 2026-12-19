@@ -1,6 +1,8 @@
 import {
+    isLongGitWorkflowRpc,
     isMigrationTransferRpc,
     isSessionStartRpc,
+    LONG_GIT_WORKFLOW_RPC_TIMEOUT_MS,
     MIGRATION_TRANSFER_RPC_TIMEOUT_MS,
     SESSION_START_RPC_TIMEOUT_MS,
 } from 'lmc-wire';
@@ -330,9 +332,11 @@ export function rpcHandler(userId: string, socket: Socket, io: Server) {
             // to avoid false positives from transient Redis/adapter timeouts.
             const rpcTimeoutMs = isMigrationTransferRpc(method)
                 ? MIGRATION_TRANSFER_RPC_TIMEOUT_MS
-                : isSessionStartRpc(method)
-                    ? SESSION_START_RPC_TIMEOUT_MS
-                    : RPC_CALL_TIMEOUT_MS;
+                : isLongGitWorkflowRpc(method)
+                    ? LONG_GIT_WORKFLOW_RPC_TIMEOUT_MS
+                    : isSessionStartRpc(method)
+                        ? SESSION_START_RPC_TIMEOUT_MS
+                        : RPC_CALL_TIMEOUT_MS;
             const ackPromise = target.timeout(rpcTimeoutMs)
                 .emitWithAck('rpc-request', { method, params });
 

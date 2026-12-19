@@ -284,4 +284,75 @@ describe('workspaceHub mutating/exec tool gate', () => {
             cleanup();
         }
     });
+
+    it('guards user workspace write RPCs against group-bot and shared push while keeping manual user revert usable in plan mode', async () => {
+        // Group-bot must refuse all write RPCs (both existing and new Git workflow RPCs).
+        const groupDir = mkdtempSync(join(tmpdir(), 'lmc-ws-group-rpc-'));
+        const groupHandlers = new Map<string, (p: any) => Promise<any>>();
+        const groupHub = createWorkspaceSessionHub(
+            {
+                sessionId: 'sess-group-rpc',
+                getMetadata: () => ({ path: groupDir } as any),
+                updateMetadata: async () => {},
+                rpcHandlerManager: { registerHandler: (n, fn) => { groupHandlers.set(n, fn); } },
+            },
+            groupDir,
+            { storageRoot: groupDir, isGroupBot: true },
+        );
+        try {
+            for (const method of ['checkpoint-restore', 'git-revert-file', 'git-revert-hunk', 'git-stage-file', 'git-commit', 'git-push', 'git-pr-create']) {
+                const res = await groupHandlers.get(method)!({ id: 'cp1', path: 'a.txt', patch: 'p', message: 'm', title: 't' });
+                expect(res.ok, method).toBe(false);
+                expect(res.error, method).toContain('group chat sandbox');
+            }
+        } finally {
+            groupHub.dispose();
+            rmSync(groupDir, { recursive: true, force: true });
+        }
+
+        // Shared non-owner session must refuse git-push / git-pr-create / checkpoint-restore.
+        const sharedDir = mkdtempSync(join(tmpdir(), 'lmc-ws-shared-rpc-'));
+        const sharedHandlers = new Map<string, (p: any) => Promise<any>>();
+        const sharedHub = createWorkspaceSessionHub(
+            {
+                sessionId: 'sess-shared-rpc',
+                getMetadata: () => ({ path: sharedDir, sharedDevice: true } as any),
+                updateMetadata: async () => {},
+                rpcHandlerManager: { registerHandler: (n, fn) => { sharedHandlers.set(n, fn); } },
+            },
+            sharedDir,
+            { storageRoot: sharedDir },
+        );
+        try {
+            for (const method of ['git-push', 'git-pr-create', 'checkpoint-restore']) {
+                const res = await sharedHandlers.get(method)!({ id: 'cp1', title: 't' });
+                expect(res.ok, method).toBe(false);
+                expect(res.error, method).toContain('shared device sessions');
+            }
+        } finally {
+            sharedHub.dispose();
+            rmSync(sharedDir, { recursive: true, force: true });
+        }
+
+        // Owner session in Agent `plan` mode: manual UI RPC `git-revert-file` must NOT be blocked by Agent plan mode.
+        const planDir = mkdtempSync(join(tmpdir(), 'lmc-ws-plan-rpc-'));
+        const planHandlers = new Map<string, (p: any) => Promise<any>>();
+        const planHub = createWorkspaceSessionHub(
+            {
+                sessionId: 'sess-plan-rpc',
+                getMetadata: () => ({ path: planDir } as any),
+                updateMetadata: async () => {},
+                rpcHandlerManager: { registerHandler: (n, fn) => { planHandlers.set(n, fn); } },
+            },
+            planDir,
+            { storageRoot: planDir, getPermissionMode: () => 'plan' },
+        );
+        try {
+            const res = await planHandlers.get('git-revert-file')!({ path: 'missing.txt' });
+            expect(res.error ?? '').not.toContain('plan mode');
+        } finally {
+            planHub.dispose();
+            rmSync(planDir, { recursive: true, force: true });
+        }
+    });
 });

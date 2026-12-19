@@ -59,6 +59,8 @@ export type BoundLanWorkspace = z.infer<typeof BoundLanWorkspaceSchema>;
 export const MetadataSchema = z.object({
     boundLanWorkspace: BoundLanWorkspaceSchema.optional().catch(undefined),
     sharedDevice: z.boolean().optional(),
+    projectKey: z.string().optional(),
+    canonicalProjectPath: z.string().optional(),
     modelCatalogs: ModelCatalogsSchema.optional().catch(undefined),
     agentBuild: z.string().optional(),
     claudeNativeActive: z.boolean().optional(),

@@ -86,6 +86,7 @@ import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
 import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
 import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
+import { agyTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -744,6 +745,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   };
 
   const nativeSchedules = createNativeScheduleTracker();
+  const agyTaskMeter = createTaskMeter();
   let lastTurnAssistantText = '';
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
   let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
@@ -769,6 +771,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             : undefined)
         : (usageTurn.startedAt || undefined);
       session.recordAgyUsage(msg.usage, msg.usageKey, stepModel, stepStartedAt);
+      const metered = agyTurnUsage(msg.usage);
+      if (metered) agyTaskMeter.add(metered);
       const colonIndex = msg.usageKey.indexOf(':');
       const stepConversationId = colonIndex > 0 ? msg.usageKey.slice(0, colonIndex) : activeConversationId;
       if (stepConversationId) activeConversationId = stepConversationId;
@@ -1051,6 +1055,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
     machineId: settings.machineId,
+    meter: agyTaskMeter,
     pollMail: () => agentMail.pollNow(),
     consumeQueuedReport,
     onReportDone: (taskId) => {

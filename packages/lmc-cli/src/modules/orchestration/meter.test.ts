@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeTurnUsage, codexTurnUsage, createTaskMeter } from './meter';
+import { agyTurnUsage, claudeTurnUsage, codexTurnUsage, createTaskMeter } from './meter';
 
 describe('task meter', () => {
     it('sums the turns since a task was dispatched', () => {
@@ -28,5 +28,7 @@ describe('task meter', () => {
         expect(m.turnsSince(0)).toBe(2);
         expect(claudeTurnUsage({ type: 'assistant' })).toBeNull();
         expect(codexTurnUsage({ type: 'token_count' })).toBeNull();
+        expect(agyTurnUsage({ input_tokens: 400, cache_read_tokens: 600, output_tokens: 150 })).toEqual({ inputTokens: 1000, outputTokens: 150 });
+        expect(agyTurnUsage({ input_tokens: 0, output_tokens: 0 })).toBeNull();
     });
 });

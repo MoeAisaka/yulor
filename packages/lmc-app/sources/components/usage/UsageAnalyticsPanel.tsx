@@ -12,7 +12,8 @@ import { useMachineDispatch } from '@/components/usage/MachineDispatchSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
 import { fetchUsageOverviewMetrics, type UsageOverviewMetricsResponse } from '@/sync/apiUsage';
 import { usageRange, type UsagePeriod } from '@/sync/usageAnalytics';
-import { useAllMachines, useAllSessions } from '@/sync/storage';
+import { useAllMachines, useAllSessions, useSetting } from '@/sync/storage';
+import { sync } from '@/sync/sync';
 import { getSessionName } from '@/utils/sessionUtils';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { useAccountQuota } from '@/sync/useAccountQuota';
@@ -60,6 +61,26 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
     }, [handleViewScope]);
     const data = useUsageAnalytics(period, period === 'month' ? monthOffset : 0, effectiveScope);
     const sessions = useAllSessions(), machines = useAllMachines({ includeOffline: true });
+    const pinnedProjectsRaw = useSetting('pinnedProjects');
+    const projectSessions = React.useMemo(() => {
+        const map: Record<string, { projectId?: string | null; metadata?: { path?: string | null; projectKey?: string | null; canonicalProjectPath?: string | null } | null }> = {};
+        for (const s of sessions) {
+            map[s.id] = {
+                projectId: (s as { projectId?: string | null }).projectId ?? null,
+                metadata: s.metadata ?? null,
+            };
+        }
+        return map;
+    }, [sessions]);
+    const pinnedProjects = React.useMemo(
+        () => (Array.isArray(pinnedProjectsRaw)
+            ? pinnedProjectsRaw
+                .filter(p => Boolean(p && typeof p.path === 'string' && typeof p.id === 'string'))
+                .map(p => ({ id: p.id, name: p.alias || p.name, path: p.path }))
+            : []),
+        [pinnedProjectsRaw],
+    );
+    const projectSecretBase64 = sync.getCredentials()?.secret ?? null;
     const roles = React.useMemo(() => usageSessionRoles(sessions), [sessions]);
     const ownedSessionIds = React.useMemo(() => new Set(sessions.map(s => s.id)), [sessions]);
     const { sessionNames, sessionOwners } = React.useMemo(() => {
@@ -134,6 +155,9 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         overviewMetrics={overviewMetrics?.scope === effectiveScope ? overviewMetrics : null}
         monthOffset={monthOffset} onMonth={setMonthOffset} quotaSnapshot={showQuota ? quota.snapshot : null}
         sessionNames={sessionNames}
+        projectSessions={projectSessions}
+        pinnedProjects={pinnedProjects}
+        projectSecretBase64={projectSecretBase64}
         sessionOwners={sessionOwners}
         ownedSessionIds={ownedSessionIds}
         sessionRoles={roles}

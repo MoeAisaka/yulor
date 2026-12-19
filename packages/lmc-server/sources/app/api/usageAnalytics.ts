@@ -819,6 +819,8 @@ function fastReadUsageRecord(raw: unknown): UsageRecord | null {
     ) {
         return null;
     }
+    if (typeof r.projectKey === 'string' && !/^[a-f0-9]{16,64}$/.test(r.projectKey)) return null;
+    if (r.isWorker !== undefined && typeof r.isWorker !== 'boolean') return null;
     return raw as UsageRecord;
 }
 

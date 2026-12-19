@@ -186,6 +186,7 @@ export function validateUserScopedSessionMetadataUpdate(input: {
             effortLevel: nextEffectiveEffort,
             fastMode: nextEffectiveFast ? true : null,
             sessionRole: (storedIsWorker && !effectiveModelChanged) ? 'worker' : 'interactive',
+            isWorkerSession: storedIsWorker,
             requireConcreteModelOnWorkerOnly: !storedIsWorker || effectiveModelChanged,
         });
     }
@@ -204,6 +205,7 @@ export function validateUserScopedSessionMetadataUpdate(input: {
             effortLevel: nextEffectiveEffort,
             fastMode: nextEffectiveFast ? true : null,
             sessionRole: 'interactive',
+            isWorkerSession: storedIsWorker,
             requireConcreteModelOnWorkerOnly: true,
         });
     }
@@ -222,6 +224,7 @@ export function validateUserScopedSessionMetadataUpdate(input: {
                 effortLevel: nextLaunchEffort,
                 fastMode: nextLaunchFast === true ? true : null,
                 sessionRole: (storedIsWorker && !launchModelChanged) ? 'worker' : 'interactive',
+                isWorkerSession: storedIsWorker,
                 requireConcreteModelOnWorkerOnly: !storedIsWorker || launchModelChanged,
             });
         }

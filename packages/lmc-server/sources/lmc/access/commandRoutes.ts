@@ -86,6 +86,13 @@ const SHARED_ACTION_PERMISSION: Record<string, 'read' | 'send' | 'stop' | 'appro
     'checkpoint-restore': 'approve',
     'git-revert-file': 'approve',
     'git-revert-hunk': 'approve',
+    'git-stage-file': 'approve',
+    'git-unstage-file': 'approve',
+    'git-stage-hunk': 'approve',
+    'git-unstage-hunk': 'approve',
+    'git-commit-draft': 'read',
+    'git-commit': 'approve',
+    'git-pr-preview': 'read',
     'ui-panel-action': 'send',
     'ui-action-submit': 'send',
     'plan-review-decision': 'send',
@@ -204,6 +211,7 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                             effortLevel: effectiveEffort,
                             fastMode: prompt.meta.fastMode ?? null,
                             sessionRole: (isWorkerSession && !modelOverridden) ? 'worker' : 'interactive',
+                            isWorkerSession,
                             requireConcreteModelOnWorkerOnly: prompt.meta.model !== undefined,
                         });
                         if (prompt.meta.permissionMode !== undefined) {
@@ -556,7 +564,10 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                 if (!skipAudit) {
                     await tx.lmcAccessAudit.create({ data: { actorId: verified.userId, kind: 'session', targetId: sessionId, action: 'session.' + input.method } });
                 }
-                delivery = target.timeout(30_000).emitWithAck('rpc-request', { method: `${sessionId}:${input.method}`, params });
+                const rpcTimeoutMs = input.method === 'git-commit' || input.method === 'git-push' || input.method === 'git-pr-create'
+                    ? 125_000
+                    : 30_000;
+                delivery = target.timeout(rpcTimeoutMs).emitWithAck('rpc-request', { method: `${sessionId}:${input.method}`, params });
                 // Register a rejection handler now; the transaction commits
                 // before waiting for the Agent's response.
                 void delivery.catch(() => {});

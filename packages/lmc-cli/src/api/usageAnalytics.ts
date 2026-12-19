@@ -5,7 +5,7 @@ import { UsageRecordSchema, UsageTokensSchema, type UsageRecord, type UsageToken
 
 const n = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
-type Origin = Pick<UsageRecord, 'sessionId' | 'machineId'>;
+type Origin = Pick<UsageRecord, 'sessionId' | 'machineId' | 'projectKey' | 'isWorker'>;
 
 export function claudeUsageRecord(body: any, origin: Origin): UsageRecord | null {
     const m = body?.type === 'assistant' ? body.message : null;

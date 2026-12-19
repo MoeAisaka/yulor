@@ -39,6 +39,8 @@ import {
 import { InvalidateSync } from '@/utils/sync';
 import axios from 'axios';
 import { UsageOutbox, claudeUsageRecord, agyUsageRecord } from './usageAnalytics';
+import { deriveProjectKey, loadOrCreateLocalProjectSalt, resolveCanonicalProjectRoot } from './projectKey';
+import { readCredentials } from '@/persistence';
 import {
     classifyClusterHealthError,
     createClusterTurnSyncer,
@@ -424,6 +426,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly sendSync: InvalidateSync;
     private readonly receiveSync: InvalidateSync;
     private readonly usageOutbox: UsageOutbox;
+    private resolvedProjectInfo: { projectKey: string; canonicalPath: string } | null = null;
+    private projectKeyLoading: Promise<void> | null = null;
     /** Tells this machine's daemon when a turn starts or ends, for per-engine concurrency. */
     private readonly reportActivity = createSessionActivityReporter(thinking => notifyDaemonSessionActivity(this.sessionId, thinking));
 
@@ -525,6 +529,7 @@ export class ApiSessionClient extends EventEmitter {
                     return result?.success === true;
                 } catch { return false; }
             }, () => logger.warn('[USAGE] 用量记录暂未保存，将在后续连接重试'));
+        this.kickOffProjectKeyResolution();
 
         //
         // Handlers
@@ -1357,12 +1362,62 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    private kickOffProjectKeyResolution(): void {
+        if (this.projectKeyLoading || this.resolvedProjectInfo) return;
+        const rawPath = this.metadata?.path;
+        if (!rawPath) return;
+        this.projectKeyLoading = (async () => {
+            try {
+                const canonicalPath = resolveCanonicalProjectRoot(rawPath);
+                if (!canonicalPath) return;
+                const runtime = getSharedRuntime();
+                let keyMaterial: Uint8Array | Buffer;
+                if (!runtime) {
+                    const creds = await readCredentials();
+                    keyMaterial = creds?.encryption.type === 'legacy'
+                        ? creds.encryption.secret
+                        : loadOrCreateLocalProjectSalt(configuration.lmcHomeDir, 'owner');
+                } else {
+                    keyMaterial = loadOrCreateLocalProjectSalt(configuration.lmcHomeDir, runtime.accountId || 'shared');
+                }
+                const projectKey = deriveProjectKey(canonicalPath, keyMaterial);
+                this.resolvedProjectInfo = { projectKey, canonicalPath };
+            } catch {
+                // Non-fatal: usage reporting continues cleanly without projectKey.
+            }
+        })();
+    }
+
+    private attachResolvedProjectMetadata(updated: Metadata): Metadata {
+        const info = this.resolvedProjectInfo;
+        if (!info) return updated;
+        if (updated.projectKey === info.projectKey && updated.canonicalProjectPath === info.canonicalPath) {
+            return updated;
+        }
+        return {
+            ...updated,
+            projectKey: info.projectKey,
+            canonicalProjectPath: info.canonicalPath,
+        };
+    }
+
+    private usageOrigin(machineId: string): { sessionId: string; machineId: string; projectKey?: string; isWorker?: boolean } {
+        const projectKey = this.resolvedProjectInfo?.projectKey ?? this.metadata?.projectKey;
+        const isWorker = this.metadata?.orchestration?.role === 'worker' ? true : undefined;
+        return {
+            sessionId: this.sessionId,
+            machineId,
+            ...(projectKey ? { projectKey } : {}),
+            ...(isWorker ? { isWorker } : {}),
+        };
+    }
+
     private applyClaudeSessionMessageSideEffects(body: RawJSONLines) {
         // Track usage from assistant messages
         if (body.type === 'assistant' && body.message?.usage) {
             try {
                 const machineId = this.metadata?.machineId;
-                if (machineId) this.usageOutbox.enqueue(() => claudeUsageRecord(body, { sessionId: this.sessionId, machineId }));
+                if (machineId) this.usageOutbox.enqueue(() => claudeUsageRecord(body, this.usageOrigin(machineId)));
             } catch (error) {
                 logger.debug('[SOCKET] Failed to send usage data:', error);
             }
@@ -1487,7 +1542,7 @@ export class ApiSessionClient extends EventEmitter {
             return;
         }
         this.usageOutbox.enqueue(() => {
-            const rec = agyUsageRecord(usage, { sessionId: this.sessionId, machineId }, turnId, model, startedAt);
+            const rec = agyUsageRecord(usage, this.usageOrigin(machineId), turnId, model, startedAt);
             if (!rec) {
                 this.droppedAgyUsageError = new Error(`Rejected malformed Antigravity usage payload for ${turnId}`);
             }
@@ -1505,7 +1560,7 @@ export class ApiSessionClient extends EventEmitter {
 
     recordCodexUsage(message: unknown, model: string | null, activeTurn: boolean) {
         const machineId = this.metadata?.machineId;
-        if (machineId) this.usageOutbox.enqueue(collector => collector.codex(message, { sessionId: this.sessionId, machineId }, model, activeTurn));
+        if (machineId) this.usageOutbox.enqueue(collector => collector.codex(message, this.usageOrigin(machineId), model, activeTurn));
     }
 
     private enqueueSessionProtocolEnvelope(envelope: SessionEnvelope, invalidate: boolean = true) {
@@ -1828,7 +1883,7 @@ export class ApiSessionClient extends EventEmitter {
                 for (let attempt = 0; attempt < 8; attempt++) {
                     if (this.closed) throw new Error('Session is closed');
                     if (!this.metadata) throw new Error('Session metadata is unavailable');
-                    const updated = handler(this.metadata);
+                    const updated = this.attachResolvedProjectMetadata(handler(this.metadata));
                     const answer = await this.socket.emitWithAck('update-metadata', { sid: this.sessionId, expectedVersion: this.metadataVersion, metadata: encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)) });
                     if (answer.result === 'success') {
                         this.metadataVersion = answer.version;
@@ -1845,7 +1900,7 @@ export class ApiSessionClient extends EventEmitter {
             }
             await backoff(async () => {
                 if (this.closed) return;
-                let updated = handler(this.metadata!); // Weird state if metadata is null - should never happen but here we are
+                let updated = this.attachResolvedProjectMetadata(handler(this.metadata!)); // Weird state if metadata is null - should never happen but here we are
                 const answer = await this.socket.emitWithAck('update-metadata', { sid: this.sessionId, expectedVersion: this.metadataVersion, metadata: encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)) });
                 if (answer.result === 'success') {
                     this.applyMetadata(decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.metadata)));

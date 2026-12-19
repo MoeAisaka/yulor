@@ -35,6 +35,17 @@ import {
     type ActiveBrowserHandoffMeta,
     type BrowserHandoffInputAction,
 } from './browserHandoffTools';
+import {
+    commitStagedChanges,
+    createGitPullRequest,
+    generateGitCommitDraft,
+    previewGitPullRequest,
+    pushCurrentBranch,
+    stageGitFile,
+    stageOrUnstageGitHunk,
+    unstageGitFile,
+    type GitWorkflowContext,
+} from './gitWorkflowHandlers';
 import type { WorkspaceMutatingToolName } from './workspaceToolSchemas';
 
 export type WorkspaceToolResponse = { text: string; isError: boolean };
@@ -902,7 +913,31 @@ export function createWorkspaceSessionHub(
         client.rpcHandlerManager.registerHandler('checkpoint-list', async (params: { limit?: number }) => {
             return { ok: true, checkpoints: listWorkspaceCheckpoints(storageRoot, client.sessionId, params?.limit ?? 30) };
         });
+        /**
+         * Execution-side guard for user-initiated workspace write RPCs (from Web/App UI).
+         * Always refuses group-bot sessions and enforces shared-device credential boundaries
+         * (e.g. disabling git push / PR creation on shared hosts), while deliberately NOT
+         * blocking manual user actions when the Agent is in `plan` or `read-only` mode.
+         */
+        const refuseUserWorkspaceWriteRpc = (action: string, { allowShared = true }: { allowShared?: boolean } = {}): { ok: false; error: string } | null => {
+            if (options.isGroupBot === true) {
+                return { ok: false, error: `Refused: ${action} is disabled in the read-only group chat sandbox.` };
+            }
+            if (!allowShared && isSharedRestricted()) {
+                return { ok: false, error: `Refused: ${action} is disabled on shared device sessions.` };
+            }
+            return null;
+        };
+        const gitWorkflowContext = (): GitWorkflowContext => ({
+            cwd,
+            sharedRestricted: isSharedRestricted(),
+            confinedRoot: sharedConfinedRoot,
+            sharedTerminalEnv: options.sharedTerminalEnv,
+            untrustedRepo: isSharedRestricted(),
+        });
         client.rpcHandlerManager.registerHandler('checkpoint-create', async (params: { label?: string; reason?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('checkpoint-create', { allowShared: false });
+            if (refused) return refused;
             return createWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, {
                 label: params?.label,
                 reason: params?.reason,
@@ -913,18 +948,83 @@ export function createWorkspaceSessionHub(
             return diffWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, params.id, params?.maxChars ?? 24_000);
         });
         client.rpcHandlerManager.registerHandler('checkpoint-restore', async (params: { id?: string; backupCurrent?: boolean }) => {
+            const refused = refuseUserWorkspaceWriteRpc('checkpoint-restore', { allowShared: false });
+            if (refused) return refused;
             if (!params?.id) return { ok: false, error: 'Missing checkpoint id' };
             return restoreWorkspaceCheckpoint(storageRoot, client.sessionId, cwd, params.id, {
                 backupCurrent: params?.backupCurrent !== false,
             });
         });
         client.rpcHandlerManager.registerHandler('git-revert-file', async (params: { path?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-revert-file', { allowShared: true });
+            if (refused) return refused;
             if (!params?.path) return { ok: false, error: 'Missing file path' };
             return revertGitFile(cwd, params.path);
         });
         client.rpcHandlerManager.registerHandler('git-revert-hunk', async (params: { path?: string; patch?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-revert-hunk', { allowShared: true });
+            if (refused) return refused;
             if (!params?.path || !params?.patch) return { ok: false, error: 'Missing path or patch' };
             return revertGitHunk(cwd, params.path, params.patch);
+        });
+        client.rpcHandlerManager.registerHandler('git-stage-file', async (params: { path?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-stage-file', { allowShared: true });
+            if (refused) return refused;
+            if (!params?.path) return { ok: false, error: 'Missing file path' };
+            return stageGitFile(gitWorkflowContext(), params.path);
+        });
+        client.rpcHandlerManager.registerHandler('git-unstage-file', async (params: { path?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-unstage-file', { allowShared: true });
+            if (refused) return refused;
+            if (!params?.path) return { ok: false, error: 'Missing file path' };
+            return unstageGitFile(gitWorkflowContext(), params.path);
+        });
+        client.rpcHandlerManager.registerHandler('git-stage-hunk', async (params: { path?: string; patch?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-stage-hunk', { allowShared: true });
+            if (refused) return refused;
+            if (!params?.path || !params?.patch) return { ok: false, error: 'Missing path or patch' };
+            return stageOrUnstageGitHunk(gitWorkflowContext(), params.path, params.patch, false);
+        });
+        client.rpcHandlerManager.registerHandler('git-unstage-hunk', async (params: { path?: string; patch?: string }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-unstage-hunk', { allowShared: true });
+            if (refused) return refused;
+            if (!params?.path || !params?.patch) return { ok: false, error: 'Missing path or patch' };
+            return stageOrUnstageGitHunk(gitWorkflowContext(), params.path, params.patch, true);
+        });
+        client.rpcHandlerManager.registerHandler('git-commit-draft', async () => {
+            return generateGitCommitDraft(gitWorkflowContext());
+        });
+        client.rpcHandlerManager.registerHandler('git-commit', async (params: { message?: string; skipHooks?: boolean }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-commit', { allowShared: true });
+            if (refused) return refused;
+            return commitStagedChanges(gitWorkflowContext(), {
+                message: params?.message ?? '',
+                skipHooks: params?.skipHooks === true,
+            });
+        });
+        client.rpcHandlerManager.registerHandler('git-push', async (params: { remote?: string; confirmProtectedBranch?: boolean }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-push', { allowShared: false });
+            if (refused) return refused;
+            return pushCurrentBranch(gitWorkflowContext(), {
+                remote: params?.remote,
+                confirmProtectedBranch: params?.confirmProtectedBranch === true,
+            });
+        });
+        client.rpcHandlerManager.registerHandler('git-pr-preview', async (params: { baseBranch?: string; remote?: string }) => {
+            return previewGitPullRequest(gitWorkflowContext(), {
+                baseBranch: params?.baseBranch,
+                remote: params?.remote,
+            });
+        });
+        client.rpcHandlerManager.registerHandler('git-pr-create', async (params: { title?: string; body?: string; baseBranch?: string; draft?: boolean }) => {
+            const refused = refuseUserWorkspaceWriteRpc('git-pr-create', { allowShared: false });
+            if (refused) return refused;
+            return createGitPullRequest(gitWorkflowContext(), {
+                title: params?.title ?? '',
+                body: params?.body,
+                baseBranch: params?.baseBranch,
+                draft: params?.draft === true,
+            });
         });
         // Live App Preview RPCs
         client.rpcHandlerManager.registerHandler('preview-status', async () => {

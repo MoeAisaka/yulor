@@ -146,6 +146,7 @@ export function buildMemberGovernancePolicyPatch(input: {
     promptReviewLevel: PromptReviewLevel;
     allowFastMode: boolean;
     allowedEffortLevels: readonly EffortLevelName[];
+    workerMaxEffort?: 'low' | 'medium' | 'high' | null;
     allowedModelsByEngine: Record<PolicyEngine, readonly string[]>;
     modelEffortLevelsByEngine?: ModelEffortLevelsByEngine;
     /** Engines only delegated Worker sessions may run. */
@@ -193,6 +194,7 @@ export function buildMemberGovernancePolicyPatch(input: {
         modelPolicy: {
             ...(Object.keys(allowedModelsPayload).length > 0 ? { allowedModels: allowedModelsPayload } : {}),
             ...(input.allowedEffortLevels.length > 0 ? { allowedEffortLevels: [...input.allowedEffortLevels] } : {}),
+            ...(input.workerMaxEffort !== undefined ? { workerMaxEffort: input.workerMaxEffort } : {}),
             ...(Object.keys(modelEffortPayload).length > 0 ? { modelEffortLevels: modelEffortPayload } : {}),
             allowFastMode: input.allowFastMode,
             ...(workerOnlyEnginesPayload.length > 0 ? { workerOnlyEngines: workerOnlyEnginesPayload } : {}),
@@ -264,6 +266,8 @@ export function MemberPolicyFields({
     onChangeAllowFastMode,
     allowedEffortLevels,
     onChangeAllowedEffortLevels,
+    workerMaxEffort,
+    onChangeWorkerMaxEffort,
     allowedModelsByEngine,
     onChangeAllowedModelsByEngine,
     modelEffortLevelsByEngine,
@@ -283,6 +287,8 @@ export function MemberPolicyFields({
     onChangeAllowFastMode: (allowed: boolean) => void;
     allowedEffortLevels: readonly EffortLevelName[];
     onChangeAllowedEffortLevels: (next: EffortLevelName[] | ((prev: EffortLevelName[]) => EffortLevelName[])) => void;
+    workerMaxEffort?: 'low' | 'medium' | 'high' | null;
+    onChangeWorkerMaxEffort?: (next: 'low' | 'medium' | 'high' | null) => void;
     allowedModelsByEngine: Record<PolicyEngine, string[]>;
     onChangeAllowedModelsByEngine: (
         next: Record<PolicyEngine, string[]> | ((prev: Record<PolicyEngine, string[]>) => Record<PolicyEngine, string[]>),
@@ -681,6 +687,30 @@ export function MemberPolicyFields({
                         })}
                     </View>
                 </View>
+
+                {onChangeWorkerMaxEffort && (
+                    <View style={{ gap: 6 }}>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {t('lmc.sharing.workerMaxEffort')}
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {([null, 'low', 'medium', 'high'] as const).map(level => (
+                                <Pressable
+                                    key={level ?? 'none'}
+                                    accessibilityRole="radio"
+                                    accessibilityState={{ checked: workerMaxEffort === level }}
+                                    disabled={disabled}
+                                    onPress={() => onChangeWorkerMaxEffort(level)}
+                                    style={chipStyle(workerMaxEffort === level)}
+                                >
+                                    <Text style={chipTextStyle(workerMaxEffort === level)}>
+                                        {level ?? t('lmc.sharing.workerMaxEffortNone')}
+                                    </Text>
+                                </Pressable>
+                            ))}
+                        </View>
+                    </View>
+                )}
 
                 {/* Per-Engine Allowed Models + Per-Model Thinking Effort Overrides */}
                 <View style={{ gap: 8 }}>

@@ -21,6 +21,10 @@ export const UsageRecordSchema = z.object({
     occurredAt: z.number().int().positive(),
     tokens: UsageTokensSchema,
     channel: UsageChannelSchema.optional(),
+    /** E2EE-safe opaque HMAC-SHA256 digest identifying the canonical project root (zero plaintext path). */
+    projectKey: z.string().regex(/^[a-f0-9]{16,64}$/).optional(),
+    /** Whether the session belongs to a Hub-dispatched Worker (for main vs worker cost attribution). */
+    isWorker: z.boolean().optional(),
 });
 export type UsageRecord = z.infer<typeof UsageRecordSchema>;
 export const usageTotal = (t: UsageTokens) => t.input + t.output + t.cacheRead + t.cacheWrite;

@@ -64,6 +64,11 @@ export const MemberModelPolicySchema = z
             })
             .strict()
             .optional(),
+        /**
+         * Optional effort ceiling applied to Hub-dispatched Workers (`low` | `medium` | `high`).
+         * Omitted/null means unrestricted so existing sessions remain untouched.
+         */
+        workerMaxEffort: z.enum(['low', 'medium', 'high']).nullable().optional(),
     })
     .strict();
 
@@ -195,6 +200,7 @@ export interface EffectiveMemberPolicy {
         allowFastMode: boolean;
         workerOnlyEngines: PolicyEngine[];
         workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
+        workerMaxEffort: 'low' | 'medium' | 'high' | null;
     };
     clusterAccess: MemberClusterAccess;
     dingtalkBotAccess: EffectiveDingtalkBotAccess;
@@ -276,6 +282,9 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
             }
         }
     }
+    const workerMaxEffort = raw.workerMaxEffort === 'low' || raw.workerMaxEffort === 'medium' || raw.workerMaxEffort === 'high'
+        ? raw.workerMaxEffort
+        : undefined;
     return {
         ...(Object.keys(allowedModels).length > 0 ? { allowedModels } : {}),
         ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
@@ -283,6 +292,7 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
         allowFastMode: raw.allowFastMode !== false,
         ...(workerOnlyEngines && workerOnlyEngines.length > 0 ? { workerOnlyEngines } : {}),
         ...(Object.keys(workerOnlyModels).length > 0 ? { workerOnlyModels } : {}),
+        ...(workerMaxEffort ? { workerMaxEffort } : {}),
     };
 }
 
@@ -402,6 +412,7 @@ export function resolveEffectiveMemberPolicy(
             allowFastMode: normalizedModel.allowFastMode !== false,
             workerOnlyEngines: normalizedModel.workerOnlyEngines ?? [],
             workerOnlyModels: normalizedModel.workerOnlyModels ?? {},
+            workerMaxEffort: normalizedModel.workerMaxEffort ?? null,
         },
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
@@ -434,6 +445,7 @@ export function hasModelPolicyRestrictions(policy: EffectiveMemberPolicy): boole
     return (
         mp.allowFastMode === false
         || mp.allowedEffortLevels.length > 0
+        || Boolean(mp.workerMaxEffort)
         || hasEngineSpecificModelRestrictions(policy)
     );
 }
@@ -473,6 +485,12 @@ export function assertModelSelectionAllowed(input: {
      * while still enforcing allowlists, thinking effort limits, and fastMode restrictions.
      */
     sessionRole?: PolicySessionRole;
+    /**
+     * Authoritative flag indicating the target session is a Hub-dispatched Worker regardless of
+     * whether a caller is simultaneously overriding the model (which forces `sessionRole: 'interactive'`
+     * to prevent `workerOnlyModels` escalation while still enforcing `workerMaxEffort`).
+     */
+    isWorkerSession?: boolean;
     /**
      * When `sessionRole === 'interactive'` and `workerOnlyModels[eng]` is non-empty, fail closed if
      * `modelMode` is omitted or `'default'` so a user cannot launch/switch onto a worker-only default model.
@@ -617,6 +635,20 @@ export function assertModelSelectionAllowed(input: {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if ((input.isWorkerSession ?? isWorker) && mp.workerMaxEffort && effortsToCheck.length > 0) {
+        const capIdx = EFFORT_LEVEL_NAMES.indexOf(mp.workerMaxEffort);
+        for (const effort of effortsToCheck) {
+            const reqIdx = EFFORT_LEVEL_NAMES.indexOf(effort as EffortLevelName);
+            if (reqIdx > capIdx) {
+                throw new AccessError(
+                    403,
+                    'effort_forbidden',
+                    `子工作节点当前思考深度上限为「${mp.workerMaxEffort}」，无法使用「${effort}」`,
+                );
             }
         }
     }

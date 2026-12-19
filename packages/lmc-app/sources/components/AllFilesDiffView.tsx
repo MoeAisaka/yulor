@@ -5,11 +5,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { DiffFilesList, type DiffFileItem } from '@/components/diff/DiffFilesList';
+import { GitCommitBar } from '@/components/diff/GitCommitBar';
+import { CrossModelReviewBar } from '@/components/diff/CrossModelReviewBar';
 import {
     computeDiffScopeCounts,
     extractLastTurnTouchedPaths,
     filterDiffFilesByScope,
     formatDiffReviewFeedback,
+    type CrossModelReviewFinding,
     type DiffReviewComment,
     type DiffReviewScope,
 } from '@/components/diff/diffReview';
@@ -21,7 +24,7 @@ import { sync } from '@/sync/sync';
 import { showToast } from '@/components/lmc/Toast';
 import { getGitStatusFiles } from '@/sync/gitStatusFiles';
 import { storage, useSessionGitStatusFiles, useSessionMessages, useSettingMutable } from '@/sync/storage';
-import { extractSingleHunkPatch, revertSessionGitFile, revertSessionGitHunk } from '@/sync/workspaceFeatures';
+import { extractSingleHunkPatch, revertSessionGitFile, revertSessionGitHunk, stageSessionGitFile, unstageSessionGitFile } from '@/sync/workspaceFeatures';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { openCheckpointsDialog } from '@/components/lmc/CheckpointsDialog';
 import { lmcColors } from '@/components/lmc/lmcColors';
@@ -83,6 +86,22 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
     const [viewedPaths, setViewedPaths] = React.useState<Set<string>>(() => new Set());
     const [comments, setComments] = React.useState<DiffReviewComment[]>([]);
     const [sendingComments, setSendingComments] = React.useState(false);
+    const [reviewFindings, setReviewFindings] = React.useState<CrossModelReviewFinding[]>([]);
+    const [selectedReviewFindingIds, setSelectedReviewFindingIds] = React.useState<Set<string>>(() => new Set());
+
+    const handleReviewFindingsChange = React.useCallback((next: CrossModelReviewFinding[]) => {
+        setReviewFindings(next);
+        setSelectedReviewFindingIds(new Set(next.map(f => f.id)));
+    }, []);
+
+    const handleToggleReviewFinding = React.useCallback((id: string) => {
+        setSelectedReviewFindingIds(prev => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    }, []);
 
     const expandContext = React.useCallback((path: string) => {
         setExpandedPaths((prev) => {
@@ -346,6 +365,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                 : { additions: countLines(content.contents), deletions: 0 };
         return {
             path: file.fullPath,
+            isStaged: file.isStaged,
             kind: file.status === 'untracked' ? 'added' : file.status === 'deleted' ? 'deleted' : 'modified',
             additions: stats.additions,
             deletions: stats.deletions,
@@ -418,6 +438,12 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
         fetchedSignatures.current.delete(filePath);
         await refreshGitStatus();
     }, [isSharedRestricted, refreshGitStatus, resultsMap, sessionId]);
+
+    const handleStageFile = React.useCallback(async (filePath: string, staged: boolean) => {
+        const res = staged ? await unstageSessionGitFile(sessionId, filePath) : await stageSessionGitFile(sessionId, filePath);
+        if (!res.ok) Modal.alert(t('common.error'), res.error || 'Git action failed');
+        else await refreshGitStatus();
+    }, [refreshGitStatus, sessionId]);
 
     // Publish header right-slot controls (checkpoints + file count + diff style toggle) into the chat header.
     React.useEffect(() => {
@@ -507,6 +533,16 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                     </Text>
                 </View>
             </View>
+            <GitCommitBar sessionId={sessionId} branch={gitStatusFiles?.branch} stagedCount={gitStatusFiles?.totalStaged ?? 0} shared={Boolean(sessionObj?.shared)} onRefresh={() => void refreshGitStatus()} />
+            <CrossModelReviewBar
+                sessionId={sessionId}
+                branch={gitStatusFiles?.branch}
+                findings={reviewFindings}
+                selectedIds={selectedReviewFindingIds}
+                onFindingsChange={handleReviewFindingsChange}
+                onToggleFinding={handleToggleReviewFinding}
+                onSend={(text) => useWorkspaceBus.getState().insertIntoComposer(sessionId, text)}
+            />
             {loading ? (
                 <View style={styles.centered}>
                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
@@ -526,6 +562,10 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                     onDeleteComment={deleteComment}
                     onRevertFile={isSharedRestricted ? undefined : handleRevertFile}
                     onRevertHunk={isSharedRestricted ? undefined : handleRevertHunk}
+                    onStageFile={isSharedRestricted ? undefined : handleStageFile}
+                    reviewFindings={reviewFindings}
+                    selectedReviewFindingIds={selectedReviewFindingIds}
+                    onToggleReviewFinding={handleToggleReviewFinding}
                 />
             )}
             {comments.length > 0 && (

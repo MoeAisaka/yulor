@@ -28,9 +28,10 @@ import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { useDiffPalette } from './DiffPalette';
 import { useDiffDocument, type DiffSource } from './useDiffDocument';
 import { DiffImageView } from './DiffImageView';
-import type { DiffReviewComment } from './diffReview';
+import type { CrossModelReviewFinding, DiffReviewComment } from './diffReview';
 
 export interface DiffFileItem extends DiffFileSummary {
+    isStaged?: boolean;
     /** Stable identity; defaults to `path` when omitted. */
     key?: string;
     /** Null while the patch is still being fetched. */
@@ -75,6 +76,11 @@ export interface DiffFilesListProps {
     onRevertFile?: (path: string) => void;
     /** Optional per-hunk revert handler (receives file path and 0-based hunk index). */
     onRevertHunk?: (path: string, hunkIndex: number) => void;
+    onStageFile?: (path: string, staged: boolean) => void;
+    /** Inline cross-model review findings matched to files in this diff list. */
+    reviewFindings?: readonly CrossModelReviewFinding[];
+    selectedReviewFindingIds?: ReadonlySet<string>;
+    onToggleReviewFinding?: (id: string) => void;
 }
 
 export const DiffFilesList = React.memo(function DiffFilesList({
@@ -96,6 +102,10 @@ export const DiffFilesList = React.memo(function DiffFilesList({
     onDeleteComment,
     onRevertFile,
     onRevertHunk,
+    onStageFile,
+    reviewFindings,
+    selectedReviewFindingIds,
+    onToggleReviewFinding,
 }: DiffFilesListProps) {
     const palette = useDiffPalette();
     const listRef = React.useRef<FlashListRef<DiffFileItem>>(null);
@@ -125,6 +135,18 @@ export const DiffFilesList = React.memo(function DiffFilesList({
         return map;
     }, [comments]);
 
+    const reviewFindingsByPath = React.useMemo(() => {
+        const map = new Map<string, CrossModelReviewFinding[]>();
+        if (!reviewFindings) return map;
+        for (const finding of reviewFindings) {
+            const key = finding.file.replace(/\\/g, '/').replace(/^\.\//, '');
+            const list = map.get(key) ?? [];
+            list.push(finding);
+            map.set(key, list);
+        }
+        return map;
+    }, [reviewFindings]);
+
     React.useEffect(() => {
         if (!scrollToPath) return;
         const index = items.findIndex((f) => f.path === scrollToPath);
@@ -139,6 +161,8 @@ export const DiffFilesList = React.memo(function DiffFilesList({
         const tooBig = item.additions + item.deletions > autoCollapseAbove;
         const collapsed = overrides[item.path] ?? (defaultCollapsed || tooBig);
         const fileComments = commentsByPath.get(item.path) ?? [];
+        const normalizedPath = item.path.replace(/\\/g, '/').replace(/^\.\//, '');
+        const fileFindings = reviewFindingsByPath.get(normalizedPath) ?? [];
         const isViewed = viewedPaths?.has(item.path) ?? false;
         return (
             <FileSection
@@ -162,6 +186,10 @@ export const DiffFilesList = React.memo(function DiffFilesList({
                 onDeleteComment={onDeleteComment}
                 onRevertFile={onRevertFile ? () => onRevertFile(item.path) : undefined}
                 onRevertHunk={onRevertHunk ? (hunkIndex) => onRevertHunk(item.path, hunkIndex) : undefined}
+                onStageFile={onStageFile ? () => onStageFile(item.path, item.isStaged === true) : undefined}
+                reviewFindings={fileFindings}
+                selectedReviewFindingIds={selectedReviewFindingIds}
+                onToggleReviewFinding={onToggleReviewFinding}
             />
         );
     }, [
@@ -183,6 +211,10 @@ export const DiffFilesList = React.memo(function DiffFilesList({
         onDeleteComment,
         onRevertFile,
         onRevertHunk,
+        onStageFile,
+        reviewFindingsByPath,
+        selectedReviewFindingIds,
+        onToggleReviewFinding,
     ]);
 
     return (
@@ -223,6 +255,10 @@ const FileSection = React.memo(function FileSection({
     onDeleteComment,
     onRevertFile,
     onRevertHunk,
+    onStageFile,
+    reviewFindings,
+    selectedReviewFindingIds,
+    onToggleReviewFinding,
 }: {
     item: DiffFileItem;
     collapsed: boolean;
@@ -241,6 +277,10 @@ const FileSection = React.memo(function FileSection({
     onDeleteComment?: (commentId: string) => void;
     onRevertFile?: () => void;
     onRevertHunk?: (hunkIndex: number) => void;
+    onStageFile?: () => void;
+    reviewFindings: readonly CrossModelReviewFinding[];
+    selectedReviewFindingIds?: ReadonlySet<string>;
+    onToggleReviewFinding?: (id: string) => void;
 }) {
     const palette = useDiffPalette();
     // Building only happens for expanded sections FlashList decided to mount.
@@ -271,8 +311,26 @@ const FileSection = React.memo(function FileSection({
         setDraftTarget(null);
     }, [draftTarget, draftBody, onAddComment, item.path]);
 
-    const headerRight = (comments.length > 0 || onToggleViewed || onRevertFile) ? (
+    const headerRight = (comments.length > 0 || reviewFindings.length > 0 || onToggleViewed || onRevertFile || onStageFile) ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {reviewFindings.length > 0 && (
+                <View
+                    testID="diff-file-findings-badge"
+                    style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 3,
+                        paddingHorizontal: 6,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(234, 88, 12, 0.14)',
+                    }}
+                >
+                    <Ionicons name="shield-checkmark-outline" size={11} color="#EA580C" />
+                    <Text style={{ ...Typography.mono('semiBold'), fontSize: 11, color: '#EA580C' }}>{reviewFindings.length}</Text>
+                </View>
+            )}
+            {onStageFile && <Pressable accessibilityRole="button" testID="diff-file-stage-button" onPress={(e: any) => { e?.stopPropagation?.(); onStageFile(); }} style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: palette.divider }}><Text style={{ ...Typography.default('semiBold'), fontSize: 11, color: palette.text }}>{item.isStaged ? t('lmc.workspace.gitUnstage') : t('lmc.workspace.gitStage')}</Text></Pressable>}
             {onRevertFile && (
                 <Pressable
                     accessibilityRole="button"
@@ -401,7 +459,7 @@ const FileSection = React.memo(function FileSection({
                                 onRevertHunk={item.source?.kind === 'patch' ? onRevertHunk : undefined}
                             />
                         ))}
-                        {(draftTarget || comments.length > 0) && (
+                        {(draftTarget || comments.length > 0 || reviewFindings.length > 0) && (
                         <View
                             style={{
                                 borderTopWidth: 1,
@@ -412,6 +470,49 @@ const FileSection = React.memo(function FileSection({
                                 gap: 8,
                             }}
                         >
+                            {reviewFindings.map((finding) => {
+                                const checked = selectedReviewFindingIds?.has(finding.id) ?? false;
+                                const sevColor = finding.severity === 'P0' ? '#DC2626' : finding.severity === 'P1' ? '#EA580C' : finding.severity === 'P2' ? '#D97706' : '#2563EB';
+                                return (
+                                    <Pressable
+                                        key={finding.id}
+                                        testID="diff-inline-review-finding"
+                                        accessibilityRole="checkbox"
+                                        accessibilityState={{ checked }}
+                                        onPress={() => onToggleReviewFinding?.(finding.id)}
+                                        style={{
+                                            borderRadius: 10,
+                                            borderWidth: 1,
+                                            borderColor: checked ? sevColor : palette.divider,
+                                            backgroundColor: palette.surface,
+                                            padding: 10,
+                                            gap: 4,
+                                        }}
+                                    >
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                            <Ionicons
+                                                name={checked ? 'checkbox' : 'square-outline'}
+                                                size={14}
+                                                color={checked ? sevColor : palette.textSecondary}
+                                            />
+                                            <Text style={{ ...Typography.mono('semiBold'), fontSize: 11, color: sevColor }}>
+                                                {finding.severity}
+                                            </Text>
+                                            {finding.line !== null && (
+                                                <Text style={{ ...Typography.mono(), fontSize: 11, color: palette.textSecondary }}>
+                                                    L{finding.line}
+                                                </Text>
+                                            )}
+                                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 13, color: palette.text, flex: 1 }}>
+                                                {finding.title}
+                                            </Text>
+                                        </View>
+                                        <Text style={{ ...Typography.default(), fontSize: 12, color: palette.textSecondary }}>
+                                            {finding.detail}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
                             {comments.map((comment) => (
                                 <View
                                     key={comment.id}

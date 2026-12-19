@@ -330,6 +330,90 @@ export async function revertSessionGitHunk(
     }
 }
 
+export interface GitActionBaseResult {
+    ok: boolean;
+    error?: string;
+}
+
+export interface GitCommitDraftResult extends GitActionBaseResult {
+    branch?: string;
+    isProtectedBranch?: boolean;
+    stagedFiles?: string[];
+    stagedSummary?: string;
+    suggestedMessage?: string;
+    truncated?: boolean;
+}
+
+export interface GitCommitResult extends GitActionBaseResult {
+    commitSha?: string;
+    branch?: string;
+    summary?: string;
+}
+
+export interface GitPushResult extends GitActionBaseResult {
+    remote?: string;
+    branch?: string;
+    output?: string;
+    requiresProtectedConfirm?: boolean;
+    nonFastForward?: boolean;
+}
+
+export interface GitPrPreviewResult extends GitActionBaseResult {
+    provider?: 'github' | 'gitlab' | 'generic';
+    branch?: string;
+    baseBranch?: string;
+    remoteUrl?: string;
+    canCreateViaGh?: boolean;
+    createUrl?: string | null;
+    suggestedTitle?: string;
+    suggestedBody?: string;
+}
+
+export interface GitPrCreateResult extends GitActionBaseResult {
+    url?: string;
+    provider?: 'github' | 'gitlab' | 'generic';
+    fallbackOnly?: boolean;
+}
+
+async function gitAction<R extends GitActionBaseResult>(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown>,
+): Promise<R> {
+    try {
+        return await apiSocket.sessionRPC<R, Record<string, unknown>>(sessionId, method, params);
+    } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) } as R;
+    }
+}
+
+export const stageSessionGitFile = (sessionId: string, path: string) =>
+    gitAction<GitActionBaseResult>(sessionId, 'git-stage-file', { path });
+export const unstageSessionGitFile = (sessionId: string, path: string) =>
+    gitAction<GitActionBaseResult>(sessionId, 'git-unstage-file', { path });
+export const stageSessionGitHunk = (sessionId: string, path: string, patch: string) =>
+    gitAction<GitActionBaseResult>(sessionId, 'git-stage-hunk', { path, patch });
+export const unstageSessionGitHunk = (sessionId: string, path: string, patch: string) =>
+    gitAction<GitActionBaseResult>(sessionId, 'git-unstage-hunk', { path, patch });
+export const draftSessionGitCommit = (sessionId: string) =>
+    gitAction<GitCommitDraftResult>(sessionId, 'git-commit-draft', {});
+export const commitSessionGitChanges = (sessionId: string, message: string, skipHooks = false) =>
+    gitAction<GitCommitResult>(sessionId, 'git-commit', { message, skipHooks });
+/** Owner-only: intentionally not mapped in apiSocket shared-session actions. */
+export const pushSessionGitBranch = (
+    sessionId: string,
+    opts: { remote?: string; confirmProtectedBranch?: boolean } = {},
+) => gitAction<GitPushResult>(sessionId, 'git-push', opts);
+export const previewSessionGitPr = (
+    sessionId: string,
+    opts: { baseBranch?: string; remote?: string } = {},
+) => gitAction<GitPrPreviewResult>(sessionId, 'git-pr-preview', opts);
+/** Owner-only: intentionally not mapped in apiSocket shared-session actions. */
+export const createSessionGitPr = (
+    sessionId: string,
+    input: { title: string; baseBranch?: string; body?: string; draft?: boolean },
+) => gitAction<GitPrCreateResult>(sessionId, 'git-pr-create', input);
+
 export interface PreviewViewportSpec {
     width: number;
     height: number;

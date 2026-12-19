@@ -111,3 +111,14 @@ export function codexTurnUsage(message: unknown): TurnUsage | null {
     if (!n('inputTokens') && !n('outputTokens')) return null;
     return { inputTokens: n('inputTokens'), outputTokens: n('outputTokens') };
 }
+
+/** Antigravity step usage (`input_tokens`, `output_tokens`, `cache_read_tokens`) → one meter record. */
+export function agyTurnUsage(usage: unknown): TurnUsage | null {
+    if (!usage || typeof usage !== 'object') return null;
+    const u = usage as Record<string, unknown>;
+    const n = (k: string) => (typeof u[k] === 'number' && Number.isFinite(u[k] as number) && (u[k] as number) >= 0 ? (u[k] as number) : 0);
+    const input = n('input_tokens') + n('cache_read_tokens');
+    const output = n('output_tokens');
+    if (!input && !output) return null;
+    return { inputTokens: input, outputTokens: output };
+}

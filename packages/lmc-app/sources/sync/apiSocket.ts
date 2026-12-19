@@ -1,8 +1,10 @@
 import { isPlatformRestarting, resetPlatformConnection } from './platformNotice';
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import {
+    isLongGitWorkflowRpc,
     isMigrationTransferRpc,
     isSessionStartRpc,
+    LONG_GIT_WORKFLOW_ACK_TIMEOUT_MS,
     MIGRATION_TRANSFER_ACK_TIMEOUT_MS,
     SESSION_START_ACK_TIMEOUT_MS,
 } from 'lmc-wire';
@@ -217,9 +219,11 @@ class ApiSocket {
         }
         const ackTimeoutMs = isMigrationTransferRpc(method)
             ? MIGRATION_TRANSFER_ACK_TIMEOUT_MS
-            : isSessionStartRpc(method)
-                ? SESSION_START_ACK_TIMEOUT_MS
-                : RPC_ACK_TIMEOUT_MS;
+            : isLongGitWorkflowRpc(method)
+                ? LONG_GIT_WORKFLOW_ACK_TIMEOUT_MS
+                : isSessionStartRpc(method)
+                    ? SESSION_START_ACK_TIMEOUT_MS
+                    : RPC_ACK_TIMEOUT_MS;
         return await socket
             .timeout(ackTimeoutMs)
             .emitWithAck('rpc-call', { method, params })
@@ -256,6 +260,8 @@ class ApiSocket {
                 ripgrep: 'read',
                 'git-status': 'read',
                 'git-diff': 'read',
+                'git-commit-draft': 'read',
+                'git-pr-preview': 'read',
                 'checkpoint-list': 'read',
                 'checkpoint-diff': 'read',
                 'preview-status': 'read',
@@ -280,6 +286,11 @@ class ApiSocket {
                 'checkpoint-restore': 'send',
                 'git-revert-file': 'send',
                 'git-revert-hunk': 'send',
+                'git-stage-file': 'send',
+                'git-unstage-file': 'send',
+                'git-stage-hunk': 'send',
+                'git-unstage-hunk': 'send',
+                'git-commit': 'send',
                 'ui-panel-action': 'send',
                 'ui-action-submit': 'send',
                 'plan-review-decision': 'send',

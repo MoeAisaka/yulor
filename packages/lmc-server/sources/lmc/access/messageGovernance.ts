@@ -227,6 +227,7 @@ export async function enforceEncryptedUserMessageGovernance(
                             effortLevel: effectiveEffort,
                             fastMode,
                             sessionRole: effectiveSessionRole,
+                            isWorkerSession: storedIsWorker,
                             requireConcreteModelOnWorkerOnly: explicitModel !== null,
                         });
                     } catch (err) {

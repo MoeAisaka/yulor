@@ -462,4 +462,55 @@ describe('memberPolicies', () => {
         expect(resolveEffectiveMemberPolicy('acct_admin', 'admin').dingtalkBotAccess).toEqual({ companyBot: true, personalBot: true });
         expect(resolveDingtalkBotAccess('admin', null)).toEqual({ companyBot: true, personalBot: true });
     });
+
+    it('enforces optional workerMaxEffort strictly on worker sessions without blocking interactive sessions', () => {
+        memberPolicyStore.set('acct_cap', { modelPolicy: { workerMaxEffort: 'medium' } }, 'acct_admin');
+        const effective = resolveEffectiveMemberPolicy('acct_cap', 'member');
+        expect(effective.modelPolicy.workerMaxEffort).toBe('medium');
+
+        // Interactive session is NOT capped by workerMaxEffort.
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-5.6-terra',
+            effortLevel: 'high',
+            sessionRole: 'interactive',
+        })).not.toThrow();
+
+        // Worker session allows <= medium and rejects > medium (high/xhigh).
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-5.6-terra',
+            effortLevel: 'medium',
+            sessionRole: 'worker',
+        })).not.toThrow();
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-5.6-terra',
+            effortLevel: 'high',
+            sessionRole: 'worker',
+        })).toThrow(/思考深度上限/);
+
+        // Worker session simultaneously changing its model (sessionRole forced to 'interactive'
+        // to block workerOnlyModels escalation) must STILL enforce workerMaxEffort via isWorkerSession.
+        expect(() => assertModelSelectionAllowed({
+            policy: effective,
+            role: 'member',
+            engine: 'codex',
+            modelMode: 'gpt-5.6-terra',
+            effortLevel: 'high',
+            sessionRole: 'interactive',
+            isWorkerSession: true,
+        })).toThrow(/思考深度上限/);
+
+        // Unrelated top-level policy fields reject workerMaxEffort via .strict() schemas.
+        expect(() => memberPolicyStore.set('acct_cap', {
+            workerMaxEffort: 'low',
+        } as any, 'acct_admin')).toThrow();
+    });
 });

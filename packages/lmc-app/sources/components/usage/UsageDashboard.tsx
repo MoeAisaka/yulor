@@ -39,6 +39,8 @@ import { DEFAULT_CLUSTER_POOL_ID } from '@/utils/lmc/clusterPools';
 import { localizePools } from '@/utils/lmc/computePoolLive';
 import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
+import { ProjectUsageSection, type ProjectUsagePinnedItem } from './ProjectUsageSection';
+import type { ProjectUsageSessionLike } from '@/utils/lmc/projectKeyClient';
 
 export type UsageDashboardTab = 'overview' | 'leaderboard' | 'members' | 'pools' | 'details' | 'resources' | 'devices';
 
@@ -418,7 +420,11 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     activeTab?: UsageDashboardTab; onActiveTab?: (tab: UsageDashboardTab) => void;
     overviewMetrics?: UsageOverviewMetricsResponse | null;
     monthOffset?: number; onMonth?: (offset: number) => void; quotaSnapshot?: AccountQuotaSnapshot | null;
-    sessionNames: Record<string, string>; machineNames: Record<string, string>;
+    sessionNames: Record<string, string>;
+    /** Decrypted session project metadata for client-side opaque HMAC project attribution. */
+    projectSessions?: Readonly<Record<string, ProjectUsageSessionLike>>;
+    pinnedProjects?: readonly ProjectUsagePinnedItem[];
+    projectSecretBase64?: string | null; machineNames: Record<string, string>;
     sessionOwners?: Record<string, string>;
     ownedSessionIds?: ReadonlySet<string>;
     sessionRoles?: Record<string, UsageSessionRole>;
@@ -1126,6 +1132,12 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 ready={ready}
                                 emptyLabel={emptyChartLabel}
                                 style={styles.card}
+                            />
+                            <ProjectUsageSection
+                                records={summary.records}
+                                sessions={props.projectSessions}
+                                pinnedProjects={props.pinnedProjects}
+                                secretBase64={props.projectSecretBase64}
                             />
 
                             {/* Hourly Concurrency Distribution Card */}

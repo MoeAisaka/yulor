@@ -132,6 +132,9 @@ export function MemberGovernanceEditor({
     const [allowedEffortLevels, setAllowedEffortLevels] = React.useState<EffortLevelName[]>(
         member.effectivePolicy?.modelPolicy.allowedEffortLevels ?? [],
     );
+    const [workerMaxEffort, setWorkerMaxEffort] = React.useState<'low' | 'medium' | 'high' | null>(
+        member.effectivePolicy?.modelPolicy.workerMaxEffort ?? null,
+    );
     const [allowedModelsByEngine, setAllowedModelsByEngine] = React.useState<Record<PolicyEngine, string[]>>({
         claude: member.effectivePolicy?.modelPolicy.allowedModels.claude ?? [],
         codex: member.effectivePolicy?.modelPolicy.allowedModels.codex ?? [],
@@ -179,6 +182,7 @@ export function MemberGovernanceEditor({
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
                 setAllowedEffortLevels(policyRes.policy.modelPolicy.allowedEffortLevels ?? []);
+                setWorkerMaxEffort(policyRes.policy.modelPolicy.workerMaxEffort ?? null);
                 setAllowedModelsByEngine({
                     claude: policyRes.policy.modelPolicy.allowedModels.claude ?? [],
                     codex: policyRes.policy.modelPolicy.allowedModels.codex ?? [],
@@ -321,6 +325,7 @@ export function MemberGovernanceEditor({
                         promptReviewLevel,
                         allowFastMode,
                         allowedEffortLevels,
+                        workerMaxEffort,
                         allowedModelsByEngine,
                         modelEffortLevelsByEngine,
                         workerOnlyEngines,
@@ -775,6 +780,8 @@ export function MemberGovernanceEditor({
                 onChangeAllowFastMode={setAllowFastMode}
                 allowedEffortLevels={allowedEffortLevels}
                 onChangeAllowedEffortLevels={setAllowedEffortLevels}
+                workerMaxEffort={workerMaxEffort}
+                onChangeWorkerMaxEffort={setWorkerMaxEffort}
                 allowedModelsByEngine={allowedModelsByEngine}
                 onChangeAllowedModelsByEngine={setAllowedModelsByEngine}
                 modelEffortLevelsByEngine={modelEffortLevelsByEngine}

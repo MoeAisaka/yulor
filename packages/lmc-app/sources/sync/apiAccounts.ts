@@ -11,6 +11,8 @@ export type ModelEffortPolicyMap = Partial<Record<PolicyEngine, Record<string, E
 export type MemberModelPolicy = {
     allowedModels?: Partial<Record<PolicyEngine, string[]>>;
     allowedEffortLevels?: EffortLevelName[];
+    /** Optional ceiling for delegated workers; interactive sessions retain their own policy. */
+    workerMaxEffort?: Extract<EffortLevelName, 'low' | 'medium' | 'high'> | null;
     modelEffortLevels?: ModelEffortPolicyMap;
     allowFastMode?: boolean;
     /** Engines only delegated Worker sessions may run; interactive sessions cannot pick them. */
@@ -47,6 +49,7 @@ export type EffectiveMemberPolicy = {
     modelPolicy: {
         allowedModels: Partial<Record<PolicyEngine, string[]>>;
         allowedEffortLevels: EffortLevelName[];
+        workerMaxEffort?: Extract<EffortLevelName, 'low' | 'medium' | 'high'> | null;
         modelEffortLevels?: ModelEffortPolicyMap;
         allowFastMode: boolean;
         /** Older servers omit both worker-only fields; `normalizeEffectiveMemberPolicy` fills them in. */

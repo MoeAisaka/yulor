@@ -14,7 +14,17 @@ export function isSessionStartRpc(method: string): boolean {
     return name === 'spawn-happy-session' || name === 'spawn-lmc-session';
 }
 
+// Long-running Git workflow RPCs (commits with slow pre-commit hooks up to 120s,
+// pushes up to 60s, PR creation up to 30s) must outlive the 30s generic RPC limit.
+export const LONG_GIT_WORKFLOW_RPC_TIMEOUT_MS = 125_000;
+export const LONG_GIT_WORKFLOW_ACK_TIMEOUT_MS = 140_000;
+
 export function isMigrationTransferRpc(method: string): boolean {
     const name = method.slice(method.lastIndexOf(':') + 1);
     return name === 'export-migration-session' || name === 'adopt-session';
+}
+
+export function isLongGitWorkflowRpc(method: string): boolean {
+    const name = method.slice(method.lastIndexOf(':') + 1);
+    return name === 'git-commit' || name === 'git-push' || name === 'git-pr-create';
 }

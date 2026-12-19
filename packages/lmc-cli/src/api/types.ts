@@ -488,6 +488,10 @@ export type Orchestration =
 
 export type Metadata = {
   sharedDevice?: boolean;
+  /** E2EE-safe opaque project attribution key (HMAC-SHA256 of canonical repo root). */
+  projectKey?: string;
+  /** Canonical project root path (stored strictly inside E2EE session metadata, never plaintext on server). */
+  canonicalProjectPath?: string;
   /** Agent-to-agent mail; on unless this is explicitly false. */
   agentMail?: boolean;
   /** Optional personal PC folder bound to this session (e.g. via Companion picker). */

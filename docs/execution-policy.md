@@ -18,7 +18,8 @@
 ## 产品执行边界
 
 - Claude/Codex 共用 spawn_worker/assign_task 入口。出生必须显式 model/effort；派发还必须有 goal/scope/acceptance/budget_minutes。从执行节点所在机器发布的模型目录选择，未验证的模型/任务组合标实验；不得继承默认模型或套用固定模型矩阵。
-- budget_minutes 为 1–1440 的整数，从首次派发开始计算，返工共享同一截止时间且不可延长。过期拒绝后续派发；不杀进程、不假装能硬限订阅额度或打断当前模型回合。
+- budget_minutes 为 1–1440 的整数，从首次派发开始计算，返工共享同一截止时间且不可延长。过期拒绝后续派发；对于普通 Hub/Worker 委派（`assign_task`），延续既有「记录与截止拒派、不硬杀活跃进程、不假装能硬限订阅额度」的契约。
+- **Autopilot Missions 门控预算（独立契约）**：进入无人值守自主推进模式（`AutopilotMission`）的受控会话启用独立预算门禁（`maxTurns`、`maxTotalTokens`、`maxActiveWallMinutes` 且扣除等待态时长），由三引擎统一 `TaskMeter` 在工具闸门与回合边界采样；一旦触顶则在闸门处返回控制面 `budget_exceeded` 优雅中止当前回合并落盘部分交付报告，绝不强杀正在写盘的子进程。
 - 每个任务最多 attempt 1/2；派发前严格保存 delegationLedger，失败不发信。同任务不换执行者，**唯一例外是执行单元额度耗尽**（报告 `blocked: quota`）：此时可同 ID 换手到另一引擎/模型/机器，attempt 照常累加、不因换手重置，并告知用户哪个单元跑干了。这与本节上文「不换节点、改 ID 或重置 attempt 规避上限」一致——换手是因为该单元已经跑不动，不是为了多拿一次机会。重复投递复用同一内容身份，不能用旧 dispatch_id 携带新内容绕过。
 - 换手门禁要求当前执行者对当前 attempt/dispatch 的最新有效报告为 blocked 且原因为显式 quota；其他 blocked、rejected、进行中或旧报告不能换手。接任者须已绑定，原 budget/deadline 不变；证明保存在持久账本中，后续有效报告/审核清除。
 - 限制记录独立于 40 行看板，跨进程重启/看板淘汰保留；最多保留 256 个任务，达到上限后拒绝新增委派，继续 DIRECT，不静默清空限制。
