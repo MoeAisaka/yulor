@@ -1,3 +1,9 @@
+import { formatExcelNumber, type ExcelFormats } from './excelFormat';
+import { OfficeMediaReader, type OfficeImage } from './officeMedia';
+import { RunBuilder, safeHttpUrl, type DocxRun, type RunStyle } from './officeRuns';
+
+export type { DocxRun, OfficeImage };
+
 /**
  * Zero-dependency, read-only OOXML (.xlsx / .docx) preview.
  *
@@ -9,12 +15,14 @@
  */
 
 export const OFFICE_LIMITS = {
-    maxArchiveBytes: 50 * 1024 * 1024,
+    maxArchiveBytes: 48 * 1024 * 1024,
     maxEntries: 4000,
     maxEntryBytes: 8 * 1024 * 1024,
-    maxTotalBytes: 20 * 1024 * 1024,
+    maxTotalBytes: 36 * 1024 * 1024,
+    maxMediaTotalBytes: 16 * 1024 * 1024,
+    maxMediaItems: 60,
     maxSheets: 20,
-    maxRows: 200,
+    maxRows: 2000,
     maxColumns: 40,
     maxCellLength: 512,
     maxSharedStrings: 200000,
@@ -25,17 +33,33 @@ export const OFFICE_LIMITS = {
 export interface XlsxSheet { name: string; rows: string[][]; truncated: boolean }
 export interface XlsxPreview { kind: 'xlsx'; sheets: XlsxSheet[]; truncated: boolean }
 export type DocxBlock =
-    | { type: 'heading'; level: number; text: string }
-    | { type: 'paragraph'; text: string }
-    | { type: 'listItem'; level: number; text: string }
-    | { type: 'table'; rows: string[][] };
+    /** `runs` is present only when part of the text is formatted; `text` is always complete. */
+    | { type: 'heading'; level: number; text: string; runs?: DocxRun[] }
+    | { type: 'paragraph'; text: string; runs?: DocxRun[] }
+    | { type: 'listItem'; level: number; text: string; runs?: DocxRun[] }
+    | { type: 'table'; rows: string[][] }
+    | { type: 'image'; image: OfficeImage };
 export interface DocxPreview { kind: 'docx'; blocks: DocxBlock[]; truncated: boolean }
 
 export class OfficePreviewError extends Error {}
 
 // ---------------------------------------------------------------- ZIP reader
 
-interface ZipEntry { name: string; method: number; compressedSize: number; size: number; offset: number }
+interface ZipEntry { name: string; method: number; compressedSize: number; size: number; offset: number; encrypted: boolean }
+export interface ZipListing { name: string; size: number; compressedSize: number; isDirectory: boolean; encrypted: boolean }
+
+/**
+ * Entry names are UTF-8 when flagged so. Older Windows tools write the local
+ * code page without saying which; in practice that is GBK.
+ */
+function decodeEntryName(bytes: Uint8Array, utf8: boolean): string {
+    if (utf8) return new TextDecoder().decode(bytes);
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return new TextDecoder('gb18030').decode(bytes);
+    }
+}
 
 export class ZipArchive {
     private readonly view: DataView;
@@ -62,9 +86,9 @@ export class ZipArchive {
         if (count === 0xffff || pos === 0xffffffff) throw new OfficePreviewError('ZIP64 is not supported');
         if (count > OFFICE_LIMITS.maxEntries) throw new OfficePreviewError('Too many entries');
         if (pos + dirSize > bytes.byteLength) throw new OfficePreviewError('Corrupt directory');
-        const decoder = new TextDecoder();
         for (let i = 0; i < count; i += 1) {
             if (pos + 46 > bytes.byteLength || view.getUint32(pos, true) !== 0x02014b50) throw new OfficePreviewError('Corrupt directory');
+            const flags = view.getUint16(pos + 8, true);
             const method = view.getUint16(pos + 10, true);
             const compressedSize = view.getUint32(pos + 20, true);
             const size = view.getUint32(pos + 24, true);
@@ -73,14 +97,40 @@ export class ZipArchive {
             const commentLength = view.getUint16(pos + 32, true);
             const offset = view.getUint32(pos + 42, true);
             if (pos + 46 + nameLength > bytes.byteLength) throw new OfficePreviewError('Corrupt directory');
-            const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLength));
-            this.entries.set(name, { name, method, compressedSize, size, offset });
+            const name = decodeEntryName(bytes.subarray(pos + 46, pos + 46 + nameLength), (flags & 0x800) !== 0);
+            this.entries.set(name, { name, method, compressedSize, size, offset, encrypted: (flags & 1) !== 0 });
             pos += 46 + nameLength + extraLength + commentLength;
         }
     }
 
     has(name: string) {
         return this.entries.has(name);
+    }
+
+    names(): string[] {
+        return [...this.entries.keys()];
+    }
+
+    /** Central-directory listing, without unpacking anything. */
+    list(): ZipListing[] {
+        return [...this.entries.values()].map(({ name, size, compressedSize, encrypted }) => ({ name, size, compressedSize, encrypted, isDirectory: /[\\/]$/.test(name) }));
+    }
+
+    /**
+     * Reads as much of a large part as the caps allow. A long sheet is still
+     * worth its first rows; the caller reports that the rest is missing.
+     */
+    async readTextPrefix(name: string): Promise<{ text: string; truncated: boolean } | null> {
+        const entry = this.entries.get(name);
+        if (!entry) return null;
+        const { raw, budget } = this.locate(entry);
+        if (budget <= 0) return { text: '', truncated: true };
+        let out: Uint8Array;
+        if (entry.method === 0) out = raw.subarray(0, budget);
+        else if (entry.method === 8) out = await inflateRaw(raw, budget, true);
+        else throw new OfficePreviewError('Unsupported compression');
+        this.inflatedTotal += out.byteLength;
+        return { text: new TextDecoder().decode(out), truncated: out.byteLength >= budget };
     }
 
     async readText(name: string): Promise<string | null> {
@@ -92,14 +142,7 @@ export class ZipArchive {
         const entry = this.entries.get(name);
         if (!entry) return null;
         if (entry.size > OFFICE_LIMITS.maxEntryBytes) throw new OfficePreviewError('Entry too large');
-        const { view, bytes } = this;
-        const header = entry.offset;
-        if (header + 30 > bytes.byteLength || view.getUint32(header, true) !== 0x04034b50) throw new OfficePreviewError('Corrupt entry');
-        const start = header + 30 + view.getUint16(header + 26, true) + view.getUint16(header + 28, true);
-        const end = start + entry.compressedSize;
-        if (end > bytes.byteLength) throw new OfficePreviewError('Corrupt entry');
-        const raw = bytes.subarray(start, end);
-        const budget = Math.min(OFFICE_LIMITS.maxEntryBytes, OFFICE_LIMITS.maxTotalBytes - this.inflatedTotal);
+        const { raw, budget } = this.locate(entry);
         let out: Uint8Array;
         if (entry.method === 0) {
             if (raw.byteLength > budget) throw new OfficePreviewError('Archive expands too far');
@@ -112,10 +155,25 @@ export class ZipArchive {
         this.inflatedTotal += out.byteLength;
         return out;
     }
+
+    /** Compressed bytes of an entry, and how many bytes it may still expand to. */
+    private locate(entry: ZipEntry): { raw: Uint8Array; budget: number } {
+        if (entry.encrypted) throw new OfficePreviewError('Encrypted entry');
+        const { view, bytes } = this;
+        const header = entry.offset;
+        if (header + 30 > bytes.byteLength || view.getUint32(header, true) !== 0x04034b50) throw new OfficePreviewError('Corrupt entry');
+        const start = header + 30 + view.getUint16(header + 26, true) + view.getUint16(header + 28, true);
+        const end = start + entry.compressedSize;
+        if (end > bytes.byteLength) throw new OfficePreviewError('Corrupt entry');
+        return {
+            raw: bytes.subarray(start, end),
+            budget: Math.min(OFFICE_LIMITS.maxEntryBytes, OFFICE_LIMITS.maxTotalBytes - this.inflatedTotal),
+        };
+    }
 }
 
-/** Inflates raw DEFLATE data, aborting as soon as the output passes `cap` bytes. */
-export async function inflateRaw(data: Uint8Array, cap: number): Promise<Uint8Array> {
+/** Inflates raw DEFLATE data. Past `cap` bytes it aborts, or with `partial` returns the first `cap`. */
+export async function inflateRaw(data: Uint8Array, cap: number, partial = false): Promise<Uint8Array> {
     if (typeof DecompressionStream === 'undefined') throw new OfficePreviewError('Decompression unavailable');
     const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw' as CompressionFormat));
     const reader = stream.getReader();
@@ -128,6 +186,11 @@ export async function inflateRaw(data: Uint8Array, cap: number): Promise<Uint8Ar
             total += value.byteLength;
             if (total > cap) {
                 await reader.cancel().catch(() => undefined);
+                if (partial) {
+                    chunks.push(value.subarray(0, value.byteLength - (total - cap)));
+                    total = cap;
+                    break;
+                }
                 throw new OfficePreviewError('Archive expands too far');
             }
             chunks.push(value);
@@ -147,7 +210,7 @@ export async function inflateRaw(data: Uint8Array, cap: number): Promise<Uint8Ar
 
 // --------------------------------------------------------------- XML tokens
 
-type XmlToken =
+export type XmlToken =
     | { type: 'open'; name: string; attrs: Record<string, string>; selfClosing: boolean }
     | { type: 'close'; name: string }
     | { type: 'text'; text: string };
@@ -198,7 +261,7 @@ function parseXmlAttributes(source: string): Record<string, string> {
     return attrs;
 }
 
-function* tokenize(xml: string): Generator<XmlToken> {
+export function* tokenize(xml: string): Generator<XmlToken> {
     let pos = 0;
     while (pos < xml.length) {
         const lt = xml.indexOf('<', pos);
@@ -236,7 +299,7 @@ function* tokenize(xml: string): Generator<XmlToken> {
     }
 }
 
-function clip(text: string, max: number) {
+export function clip(text: string, max: number) {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
@@ -276,11 +339,28 @@ export function columnIndex(reference: string): number {
     return index - 1;
 }
 
-function parseSheet(xml: string, shared: string[]): { rows: string[][]; truncated: boolean } {
+/** Cell formats: `xf` index -> number format id, plus the workbook's own codes. */
+interface SheetStyles extends ExcelFormats { cellFormats: number[] }
+
+function parseStyles(xml: string | null, date1904: boolean): SheetStyles {
+    const codes = new Map<number, string>();
+    const cellFormats: number[] = [];
+    let inCellXfs = false;
+    for (const token of xml ? tokenize(xml) : []) {
+        if (token.type === 'open') {
+            if (token.name === 'numFmt' && token.attrs.formatCode !== undefined) codes.set(parseInt(token.attrs.numFmtId ?? '', 10), token.attrs.formatCode);
+            else if (token.name === 'cellXfs') inCellXfs = !token.selfClosing;
+            else if (token.name === 'xf' && inCellXfs) cellFormats.push(parseInt(token.attrs.numFmtId ?? '0', 10) || 0);
+        } else if (token.type === 'close' && token.name === 'cellXfs') break;
+    }
+    return { codes, cellFormats, date1904 };
+}
+
+function parseSheet(xml: string, shared: string[], styles: SheetStyles): { rows: string[][]; truncated: boolean } {
     const rows: string[][] = [];
     let truncated = false;
     let row: string[] | null = null;
-    let cell: { column: number; type: string; value: string } | null = null;
+    let cell: { column: number; type: string; style: number; value: string } | null = null;
     let capture = false;
     let nextColumn = 0;
     const finishRow = () => {
@@ -303,19 +383,20 @@ function parseSheet(xml: string, shared: string[]): { rows: string[][]; truncate
             } else if (token.name === 'c' && row) {
                 const column = token.attrs.r ? columnIndex(token.attrs.r) : nextColumn;
                 nextColumn = column + 1;
-                cell = token.selfClosing ? null : { column, type: token.attrs.t ?? 'n', value: '' };
+                cell = token.selfClosing ? null : { column, type: token.attrs.t ?? 'n', style: parseInt(token.attrs.s ?? '0', 10) || 0, value: '' };
             } else if ((token.name === 'v' || token.name === 't') && cell && !token.selfClosing) {
                 capture = true;
             }
         } else if (token.type === 'close') {
             if (token.name === 'v' || token.name === 't') capture = false;
             else if (token.name === 'c' && cell && row) {
-                const current: { column: number; type: string; value: string } = cell;
+                const current: { column: number; type: string; style: number; value: string } = cell;
                 cell = null;
                 if (current.column >= OFFICE_LIMITS.maxColumns) { truncated = true; continue; }
                 let text = current.value;
                 if (current.type === 's') text = shared[parseInt(text, 10)] ?? '';
                 else if (current.type === 'b') text = text === '1' ? 'TRUE' : text === '0' ? 'FALSE' : text;
+                else if (current.type === 'n') text = formatExcelNumber(text, styles.cellFormats[current.style] ?? 0, styles);
                 const target: string[] = row;
                 while (target.length < current.column) target.push('');
                 target[current.column] = clip(text, OFFICE_LIMITS.maxCellLength);
@@ -331,7 +412,7 @@ function parseSheet(xml: string, shared: string[]): { rows: string[][]; truncate
     return { rows, truncated };
 }
 
-function resolveTarget(base: string, target: string): string {
+export function resolveTarget(base: string, target: string): string {
     if (target.startsWith('/')) return target.slice(1);
     const parts = base.split('/').slice(0, -1);
     for (const piece of target.split('/')) {
@@ -341,7 +422,7 @@ function resolveTarget(base: string, target: string): string {
     return parts.join('/');
 }
 
-function parseRelationships(xml: string | null): Map<string, string> {
+export function parseRelationships(xml: string | null): Map<string, string> {
     const map = new Map<string, string>();
     if (!xml) return map;
     for (const token of tokenize(xml)) {
@@ -357,23 +438,26 @@ export async function parseXlsx(bytes: Uint8Array): Promise<XlsxPreview> {
     const workbook = await zip.readText('xl/workbook.xml');
     if (!workbook) throw new OfficePreviewError('Missing workbook');
     const rels = parseRelationships(await zip.readText('xl/_rels/workbook.xml.rels'));
-    const sharedXml = await zip.readText('xl/sharedStrings.xml');
-    const shared = sharedXml ? parseSharedStrings(sharedXml) : [];
+    const sharedXml = await zip.readTextPrefix('xl/sharedStrings.xml');
+    const shared = sharedXml ? parseSharedStrings(sharedXml.text) : [];
     const declared: { name: string; path: string }[] = [];
+    let date1904 = false;
     for (const token of tokenize(workbook)) {
+        if (token.type === 'open' && token.name === 'workbookPr') date1904 = /^(1|true|on)$/i.test(token.attrs.date1904 ?? '');
         if (token.type !== 'open' || token.name !== 'sheet') continue;
         const relId = token.attrs['r:id'] ?? Object.entries(token.attrs).find(([key]) => key.endsWith(':id'))?.[1];
         const target = relId ? rels.get(relId) : undefined;
         const path = target ? resolveTarget('xl/workbook.xml', target) : `xl/worksheets/sheet${declared.length + 1}.xml`;
         declared.push({ name: clip(token.attrs.name || `Sheet${declared.length + 1}`, 120), path });
     }
+    const styles = parseStyles(await zip.readText('xl/styles.xml').catch(() => null), date1904);
     const sheets: XlsxSheet[] = [];
     for (const sheet of declared.slice(0, OFFICE_LIMITS.maxSheets)) {
-        const xml = zip.has(sheet.path) ? await zip.readText(sheet.path) : null;
-        const parsed = xml ? parseSheet(xml, shared) : { rows: [], truncated: false };
-        sheets.push({ name: sheet.name, ...parsed });
+        const xml = await zip.readTextPrefix(sheet.path);
+        const parsed = xml ? parseSheet(xml.text, shared, styles) : { rows: [], truncated: false };
+        sheets.push({ name: sheet.name, rows: parsed.rows, truncated: parsed.truncated || Boolean(xml?.truncated) });
     }
-    return { kind: 'xlsx', sheets, truncated: declared.length > OFFICE_LIMITS.maxSheets };
+    return { kind: 'xlsx', sheets, truncated: declared.length > OFFICE_LIMITS.maxSheets || Boolean(sharedXml?.truncated) };
 }
 
 // ---------------------------------------------------------------------- DOCX
@@ -385,27 +469,76 @@ function headingLevel(style: string | undefined): number | null {
     return match ? parseInt(match[1], 10) : null;
 }
 
+const MONOSPACE_FONT = /^(consolas|courier|menlo|monaco|source code|jetbrains mono|fira code|cascadia|sf mono|lucida console|dejavu sans mono)/i;
+
+/** OOXML on/off property: present means on unless `w:val` says otherwise. */
+function isOn(value: string | undefined): boolean {
+    return value === undefined || !/^(0|false|off|none)$/i.test(value);
+}
+
+interface DocxParagraph { builder: RunBuilder; style?: string; listLevel: number | null; outline: number | null; images: PendingImage[] }
+interface PendingImage { path: string; alt: string }
+type PendingBlock = Exclude<DocxBlock, { type: 'image' }> | { type: 'pendingImage'; image: PendingImage };
+
 export async function parseDocx(bytes: Uint8Array): Promise<DocxPreview> {
     const zip = new ZipArchive(bytes);
     const xml = await zip.readText('word/document.xml');
     if (!xml) throw new OfficePreviewError('Missing document');
-    const blocks: DocxBlock[] = [];
+    const rels = parseRelationships(await zip.readText('word/_rels/document.xml.rels').catch(() => null));
+    const pending: PendingBlock[] = [];
     let truncated = false;
-    let paragraph: { text: string; style?: string; listLevel: number | null; outline: number | null } | null = null;
+    // Text boxes nest a paragraph inside a run of another one.
+    const outer: DocxParagraph[] = [];
+    let paragraph: DocxParagraph | null = null;
+    let runStyle: RunStyle = {};
+    let inRun = false;
+    let inRunProps = false;
+    let href: string | undefined;
     let inText = false;
+    let fallbackDepth = 0;
+    let drawingAlt = '';
     let tableDepth = 0;
     let table: string[][] | null = null;
     let tableRow: string[] | null = null;
     let cellText: string[] | null = null;
+    let tableImages: PendingImage[] = [];
 
-    const push = (block: DocxBlock) => {
-        if (blocks.length >= OFFICE_LIMITS.maxBlocks) { truncated = true; return; }
-        blocks.push(block);
+    const push = (block: PendingBlock) => {
+        if (pending.length >= OFFICE_LIMITS.maxBlocks) { truncated = true; return; }
+        pending.push(block);
+    };
+    const addImage = (relId: string | undefined) => {
+        const target = relId ? rels.get(relId) : undefined;
+        if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) return;
+        const image = { path: resolveTarget('word/document.xml', target), alt: drawingAlt };
+        if (tableDepth > 0) tableImages.push(image);
+        else if (paragraph) paragraph.images.push(image);
+        else push({ type: 'pendingImage', image });
     };
 
     for (const token of tokenize(xml)) {
-        if (blocks.length >= OFFICE_LIMITS.maxBlocks) { truncated = true; break; }
+        if (pending.length >= OFFICE_LIMITS.maxBlocks) { truncated = true; break; }
+        // Word writes shapes twice (a modern form and a legacy fallback); read the first only.
+        if (token.type !== 'text' && token.name === 'mc:Fallback') {
+            if (token.type === 'close') fallbackDepth = Math.max(0, fallbackDepth - 1);
+            else if (!token.selfClosing) fallbackDepth += 1;
+            continue;
+        }
+        if (fallbackDepth) continue;
         if (token.type === 'open') {
+            if (inRunProps) {
+                const value = token.attrs['w:val'];
+                switch (token.name) {
+                    case 'w:b': runStyle.bold = isOn(value); break;
+                    case 'w:i': runStyle.italic = isOn(value); break;
+                    case 'w:u': runStyle.underline = isOn(value); break;
+                    case 'w:strike':
+                    case 'w:dstrike': runStyle.strike = isOn(value); break;
+                    case 'w:rStyle': if (/code|verbatim/i.test(value ?? '')) runStyle.code = true; break;
+                    case 'w:rFonts': if (MONOSPACE_FONT.test(token.attrs['w:ascii'] ?? '')) runStyle.code = true; break;
+                }
+                continue;
+            }
             switch (token.name) {
                 case 'w:tbl':
                     tableDepth += 1;
@@ -418,11 +551,12 @@ export async function parseDocx(bytes: Uint8Array): Promise<DocxPreview> {
                     if (tableDepth === 1 && !token.selfClosing) cellText = [];
                     break;
                 case 'w:p':
-                    paragraph = { text: '', listLevel: null, outline: null };
                     if (token.selfClosing) {
                         if (cellText) cellText.push('');
-                        paragraph = null;
+                        break;
                     }
+                    if (paragraph) outer.push(paragraph);
+                    paragraph = { builder: new RunBuilder(OFFICE_LIMITS.maxParagraphLength), listLevel: null, outline: null, images: [] };
                     break;
                 case 'w:pStyle':
                     if (paragraph) paragraph.style = token.attrs['w:val'];
@@ -436,15 +570,35 @@ export async function parseDocx(bytes: Uint8Array): Promise<DocxPreview> {
                 case 'w:outlineLvl':
                     if (paragraph) paragraph.outline = parseInt(token.attrs['w:val'] ?? '', 10);
                     break;
+                case 'w:r':
+                    inRun = !token.selfClosing;
+                    runStyle = {};
+                    break;
+                case 'w:rPr':
+                    inRunProps = inRun && !token.selfClosing;
+                    break;
+                case 'w:hyperlink':
+                    if (!token.selfClosing) href = safeHttpUrl(rels.get(token.attrs['r:id'] ?? ''));
+                    break;
                 case 'w:t':
                     if (!token.selfClosing) inText = true;
                     break;
                 case 'w:tab':
-                    if (paragraph) paragraph.text += '\t';
+                    // `w:tab` inside paragraph properties defines a tab stop, not a character.
+                    if (inRun) paragraph?.builder.add('\t', { ...runStyle, href });
                     break;
                 case 'w:br':
                 case 'w:cr':
-                    if (paragraph) paragraph.text += '\n';
+                    paragraph?.builder.add('\n', { ...runStyle, href });
+                    break;
+                case 'wp:docPr':
+                    drawingAlt = clip(token.attrs.descr || '', 200);
+                    break;
+                case 'a:blip':
+                    addImage(token.attrs['r:embed']);
+                    break;
+                case 'v:imagedata':
+                    addImage(token.attrs['r:id']);
                     break;
             }
         } else if (token.type === 'close') {
@@ -452,19 +606,32 @@ export async function parseDocx(bytes: Uint8Array): Promise<DocxPreview> {
                 case 'w:t':
                     inText = false;
                     break;
+                case 'w:rPr':
+                    inRunProps = false;
+                    break;
+                case 'w:r':
+                    inRun = false;
+                    break;
+                case 'w:hyperlink':
+                    href = undefined;
+                    break;
                 case 'w:p': {
                     if (!paragraph) break;
-                    const text = clip(paragraph.text, OFFICE_LIMITS.maxParagraphLength);
+                    const { text, runs } = paragraph.builder.finish();
+                    const formatted = runs ? { text, runs } : { text };
                     if (cellText) cellText.push(text);
-                    else if (tableDepth === 0 && text.trim()) {
-                        const level = headingLevel(paragraph.style)
-                            ?? (Number.isFinite(paragraph.outline) && paragraph.outline !== null && paragraph.outline < 6 ? paragraph.outline + 1 : null);
-                        if (level) push({ type: 'heading', level, text });
-                        else if (paragraph.listLevel !== null || /list/i.test(paragraph.style ?? '')) {
-                            push({ type: 'listItem', level: Math.min(paragraph.listLevel ?? 0, 8), text });
-                        } else push({ type: 'paragraph', text });
+                    else if (tableDepth === 0) {
+                        if (text.trim()) {
+                            const level = headingLevel(paragraph.style)
+                                ?? (Number.isFinite(paragraph.outline) && paragraph.outline !== null && paragraph.outline < 6 ? paragraph.outline + 1 : null);
+                            if (level) push({ type: 'heading', level, ...formatted });
+                            else if (paragraph.listLevel !== null || /list/i.test(paragraph.style ?? '')) {
+                                push({ type: 'listItem', level: Math.min(paragraph.listLevel ?? 0, 8), ...formatted });
+                            } else push({ type: 'paragraph', ...formatted });
+                        }
+                        for (const image of paragraph.images) push({ type: 'pendingImage', image });
                     }
-                    paragraph = null;
+                    paragraph = outer.pop() ?? null;
                     break;
                 }
                 case 'w:tc':
@@ -486,12 +653,25 @@ export async function parseDocx(bytes: Uint8Array): Promise<DocxPreview> {
                     if (tableDepth === 0 && table) {
                         if (table.length) push({ type: 'table', rows: table });
                         table = null;
+                        // Table cells are plain text, so their pictures follow the table.
+                        for (const image of tableImages) push({ type: 'pendingImage', image });
+                        tableImages = [];
                     }
                     break;
             }
-        } else if (inText && paragraph && paragraph.text.length <= OFFICE_LIMITS.maxParagraphLength) {
-            paragraph.text += token.text;
+        } else if (inText && paragraph) {
+            paragraph.builder.add(token.text, { ...runStyle, href });
         }
     }
-    return { kind: 'docx', blocks, truncated };
+    // Pictures come last so they can never use up the budget the text needs.
+    const media = new OfficeMediaReader(zip);
+    const blocks: DocxBlock[] = [];
+    for (const block of pending) {
+        if (block.type !== 'pendingImage') blocks.push(block);
+        else {
+            const image = await media.read(block.image.path, block.image.alt);
+            if (image) blocks.push({ type: 'image', image });
+        }
+    }
+    return { kind: 'docx', blocks, truncated: truncated || media.truncated };
 }

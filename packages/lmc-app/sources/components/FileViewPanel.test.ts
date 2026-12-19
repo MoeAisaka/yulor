@@ -7,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
     content: '',
     change: null as null | ((value: string) => void),
+    kind: null as string | null,
+    response: null as null | { success: boolean; content?: string; error?: string },
+    resource: null as null | ((request: any) => unknown),
+    previewed: null as null | Blob,
+    file: null as any,
 }));
 
 vi.mock('react-native', () => ({
@@ -31,11 +36,11 @@ vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: () => React
 vi.mock('@/components/lmc/MarkdownReviewView', () => ({ MarkdownReviewView: () => React.createElement('div', { 'data-testid': 'reviewing' }) }));
 vi.mock('@/components/diff/DiffChunk', () => ({ DiffChunk: () => null }));
 vi.mock('@/sync/ops', () => ({
-    sessionReadFile: async () => ({ success: true, content: btoa(state.content) }),
+    sessionReadFile: async () => state.response ?? { success: true, content: btoa(state.content) },
     sessionWriteFile: async () => ({ success: true }),
 }));
 vi.mock('@/modal', () => ({ Modal: { alert: () => {} } }));
-vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
+vi.mock('@/text', () => ({ t: (key: string, args?: any) => (args?.limit ? `${key}:${args.limit}` : args?.name ? `${key}:${args.name}` : key), getCurrentLanguage: () => 'en' }));
 vi.mock('@/components/layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('@/sync/storage', () => ({ useSession: () => ({ metadata: {} }) }));
 vi.mock('@/sync/rig', () => ({ rigCanWriteFiles: () => true }));
@@ -47,9 +52,14 @@ vi.mock('@/utils/lmc/fileKinds', () => ({
 }));
 vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: async () => {} }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: () => {} }));
-vi.mock('@/components/RichFilePreview', () => ({ RichFilePreview: () => null }));
-vi.mock('@/utils/lmc/filePreview', () => ({ getFilePreviewKind: () => null, readFilePreview: async () => null }));
-vi.mock('@/sync/apiFileAssets', () => ({ FILE_PREVIEW_LIMIT: 1 }));
+vi.mock('@/components/RichFilePreview', () => ({ RichFilePreview: ({ file }: any) => { state.file = file; return React.createElement('div', { 'data-testid': 'rich' }); } }));
+vi.mock('@/utils/lmc/filePreview', () => ({
+    getFilePreviewKind: () => state.kind,
+    isBinaryPreviewKind: () => state.kind === 'docx',
+    readFilePreview: async (blob: Blob) => { state.previewed = blob; return { kind: 'docx', blocks: [], truncated: false }; },
+}));
+vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: async (_id: string, request: any) => state.resource!(request) }));
+vi.mock('@/sync/apiFileAssets', () => ({ FILE_PREVIEW_LIMIT: 32 * 1024 * 1024 }));
 vi.mock('@/components/lmc/workspaceBusStore', () => ({ useWorkspaceBus: {} }));
 vi.mock('@/components/lmc/lmcColors', () => ({ lmcColors: () => ({}) }));
 vi.mock('@/components/lmc/elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -69,11 +79,23 @@ vi.mock('@/components/CodeEditor', () => ({
 
 import { FileViewPanel } from './FileViewPanel';
 
+/** jsdom's Blob has no text(). */
+const readBlob = (blob: Blob) => new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.readAsText(blob);
+});
+
 describe('FileViewPanel', () => {
     let container: HTMLDivElement;
     let root: Root;
     const byTestId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
-    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    /** The chunked reader is imported on demand, which takes as long as the machine is busy. */
+    const settle = () => act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await vi.dynamicImportSettled();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    });
     const mount = async (filePath: string, draftKey?: string) => {
         act(() => root.render(React.createElement(FileViewPanel, { key: filePath, sessionId: 's1', filePath, draftKey })));
         await settle();
@@ -84,6 +106,10 @@ describe('FileViewPanel', () => {
         container = document.createElement('div');
         root = createRoot(container);
         state.content = 'original';
+        state.kind = null;
+        state.response = null;
+        state.resource = null;
+        state.previewed = null;
     });
     afterEach(() => act(() => root.unmount()));
 
@@ -109,5 +135,70 @@ describe('FileViewPanel', () => {
         await mount('b.ts');
         await mount('c.ts');
         expect(byTestId('editor')!.textContent).toBe('original');
+    });
+
+    it('previews a document from the ordinary read', async () => {
+        state.kind = 'docx';
+        await mount('a.docx');
+        expect(byTestId('rich')).not.toBeNull();
+        expect(await readBlob(state.previewed!)).toBe('original');
+    });
+
+    it('reads in chunks when one reply cannot carry the file', async () => {
+        state.kind = 'docx';
+        state.response = { success: false, error: 'payload too large' };
+        const requests: any[] = [];
+        state.resource = (request) => {
+            requests.push(request);
+            return request.offset ? { success: true, content: btoa('def'), nextOffset: null } : { success: true, content: btoa('abc'), nextOffset: 3, revision: 'r1', size: 6 };
+        };
+        await mount('b.docx');
+        expect(requests).toEqual([{ path: 'b.docx', action: 'download' }, { path: 'b.docx', action: 'download', offset: 3, revision: 'r1' }]);
+        expect(await readBlob(state.previewed!)).toBe('abcdef');
+    });
+
+    it('stops at the limit of the file kind and names it', async () => {
+        state.kind = 'docx';
+        state.response = { success: false, error: 'timeout' };
+        state.resource = () => ({ success: true, content: btoa('abc'), nextOffset: 3, size: 49 * 1024 * 1024 });
+        await mount('c.docx');
+        expect(container.textContent).toContain('lmc.savedFiles.previewTooLarge:48');
+    });
+
+    it('previews rich text first, with the code view one press away', async () => {
+        state.kind = 'structured';
+        let header: React.ReactNode = null;
+        act(() => root.render(React.createElement(FileViewPanel, { key: 'a.yaml', sessionId: 's1', filePath: 'a.yaml', onHeaderRightSlotChange: (slot: React.ReactNode) => { header = slot; } })));
+        await settle();
+        expect(byTestId('rich')).not.toBeNull();
+        expect(state.file).toEqual({ kind: 'structured', text: 'original', bytes: undefined });
+        act(() => (header as React.ReactElement<any>).props.onDisplayModeChange('code'));
+        expect(byTestId('rich')).toBeNull();
+    });
+
+    it('keeps the original bytes of mail, and reads legacy subtitles', async () => {
+        state.kind = 'eml';
+        await mount('a.eml');
+        expect(new TextDecoder().decode(state.file.bytes)).toBe('original');
+        state.kind = 'subtitle';
+        state.content = '\u00d6\u00d0';
+        await mount('a.srt');
+        expect(state.file).toEqual({ kind: 'subtitle', text: '\u4e2d', bytes: undefined });
+    });
+
+    it('names the limit the Agent reports', async () => {
+        state.kind = 'docx';
+        state.response = { success: false, error: 'timeout' };
+        state.resource = () => ({ success: false, error: 'File too large (limit 40 MB)' });
+        await mount('d.docx');
+        expect(container.textContent).toContain('previewTooLarge:40');
+    });
+
+    it.each([[null, 'gone.ts'], ['docx', 'gone.docx']])('says a missing file is missing (%s)', async (kind, name) => {
+        state.kind = kind;
+        state.response = { success: false, error: "ENOENT: no such file or directory, open '/Users/someone/gone'" };
+        await mount(name);
+        expect(container.textContent).toContain(`lmc.files.notFoundInWorkspace:${name}`);
+        expect(container.textContent).not.toContain('/Users');
     });
 });

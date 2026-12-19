@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const { read, load, preview, viewer, toast, saved, state } = vi.hoisted(() => ({ read: vi.fn(), load: vi.fn(), preview: vi.fn(), viewer: vi.fn(), toast: vi.fn(), saved: vi.fn(), state: { sessions: {}, sessionMessages: {} } as any }));
+const { read, deliver, load, preview, viewer, toast, saved, state } = vi.hoisted(() => ({ read: vi.fn(), deliver: vi.fn(), load: vi.fn(), preview: vi.fn(), viewer: vi.fn(), toast: vi.fn(), saved: vi.fn(), state: { sessions: {}, sessionMessages: {} } as any }));
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 vi.mock('@/sync/ops', () => ({ sessionReadFile: read }));
 vi.mock('@/sync/apiSocket', () => ({ apiSocket: {} }));
@@ -7,10 +7,10 @@ vi.mock('@/components/lmc/toolOverlayStore', () => ({ openSessionFile: viewer })
 vi.mock('@/components/lmc/Toast', () => ({ showToast: toast }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => state } }));
 vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: saved }));
-vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: vi.fn() }));
+vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: deliver }));
 vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: preview }));
 vi.mock('@/utils/markdownImage', async importOriginal => ({ ...await importOriginal<object>(), loadMarkdownImage: load }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string, args?: { name?: string }) => (key === 'lmc.files.notFoundInWorkspace' ? `missing:${args?.name}` : key) }));
 import { openFileReference } from './openFileReference';
 const asset = '11111111-1111-4111-8111-111111111111';
 const card = (id = asset, name = 'guide.html') => ({ kind: 'tool-call', tool: { name: 'file', input: { assetId: id, name, size: 100 } }, children: [] });
@@ -25,14 +25,13 @@ it.each(['claude', 'codex', 'agy'])('opens a published document from a shared %s
     expect(viewer).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
 });
-it('keeps owner links on the current source file', async () => {
+it('opens owner links on the current source file in the viewer, not the published snapshot', async () => {
     state.sessions.owner = { shared: false };
     state.sessionMessages.owner = { messages: [card()] };
-    read.mockResolvedValue({ success: true, content: 'aGVsbG8=' });
     viewer.mockReturnValue(true);
     await openFileReference('owner', '/project/guide.html');
     expect(saved).not.toHaveBeenCalled();
-    expect(read).toHaveBeenCalledWith('owner', '/project/guide.html');
+    expect(viewer).toHaveBeenCalledWith('/project/guide.html', 'owner');
 });
 it('never chooses an attachment from another session or guesses among different same-name files', async () => {
     state.sessions.shared = { shared: true };
@@ -74,4 +73,31 @@ it.each(['claude', 'codex', 'agy'])('routes a %s PDF link to the file preview', 
     viewer.mockReturnValue(true);
     await openFileReference(engine, '/project/report.pdf');
     expect(viewer).toHaveBeenCalledWith('/project/report.pdf', engine);
+});
+it.each(['docx', 'xlsx', 'xls', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'svg', 'mp3', 'mp4', 'csv', 'ts'])('opens .%s in the viewer without downloading or pre-reading it', async ext => {
+    viewer.mockReturnValue(true);
+    await openFileReference('s1', `/project/a.${ext}`);
+    expect(viewer).toHaveBeenCalledWith(`/project/a.${ext}`, 's1');
+    expect(read).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(preview).not.toHaveBeenCalled();
+});
+it('passes the line through to the viewer', async () => {
+    viewer.mockReturnValue(true);
+    await openFileReference('s1', '/project/a.ts', 42);
+    expect(viewer).toHaveBeenCalledWith('/project/a.ts', 's1', 42);
+});
+it.each(['tool.exe', 'setup.dmg', 'capture.pcap', 'data.bin', 'app.db'])('still downloads %s', async name => {
+    read.mockResolvedValue({ success: true, content: btoa('\0\x01\x02') });
+    await openFileReference('s1', `/project/${name}`);
+    expect(deliver).toHaveBeenCalledWith({ name, content: btoa('\0\x01\x02') }, 'download');
+    expect(viewer).not.toHaveBeenCalled();
+});
+it('says a missing file is missing without leaking the host path', async () => {
+    read.mockResolvedValue({ success: false, error: "ENOENT: no such file or directory, realpath '/Users/someone/project/capture.pcap'" });
+    await openFileReference('s1', 'capture.pcap');
+    expect(toast).toHaveBeenCalledWith('missing:capture.pcap', 'error');
+    read.mockResolvedValue({ success: false, error: 'Access denied' });
+    await openFileReference('s1', 'capture.pcap');
+    expect(toast).toHaveBeenLastCalledWith('lmc.files.cannotOpen', 'error');
 });

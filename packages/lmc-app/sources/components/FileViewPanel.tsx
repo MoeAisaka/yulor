@@ -29,6 +29,11 @@ import { showToast } from '@/components/lmc/Toast';
 import { RichFilePreview } from '@/components/RichFilePreview';
 import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
+import { getFileLanguage } from '@/utils/lmc/codeLanguage';
+import { formatPreviewLimit, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
+import { decodeTextBytes } from '@/utils/lmc/textBytes';
+import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
+import { formatSessionFileError, isMissingFileError } from '@/utils/lmc/sessionFileErrors';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
@@ -87,46 +92,8 @@ type FileState =
     | { kind: 'error'; message: string }
     | { kind: 'binary'; message?: string }
     | { kind: 'media'; preview: FilePreviewData }
-    | { kind: 'loaded'; content: string; originalHash: string | null };
-
-function getFileLanguage(path: string): string | null {
-    const ext = path.split('.').pop()?.toLowerCase();
-    const map: Record<string, string> = {
-        js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-        ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
-        py: 'python',
-        html: 'html', htm: 'html',
-        css: 'css',
-        json: 'json',
-        md: 'markdown', markdown: 'markdown',
-        xml: 'xml', svg: 'xml',
-        yaml: 'yaml', yml: 'yaml',
-        sh: 'bash', bash: 'bash', zsh: 'bash',
-        sql: 'sql',
-        go: 'go',
-        rs: 'rust', rust: 'rust',
-        java: 'java',
-        c: 'c', h: 'c',
-        cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
-        php: 'php',
-        rb: 'ruby',
-        swift: 'swift',
-        kt: 'kotlin',
-        prisma: 'graphql',
-        graphql: 'graphql',
-        gql: 'graphql',
-        toml: 'toml',
-        ini: 'ini',
-        env: 'bash',
-        dockerfile: 'docker',
-        tf: 'hcl',
-        scss: 'css',
-        less: 'css',
-        vue: 'html',
-        svelte: 'html',
-    };
-    return ext ? (map[ext] ?? null) : null;
-}
+    /** `bytes` is the file as read, for formats whose parts declare their own encodings. */
+    | { kind: 'loaded'; content: string; originalHash: string | null; bytes?: Uint8Array };
 
 function decodeUtf8Bytes(bytes: Uint8Array): string {
     return new TextDecoder().decode(bytes);
@@ -141,6 +108,46 @@ function encodeStringToBase64(str: string): string {
     }
     return btoa(binary);
 }
+
+const FILE_DOWNLOAD_LIMIT = 128 * 1024 * 1024;
+/** The Agent's own cap on chunked reads, see RESOURCE_LIMIT in lmc-cli. It names the cap in the error. */
+const HOST_LIMIT_ERROR = /文件过大|too large/i;
+const hostReadLimit = (message: string) => Number(/(\d+)\s*MB/i.exec(message)?.[1] ?? 32) * 1024 * 1024;
+
+/**
+ * One `readFile` reply carries the file in a single message, which is quickest
+ * and works with every Agent. When that fails for any reason but a missing
+ * file, the reply was likely too big to carry, so read it in chunks.
+ */
+async function readWholeFile(sessionId: string, filePath: string, maxBytes: number, isCancelled?: () => boolean): Promise<string[]> {
+    const response = await sessionReadFile(sessionId, filePath);
+    if (response.success && response.content !== undefined) return [response.content];
+    const error = new Error(response.error || t('files.failedToRead'));
+    if (isMissingFileError(response.error)) throw error;
+    const { readSessionFileChunks, SessionFileTooLargeError } = await import('@/utils/lmc/readSessionFileChunks');
+    try {
+        return await readSessionFileChunks(sessionId, filePath, maxBytes, isCancelled);
+    } catch (chunkError) {
+        if (chunkError instanceof SessionFileTooLargeError) throw new PreviewLimitError(maxBytes);
+        if (chunkError instanceof Error && HOST_LIMIT_ERROR.test(chunkError.message)) throw new PreviewLimitError(Math.min(maxBytes, hostReadLimit(chunkError.message)));
+        // The first failure describes the file; the retry's may only describe the transport.
+        throw error;
+    }
+}
+
+class PreviewLimitError extends Error {
+    constructor(readonly limit: number) { super('Preview limit exceeded'); }
+}
+
+function joinBytes(parts: Uint8Array[]): Uint8Array {
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) { out.set(part, offset); offset += part.byteLength; }
+    return out;
+}
+
+const base64Bytes = (content: string) => content.length * 3 / 4 - (content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0);
 
 /** Read file and decode to string, returns null on failure */
 async function readFileContent(sessionId: string, filePath: string): Promise<string | null> {
@@ -186,7 +193,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     const language = getFileLanguage(filePath);
     const isMarkdown = language === 'markdown';
     const previewKind = Platform.OS === 'web' ? getFilePreviewKind(fileName) : null;
-    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json';
+    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind);
 
     const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(
         hasRichPreview && !targetLine ? 'preview' : 'code',
@@ -212,9 +219,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     const download = React.useCallback(async () => {
         try {
-            const response = await sessionReadFile(sessionId, filePath);
-            if (!response.success || response.content === undefined) throw new Error(response.error || t('files.failedToRead'));
-            await deliverResourceFile({ name: fileName, content: response.content }, 'download');
+            const content = await readWholeFile(sessionId, filePath, FILE_DOWNLOAD_LIMIT);
+            await deliverResourceFile({ name: fileName, content: content.join('') }, 'download');
             showToast(t('lmc.files.downloaded', { name: fileName }));
         } catch {
             showToast(t('lmc.files.downloadFailed', { name: fileName }), 'error');
@@ -272,24 +278,23 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
         (async () => {
             try {
-                const fileResponse = await sessionReadFile(sessionId, filePath);
-
-                if (cancelled) return;
-
-                if (!fileResponse.success || fileResponse.content === undefined) {
-                    setFileState({ kind: 'error', message: fileResponse.error || t('files.failedToRead') });
-                    return;
-                }
-
                 if (isMedia && previewKind) {
-                    const paddedBytes = fileResponse.content.endsWith('==') ? 2 : fileResponse.content.endsWith('=') ? 1 : 0;
-                    if (fileResponse.content.length * 3 / 4 - paddedBytes > FILE_PREVIEW_LIMIT) {
-                        setFileState({ kind: 'binary', message: t('lmc.savedFiles.previewTooLarge') });
+                    const limit = resolveFilePreviewLimit(previewKind, FILE_PREVIEW_LIMIT);
+                    let chunks: string[];
+                    try {
+                        chunks = await readWholeFile(sessionId, filePath, limit, () => cancelled);
+                        if (chunks.reduce((total, chunk) => total + base64Bytes(chunk), 0) > limit) throw new PreviewLimitError(limit);
+                    } catch (error) {
+                        if (cancelled) return;
+                        setFileState(error instanceof PreviewLimitError
+                            ? { kind: 'binary', message: t('lmc.savedFiles.previewTooLarge', { limit: formatPreviewLimit(error.limit) }) }
+                            : { kind: 'error', message: formatSessionFileError(error instanceof Error ? error.message : undefined, fileName) });
                         return;
                     }
+                    if (cancelled) return;
                     try {
-                        const bytes = decodeBase64ToBytes(fileResponse.content);
-                        const preview = await readFilePreview(new Blob([bytes.buffer as ArrayBuffer]), previewKind, fileName);
+                        const blob = new Blob(chunks.map((chunk) => decodeBase64ToBytes(chunk) as BlobPart));
+                        const preview = await readFilePreview(blob, previewKind, fileName);
                         if ('url' in preview) {
                             if (cancelled) URL.revokeObjectURL(preview.url);
                             else objectUrl = preview.url;
@@ -301,10 +306,22 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     return;
                 }
 
+                let content: string[];
+                try {
+                    content = await readWholeFile(sessionId, filePath, resolveFilePreviewLimit('text'), () => cancelled);
+                } catch (error) {
+                    if (cancelled) return;
+                    setFileState(error instanceof PreviewLimitError
+                        ? { kind: 'binary', message: t('lmc.savedFiles.previewTooLarge', { limit: formatPreviewLimit(error.limit) }) }
+                        : { kind: 'error', message: formatSessionFileError(error instanceof Error ? error.message : undefined, fileName) });
+                    return;
+                }
+                if (cancelled) return;
+
                 let rawBytes: Uint8Array;
                 let decodedContent: string;
                 try {
-                    rawBytes = decodeBase64ToBytes(fileResponse.content);
+                    rawBytes = joinBytes(content.map(decodeBase64ToBytes));
                     decodedContent = decodeUtf8Bytes(rawBytes);
                 } catch {
                     setFileState({ kind: 'binary' });
@@ -326,7 +343,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     setDisplayMode('edit');
                     return;
                 }
-                setFileState({ kind: 'loaded', content: decodedContent, originalHash: hash });
+                setFileState({ kind: 'loaded', content: decodedContent, originalHash: hash, bytes: isRichTextKind(previewKind) ? rawBytes : undefined });
                 setEditContent(decodedContent);
             } catch {
                 if (!cancelled) {
@@ -532,7 +549,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     // Publish controls to hosting dialog
     const isLoaded = fileState.kind === 'loaded';
-    const showDownload = fileState.kind === 'media' || (isLoaded && ['html', 'csv', 'tsv'].includes(previewKind ?? ''));
+    const showDownload = fileState.kind === 'media' || (isLoaded && (['html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
     const isCodeView = displayMode === 'code' || displayMode === 'edit';
 
     React.useEffect(() => {
@@ -648,7 +665,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             ) : fileState.kind === 'error' ? (
                 <View style={styles.centered}>
                     <Ionicons name="alert-circle-outline" size={32} color={theme.colors.textDestructive} />
-                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, ...Typography.default() }}>
+                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, paddingHorizontal: 20, maxWidth: 520, textAlign: 'center', ...Typography.default() }}>
                         {fileState.message}
                     </Text>
                 </View>
@@ -657,7 +674,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             ) : fileState.kind === 'binary' ? (
                 <View style={styles.centered}>
                     <Ionicons name="document-outline" size={32} color={theme.colors.textSecondary} />
-                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, ...Typography.default() }}>
+                    <Text style={{ color: theme.colors.textSecondary, marginTop: 8, paddingHorizontal: 20, maxWidth: 520, textAlign: 'center', ...Typography.default() }}>
                         {fileState.message || t('files.cannotDisplayBinary')}
                     </Text>
                     <Pressable
@@ -726,8 +743,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         )}
                     </View>
                 </View>
-            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json') ? (
-                <SessionTextPreview kind={previewKind} text={editContent} name={fileName} />
+            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind)) ? (
+                <SessionTextPreview kind={previewKind} text={editContent} name={fileName} bytes={hasChanges ? undefined : fileState.bytes} />
             ) : (
                 <View style={{ flex: 1, minHeight: 0 }}>
                     <View style={styles.bodySplit}>
@@ -835,15 +852,19 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     );
 });
 
-function SessionTextPreview({ kind, text, name }: { kind: 'html' | 'csv' | 'tsv' | 'json'; text: string; name: string }) {
+function SessionTextPreview({ kind, text, name, bytes }: { kind: 'html' | 'csv' | 'tsv' | 'json' | RichTextKind; text: string; name: string; bytes?: Uint8Array }) {
     const file = React.useMemo<FilePreviewData>(() => {
         if (kind === 'json') {
             const lines = /\.jsonl$/i.test(name);
             const parsed = parseJsonPreview(text, lines);
             return { kind: 'json', text, value: parsed.value, valid: parsed.valid, lines };
         }
+        if (isRichTextKind(kind)) {
+            // Subtitles and calendars are often saved in a legacy code page; the editor only knows UTF-8.
+            return { kind, text: bytes && text.includes('\uFFFD') ? decodeTextBytes(bytes) : text, bytes: kind === 'eml' ? bytes : undefined };
+        }
         return { kind, text };
-    }, [kind, text, name]);
+    }, [kind, text, name, bytes]);
     return <RichFilePreview file={file} name={name} fill />;
 }
 

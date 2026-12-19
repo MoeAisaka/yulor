@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { modalShow, session, platform } = vi.hoisted(() => ({
+const { modalShow, modalAlert, sessionRPC, readResource, openSaved, published, session, platform } = vi.hoisted(() => ({
     modalShow: vi.fn(),
+    modalAlert: vi.fn(),
+    sessionRPC: vi.fn(),
+    readResource: vi.fn(),
+    openSaved: vi.fn(),
+    published: { id: null as string | null },
     session: { current: { metadata: { path: '/repo', os: 'darwin' } } as any },
     platform: { OS: 'web' as string },
 }));
 
 vi.mock('react-native', () => ({ Platform: platform }));
-vi.mock('@/modal', () => ({ Modal: { show: modalShow, alert: vi.fn() } }));
-vi.mock('@/sync/apiSocket', () => ({ apiSocket: { sessionRPC: vi.fn() } }));
+vi.mock('@/modal', () => ({ Modal: { show: modalShow, alert: modalAlert } }));
+vi.mock('@/sync/apiSocket', () => ({ apiSocket: { sessionRPC } }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: { s1: session.current } }) } }));
 vi.mock('@/sync/sessionCapabilities', () => ({ sessionCapabilities: () => ({ resourceFiles: true, persistentFiles: true }) }));
 vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: vi.fn() }));
@@ -16,13 +21,13 @@ vi.mock('@/utils/resourceFileScope', () => ({ isInsideSessionProject: () => true
 vi.mock('@/components/FileActionSheet', () => ({ FileActionSheet: 'FileActionSheet' }));
 vi.mock('./openFileReference', () => ({ openFileReference: vi.fn() }));
 vi.mock('./fileKinds', () => ({ fileName: (p: string) => p.split(/[\\/]/).pop() }));
-vi.mock('@/text', () => ({ t: (k: string) => k, getCurrentLanguage: () => 'zh-Hans' }));
-vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: vi.fn() }));
-vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: vi.fn() }));
+vi.mock('@/text', () => ({ t: (k: string, args?: { name?: string }) => (args?.name ? `${k}:${args.name}` : k), getCurrentLanguage: () => 'zh-Hans' }));
+vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: readResource }));
+vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: openSaved }));
 vi.mock('lmc-wire', () => ({ filePublicationSchema: { parse: (x: unknown) => x } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'uuid' }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: vi.fn() }));
-vi.mock('./openSharedPublishedFile', () => ({ findPublishedAssetId: () => null, openSharedPublishedFile: () => false }));
+vi.mock('./openSharedPublishedFile', () => ({ findPublishedAssetId: () => published.id, openSharedPublishedFile: () => false }));
 
 import { chooseSessionFile } from './sessionFileActions';
 
@@ -77,5 +82,38 @@ describe('chooseSessionFile local editor actions', () => {
         platform.OS = 'web';
         chooseSessionFile({ sessionId: 's1', path: 'src/foo.ts' });
         expect(keys()).toEqual(['save', 'preview', 'host', 'download', 'share']);
+    });
+});
+
+describe('chooseSessionFile with a file that is gone', () => {
+    const ENOENT = "ENOENT: no such file or directory, realpath '/Users/someone/repo/report.pdf'";
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    beforeEach(() => {
+        vi.clearAllMocks();
+        published.id = null;
+        readResource.mockResolvedValue({ success: false, error: ENOENT });
+        sessionRPC.mockResolvedValue({ success: false, error: ENOENT });
+        chooseSessionFile({ sessionId: 's1', path: 'out/report.pdf' });
+    });
+
+    it.each([['download', 'lmc.resources.operationFailed'], ['save', 'lmc.savedFiles.saveModalTitle']])('explains it in plain words on %s', async (key, title) => {
+        action(key).onPress();
+        await settle();
+        expect(modalAlert).toHaveBeenCalledWith(title, 'lmc.files.notFoundInWorkspace:report.pdf');
+    });
+
+    it.each(['download', 'save'])('opens the published snapshot first on %s', async key => {
+        published.id = 'asset-1';
+        action(key).onPress();
+        await settle();
+        expect(openSaved).toHaveBeenCalledWith('asset-1');
+        expect(modalAlert).not.toHaveBeenCalled();
+    });
+
+    it('leaves other errors as they are', async () => {
+        readResource.mockResolvedValue({ success: false, error: 'Access denied' });
+        action('download').onPress();
+        await settle();
+        expect(modalAlert).toHaveBeenCalledWith('lmc.resources.operationFailed', 'Access denied');
     });
 });

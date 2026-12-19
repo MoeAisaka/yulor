@@ -5,44 +5,43 @@ import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { detectExternalScriptRefs, interactiveHtmlPreview, readTableSample, staticHtmlPreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import type { DocxBlock } from '@/utils/lmc/officePreview';
+import { PdfCanvasPreview } from '@/components/preview/PdfCanvasPreview';
+import { PptxPreviewView } from '@/components/preview/PptxPreviewView';
+import { SpreadsheetPreviewView } from '@/components/preview/SpreadsheetPreviewView';
+import { EmbeddedImage, PlainTable as Table, RichText, Segmented, Toolbar, scrollBox, type PreviewTheme } from '@/components/preview/previewChrome';
+import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { getCurrentLanguage, t } from '@/text';
 
-type Theme = ReturnType<typeof useUnistyles>['theme'];
+type Theme = PreviewTheme;
 
-/** Small segmented toggle used by the preview toolbars (web DOM). */
-function Segmented<T extends string>({ theme, label, value, options, onChange }: {
-    theme: Theme; label: string; value: T; options: { id: T; label: string }[]; onChange: (value: T) => void;
-}) {
-    const colors = lmcColors(theme);
-    return <div role="radiogroup" aria-label={label} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 2, padding: 2, borderRadius: 8, border: `1px solid ${colors.border}`, background: theme.colors.surface }}>
-        {options.map(option => {
-            const active = option.id === value;
-            return <button key={option.id} type="button" role="radio" aria-checked={active} onClick={() => onChange(option.id)} style={{
-                minHeight: 28, padding: '3px 10px', borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12.5, fontFamily: 'inherit',
-                background: active ? colors.brand : 'transparent', color: active ? colors.onBrand : theme.colors.textSecondary, fontWeight: active ? 600 : 400,
-            }}>{option.label}</button>;
-        })}
-    </div>;
-}
+/** Viewers that load when a file of their kind is first opened, so the common formats stay light. */
+const ArchivePreviewView = React.lazy(() => import('@/components/preview/ArchivePreviewView').then(m => ({ default: m.ArchivePreviewView })));
+const XmindPreviewView = React.lazy(() => import('@/components/preview/XmindPreviewView').then(m => ({ default: m.XmindPreviewView })));
+const EpubPreviewView = React.lazy(() => import('@/components/preview/EpubPreviewView').then(m => ({ default: m.EpubPreviewView })));
+const LottiePreviewView = React.lazy(() => import('@/components/preview/LottiePreviewView').then(m => ({ default: m.LottiePreviewView })));
+const FontPreviewView = React.lazy(() => import('@/components/preview/FontPreviewView').then(m => ({ default: m.FontPreviewView })));
+type TextViewer = React.ComponentType<{ text: string; bytes?: Uint8Array; name: string; fill: boolean }>;
+const TEXT_VIEWERS: Record<RichTextKind, React.LazyExoticComponent<TextViewer>> = {
+    ipynb: React.lazy(() => import('@/components/preview/IpynbPreviewView').then(m => ({ default: m.IpynbPreviewView }))),
+    har: React.lazy(() => import('@/components/preview/HarPreviewView').then(m => ({ default: m.HarPreviewView }))),
+    diff: React.lazy(() => import('@/components/preview/UnifiedDiffPreviewView').then(m => ({ default: m.UnifiedDiffPreviewView }))),
+    structured: React.lazy(() => import('@/components/preview/StructuredTreePreviewView').then(m => ({ default: m.StructuredTreePreviewView }))),
+    log: React.lazy(() => import('@/components/preview/LogPreviewView').then(m => ({ default: m.LogPreviewView }))),
+    mermaid: React.lazy(() => import('@/components/preview/MermaidPreviewView').then(m => ({ default: m.MermaidPreviewView }))),
+    excalidraw: React.lazy(() => import('@/components/preview/ExcalidrawPreviewView').then(m => ({ default: m.ExcalidrawPreviewView }))),
+    drawio: React.lazy(() => import('@/components/preview/DrawioPreviewView').then(m => ({ default: m.DrawioPreviewView }))),
+    eml: React.lazy(() => import('@/components/preview/EmlPreviewView').then(m => ({ default: m.EmlPreviewView }))),
+    ics: React.lazy(() => import('@/components/preview/IcsPreviewView').then(m => ({ default: m.IcsPreviewView }))),
+    vcf: React.lazy(() => import('@/components/preview/VcfPreviewView').then(m => ({ default: m.VcfPreviewView }))),
+    subtitle: React.lazy(() => import('@/components/preview/SubtitlePreviewView').then(m => ({ default: m.SubtitlePreviewView }))),
+};
 
-function Toolbar({ theme, children }: { theme: Theme; children: React.ReactNode }) {
-    return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: `1px solid ${lmcColors(theme).border}`, marginBottom: 8 }}>{children}</div>;
-}
-
-function Table({ rows, theme, label }: { rows: string[][]; theme: Theme; label: string }) {
-    return <table aria-label={label} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: theme.colors.text }}>
-        <tbody>{rows.map((row, index) => <tr key={index}>{(row.length ? row : ['']).map((cell, column) =>
-            <td key={column} style={{
-                border: `1px solid ${theme.colors.divider}`, padding: '8px 12px', verticalAlign: 'top',
-                minWidth: '6ch', maxWidth: '48ch', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-            }}>{cell}</td>,
-        )}</tr>)}</tbody>
-    </table>;
-}
-
-function scrollBox(fill: boolean): React.CSSProperties {
-    return { overflow: 'auto', maxWidth: '100%', maxHeight: fill ? '100%' : 'min(60vh, 560px)' };
+/** Keeps a viewer that fails to load or to draw from taking the surrounding screen with it. */
+class ViewerBoundary extends React.Component<{ fallback: React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() { return { failed: true }; }
+    render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
 // ------------------------------------------------------------------ JSON tree
@@ -95,42 +94,20 @@ function JsonPreview({ file, theme, fill }: { file: Extract<FilePreviewData, { k
 
 // ------------------------------------------------------------------- Office
 
-function XlsxPreviewView({ file, theme, fill, name }: { file: Extract<FilePreviewData, { kind: 'xlsx' }>; theme: Theme; fill: boolean; name: string }) {
-    const copy = getV280CopyA(getCurrentLanguage()).preview;
-    const [index, setIndex] = React.useState(0);
-    const sheet = file.sheets[Math.min(index, file.sheets.length - 1)];
-    if (!sheet) return <Text style={{ color: theme.colors.textSecondary }}>{copy.emptyDocument}</Text>;
-    return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
-        {file.sheets.length > 1 && <div role="tablist" aria-label={copy.sheets} style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 8, borderBottom: `1px solid ${lmcColors(theme).border}`, marginBottom: 8, flexShrink: 0 }}>
-            {file.sheets.map((item, i) => {
-                const active = item === sheet;
-                return <button key={i} type="button" role="tab" aria-selected={active} onClick={() => setIndex(i)} style={{
-                    flexShrink: 0, minHeight: 30, padding: '4px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12.5, fontFamily: 'inherit', whiteSpace: 'nowrap',
-                    border: `1px solid ${active ? lmcColors(theme).brand : lmcColors(theme).border}`,
-                    background: active ? lmcColors(theme).brand : theme.colors.surface, color: active ? lmcColors(theme).onBrand : theme.colors.textSecondary,
-                }}>{item.name}</button>;
-            })}
-        </div>}
-        <div style={{ ...scrollBox(fill), flex: fill ? 1 : undefined }}>
-            {sheet.rows.length ? <Table rows={sheet.rows} theme={theme} label={`${name} - ${sheet.name}`} /> : <Text style={{ color: theme.colors.textSecondary }}>{copy.emptyDocument}</Text>}
-        </div>
-        {(sheet.truncated || file.truncated) && <Text style={{ color: theme.colors.textSecondary }}>{copy.truncated}</Text>}
-    </div>;
-}
-
 function DocxBlockView({ block, theme, name }: { block: DocxBlock; theme: Theme; name: string }) {
     const text: React.CSSProperties = { margin: '0 0 10px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: theme.colors.text };
     if (block.type === 'heading') {
         const size = [0, 22, 19, 17, 15.5, 15, 14.5][block.level] ?? 15;
-        return <div role="heading" aria-level={block.level} style={{ ...text, fontSize: size, fontWeight: 600, lineHeight: 1.35, marginTop: 14 }}>{block.text}</div>;
+        return <div role="heading" aria-level={block.level} style={{ ...text, fontSize: size, fontWeight: 600, lineHeight: 1.35, marginTop: 14 }}><RichText text={block.text} runs={block.runs} theme={theme} /></div>;
     }
     if (block.type === 'listItem') {
-        return <div style={{ ...text, display: 'flex', gap: 8, paddingLeft: 4 + block.level * 18, marginBottom: 4 }}>
-            <span aria-hidden style={{ color: theme.colors.textSecondary }}>{'•'}</span><span>{block.text}</span>
+        return <div style={{ ...text, display: 'flex', gap: 8, paddingLeft: 4 + block.level * 18, marginBottom: 4, fontSize: 15, lineHeight: 1.6 }}>
+            <span aria-hidden style={{ color: theme.colors.textSecondary }}>{'•'}</span><span style={{ minWidth: 0 }}><RichText text={block.text} runs={block.runs} theme={theme} /></span>
         </div>;
     }
     if (block.type === 'table') return <div style={{ overflowX: 'auto', maxWidth: '100%', margin: '6px 0 12px' }}><Table rows={block.rows} theme={theme} label={name} /></div>;
-    return <p style={{ ...text, fontSize: 14.5, lineHeight: 1.6 }}>{block.text}</p>;
+    if (block.type === 'image') return <EmbeddedImage image={block.image} fallbackAlt={t('lmc.filePreview.imageAlt')} style={{ margin: '8px 0 14px', borderRadius: 6 }} />;
+    return <p style={{ ...text, fontSize: 15, lineHeight: 1.6 }}><RichText text={block.text} runs={block.runs} theme={theme} /></p>;
 }
 
 function DocxPreviewView({ file, theme, fill, name }: { file: Extract<FilePreviewData, { kind: 'docx' }>; theme: Theme; fill: boolean; name: string }) {
@@ -215,10 +192,27 @@ export function RichFilePreview({ file, name, fill = false }: { file: FilePrevie
     const table = React.useMemo(() => (file.kind === 'csv' || file.kind === 'tsv')
         ? readTableSample(file.text, file.kind === 'csv' ? ',' : '\t') : null, [file]);
     const unsupported = (message = t('lmc.savedFiles.previewUnsupported')) => <Text style={{ color: theme.colors.textSecondary }}>{message}</Text>;
-    const frameStyle: React.CSSProperties = { display: 'block', width: '100%', height: fill ? '100%' : 'min(60vh, 560px)', border: 0, background: 'white' };
     const v280 = getV280CopyA(getCurrentLanguage()).preview;
+    const lazily = (viewer: React.ReactNode) => <ViewerBoundary fallback={unsupported()}>
+        <React.Suspense fallback={unsupported(t('lmc.filePreview.loadingDocument'))}>{viewer}</React.Suspense>
+    </ViewerBoundary>;
 
+    if (isRichTextKind(file.kind)) {
+        const { kind, text, bytes } = file as Extract<FilePreviewData, { kind: RichTextKind }>;
+        const Viewer = TEXT_VIEWERS[kind];
+        return lazily(<Viewer text={text} bytes={bytes} name={name} fill={fill} />);
+    }
     switch (file.kind) {
+        case 'archive':
+            return lazily(<ArchivePreviewView file={file} name={name} fill={fill} />);
+        case 'xmind':
+            return lazily(<XmindPreviewView file={file} name={name} fill={fill} />);
+        case 'epub':
+            return lazily(<EpubPreviewView file={file} name={name} fill={fill} />);
+        case 'lottie':
+            return lazily(<LottiePreviewView data={file.data} name={name} fill={fill} />);
+        case 'font':
+            return lazily(<FontPreviewView data={file.data} name={name} fill={fill} />);
         case 'image':
             return mediaFailed ? unsupported() : <img src={file.url} alt={name} onError={() => setMediaFailed(true)}
                 style={{ width: '100%', height: fill ? '100%' : undefined, maxHeight: fill ? undefined : 600, objectFit: 'contain' }} />;
@@ -232,14 +226,15 @@ export function RichFilePreview({ file, name, fill = false }: { file: FilePrevie
             return mediaFailed ? unsupported(v280.mediaUnsupported) : <video controls playsInline preload="metadata" src={file.url} aria-label={name} onError={() => setMediaFailed(true)}
                 style={{ display: 'block', width: '100%', height: fill ? '100%' : undefined, maxHeight: fill ? undefined : 'min(60vh, 560px)', background: '#000000', borderRadius: 8 }} />;
         case 'pdf':
-            return globalThis.navigator?.pdfViewerEnabled === false ? unsupported()
-                : <iframe src={file.url} title={name} referrerPolicy="no-referrer" style={frameStyle} />;
+            return <PdfCanvasPreview url={file.url} blob={file.blob} name={name} fill={fill} />;
         case 'html':
             return <HtmlPreview source={file.text} name={name} theme={theme} fill={fill} />;
         case 'json':
             return <JsonPreview file={file} theme={theme} fill={fill} />;
         case 'xlsx':
-            return <XlsxPreviewView file={file} theme={theme} fill={fill} name={name} />;
+            return <SpreadsheetPreviewView file={file} fill={fill} name={name} />;
+        case 'pptx':
+            return <PptxPreviewView file={file} fill={fill} name={name} />;
         case 'docx':
             return <DocxPreviewView file={file} theme={theme} fill={fill} name={name} />;
         case 'csv':

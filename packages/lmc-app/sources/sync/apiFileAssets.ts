@@ -9,9 +9,11 @@ import { decryptBlob, encryptBlob } from '@/encryption/blob';
 import { randomUUID, getRandomBytes } from 'expo-crypto';
 import { t } from '@/text';
 
+export { FILE_PREVIEW_LIMITS, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
 export type OpenFileAsset = { manifest: FileAssetManifest; key: Uint8Array; createdAt: number; shared?: boolean };
 export const FILE_DOWNLOAD_MEMORY_LIMIT = 128 * 1024 * 1024;
-export const FILE_PREVIEW_LIMIT = 16 * 1024 * 1024;
+/** Legacy single limit (the text tier). Prefer `resolveFilePreviewLimit(kind)`. */
+export const FILE_PREVIEW_LIMIT = 32 * 1024 * 1024;
 
 async function request(path: string, options?: RequestInit): Promise<Response> {
     const credentials = sync.getCredentials();

@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
 const execFileAsync = promisify(execFile);
-export const RESOURCE_LIMIT = 32 * 1024 * 1024;
+export const RESOURCE_LIMIT = 100 * 1024 * 1024;
 const BLOCKED_SHARED_OPEN_EXTENSIONS = new Set([
     '.app', '.command', '.terminal', '.webloc', '.scpt', '.applescript',
     '.sh', '.bash', '.zsh', '.bat', '.cmd', '.ps1', '.exe', '.msi', '.vbs', '.pkg', '.dmg', '.jar',
@@ -69,12 +69,12 @@ export async function readResourceFile(
     try {
         const info = await handle.stat();
         if (!info.isFile()) throw new Error('仅支持普通文件');
-        if (info.size > limit) throw new Error('文件过大，请在会话设备上打开（下载上限 32 MB）');
+        if (info.size > limit) throw new Error(`文件过大，请在会话设备上打开（下载上限 ${Math.round(limit / (1024 * 1024))} MB）`);
         // Bounded read also covers files that grow after stat.
         const chunks: Buffer[] = []; let size = 0;
         for await (const chunk of handle.createReadStream({ autoClose: false })) {
             size += chunk.length;
-            if (size > limit) throw new Error('文件过大，请在会话设备上打开（下载上限 32 MB）');
+            if (size > limit) throw new Error(`文件过大，请在会话设备上打开（下载上限 ${Math.round(limit / (1024 * 1024))} MB）`);
             chunks.push(Buffer.from(chunk));
         }
         return { name: basename(path), content: Buffer.concat(chunks).toString('base64'), size };
@@ -97,7 +97,7 @@ export async function readResourceChunk(
     try {
         const info = await handle.stat();
         const revision = `${info.ino}:${info.mtimeMs}:${info.size}`;
-        if (!info.isFile() || info.size > RESOURCE_LIMIT) throw new Error('文件过大，请在会话设备上打开（下载上限 32 MB）');
+        if (!info.isFile() || info.size > RESOURCE_LIMIT) throw new Error(`文件过大，请在会话设备上打开（下载上限 ${Math.round(RESOURCE_LIMIT / (1024 * 1024))} MB）`);
         if (expectedRevision !== undefined && expectedRevision !== revision) throw new Error('文件已变化，请重新下载');
         if (offset > info.size) throw new Error('无效的下载位置');
         const buffer = Buffer.alloc(Math.min(chunkSize, info.size - offset));

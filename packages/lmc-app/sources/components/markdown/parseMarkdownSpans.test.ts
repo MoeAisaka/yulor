@@ -15,6 +15,12 @@ describe('parseMarkdownSpans file links', () => {
         expect(linked('run `pnpm test` on `packages/app/index.tsx`')).toEqual(['packages/app/index.tsx']);
     });
 
+    it('links inline code only when it clearly names a project file', () => {
+        expect(linked('open `home_tx_and_rx.pcap`, `example.json` or <code>output.txt</code>')).toEqual([]);
+        expect(linked('see `package.json`, `a.ts:42` and <code>src/b.ts</code>')).toEqual(['package.json', 'a.ts#L42', 'src/b.ts']);
+        expect(linked('[report](output.txt)')).toEqual(['output.txt']);
+    });
+
     it('leaves bare format extensions in inline code as plain code instead of clickable file links', () => {
         expect(linked('图片格式兼容：包含 `.jpeg` (954)、`.png` (292)、`.jpg` (37)、`.gif` (24)、`.jfif` (2)')).toEqual([]);
         expect(linked('支持 `.xlsx`、`.docx`、`.md` 与 `.json`，详见 `assets/demo.png` 和 `.env`')).toEqual([

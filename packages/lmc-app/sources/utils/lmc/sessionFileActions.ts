@@ -16,6 +16,7 @@ import { filePublicationSchema } from 'lmc-wire';
 import { randomUUID } from 'expo-crypto';
 import { showToast } from '@/components/lmc/Toast';
 import { findPublishedAssetId, openSharedPublishedFile } from './openSharedPublishedFile';
+import { formatSessionFileError, isMissingFileError } from './sessionFileErrors';
 
 /**
  * The four things you can do with a file a session knows about.
@@ -52,6 +53,15 @@ async function fetchResource(sessionId: string, path: string) {
     return { name: first.name, content: chunks.join('') };
 }
 
+/** The host no longer has the file, but this session published a snapshot of it: open that instead. */
+function openPublishedCopyIfMissing(sessionId: string, path: string, message: string): boolean {
+    if (!isMissingFileError(message)) return false;
+    const publishedId = findPublishedAssetId(sessionId, path);
+    if (!publishedId) return false;
+    openSavedFile(publishedId);
+    return true;
+}
+
 async function deliver(sessionId: string, path: string, action: Delivery, onBusyChange?: (path: string | null) => void) {
     if (inFlight.has(path)) return;
     inFlight.add(path);
@@ -76,14 +86,8 @@ async function deliver(sessionId: string, path: string, action: Delivery, onBusy
         await deliverResourceFile(file, 'download');
     } catch (error) {
         const message = error instanceof Error ? error.message : t('lmc.resources.retry');
-        if (/ENOENT|no such file/i.test(message)) {
-            const publishedId = findPublishedAssetId(sessionId, path);
-            if (publishedId) {
-                openSavedFile(publishedId);
-                return;
-            }
-        }
-        Modal.alert(t('lmc.resources.operationFailed'), message);
+        if (openPublishedCopyIfMissing(sessionId, path, message)) return;
+        Modal.alert(t('lmc.resources.operationFailed'), formatSessionFileError(message, fileName(path)));
     } finally {
         inFlight.delete(path);
         onBusyChange?.(null);
@@ -159,7 +163,11 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
                     saveIntents.delete(identity);
                     if (job.state !== 'ready' || !job.file) throw new Error(job.error || t('lmc.savedFiles.saveFailed'));
                     openSavedFile(job.file.id);
-                } catch (error) { Modal.alert(t('lmc.savedFiles.saveModalTitle'), error instanceof Error ? error.message : t('lmc.savedFiles.saveFailed')); }
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : t('lmc.savedFiles.saveFailed');
+                    if (openPublishedCopyIfMissing(sessionId, path, message)) return;
+                    Modal.alert(t('lmc.savedFiles.saveModalTitle'), formatSessionFileError(message, fileName(path)));
+                }
                 finally { inFlight.delete(path); onBusyChange?.(null); }
             })();
         } },

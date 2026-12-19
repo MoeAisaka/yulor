@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findFileReferences, isHttpMarkdownLink, parseFileReference } from './linkUtils';
+import { findFileReferences, isHttpMarkdownLink, parseFileReference, inlineCodeFileTarget, parseInlineCodeFileReference } from './linkUtils';
 
 describe('isHttpMarkdownLink', () => {
     it('accepts http and https links', () => {
@@ -90,5 +90,25 @@ describe('findFileReferences', () => {
         expect(paths('rewrote it in node.js and shipped README.md')).toEqual([]);
         expect(paths('applies to and/or cases, 24/7')).toEqual([]);
         expect(paths('version v1.2.3 of the app')).toEqual([]);
+    });
+});
+
+describe('parseInlineCodeFileReference', () => {
+    it.each(['localhost:3000', 'api.example.com:8080', 'http://a.b/c.ts'])('never reads the address %s as a file', value => {
+        expect(parseInlineCodeFileReference(value)).toBeNull();
+    });
+
+    it.each(['home_tx_and_rx.pcap', 'example.json', 'output.txt', 'IMG_5980.png', 'index.ts', 'node.js'])('leaves the bare example name %s as code', name => {
+        expect(parseInlineCodeFileReference(name)).toBeNull();
+        expect(parseFileReference(name)).not.toBeNull();
+    });
+
+    it.each([
+        ['src/app.ts', 'src/app.ts', null], ['./a.txt', './a.txt', null], ['foo.ts:42', 'foo.ts', 42], ['foo.ts#L10', 'foo.ts', 10],
+        ['file:///tmp/a.png', '/tmp/a.png', null], ['package.json', 'package.json', null], ['README.md', 'README.md', null], ['.env.local', '.env.local', null], ['.gitignore', '.gitignore', null],
+    ] as const)('reads %s', (code, path, line) => {
+        expect(parseInlineCodeFileReference(code)).toEqual({ path, line });
+        // Whatever becomes a link must still resolve when it is pressed.
+        expect(parseFileReference(inlineCodeFileTarget(code)!)).toEqual({ path, line });
     });
 });

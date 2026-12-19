@@ -35,7 +35,9 @@ RUN pnpm --filter lmc-wire --fail-if-no-match build
 RUN node packages/lmc-app/sources/scripts/prepareWebVendor.mjs \
     && APP_ENV=production EXPO_PUBLIC_DISABLE_ANALYTICS=1 \
     pnpm --filter lmc-app exec expo export --platform web --output-dir /srv/web --clear --max-workers 2 \
-    && test -f /srv/web/index.html
+    && test -f /srv/web/index.html \
+    && test -f /srv/web/vendor/pdfjs-6.5.438/loader.js \
+    && test -f /srv/web/vendor/dotlottie/dotlottie-player.wasm
 
 # Stage 2: Slim server runtime with isolated production dependencies
 FROM node:22-slim AS runner

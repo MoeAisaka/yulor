@@ -9,18 +9,18 @@ import { t } from '@/text';
 import { loadMarkdownImage, loadSavedFileImage, parseMarkdownImageSource } from '@/utils/markdownImage';
 import { openImagePreview } from '@/components/ImagePreviewModal';
 import { openSharedPublishedFile } from './openSharedPublishedFile';
+import { formatSessionFileError, isMissingFileError } from './sessionFileErrors';
 
 /**
  * What pressing a file path does.
  *
- * The read happens before anything opens. Opening first and reporting the
- * failure afterwards meant a wrong path — a filename in prose the linkifier
- * took literally — cost the reader their place in the transcript and gave them
- * a full screen that said only ENOENT. Now a path that cannot be read says so
- * in one line and leaves the page alone.
+ * On the web, anything the floating viewer can preview (documents, sheets,
+ * slides, media, text) goes straight to it. The viewer owns loading, size
+ * limits, the download fallback and a plain-language "not found" message.
  *
- * A file the viewer could not render is downloaded rather than refused: the
- * reader asked for the file, and a browser can hold what a code viewer cannot.
+ * Everything else is read first: a path that cannot be read says so in one
+ * line and leaves the page alone, and a file the viewer could not render is
+ * downloaded rather than refused.
  */
 export async function openFileReference(sessionId: string | undefined, path: string, line?: number | null): Promise<void> {
     if (!sessionId) {
@@ -32,7 +32,9 @@ export async function openFileReference(sessionId: string | undefined, path: str
     const name = fileName(path);
     try {
         if (openSharedPublishedFile(sessionId, path)) return;
-        const image = parseMarkdownImageSource(path);
+        const previewKind = Platform.OS === 'web' ? getFilePreviewKind(name) : null;
+        // SVG gets the viewer's zoom and backdrop controls; raster images keep the lightbox.
+        const image = previewKind === 'svg' ? null : parseMarkdownImageSource(path);
         if (image) {
             const uri = image.kind === 'uri'
                 ? image.uri
@@ -42,16 +44,14 @@ export async function openFileReference(sessionId: string | undefined, path: str
             openImagePreview(uri, name);
             return;
         }
-        // PDF is read by the existing floating viewer. It owns the loading
-        // state and the download fallback when the browser has no PDF viewer.
-        if (Platform.OS === 'web' && getFilePreviewKind(name) === 'pdf') {
+        if (previewKind !== null) {
             const opened = line ? openSessionFile(path, sessionId, line) : openSessionFile(path, sessionId);
-        if (!opened) showToast(t('lmc.files.noViewer'), 'error');
+            if (!opened) showToast(t('lmc.files.noViewer'), 'error');
             return;
         }
         const response = await sessionReadFile(sessionId, path);
         if (!response.success || response.content === undefined) {
-            showToast(t('lmc.files.cannotOpen', { name, reason: response.error || t('files.failedToRead') }), 'error');
+            showToast(cannotOpenMessage(name, response.error), 'error');
             return;
         }
         if (isBinaryExtension(name)) {
@@ -70,8 +70,14 @@ export async function openFileReference(sessionId: string | undefined, path: str
         const opened = line ? openSessionFile(path, sessionId, line) : openSessionFile(path, sessionId);
         if (!opened) showToast(t('lmc.files.noViewer'), 'error');
     } catch (error) {
-        showToast(t('lmc.files.cannotOpen', { name, reason: error instanceof Error ? error.message : t('files.failedToRead') }), 'error');
+        showToast(cannotOpenMessage(name, error instanceof Error ? error.message : undefined), 'error');
     }
+}
+
+/** A missing file is a full sentence of its own; other failures keep the "Cannot open" prefix. */
+function cannotOpenMessage(name: string, rawError: string | undefined): string {
+    const reason = formatSessionFileError(rawError, name);
+    return isMissingFileError(rawError) ? reason : t('lmc.files.cannotOpen', { name, reason });
 }
 
 async function download(name: string, content: string) {

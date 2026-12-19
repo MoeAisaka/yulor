@@ -375,7 +375,7 @@ describe('native LMC lifecycle', () => {
         expect(f.write).not.toHaveBeenCalled();
         expect(f.queue.snapshot()).toEqual([]);
         expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['empty'] });
-        f.queue.push('x'.repeat(16385), mode, undefined, { key: 'too_long' });
+        f.queue.push('/' + 'x'.repeat(16385), mode, undefined, { key: 'too_long' });
         f.queue.push('after', mode, undefined, { key: 'after' });
         await vi.advanceTimersByTimeAsync(1000);
         expect(f.write).not.toHaveBeenCalled();
@@ -702,12 +702,105 @@ describe('native LMC lifecycle', () => {
         await f.rpc({ action: 'input', clientId: 'client_fixture', epoch: observed.epoch, revision: observed.revision, requestId: 'manual_enter', input: { type: 'key', key: 'enter' } });
         expect(f.write).toHaveBeenCalledTimes(3);
     });
-    it('restores invalid text before any PTY input and blocks unsafe leave while queued', async () => {
-        const f = await setup(); f.hook('SessionStart'); f.screen(true); f.queue.push('x'.repeat(16385), mode, undefined, { key: 'invalid_text' }); // Control bytes are stripped now; over-long text still cannot be pasted.
+    it('restores invalid unspillable slash command before any PTY input and blocks unsafe leave while queued', async () => {
+        const f = await setup(); f.hook('SessionStart'); f.screen(true); f.queue.push('/' + 'x'.repeat(16385), mode, undefined, { key: 'invalid_text' }); // Slash commands cannot be spilled to a file; over-long command must still restore cleanly.
         await vi.advanceTimersByTimeAsync(1000);
         expect(f.write).not.toHaveBeenCalled(); expect(f.queue.snapshot()[0].key).toBe('invalid_text');
         const observed = await f.rpc({ action: 'claim', clientId: 'client_fixture' });
         await expect(f.rpc({ action: 'leave', clientId: 'client_fixture', epoch: observed.epoch, revision: observed.revision })).rejects.toThrow('排队消息');
+    });
+    it('spills oversized non-command messages (including /* comments and paths) to a 0600 temp file and cleans up on exit', async () => {
+        const f = await setup();
+        const onTurnStarted = vi.fn();
+        (f.session as any).onTurnStarted = onTurnStarted;
+        f.hook('SessionStart'); f.screen(true);
+        const oversized = '/* header comment */\n' + 'A'.repeat(17000) + '\nTAIL_MARKER';
+        f.queue.push(oversized, mode, undefined, { key: 'big_msg' });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.write).toHaveBeenCalledTimes(2);
+        const pasted = String(f.write.mock.calls[0][0]);
+        expect(pasted).toContain('Read 工具');
+        const match = pasted.match(/保存至 ([^\s。]+\.md)/);
+        expect(match).toBeTruthy();
+        const spillPath = match![1];
+        expect(existsSync(spillPath)).toBe(true);
+        expect(readFileSync(spillPath, 'utf8')).toBe(oversized);
+        expect(onTurnStarted).toHaveBeenCalledWith(oversized);
+        f.hook('UserPromptSubmit');
+        finish({ exitCode: 0 });
+        await running;
+        expect(existsSync(spillPath)).toBe(false);
+    });
+    it('restores rejected non-task worker messages without blaming unrelated tasks, and wakes hub with exact attribution when a hub task fails pre-paste', async () => {
+        const f = await setup();
+        const onTurnStarted = vi.fn();
+        const onTurnFailure = vi.fn();
+        (f.session as any).onTurnStarted = onTurnStarted;
+        (f.session as any).onTurnFailure = onTurnFailure;
+        const origMeta = f.client.getMetadata;
+        f.client.getMetadata = () => ({ ...origMeta(), orchestration: { role: 'worker', hub: { sessionId: 'hub-1', boundAt: 1 } } } as any);
+        f.hook('SessionStart'); f.screen(true);
+        // Non-task oversized slash command: restored to queue like a human message, never calls onTurnFailure.
+        f.queue.push('/' + 'x'.repeat(16385), mode, undefined, { key: 'bad_worker_cmd' });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(f.queue.snapshot().map(i => i.key)).toEqual(['bad_worker_cmd']);
+        expect(onTurnFailure).not.toHaveBeenCalled();
+        await f.handlers.get('dequeue')!({ key: 'bad_worker_cmd' });
+
+        // Hub task whose pre-paste attachment save fails: attributes exact task via onTurnStarted before calling onTurnFailure.
+        vi.mocked(saveAttachmentsToInbox).mockRejectedValueOnce(new Error('disk full'));
+        const taskPrompt = '[task fail-pre · attempt 1]\ndispatch  d1\ngoal      test';
+        f.queue.push(taskPrompt, mode, [{ id: 'a1', name: 'x.png', mimeType: 'image/png', data: 'AQ==' }] as any, { key: 'task_pre_fail' });
+        await vi.advanceTimersByTimeAsync(400);
+        expect(f.queue.size()).toBe(0);
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['task_pre_fail'] });
+        expect(onTurnStarted).toHaveBeenCalledWith(taskPrompt);
+        expect(onTurnFailure).toHaveBeenCalledTimes(1);
+        expect(onTurnFailure.mock.calls[0][0]).toContain('Native terminal delivery rejected: disk full');
+    });
+    it('kills frozen PTY and switches to headless fallback on 30s worker delivery stall without pasting next task on top', async () => {
+        const f = await setup();
+        const onTurnFailure = vi.fn();
+        const killSpy = vi.fn(() => finish({ exitCode: 1 }));
+        (fixture.process as any).kill = killSpy;
+        (f.session as any).onTurnFailure = onTurnFailure;
+        const origMeta = f.client.getMetadata;
+        f.client.getMetadata = () => ({ ...origMeta(), orchestration: { role: 'worker', hub: { sessionId: 'hub-1', boundAt: 1 } } } as any);
+        f.hook('SessionStart'); f.screen(true);
+        f.queue.push('[task stall-a · attempt 1]\ndispatch  da\ngoal      first', mode, undefined, { key: 'stall_a' });
+        await vi.advanceTimersByTimeAsync(500);
+        f.queue.push('[task stall-b · attempt 1]\ndispatch  db\ngoal      second', mode, undefined, { key: 'stall_b' });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(onTurnFailure).not.toHaveBeenCalled();
+        expect(f.write).toHaveBeenCalledTimes(2); // Only task A pasted + enter.
+        await vi.advanceTimersByTimeAsync(31_000);
+        const exitOutcome = await running;
+        expect(killSpy).toHaveBeenCalledTimes(1);
+        expect((f.session as any).nativeFallback).toBe(true);
+        expect(exitOutcome).toBe('switch');
+        expect(f.write).toHaveBeenCalledTimes(2); // Task B NEVER pasted into frozen PTY!
+        expect(f.queue.snapshot().map(i => i.key)).toEqual(['stall_b']); // Task B stays queued for SDK fallback.
+        expect(onTurnFailure).toHaveBeenCalledTimes(1);
+        expect(onTurnFailure.mock.calls[0][0]).toContain('Native terminal delivery stalled');
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['stall_a'] });
+    });
+    it('does not trigger worker delivery stall watchdog on long local !shell or /slash commands, and reports signal kills while pending', async () => {
+        const f = await setup();
+        const onTurnFailure = vi.fn();
+        (f.session as any).onTurnFailure = onTurnFailure;
+        const origMeta = f.client.getMetadata;
+        f.client.getMetadata = () => ({ ...origMeta(), orchestration: { role: 'worker', hub: { sessionId: 'hub-1', boundAt: 1 } } } as any);
+        f.hook('SessionStart'); f.screen(true);
+        f.queue.push('! sleep 60', mode, undefined, { key: 'long_bash' });
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(onTurnFailure).not.toHaveBeenCalled();
+        // Signal termination while pending still wakes hub.
+        finish({ exitCode: 0, signal: 9 } as any);
+        const exitOutcome = await running;
+        expect(exitOutcome).toBe('exit');
+        expect(onTurnFailure).toHaveBeenCalledTimes(1);
+        expect(onTurnFailure.mock.calls[0][0]).toContain('signal=9');
     });
     it('acknowledges a local goal command from its exact transcript without retrying it', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);

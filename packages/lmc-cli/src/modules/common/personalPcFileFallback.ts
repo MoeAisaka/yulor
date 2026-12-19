@@ -218,7 +218,7 @@ export async function tryReadPersonalPcFile(
     const userSshDir = (opts?.userSshDir ?? process.env.LMC_USER_SSH_DIR ?? '').trim();
     if (!userSshDir) return null;
 
-    const maxBytes = Math.min(32 * 1024 * 1024, Math.max(1024, opts?.maxBytes ?? 8 * 1024 * 1024));
+    const maxBytes = Math.min(100 * 1024 * 1024, Math.max(1024, opts?.maxBytes ?? 8 * 1024 * 1024));
     const cacheKey = `${userSshDir}::${targetPath}`;
     if (opts?.useCache === true) {
         const now = Date.now();
@@ -267,7 +267,7 @@ export async function tryReadPersonalPcFile(
             }
             return result;
         }
-        if (res.error && /allowedRoots|sensitive credential|paused|blocked/i.test(res.error)) {
+        if (res.error && /allowedRoots|sensitive credential|paused|blocked|上限|too large|exceed/i.test(res.error)) {
             blockedError = res.error;
         }
     }

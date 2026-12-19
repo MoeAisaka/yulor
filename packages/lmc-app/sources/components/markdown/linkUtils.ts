@@ -1,3 +1,5 @@
+import { getFileLanguage } from '@/utils/lmc/codeLanguage';
+
 const HTTP_URL_PATTERN = /^https?:\/\//i;
 
 export function isHttpMarkdownLink(url: string): boolean {
@@ -37,6 +39,15 @@ const KNOWN_BARE_DOTFILES = new Set([
     '.bash_profile', '.zprofile', '.profile', '.vimrc', '.htaccess',
     '.mailmap', '.clang-format', '.flake8', '.pylintrc', '.rubocop',
     '.python-version', '.node-version', '.tool-versions',
+]);
+/** Project files an agent names without a directory because they sit at the root. */
+const KNOWN_ROOT_CONFIG_FILES = new Set([
+    'package.json', 'tsconfig.json', 'jsconfig.json', 'readme.md', 'agents.md', 'claude.md', 'changelog.md', 'license.md',
+    'yulor.yaml', 'yulor.yml', 'docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml',
+    'compose.production.yaml', 'pyproject.toml', 'cargo.toml', 'go.mod', 'go.sum', 'requirements.txt', 'gemfile.lock',
+    'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'app.config.js', 'app.config.ts',
+    'vite.config.ts', 'vite.config.js', 'vitest.config.ts', 'next.config.js', 'next.config.ts', 'next.config.mjs',
+    'tailwind.config.js', 'tailwind.config.ts', 'eslint.config.js', 'eslint.config.mjs', 'makefile', 'dockerfile',
 ]);
 const OTHER_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const TRAILING_PUNCTUATION = '.,;:!?)]}>\'"';
@@ -107,6 +118,37 @@ export function parseFileReference(target: string): FileReference | null {
         return null;
     }
     return { path, line };
+}
+
+/**
+ * Reads backtick code as a file only when it is clearly meant as one.
+ *
+ * Inline code is also how agents write example names (`output.txt`,
+ * `capture.pcap`). Linking those sent readers to files that never existed, so
+ * a bare name needs a directory, a line anchor, a `file://` scheme or a
+ * well-known root config name. Explicit `[label](target)` links are unaffected.
+ */
+export function parseInlineCodeFileReference(code: string): FileReference | null {
+    const target = code.trim();
+    // `foo.ts:42` looks like a URL scheme to parseFileReference, so its anchor is read here.
+    const position = /^([^\s:/\\]+):(\d+)(?::\d+)?$/.exec(target);
+    if (position) {
+        const bare = parseFileReference(position[1]);
+        // `example.com:443` has the same shape; only a source or text extension makes it a line.
+        return bare && (getFileLanguage(bare.path) || /\.txt$/i.test(bare.path)) ? { path: bare.path, line: Number(position[2]) } : null;
+    }
+    const reference = parseFileReference(target);
+    if (!reference) return null;
+    if (/^file:\/\//i.test(target) || /[\\/]/.test(reference.path) || reference.line !== null) return reference;
+    const name = reference.path.toLowerCase();
+    return KNOWN_ROOT_CONFIG_FILES.has(name) || name.startsWith('.env') || KNOWN_BARE_DOTFILES.has(name) ? reference : null;
+}
+
+/** Link target for inline code, in a form `parseFileReference` reads back; null when it stays plain code. */
+export function inlineCodeFileTarget(code: string): string | null {
+    const reference = parseInlineCodeFileReference(code);
+    if (!reference) return null;
+    return parseFileReference(code) ? code : `${reference.path}#L${reference.line}`;
 }
 
 /** Drops the sentence's punctuation, keeping a `:42` or `#L42` that belongs to the path. */

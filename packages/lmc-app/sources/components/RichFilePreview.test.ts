@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,5 +85,105 @@ describe('RichFilePreview HTML modes', () => {
         await act(async () => { radio('Dark').click(); });
         expect(iframe().getAttribute('srcdoc')).toContain('color-scheme:dark');
         expect(iframe().getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    });
+});
+
+describe('RichFilePreview documents', () => {
+    let root: Root | null = null;
+    const host = document.createElement('div');
+    const created: string[] = [];
+    const revoked: string[] = [];
+    const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    const render = async (file: unknown, name = 'file') => {
+        root = createRoot(host);
+        await act(async () => { root!.render(React.createElement(RichFilePreview, { file: file as never, name })); });
+    };
+    const button = (label: string) => host.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    beforeEach(() => {
+        created.length = revoked.length = 0;
+        URL.createObjectURL = () => { created.push(`blob:${created.length}`); return created[created.length - 1]; };
+        URL.revokeObjectURL = (url: string) => { revoked.push(url); };
+        document.body.appendChild(host);
+    });
+    afterEach(async () => {
+        if (root) await act(async () => root!.unmount());
+        root = null;
+        host.remove();
+        Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
+    });
+
+    const image = { type: 'image', image: { blob: new Blob(['x']), mime: 'image/png', alt: 'Chart' } };
+
+    it('shows formatted runs and pictures, and revokes picture URLs on unmount', async () => {
+        await render({ kind: 'docx', truncated: false, blocks: [
+            { type: 'paragraph', text: 'a<b>link', runs: [{ text: 'a<b>', bold: true }, { text: 'link', href: 'https://example.com/' }] }, image,
+        ] });
+        const link = host.querySelector('a')!;
+        expect(link.getAttribute('href')).toBe('https://example.com/');
+        expect(link.getAttribute('rel')).toContain('noopener');
+        expect(host.querySelector('b')).toBeNull();
+        expect(host.querySelector('img')!.getAttribute('alt')).toBe('Chart');
+        await act(async () => root!.unmount());
+        root = null;
+        expect(created).toHaveLength(1);
+        expect(revoked).toEqual(created);
+    });
+
+    it('pages a long sheet, keeps the header and searches every row', async () => {
+        const rows = [['Name', 'No'], ...Array.from({ length: 250 }, (_, i) => [`item ${i + 1}`, String(i + 1)])];
+        await render({ kind: 'xlsx', truncated: false, sheets: [{ name: 'A', rows, truncated: false }, { name: 'B', rows: [['only']], truncated: false }] });
+        expect(host.querySelectorAll('tbody tr')).toHaveLength(100);
+        await act(async () => button('lmc.filePreview.nextPage').click());
+        await act(async () => button('lmc.filePreview.nextPage').click());
+        expect(host.querySelectorAll('tbody tr')).toHaveLength(50);
+        expect(button('lmc.filePreview.nextPage').disabled).toBe(true);
+        expect(host.querySelector('thead')!.textContent).toBe('1NameNo');
+        await type(host.querySelector('input[type="search"]')!, 'ITEM 240');
+        expect([...host.querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['241item 240240']);
+        expect(host.textContent).toContain('lmc.filePreview.matchCount');
+        await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+        expect(host.querySelector('thead')!.textContent).toBe('1only');
+    });
+
+    it('moves between slides with the arrow keys and toggles the notes', async () => {
+        const slide = (title: string, notes = '', elements: unknown[] = []) => ({ title, notes, elements });
+        await render({ kind: 'pptx', truncated: false, slides: [slide('One', 'say this', [image]), slide('Two')] });
+        const heading = () => host.querySelector('[role="heading"]')!.textContent;
+        expect(heading()).toBe('One');
+        expect(host.querySelector('section')!.textContent).toContain('say this');
+        await act(async () => button('lmc.filePreview.speakerNotes').click());
+        expect(host.querySelector('section')).toBeNull();
+        const press = (key: string) => act(async () => { host.querySelector('[role="group"]')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); });
+        await press('ArrowRight');
+        await press('ArrowRight');
+        expect(heading()).toBe('Two');
+        expect(revoked).toEqual(created);
+        await press('ArrowLeft');
+        expect(heading()).toBe('One');
+    });
+
+    it('destroys the PDF document on unmount and never falls back once pdf.js has loaded', async () => {
+        const destroy = vi.fn(async () => undefined);
+        const page = { getViewport: () => ({ width: 600, height: 800 }), getTextContent: async () => ({ items: [] }), render: () => ({ promise: Promise.resolve(), cancel: () => undefined }), cleanup: () => undefined };
+        const doc = { numPages: 3, getPage: async () => page, getOutline: async () => [{ title: 'Part 1', dest: [1], items: [] }] };
+        (window as any).__yulorPdfJs = { getDocument: () => ({ promise: Promise.resolve(doc), destroy }) };
+        await render({ kind: 'pdf', url: 'blob:pdf' }, 'a.pdf');
+        expect(host.querySelectorAll('[data-page]')).toHaveLength(3);
+        await act(async () => button('lmc.filePreview.outline').click());
+        await act(async () => (host.querySelector('aside li button') as HTMLButtonElement).click());
+        expect((host.querySelector('input[inputmode="numeric"]') as HTMLInputElement).value).toBe('2');
+        await act(async () => root!.unmount());
+        expect(destroy).toHaveBeenCalledOnce();
+
+        (window as any).__yulorPdfJs = { getDocument: () => ({ promise: Promise.reject(new Error('corrupt')), destroy }) };
+        await render({ kind: 'pdf', url: 'blob:pdf' }, 'a.pdf');
+        expect(host.querySelector('iframe')).toBeNull();
+        expect(host.textContent).toContain('lmc.filePreview.pdfFailed');
+        delete (window as any).__yulorPdfJs;
     });
 });

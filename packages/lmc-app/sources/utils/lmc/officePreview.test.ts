@@ -1,52 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { deflateRawSync } from 'node:zlib';
 import { OFFICE_LIMITS, OfficePreviewError, columnIndex, decodeXmlEntities, parseDocx, parseXlsx } from './officePreview';
-
-/** Minimal ZIP writer for fixtures (method 8 unless `stored`). */
-function zip(files: Record<string, string | Uint8Array>, opts: { stored?: boolean; lieSize?: number } = {}): Uint8Array {
-    const enc = new TextEncoder();
-    const locals: Uint8Array[] = [];
-    const centrals: Uint8Array[] = [];
-    let offset = 0;
-    for (const [name, content] of Object.entries(files)) {
-        const data = typeof content === 'string' ? enc.encode(content) : content;
-        const body = opts.stored ? data : new Uint8Array(deflateRawSync(data));
-        const nameBytes = enc.encode(name);
-        const local = new Uint8Array(30 + nameBytes.length + body.length);
-        const lv = new DataView(local.buffer);
-        lv.setUint32(0, 0x04034b50, true);
-        lv.setUint16(8, opts.stored ? 0 : 8, true);
-        lv.setUint32(18, body.length, true);
-        lv.setUint32(22, opts.lieSize ?? data.length, true);
-        lv.setUint16(26, nameBytes.length, true);
-        local.set(nameBytes, 30);
-        local.set(body, 30 + nameBytes.length);
-        const central = new Uint8Array(46 + nameBytes.length);
-        const cv = new DataView(central.buffer);
-        cv.setUint32(0, 0x02014b50, true);
-        cv.setUint16(10, opts.stored ? 0 : 8, true);
-        cv.setUint32(20, body.length, true);
-        cv.setUint32(24, opts.lieSize ?? data.length, true);
-        cv.setUint16(28, nameBytes.length, true);
-        cv.setUint32(42, offset, true);
-        central.set(nameBytes, 46);
-        locals.push(local);
-        centrals.push(central);
-        offset += local.length;
-    }
-    const dirSize = centrals.reduce((n, c) => n + c.length, 0);
-    const end = new Uint8Array(22);
-    const ev = new DataView(end.buffer);
-    ev.setUint32(0, 0x06054b50, true);
-    ev.setUint16(8, centrals.length, true);
-    ev.setUint16(10, centrals.length, true);
-    ev.setUint32(12, dirSize, true);
-    ev.setUint32(16, offset, true);
-    const out = new Uint8Array(offset + dirSize + 22);
-    let pos = 0;
-    for (const part of [...locals, ...centrals, end]) { out.set(part, pos); pos += part.length; }
-    return out;
-}
+import { zip } from './zipFixture';
 
 const workbook = `<?xml version="1.0"?><workbook xmlns:r="r"><sheets><sheet name="Revenue &amp; Cost" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>`;
 const rels = `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/notes.xml"/></Relationships>`;
@@ -70,7 +24,7 @@ describe('parseXlsx', () => {
 
     it('caps rows, columns and sheets', async () => {
         const cells = Array.from({ length: 60 }, (_, i) => `<c><v>${i}</v></c>`).join('');
-        const rows = Array.from({ length: 300 }, (_, i) => `<row r="${i + 1}">${cells}</row>`).join('');
+        const rows = Array.from({ length: 2100 }, (_, i) => `<row r="${i + 1}">${cells}</row>`).join('');
         const sheets = Array.from({ length: 25 }, (_, i) => `<sheet name="S${i}" r:id="rId${i}"/>`).join('');
         const relXml = `<Relationships>${Array.from({ length: 25 }, (_, i) => `<Relationship Id="rId${i}" Target="worksheets/s.xml"/>`).join('')}</Relationships>`;
         const preview = await parseXlsx(zip({ 'xl/workbook.xml': `<workbook><sheets>${sheets}</sheets></workbook>`, 'xl/_rels/workbook.xml.rels': relXml, 'xl/worksheets/s.xml': `<worksheet><sheetData>${rows}</sheetData></worksheet>` }));
@@ -135,5 +89,73 @@ describe('helpers', () => {
         const preview = await parseDocx(zip({ 'word/document.xml': hugeTag }));
         expect(Date.now() - t0).toBeLessThan(500);
         expect(preview.blocks).toEqual([{ type: 'paragraph', text: 'ok' }]);
+    });
+});
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+describe('parseXlsx number formats', () => {
+    const styles = `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="&quot;¥&quot;#,##0.00"/></numFmts>
+        <cellStyleXfs><xf numFmtId="9"/></cellStyleXfs>
+        <cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="10"/><xf numFmtId="164"/></cellXfs></styleSheet>`;
+    const book = (pr = '') => `<workbook>${pr}<sheets><sheet name="S" r:id="rId1"/></sheets></workbook>`;
+    const sheet = '<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>45658</v></c><c r="B1" s="2"><v>0.1234</v></c><c r="C1" s="3"><v>1234.5</v></c><c r="D1"><v>0.30000000000000004</v></c></row></sheetData></worksheet>';
+
+    it('shows dates, percentages and money the way the cell is formatted', async () => {
+        const preview = await parseXlsx(zip({ 'xl/workbook.xml': book(), 'xl/styles.xml': styles, 'xl/worksheets/sheet1.xml': sheet }));
+        expect(preview.sheets[0].rows).toEqual([['2025-01-01', '12.34%', '¥1,234.50', '0.3']]);
+    });
+
+    it('honours the 1904 date system', async () => {
+        const preview = await parseXlsx(zip({ 'xl/workbook.xml': book('<workbookPr date1904="1"/>'), 'xl/styles.xml': styles, 'xl/worksheets/sheet1.xml': sheet }));
+        expect(preview.sheets[0].rows[0][0]).toBe('2029-01-02');
+    });
+
+    it('shows the first rows of a sheet too large to unpack and says it is cut short', async () => {
+        const row = `<row><c t="inlineStr"><is><t>${'x'.repeat(400)}</t></is></c></row>`;
+        const xml = `<worksheet><sheetData>${row.repeat(Math.ceil(OFFICE_LIMITS.maxEntryBytes / row.length) + 10)}</sheetData></worksheet>`;
+        const preview = await parseXlsx(zip({ 'xl/workbook.xml': book(), 'xl/worksheets/sheet1.xml': xml }));
+        expect(preview.sheets[0].rows).toHaveLength(OFFICE_LIMITS.maxRows);
+        expect(preview.sheets[0].truncated).toBe(true);
+    });
+});
+
+describe('parseDocx formatting and pictures', () => {
+    const rels = `<Relationships>
+        <Relationship Id="web" Target="https://example.com/a" TargetMode="External"/>
+        <Relationship Id="js" Target="javascript:alert(1)" TargetMode="External"/>
+        <Relationship Id="pic" Target="media/image1.png"/>
+        <Relationship Id="fake" Target="media/fake.png"/>
+        <Relationship Id="remote" Target="https://example.com/x.png" TargetMode="External"/></Relationships>`;
+
+    it('keeps inline formatting and only http(s) links', async () => {
+        const doc = `<w:document><w:body><w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs><w:rPr><w:b/></w:rPr></w:pPr>
+            <w:r><w:t xml:space="preserve">a </w:t></w:r><w:r><w:rPr><w:b/><w:i w:val="0"/></w:rPr><w:t>b</w:t></w:r>
+            <w:hyperlink r:id="web"><w:r><w:t>c</w:t></w:r></w:hyperlink><w:hyperlink r:id="js"><w:r><w:t>d</w:t></w:r></w:hyperlink>
+            <w:r><w:rPr><w:rFonts w:ascii="Consolas"/><w:strike/></w:rPr><w:t>e</w:t></w:r></w:p></w:body></w:document>`;
+        const { blocks } = await parseDocx(zip({ 'word/document.xml': doc, 'word/_rels/document.xml.rels': rels }));
+        expect(blocks).toEqual([{
+            type: 'paragraph', text: 'a bcde',
+            runs: [{ text: 'a ' }, { text: 'b', bold: true }, { text: 'c', href: 'https://example.com/a' }, { text: 'd' }, { text: 'e', strike: true, code: true }],
+        }]);
+    });
+
+    it('reads pictures by content, skipping disguised, external and fallback copies', async () => {
+        const blip = (id: string) => `<w:drawing><wp:docPr descr="Chart"/><a:blip r:embed="${id}"/></w:drawing>`;
+        const doc = `<w:document><w:body><w:p><w:r><w:t>Before</w:t><mc:AlternateContent><mc:Choice>${blip('pic')}</mc:Choice>
+            <mc:Fallback><w:pict><v:imagedata r:id="pic"/></w:pict></mc:Fallback></mc:AlternateContent>${blip('fake')}${blip('remote')}</w:r></w:p></w:body></w:document>`;
+        const { blocks } = await parseDocx(zip({
+            'word/document.xml': doc, 'word/_rels/document.xml.rels': rels, 'word/media/image1.png': PNG, 'word/media/fake.png': '<html><script>1</script></html>',
+        }));
+        expect(blocks.map(block => block.type)).toEqual(['paragraph', 'image']);
+        expect(blocks[1]).toMatchObject({ image: { mime: 'image/png', alt: 'Chart' } });
+    });
+
+    it('keeps the text when a picture is over the size cap', async () => {
+        const huge = new Uint8Array(OFFICE_LIMITS.maxEntryBytes + 10);
+        huge.set(PNG);
+        const doc = '<w:document><w:body><w:p><w:r><w:t>Text</w:t><a:blip r:embed="pic"/></w:r></w:p></w:body></w:document>';
+        const preview = await parseDocx(zip({ 'word/document.xml': doc, 'word/_rels/document.xml.rels': rels, 'word/media/image1.png': huge }));
+        expect(preview).toMatchObject({ blocks: [{ type: 'paragraph', text: 'Text' }], truncated: true });
     });
 });

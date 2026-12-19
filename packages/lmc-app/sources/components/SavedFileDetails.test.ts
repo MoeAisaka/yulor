@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
 vi.mock('@/sync/apiFileAssets', () => ({ ...api, FILE_PREVIEW_LIMIT: 16 * 1024 * 1024 }));
-vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web' } }));
+vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web', select: (options: any) => options.web ?? options.default } }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { colors: {} } }) }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/FileIcon', () => ({ FileIcon: () => null }));
@@ -23,6 +23,8 @@ vi.mock('@/sync/storage', () => ({ useAllSessions: () => [], useAllMachines: () 
 vi.mock('@/sync/apiAccounts', () => ({ accountMe: vi.fn(() => Promise.resolve({ capabilities: { fileSharing: false } })) }));
 vi.mock('@/components/lmc/DownloadToMachineDialog', () => ({ openDownloadToMachineDialog: openDownloadDialogSpy }));
 vi.mock('@/components/lmc/ResourceSharingDialog', () => ({ openResourceSharing: vi.fn() }));
+
+vi.mock('@/components/CodeEditor', () => ({ CodeEditor: 'MockEditor' }));
 
 import { SavedFileDetails } from './SavedFileDetails';
 
@@ -84,6 +86,7 @@ describe('saved file overlay content', () => {
         api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, name, mimeType } });
         api.fileAssetBlob.mockResolvedValue(new Blob([text]));
         await mount();
+        await act(async () => { await vi.dynamicImportSettled(); });
         expect(renderer.root.findAllByType('MarkdownView')).toHaveLength(0);
         expect(renderer.root.findAllByType('Text').some((node: any) => node.props.children === text)).toBe(true);
     });
@@ -96,13 +99,35 @@ describe('saved file overlay content', () => {
         expect(renderer.root.findAllByType('td').map((node: any) => node.props.children)).toEqual(['Name', 'Status', 'Yulor', 'Ready']);
     });
 
-    it('uses the built-in PDF reader with a normalized PDF Blob', async () => {
+    it('falls back to the built-in PDF reader with a normalized PDF Blob when pdf.js cannot load', async () => {
         api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, name: 'report.pdf', mimeType: 'application/octet-stream' } });
         api.fileAssetBlob.mockResolvedValue(new Blob(['%PDF-1.7\n']));
         const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report');
         await mount();
         expect((url.mock.calls[0][0] as Blob).type).toBe('application/pdf');
         expect(renderer.root.findByType('iframe').props).toMatchObject({ src: 'blob:report', title: 'report.pdf' });
+    });
+
+    it('frames code with language, line count, copy and search once the editor has loaded', async () => {
+        vi.stubGlobal('document', {});
+        api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, name: 'main.rs', mimeType: 'text/plain' } });
+        api.fileAssetBlob.mockResolvedValue(new Blob(['fn main() {\n}']));
+        await mount();
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(renderer.root.findByType('MockEditor').props).toMatchObject({ value: 'fn main() {\n}', language: 'rust', readOnly: true, wordWrap: true });
+        const output = JSON.stringify(renderer.toJSON());
+        expect(output).toContain('rust');
+        expect(output).toContain('2 lines');
+        const button = (label: string) => renderer.root.findAllByType('button').find((node: any) => node.props['aria-label'] === label);
+        await act(async () => { button('Copy').props.onClick(); });
+        expect(clipboard).toHaveBeenCalledWith('fn main() {\n}');
+        expect(button('Copied')).toBeTruthy();
+    });
+
+    it('applies the limit of the file kind and names it', async () => {
+        api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, name: 'a.pdf', mimeType: 'application/pdf', size: 17 * 1024 * 1024 } });
+        await mount();
+        expect(JSON.stringify(renderer.toJSON())).toContain('File exceeds 16 MiB');
     });
 
     it('does not embed a mislabeled PDF as active content', async () => {

@@ -1,6 +1,6 @@
 import type { MarkdownSpan, MarkdownSpanStyle, MarkdownSpanTone } from "./parseMarkdown";
 import { toneFromAttributes } from "./markdownTones";
-import { findFileReferences, parseFileReference } from "./linkUtils";
+import { findFileReferences, inlineCodeFileTarget } from "./linkUtils";
 import { latexToPlainText, matchInlineMathAt } from "./mathUtils";
 
 const ASCII_WORD = /[A-Za-z0-9]/;
@@ -564,7 +564,7 @@ function tokenizeInline(
                 if (ticks > 1 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) {
                     code = code.slice(1, -1);
                 }
-                const targetUrl = inheritedUrl ?? (parseFileReference(code) ? code : null);
+                const targetUrl = inheritedUrl ?? inlineCodeFileTarget(code);
                 appendSpan(spans, mergeStyles(inheritedStyles, 'code'), code, targetUrl);
                 i = closeCode + ticks;
                 continue;
@@ -624,7 +624,7 @@ function tokenizeInline(
                     if (isCodeTag) {
                         flush();
                         const decoded = decodeHtmlEntities(inner);
-                        const targetUrl = inheritedUrl ?? (parseFileReference(decoded) ? decoded : null);
+                        const targetUrl = inheritedUrl ?? inlineCodeFileTarget(decoded);
                         appendSpan(spans, mergeStyles(inheritedStyles, 'code'), decoded, targetUrl);
                         i = closed.afterClose;
                         continue;

@@ -32,6 +32,7 @@ import { startNativeInteractiveProcess, type NativeHook } from './interactivePro
 import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeStaleResumeChoice, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 import { isHub } from '@/modules/orchestration/hubGuard';
+import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { detectSystemPrompt, systemPromptHint } from '@/modules/diagnostics/systemDiagnostics';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
@@ -162,6 +163,42 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let deliveryOutputRevision = 0;
     let deliveryGeneration = 0;
     let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let workerDeliveryStallTimer: ReturnType<typeof setTimeout> | undefined;
+    const WORKER_DELIVERY_STALL_MS = 30_000;
+    const customTmp = session.claudeEnvVars?.TMPDIR?.trim() || globalThis.process.env.TMPDIR?.trim();
+    const baseTmp = customTmp || tmpdir();
+    const spilledPromptPaths: string[] = [];
+    const LOCAL_NATIVE_COMMAND_RE = /^\s*(?:!|\/[a-z][\w:-]*(?:\s|$))/i;
+    const prepareNativePasteText = (rawText: string): string => {
+        if (rawText.length <= NATIVE_TEXT_LIMIT) return rawText;
+        // Genuine local slash/bang commands must reach Claude verbatim and cannot be spilled into a file read.
+        // Code starting with `/*` or `//` or absolute file paths like `/Volumes/...` still spill cleanly.
+        if (LOCAL_NATIVE_COMMAND_RE.test(rawText)) return rawText;
+        if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
+        const spillPath = join(baseTmp, `lmc-claude-long-msg-${globalThis.process.pid}-${randomUUID()}.md`);
+        try {
+            writeFileSync(spillPath, rawText, { mode: 0o600, flag: 'wx' });
+        } catch (err) {
+            try { unlinkSync(spillPath); } catch { /* best-effort cleanup of partial file */ }
+            throw err;
+        }
+        spilledPromptPaths.push(spillPath);
+        while (spilledPromptPaths.length > 64) {
+            const oldest = spilledPromptPaths.shift();
+            if (oldest) { try { unlinkSync(oldest); } catch { /* best-effort */ } }
+        }
+        const headerLines = rawText
+            .split('\n')
+            .map(line => line.trim())
+            .filter(Boolean)
+            .slice(0, 3);
+        const keepHeader = headerLines[0] && /^\[(?:from |task )/i.test(headerLines[0])
+            ? `${headerLines.join('\n').slice(0, 240)}\n\n`
+            : '';
+        return sanitizeNativeText(
+            `${keepHeader}[超长消息共 ${rawText.length} 字符，超过原生终端单次粘贴上限，完整原文已保存至 ${spillPath}。请立即调用 Read 工具完整读取该文件，并严格按照文件中的全部要求执行。]`,
+        );
+    };
     let deliveryBlocked = false;
     let blockedKey: string | null = null;
     let interruptRevision: number | null = null;
@@ -250,8 +287,37 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             ? `引擎进程没有响应，${noun}输入已在终端缓冲中，进程恢复后会自行提交；不会重发，也不会恢复进队列。`
             : `${noun}尚未确认送达，请在原生控制窗口查看；不会自动重复发送。`)
             + systemPromptHint(diagnostic, session.client.getMetadata()?.host));
+        if (kind === 'message' && isWorkerSession() && stillPending() && !stopped && !fallbackTriggered && !LOCAL_NATIVE_COMMAND_RE.test(pendingText)) {
+            if (workerDeliveryStallTimer) clearTimeout(workerDeliveryStallTimer);
+            workerDeliveryStallTimer = setTimeout(() => {
+                workerDeliveryStallTimer = undefined;
+                if (generation !== deliveryGeneration || !stillPending() || stopped || fallbackTriggered) return;
+                // Terminate the frozen PTY before reporting `blocked` so buffered input can never
+                // execute later or collide with subsequent queued tasks. Remaining queued items stay
+                // untouched for the headless SDK fallback to execute cleanly.
+                fallbackTriggered = true;
+                exitPurpose = 'switch';
+                session.nativeFallback = true;
+                if (session.nativeUnwritten) session.sessionId = null;
+                const stuckKeys = pending.map(item => item.key);
+                if (pendingText.trim()) {
+                    echoes.push(pendingText.trim());
+                    if (echoes.length > 32) echoes.shift();
+                }
+                pending = []; pendingText = '';
+                progress.setBusy(false);
+                if (stuckKeys.length) session.client.sendSessionEvent({ type: 'queue-released', keys: stuckKeys });
+                warn(`工作节点原生终端投递超时未确认（${reason}），已终止卡死终端并向中枢汇报阻塞状态，后续任务将切至后台无头模式执行。`);
+                process?.kill?.();
+                session.onTurnFailure?.(`Native terminal delivery stalled (${reason}) without confirmation; terminated frozen PTY`);
+            }, WORKER_DELIVERY_STALL_MS);
+        }
     };
-    const clearDelivery = () => { deliveryGeneration++; publishEngineDiagnostic(session.client, 'delivery', undefined); };
+    const clearDelivery = () => {
+        deliveryGeneration++;
+        if (workerDeliveryStallTimer) { clearTimeout(workerDeliveryStallTimer); workerDeliveryStallTimer = undefined; }
+        publishEngineDiagnostic(session.client, 'delivery', undefined);
+    };
     const finishGuidance = (current: NativeGuidance, confirmed: boolean, timedOut = false) => {
         if (current.timer) clearTimeout(current.timer);
         if (confirmed) {
@@ -646,6 +712,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             // Local commands may acknowledge through their transcript rather
             // than UserPromptSubmit. Watch before writing; never resend a timeout.
             if (pendingText.startsWith('/goal ') || /^\s*!/.test(pendingText)) void scanner.onNewSession(id);
+            pendingText = prepareNativePasteText(pendingText);
             const bytes = encodeNativeInput({ type: 'text', text: pendingText });
             session.onTurnStarted?.(text);
             deliveryStartedAt = Date.now();
@@ -666,13 +733,27 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             }, 5000);
             // Only native submit/command transcript acknowledges consumption. A timeout cannot
             // establish non-delivery, so it must never trigger an automatic retry.
-        } catch {
+        } catch (error) {
             if (!pasted) {
-                blockedKey = pending[0]?.key ?? null;
-                for (const item of pending.slice().reverse()) session.queue.restore(item);
-                pending = []; pendingText = ''; phase = 'idle'; deliveryBlocked = true;
-                progress.setBusy(false);
-                warn('排在最前的这条消息无法交付到原生终端（通常是文字过长），已保留在队列。撤回它之后，后面的消息会照常发送。');
+                const rawRejectedText = pending.map(item => item.message).join('\n\n');
+                const rejectedTask = isWorkerSession() ? extractTaskTargetFromPrompt(rawRejectedText) : null;
+                if (rejectedTask) {
+                    const detail = error instanceof Error ? error.message : String(error);
+                    const rejectedKeys = pending.map(item => item.key);
+                    pending = []; pendingText = ''; phase = 'idle';
+                    progress.setBusy(false);
+                    if (rejectedKeys.length) session.client.sendSessionEvent({ type: 'queue-released', keys: rejectedKeys });
+                    session.onTurnStarted?.(rawRejectedText);
+                    warn('工作节点向原生终端投递任务失败，已自动向中枢汇报阻塞状态。');
+                    session.onTurnFailure?.(`Native terminal delivery rejected: ${detail}`);
+                    schedule();
+                } else {
+                    blockedKey = pending[0]?.key ?? null;
+                    for (const item of pending.slice().reverse()) session.queue.restore(item);
+                    pending = []; pendingText = ''; phase = 'idle'; deliveryBlocked = true;
+                    progress.setBusy(false);
+                    warn('排在最前的这条消息无法交付到原生终端（通常是文字过长），已保留在队列。撤回它之后，后面的消息会照常发送。');
+                }
             } else {
                 phase = 'unconfirmed';
                 void reportDelivery('message', pending.map(item => item.key), deliveryStartedAt, 'unconfirmed', () => pending.length > 0).catch(() => {});
@@ -698,8 +779,6 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const userAppend = settings.appendSystemPrompt ? '\n' + settings.appendSystemPrompt : '';
         const fullAppendedPrompt = corePrompt + (rawCatalog ? '\n\n' + rawCatalog : '') + userAppend;
         const args: string[] = [];
-        const customTmp = session.claudeEnvVars?.TMPDIR?.trim() || globalThis.process.env.TMPDIR?.trim();
-        const baseTmp = customTmp || tmpdir();
         if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
         const candidateAppendPath = join(baseTmp, `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
         try {
@@ -887,8 +966,14 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     const late = refusal();
                     if (late) return { steered: false, reason: late };
                 }
-                const steerText = sanitizeNativeText(item.message + attachmentNote);
-                if (!steerText.trim()) return { steered: false, reason: 'refused' };
+                const steerRaw = sanitizeNativeText(item.message + attachmentNote);
+                if (!steerRaw.trim()) return { steered: false, reason: 'refused' };
+                let steerText: string;
+                try {
+                    steerText = prepareNativePasteText(steerRaw);
+                } catch {
+                    return { steered: false, reason: 'refused' };
+                }
                 // Validate before any write: failures here may safely restore.
                 const bytes = encodeNativeInput({ type: 'text', text: steerText });
                 let resolve!: NativeGuidance['resolve'];
@@ -938,8 +1023,13 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const result = await process.exit;
         exitGuard.exited(result.exitCode);
         if (fallbackTriggered) return 'switch';
-        if (result.exitCode !== 0) warn(`原生 Claude 已退出（${result.exitCode}），未自动重发未确认消息。`);
-        return result.exitCode === 0 && !pending.length && !guidance ? exitPurpose : 'exit';
+        if (result.exitCode !== 0 || result.signal) {
+            warn(`原生 Claude 已退出（${result.signal ? `signal ${result.signal}` : result.exitCode}），未自动重发未确认消息。`);
+            if (pending.length > 0 && isWorkerSession()) {
+                session.onTurnFailure?.(`Native Claude exited unexpectedly (code=${result.exitCode}, signal=${result.signal ?? 'none'}) while delivering a task`);
+            }
+        }
+        return result.exitCode === 0 && !result.signal && !pending.length && !guidance ? exitPurpose : 'exit';
     } catch (error) {
         if (process) throw error;
         warn('原生进程未能启动，已返回普通模式：' + String(error));
@@ -947,6 +1037,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     } finally {
         stopped = true; exitGuard.exited(-1); stopWatchingConfiguration(); permissions.reset();
         pendingHookAttention.clear(); attention.stop();
+        while (spilledPromptPaths.length) {
+            const spillPath = spilledPromptPaths.pop();
+            if (spillPath) { try { unlinkSync(spillPath); } catch { /* best-effort cleanup */ } }
+        }
         if (tempMcpConfigPath) {
             try { unlinkSync(tempMcpConfigPath); } catch { /* best-effort cleanup */ }
             tempMcpConfigPath = null;

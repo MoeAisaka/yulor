@@ -1,24 +1,85 @@
 import { isBinaryExtension, resolveFileImageMime } from './fileKinds';
 import { parseDocx, parseXlsx, type DocxPreview, type XlsxPreview } from './officePreview';
+import type { PptxPreview } from './pptxPreview';
+import { isRichTextKind, type RichTextKind } from './richTextKinds';
+import { looksLikeSvg } from './svgSniff';
+import { decodeTextBytes } from './textBytes';
+import type { ArchivePreview } from './archivePreview';
+import type { EpubPreview } from './epubPreview';
+import type { XmindPreview } from './xmindPreview';
 
-export type FilePreviewKind = 'markdown' | 'text' | 'html' | 'csv' | 'tsv' | 'image' | 'pdf'
-    | 'xlsx' | 'docx' | 'svg' | 'audio' | 'video' | 'json';
+export { FILE_PREVIEW_LIMITS, formatPreviewLimit, resolveFilePreviewLimit } from './filePreviewLimits';
+export { looksLikeSvg };
+
 type UrlKind = 'image' | 'pdf' | 'svg' | 'audio' | 'video';
-type TextKind = Exclude<FilePreviewKind, UrlKind | 'xlsx' | 'docx' | 'json'>;
+type DocumentKind = 'xlsx' | 'docx' | 'pptx' | 'xls' | 'odt' | 'ods' | 'odp' | 'rtf';
+/** Containers and assets read as bytes. */
+type PackageKind = 'archive' | 'xmind' | 'epub' | 'lottie' | 'font';
+type TextKind = 'markdown' | 'text' | 'html' | 'csv' | 'tsv';
+export type FilePreviewKind = TextKind | 'json' | UrlKind | DocumentKind | PackageKind | RichTextKind;
+/**
+ * Parsed preview. Several formats share one shape: `.xls`/`.ods` become an
+ * `xlsx` workbook, `.odt`/`.rtf` a `docx` document and `.odp` a `pptx` deck.
+ * `blob` lets the PDF viewer read the bytes without a second fetch.
+ * Rich text kinds carry their source; the viewer parses it when it opens, so
+ * the workspace panel can show the same preview for text being edited.
+ */
 export type FilePreviewData =
     | { kind: TextKind; text: string }
     | { kind: 'json'; text: string; value: unknown; valid: boolean; lines: boolean }
-    | { kind: UrlKind; url: string; mime?: string }
+    | { kind: UrlKind; url: string; mime?: string; blob?: Blob }
+    | { kind: RichTextKind; text: string; bytes?: Uint8Array }
+    | { kind: 'lottie' | 'font'; data: ArrayBuffer }
     | XlsxPreview
-    | DocxPreview;
+    | DocxPreview
+    | PptxPreview
+    | ArchivePreview
+    | XmindPreview
+    | EpubPreview;
+
+const BINARY_KINDS: ReadonlySet<FilePreviewKind> = new Set<FilePreviewKind>([
+    'image', 'pdf', 'svg', 'audio', 'video', 'xlsx', 'docx', 'pptx', 'xls', 'odt', 'ods', 'odp', 'rtf',
+    'archive', 'xmind', 'epub', 'lottie', 'font',
+]);
 
 /** Kinds read as bytes (not UTF-8 text): callers must not route them through a text viewer. */
 export function isBinaryPreviewKind(kind: FilePreviewKind | null | undefined): boolean {
-    return kind === 'image' || kind === 'pdf' || kind === 'svg' || kind === 'audio' || kind === 'video' || kind === 'xlsx' || kind === 'docx';
+    return Boolean(kind && BINARY_KINDS.has(kind));
 }
 
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const DOCUMENT_MIMES: Record<string, DocumentKind> = {
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'application/vnd.ms-excel': 'xls',
+    'application/vnd.oasis.opendocument.text': 'odt',
+    'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+    'application/vnd.oasis.opendocument.presentation': 'odp',
+    'application/rtf': 'rtf',
+    'text/rtf': 'rtf',
+};
+const DOCUMENT_EXTENSIONS: Record<string, DocumentKind> = {
+    xlsx: 'xlsx', xlsm: 'xlsx', docx: 'docx', docm: 'docx', pptx: 'pptx', pptm: 'pptx', ppsx: 'pptx',
+    xls: 'xls', odt: 'odt', ods: 'ods', odp: 'odp', rtf: 'rtf',
+};
+const PACKAGE_EXTENSIONS: Record<string, PackageKind> = {
+    zip: 'archive', tar: 'archive', tgz: 'archive', gz: 'archive',
+    xmind: 'xmind', epub: 'epub', lottie: 'lottie', woff: 'font', woff2: 'font', ttf: 'font', otf: 'font',
+};
+const PACKAGE_MIMES: Record<string, PackageKind> = {
+    'application/zip': 'archive', 'application/x-zip-compressed': 'archive', 'application/x-tar': 'archive',
+    'application/gzip': 'archive', 'application/x-gzip': 'archive', 'application/epub+zip': 'epub',
+    'font/woff': 'font', 'font/woff2': 'font', 'font/ttf': 'font', 'font/otf': 'font',
+};
+const RICH_TEXT_EXTENSIONS: Record<string, RichTextKind> = {
+    ipynb: 'ipynb', har: 'har', diff: 'diff', patch: 'diff', yaml: 'structured', yml: 'structured', toml: 'structured', xml: 'structured', plist: 'structured',
+    log: 'log', mmd: 'mermaid', mermaid: 'mermaid', excalidraw: 'excalidraw', drawio: 'drawio', dio: 'drawio',
+    eml: 'eml', ics: 'ics', vcf: 'vcf', srt: 'subtitle', vtt: 'subtitle', ass: 'subtitle', ssa: 'subtitle',
+};
+const RICH_TEXT_MIMES: Record<string, RichTextKind> = {
+    'message/rfc822': 'eml', 'text/calendar': 'ics', 'text/vcard': 'vcf', 'text/x-vcard': 'vcf', 'text/vtt': 'subtitle', 'application/x-subrip': 'subtitle',
+    'application/x-ipynb+json': 'ipynb', 'application/xml': 'structured', 'text/xml': 'structured', 'application/yaml': 'structured', 'application/x-yaml': 'structured', 'application/toml': 'structured',
+};
 const AUDIO_TYPES: Record<string, string> = {
     mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
     m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', weba: 'audio/webm',
@@ -54,43 +115,12 @@ export function parseJsonPreview(text: string, lines: boolean): { value: unknown
     }
 }
 
-/** Linear-time SVG header detector (no backtracking on repeated XML comments). */
-export function looksLikeSvg(head: string): boolean {
-    let i = head.startsWith('\uFEFF') ? 1 : 0;
-    const len = head.length;
-    const skipWs = () => {
-        while (i < len && head.charCodeAt(i) <= 32) i += 1;
-    };
-    while (i < len) {
-        skipWs();
-        if (head.startsWith('<?', i)) {
-            const end = head.indexOf('?>', i + 2);
-            if (end < 0) return false;
-            i = end + 2;
-            continue;
-        }
-        if (head.startsWith('<!--', i)) {
-            const end = head.indexOf('-->', i + 4);
-            if (end < 0) return false;
-            i = end + 3;
-            continue;
-        }
-        if (head.slice(i, i + 9).toUpperCase() === '<!DOCTYPE') {
-            const end = head.indexOf('>', i + 9);
-            if (end < 0) return false;
-            i = end + 1;
-            continue;
-        }
-        break;
-    }
-    skipWs();
-    if (head.slice(i, i + 4).toLowerCase() !== '<svg') return false;
-    const next = head[i + 4];
-    return next === '>' || next === '/' || (next !== undefined && next.charCodeAt(0) <= 32);
-}
-
-const literalExtensions = new Set('txt log json jsonl yaml yml toml ini conf xml css js jsx mjs cjs ts tsx py sh bash zsh sql go rs java kt swift c h cpp php rb diff patch rst'.split(' '));
-const literalNames = new Set(['dockerfile', 'makefile', '.gitignore', '.gitattributes']);
+const literalExtensions = new Set((
+    'txt json jsonl ini conf cfg css scss less js jsx mjs cjs mts cts ts tsx py sh bash zsh sql go rs java kt kts swift'
+    + ' c h cc cxx cpp hpp php rb rst vue svelte prisma proto graphql gql tf hcl env properties lock gradle cmake nix zig lua r dart'
+    + ' scala ex exs clj hs ml sol wgsl glsl'
+).split(' '));
+const literalNames = new Set(['dockerfile', 'makefile', '.gitignore', '.gitattributes', '.editorconfig', '.npmrc', '.dockerignore']);
 
 function normalizedMime(mime: string) {
     return mime.split(';', 1)[0].trim().toLowerCase();
@@ -105,8 +135,13 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     const ext = extension(name);
     if (mime === 'application/pdf') return 'pdf';
     if (mime === 'image/svg+xml' || ext === 'svg') return 'svg';
-    if (mime === XLSX_MIME || ext === 'xlsx') return 'xlsx';
-    if (mime === DOCX_MIME || ext === 'docx') return 'docx';
+    // Windows registers `application/vnd.ms-excel` for .csv too, so a known
+    // document extension wins and the legacy MIME never overrides a text name.
+    if (Object.hasOwn(DOCUMENT_EXTENSIONS, ext)) return DOCUMENT_EXTENSIONS[ext];
+    if (Object.hasOwn(DOCUMENT_MIMES, mime) && !['csv', 'tsv', 'txt'].includes(ext)) return DOCUMENT_MIMES[mime];
+    if (Object.hasOwn(PACKAGE_EXTENSIONS, ext)) return PACKAGE_EXTENSIONS[ext];
+    if (/\.(drawio|dio)\.xml$/i.test(name)) return 'drawio';
+    if (Object.hasOwn(RICH_TEXT_EXTENSIONS, ext)) return RICH_TEXT_EXTENSIONS[ext];
     const media = resolveMediaMime(name, mimeType);
     if (media) return media.startsWith('video/') ? 'video' : 'audio';
     if (resolveFileImageMime('', mime)) return 'image';
@@ -118,9 +153,14 @@ export function getFilePreviewKind(name: string, mimeType = ''): FilePreviewKind
     if (ext === 'csv' || mime === 'text/csv') return 'csv';
     if (['json', 'jsonl', 'ndjson'].includes(ext) || mime === 'application/json' || mime === 'application/x-ndjson') return 'json';
     if (isBinaryExtension(name)) return null;
+    // Generic metadata only decides for names that say nothing themselves.
+    if (!literalExtensions.has(ext)) {
+        if (Object.hasOwn(PACKAGE_MIMES, mime)) return PACKAGE_MIMES[mime];
+        if (Object.hasOwn(RICH_TEXT_MIMES, mime)) return RICH_TEXT_MIMES[mime];
+    }
     const base = name.split(/[/\\]/).pop()?.toLowerCase() ?? '';
-    if (mime.startsWith('text/') || /^application\/(json|xml|x-yaml|yaml)$/.test(mime) ||
-        literalExtensions.has(ext) || literalNames.has(base)) return 'text';
+    if (mime.startsWith('text/') ||
+        literalExtensions.has(ext) || literalNames.has(base) || base.startsWith('.env.')) return 'text';
     return null;
 }
 
@@ -129,7 +169,8 @@ export async function readFilePreview(blob: Blob, kind: FilePreviewKind, name: s
         // The native PDF reader requires a non-sandboxed frame. Never send it
         // arbitrary HTML or a Blob whose active content type came from metadata.
         if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error('Invalid PDF');
-        return { kind, url: URL.createObjectURL(blob.slice(0, blob.size, 'application/pdf')) };
+        const pdf = blob.slice(0, blob.size, 'application/pdf');
+        return { kind, url: URL.createObjectURL(pdf), blob: pdf };
     }
     if (kind === 'image') {
         const mime = resolveFileImageMime(name, mimeType, true);
@@ -148,6 +189,24 @@ export async function readFilePreview(blob: Blob, kind: FilePreviewKind, name: s
     }
     if (kind === 'xlsx') return parseXlsx(new Uint8Array(await blob.arrayBuffer()));
     if (kind === 'docx') return parseDocx(new Uint8Array(await blob.arrayBuffer()));
+    // The rarer parsers load only when a file of that kind is opened.
+    if (kind === 'pptx') return (await import('./pptxPreview')).parsePptx(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'xls') return (await import('./xlsPreview')).parseXls(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'odt' || kind === 'ods' || kind === 'odp') {
+        const odf = await import('./odfRtfPreview');
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        return kind === 'odt' ? odf.parseOdt(bytes) : kind === 'ods' ? odf.parseOds(bytes) : odf.parseOdp(bytes);
+    }
+    if (kind === 'rtf') return (await import('./odfRtfPreview')).parseRtf(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'archive') return (await import('./archivePreview')).parseArchive(new Uint8Array(await blob.arrayBuffer()), name);
+    if (kind === 'xmind') return (await import('./xmindPreview')).parseXmind(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'epub') return (await import('./epubPreview')).parseEpub(new Uint8Array(await blob.arrayBuffer()));
+    if (kind === 'lottie' || kind === 'font') return { kind, data: await blob.arrayBuffer() };
+    if (isRichTextKind(kind)) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        // Mail parts declare their own encodings, so the parser needs the original bytes.
+        return kind === 'eml' ? { kind, text: decodeTextBytes(bytes), bytes } : { kind, text: decodeTextBytes(bytes) };
+    }
     if (kind === 'json') {
         const text = await blob.text();
         const lines = /\.(jsonl|ndjson)$/i.test(name) || normalizedMime(mimeType) === 'application/x-ndjson';

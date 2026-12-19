@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
     detectExternalScriptRefs,
+    formatPreviewLimit,
+    resolveFilePreviewLimit,
     getFilePreviewKind,
     INTERACTIVE_HTML_CSP,
     interactiveHtmlPreview,
@@ -32,7 +34,46 @@ describe('getFilePreviewKind', () => {
         expect(getFilePreviewKind('a.html')).toBe('html');
         expect(getFilePreviewKind('a.csv')).toBe('csv');
         expect(getFilePreviewKind('a.ts')).toBe('text');
-        expect(getFilePreviewKind('a.zip')).toBeNull();
+        expect(getFilePreviewKind('a.rar')).toBeNull();
+    });
+
+    it('classifies the office, OpenDocument and source formats', () => {
+        for (const kind of ['pptx', 'xls', 'odt', 'ods', 'odp', 'rtf'] as const) {
+            expect(getFilePreviewKind(`a.${kind}`)).toBe(kind);
+            expect(isBinaryPreviewKind(kind)).toBe(true);
+        }
+        expect(getFilePreviewKind('x', 'application/vnd.ms-excel')).toBe('xls');
+        // Windows labels CSV uploads as Excel.
+        expect(getFilePreviewKind('data.csv', 'application/vnd.ms-excel')).toBe('csv');
+        for (const name of ['a.vue', 'schema.prisma', 'main.tf', '.env.local']) expect(getFilePreviewKind(name)).toBe('text');
+        expect(getFilePreviewKind('a.pcap')).toBeNull();
+    });
+
+    it('classifies archives, diagrams, data, mail and media side files', () => {
+        const kinds = {
+            archive: ['a.zip', 'a.tar', 'a.tar.gz', 'a.tgz', 'app.log.gz'], xmind: ['a.xmind'], epub: ['a.epub'], lottie: ['a.lottie'], font: ['a.woff', 'a.woff2', 'a.ttf', 'a.otf'],
+            mermaid: ['a.mmd', 'a.mermaid'], excalidraw: ['a.excalidraw'], drawio: ['a.drawio', 'a.dio', 'a.drawio.xml'], ipynb: ['a.ipynb'], har: ['a.har'], diff: ['a.diff', 'a.patch'],
+            structured: ['a.yaml', 'a.yml', 'a.toml', 'a.xml', 'Info.plist'], log: ['a.log'], eml: ['a.eml'], ics: ['a.ics'], vcf: ['a.vcf'], subtitle: ['a.srt', 'a.vtt', 'a.ass'],
+        };
+        for (const [kind, names] of Object.entries(kinds)) for (const name of names) {
+            expect(getFilePreviewKind(name), name).toBe(kind);
+            expect(getFilePreviewKind(name, 'application/octet-stream'), name).toBe(kind);
+            expect(isBinaryPreviewKind(kind as never), kind).toBe(['archive', 'xmind', 'epub', 'lottie', 'font'].includes(kind));
+        }
+        expect(getFilePreviewKind('download', 'application/zip')).toBe('archive');
+        expect(getFilePreviewKind('report.docx', 'application/zip')).toBe('docx');
+        expect(getFilePreviewKind('notes.txt', 'text/xml')).toBe('text');
+        expect(resolveFilePreviewLimit('archive')).toBe(48 * 1024 * 1024);
+        expect(resolveFilePreviewLimit('log')).toBe(32 * 1024 * 1024);
+    });
+
+    it('tiers the size limits and lets an explicit limit win', () => {
+        const mib = 1024 * 1024;
+        expect(['markdown', 'rtf', 'json', null].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([32, 32, 32, 32].map(n => n * mib));
+        expect(['docx', 'xls', 'odp'].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([48, 48, 48].map(n => n * mib));
+        expect(['pdf', 'image', 'svg', 'audio', 'video'].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([100, 100, 100, 100, 100].map(n => n * mib));
+        expect(resolveFilePreviewLimit('pdf', 16 * mib)).toBe(16 * mib);
+        expect(formatPreviewLimit(48 * mib)).toBe('48');
     });
 
     it('marks byte-based kinds', () => {
@@ -61,6 +102,13 @@ describe('readFilePreview', () => {
         expect('mime' in audio && audio.mime).toBe('audio/mpeg');
         await expect(readFilePreview(new Blob(['x']), 'video', 'a.mp3')).rejects.toThrow();
         expect(resolveMediaMime('a.bin', 'text/html')).toBeUndefined();
+    });
+
+    it('hands rich text to its viewer as source, and keeps the bytes of mail', async () => {
+        expect(await readFilePreview(new Blob(['a: 1']), 'structured', 'a.yaml')).toEqual({ kind: 'structured', text: 'a: 1' });
+        expect(await readFilePreview(new Blob([new Uint8Array([0xd6, 0xd0])]), 'subtitle', 'a.srt')).toEqual({ kind: 'subtitle', text: '\u4e2d' });
+        expect(await readFilePreview(new Blob(['x']), 'eml', 'a.eml')).toEqual({ kind: 'eml', text: 'x', bytes: new Uint8Array([120]) });
+        expect(await readFilePreview(new Blob(['x']), 'font', 'a.ttf')).toMatchObject({ kind: 'font', data: expect.any(ArrayBuffer) });
     });
 
     it('parses JSON and JSON Lines with a raw fallback', async () => {

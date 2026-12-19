@@ -8,6 +8,8 @@ import { fileSize } from '@/utils/fileSize';
 import { FileIcon } from '@/components/FileIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RichFilePreview } from '@/components/RichFilePreview';
+import { CodeTextPreview } from '@/components/preview/CodeTextPreview';
+import { formatPreviewLimit, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
 import { getFilePreviewKind, readFilePreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { SegmentedTabs } from '@/components/lmc/SegmentedTabs';
@@ -24,7 +26,7 @@ async function readPreview(file: OpenFileAsset, signal: AbortSignal) {
     const { name, mimeType } = file.manifest;
     const kind = getFilePreviewKind(name, mimeType);
     if (!kind) throw new Error(t('lmc.savedFiles.previewUnsupported'));
-    const blob = await fileAssetBlob(file, FILE_PREVIEW_LIMIT, undefined, signal);
+    const blob = await fileAssetBlob(file, resolveFilePreviewLimit(kind, FILE_PREVIEW_LIMIT), undefined, signal);
     return readFilePreview(blob, kind, name, mimeType);
 }
 
@@ -97,8 +99,11 @@ export function SavedFileDetails({ id }: { id: string }) {
     const eligible = sessions.filter(session => !!sessionCapabilities(session.metadata).persistentFiles);
     const titleOf = (sessionId: string) => { const session = sessions.find(s => s.id === sessionId); return session?.metadata?.name || session?.metadata?.summary?.text || sessionId; };
     const previewType = file && getFilePreviewKind(file.manifest.name, file.manifest.mimeType);
+    const previewLimit = resolveFilePreviewLimit(previewType, FILE_PREVIEW_LIMIT);
+    const previewLimitText = { limit: formatPreviewLimit(previewLimit) };
+    const tooLarge = Boolean(file && file.manifest.size > previewLimit);
     React.useEffect(() => {
-        if (!file || !previewType || Platform.OS !== 'web' || file.manifest.size > FILE_PREVIEW_LIMIT) return;
+        if (!file || !previewType || Platform.OS !== 'web' || tooLarge) return;
         const abort = new AbortController();
         controller.current = abort;
         let active = true;
@@ -108,7 +113,7 @@ export function SavedFileDetails({ id }: { id: string }) {
         }).catch(error => { if (active && error.name !== 'AbortError') setError(error.message); })
             .finally(() => { if (active) { busyRef.current = false; setBusy(''); } });
         return () => { active = false; abort.abort(); };
-    }, [file, previewType, loadingPreviewLabel]);
+    }, [file, previewType, tooLarge, loadingPreviewLabel]);
     return <SettingsMenuHost><View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface }}>
         <ScrollView contentContainerStyle={{ padding: 20, gap: 20 }}>
             {!file && !error && <ActivityIndicator />}
@@ -149,18 +154,18 @@ export function SavedFileDetails({ id }: { id: string }) {
                     {preview && Platform.OS === 'web' && (preview.kind === 'markdown'
                         ? <MarkdownView markdown={preview.text} presentation="prose" inferOptions={false} />
                         : preview.kind === 'text'
-                            ? <Text selectable style={{ color: theme.colors.text, fontSize: 14, lineHeight: 24.5 }}>{preview.text}</Text>
+                            ? <CodeTextPreview key={file.manifest.id} text={preview.text} name={file.manifest.name} />
                             : <RichFilePreview key={file.manifest.id} file={preview} name={file.manifest.name} />)}
-                    {previewType && Platform.OS === 'web' && file.manifest.size <= FILE_PREVIEW_LIMIT && !preview && !busy && button(t('lmc.savedFiles.loadPreview'), () => void run(loadingPreviewLabel, async () => {
+                    {previewType && Platform.OS === 'web' && !tooLarge && !preview && !busy && button(t('lmc.savedFiles.loadPreview'), () => void run(loadingPreviewLabel, async () => {
                         if (Platform.OS !== 'web') throw new Error(t('lmc.savedFiles.previewWebOnlyError'));
-                        if (file.manifest.size > FILE_PREVIEW_LIMIT) throw new Error(t('lmc.savedFiles.previewLimitError'));
+                        if (tooLarge) throw new Error(t('lmc.savedFiles.previewLimitError', previewLimitText));
                         controller.current = new AbortController();
                         const value = await readPreview(file, controller.current.signal);
                         if (alive.current && currentId.current === id) setPreview(value); else if ('url' in value) URL.revokeObjectURL(value.url);
                     }))}
                     {!previewType && <Text style={{ color: theme.colors.textSecondary, fontSize: 14, lineHeight: 21 }}>{t('lmc.savedFiles.previewUnsupported')}</Text>}
                     {previewType && Platform.OS !== 'web' && <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.savedFiles.previewWebOnly')}</Text>}
-                    {previewType && file.manifest.size > FILE_PREVIEW_LIMIT && <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.savedFiles.previewTooLarge')}</Text>}
+                    {previewType && tooLarge && <Text style={{ color: theme.colors.textSecondary }}>{t('lmc.savedFiles.previewTooLarge', previewLimitText)}</Text>}
                 </View>}
                 {tab === 'share' && <View nativeID={`${tabsId}-panel-share`} role={Platform.OS === 'web' ? 'tabpanel' : undefined} aria-labelledby={`${tabsId}-tab-share`} style={{ gap: 12 }}>
                     <Text style={{ fontSize: 16, fontWeight: '600', color: theme.colors.text }}>{t('lmc.savedFiles.expiringLinkTitle')}</Text>
