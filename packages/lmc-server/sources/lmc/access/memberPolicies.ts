@@ -78,6 +78,10 @@ export const MemberModelPolicySchema = z
  */
 /** Compute-pool id (same rule as `CLUSTER_POOL_ID_RE` in clusterStore.ts; kept here to avoid an import cycle). */
 export const MEMBER_CLUSTER_POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+/** Multi-pool scheduling strategy (same rule as `CLUSTER_MULTI_POOL_MODES` in clusterStore.ts). */
+export const MEMBER_MULTI_POOL_MODES = ['primary_first', 'best_fit'] as const;
+export type MemberMultiPoolMode = (typeof MEMBER_MULTI_POOL_MODES)[number];
+export const MAX_MEMBER_EXTRA_POOLS = 16;
 /** DingTalk department id as stored on bindings and department rows. */
 export const MEMBER_DEPARTMENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -86,10 +90,19 @@ export const MemberClusterAccessSchema = z
         enabled: z.boolean(),
         engines: z.array(z.enum(POLICY_ENGINES)).max(3),
         /**
-         * Member-level compute-pool override (v2.10.50). `null` / omitted = inherit the pool bound to the
+         * Member-level primary compute-pool override (v2.10.50). `null` / omitted = inherit the pool bound to the
          * member's DingTalk department (or `default`).
          */
         poolId: z.string().regex(MEMBER_CLUSTER_POOL_ID_RE).nullable().optional(),
+        /**
+         * Additional compute pools explicitly authorized by an administrator (v2.10.80).
+         * Members remain primarily attributed to their department/primary pool while able to run across these pools.
+         */
+        extraPoolIds: z.array(z.string().regex(MEMBER_CLUSTER_POOL_ID_RE)).max(MAX_MEMBER_EXTRA_POOLS).nullable().optional(),
+        /**
+         * Optional per-member override for multi-pool scheduling mode (`null`/omitted inherits cluster default).
+         */
+        multiPoolMode: z.enum(MEMBER_MULTI_POOL_MODES).nullable().optional(),
     })
     .strict();
 export type MemberClusterAccess = z.infer<typeof MemberClusterAccessSchema>;
@@ -97,15 +110,33 @@ export type MemberClusterAccess = z.infer<typeof MemberClusterAccessSchema>;
 export const DISABLED_CLUSTER_ACCESS: Readonly<MemberClusterAccess> = Object.freeze({ enabled: false, engines: [] });
 
 /**
- * The pool override survives while cluster access is switched off, so re-enabling access never
- * silently moves a member back to the department pool.
+ * Pool assignments and routing mode survive while cluster access is switched off, so re-enabling
+ * access never silently resets a member's pool grants back to defaults.
  */
 export function normalizeClusterAccess(raw?: MemberClusterAccess | null): MemberClusterAccess {
     const poolId = typeof raw?.poolId === 'string' && MEMBER_CLUSTER_POOL_ID_RE.test(raw.poolId) ? raw.poolId : null;
-    const pool = poolId ? { poolId } : {};
-    if (!raw || raw.enabled !== true) return { enabled: false, engines: [], ...pool };
+    const seen = new Set<string>();
+    const extraPoolIds: string[] = [];
+    if (Array.isArray(raw?.extraPoolIds)) {
+        for (const item of raw.extraPoolIds) {
+            if (typeof item !== 'string' || !MEMBER_CLUSTER_POOL_ID_RE.test(item)) continue;
+            if (item === poolId || seen.has(item)) continue;
+            seen.add(item);
+            extraPoolIds.push(item);
+            if (extraPoolIds.length >= MAX_MEMBER_EXTRA_POOLS) break;
+        }
+    }
+    const multiPoolMode: MemberMultiPoolMode | null = raw?.multiPoolMode && (MEMBER_MULTI_POOL_MODES as readonly string[]).includes(raw.multiPoolMode)
+        ? raw.multiPoolMode
+        : null;
+    const poolFields: Partial<MemberClusterAccess> = {
+        ...(poolId ? { poolId } : {}),
+        ...(extraPoolIds.length > 0 ? { extraPoolIds } : {}),
+        ...(multiPoolMode ? { multiPoolMode } : {}),
+    };
+    if (!raw || raw.enabled !== true) return { enabled: false, engines: [], ...poolFields };
     const engines = POLICY_ENGINES.filter((eng) => Array.isArray(raw.engines) && raw.engines.includes(eng));
-    return { enabled: true, engines, ...pool };
+    return { enabled: true, engines, ...poolFields };
 }
 
 /**
@@ -821,6 +852,37 @@ export const memberPolicyStore = {
     getClusterAccess(accountId: string): MemberClusterAccess {
         if (!SAFE_ID.test(accountId)) return { enabled: false, engines: [] };
         return normalizeClusterAccess(readState().accounts[accountId]?.clusterAccess);
+    },
+    /** Removes references to a deleted custom pool from every stored member policy so future unrelated edits never 404. */
+    pruneDeletedClusterPool(poolId: string, actorId: string): number {
+        if (!MEMBER_CLUSTER_POOL_ID_RE.test(poolId)) return 0;
+        const state = readStateForMutation();
+        let changed = 0;
+        const now = Date.now();
+        for (const [accountId, record] of Object.entries(state.accounts)) {
+            const access = record.clusterAccess;
+            if (!access) continue;
+            const hadPrimary = access.poolId === poolId;
+            const hadExtra = Array.isArray(access.extraPoolIds) && access.extraPoolIds.includes(poolId);
+            if (!hadPrimary && !hadExtra) continue;
+            const nextExtra = Array.isArray(access.extraPoolIds)
+                ? access.extraPoolIds.filter((id) => id !== poolId)
+                : undefined;
+            const nextAccess = normalizeClusterAccess({
+                ...access,
+                poolId: hadPrimary ? null : access.poolId,
+                extraPoolIds: nextExtra,
+            });
+            state.accounts[accountId] = {
+                ...record,
+                clusterAccess: nextAccess,
+                updatedAt: now,
+                updatedBy: SAFE_ID.test(actorId) ? actorId : 'system',
+            };
+            changed += 1;
+        }
+        if (changed > 0) writeState(state);
+        return changed;
     },
     getDepartmentOverrideId(accountId: string): string | null {
         if (!SAFE_ID.test(accountId)) return null;

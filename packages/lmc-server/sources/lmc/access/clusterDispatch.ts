@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { db } from '@/storage/db';
 import { AccessError, type AccountRole } from './policy';
-import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
-import { clusterBreakers, selectClusterHost, type ClusterEngine } from './clusterScheduler';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID, type ClusterMultiPoolMode } from './clusterStore';
+import { clusterBreakers, selectClusterHost, selectMultiPoolClusterHost, type ClusterEngine } from './clusterScheduler';
 import { readVaultMeta } from './clusterSessionSync';
 import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
-import { poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
+import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess, type AccountClusterPoolAccess } from './clusterPools';
 import { createAndDispatchSharedWorkerRun, type SharedRunBotContext } from './deviceRuns';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 
@@ -41,6 +41,8 @@ export interface ClusterRunResult {
     leaseEpoch: number;
     resolvedPoolId?: string;
     actualPoolId?: string;
+    usedExtraPool?: boolean;
+    routingMode?: ClusterMultiPoolMode;
     fallbackUsed?: boolean;
 }
 
@@ -109,36 +111,68 @@ export async function createClusterRun(input: {
         };
     }
 
-    // v2.10.50: members are scheduled strictly inside their own compute pool; admins across all pools.
-    // v2.10.72: if a custom pool enables `allowFallbackToDefault`, overflow to `default` ONLY when
-    // every primary pool node is unavailable/exhausted/tripped.
-    const poolId = input.poolId !== undefined ? input.poolId : await resolveAccountClusterPoolId(actor.userId, actor.role);
-    const primaryNodes = (await loadClusterNodes({ poolId })).filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
-    const primaryCandidates = await buildClusterCandidates(primaryNodes, body.engine, actor.userId);
+    // v2.10.50: members (including co_admins) are scheduled strictly inside their authorized pools;
+    // admins are unrestricted across all pools.
+    // v2.10.80: multi-pool members follow their effective routingMode (`primary_first` vs `best_fit`).
+    // Emergency overflow to `default` happens ONLY when all explicitly authorized pools have 0 healthy nodes.
+    const settings = clusterStore.getSettings();
+    const poolAccess: AccountClusterPoolAccess = input.poolId !== undefined
+        ? (input.poolId === null
+            ? {
+                unrestricted: true,
+                primaryPoolId: null,
+                extraPoolIds: [],
+                allowedPoolIds: null,
+                routingMode: settings.multiPoolRoutingMode,
+                routingModeSource: 'cluster_default',
+            }
+            : {
+                unrestricted: false,
+                primaryPoolId: input.poolId,
+                extraPoolIds: [],
+                allowedPoolIds: [input.poolId],
+                routingMode: settings.multiPoolRoutingMode,
+                routingModeSource: 'cluster_default',
+            })
+        : await resolveAccountClusterPoolAccess(actor.userId, actor.role);
+
+    const authorizedNodes = (await loadClusterNodes(clusterPoolLoadOpts(poolAccess)))
+        .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
+    const authorizedCandidates = await buildClusterCandidates(authorizedNodes, body.engine, actor.userId);
     const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
     const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
-    const selectFrom = (candidates: Awaited<ReturnType<typeof buildClusterCandidates>>) => selectClusterHost({
+    const activeBreakers = clusterBreakers.activeKeys();
+    const baseSelectionArgs = {
         engine: body.engine,
-        candidates,
-        activeBreakers: clusterBreakers.activeKeys(),
-        settings: clusterStore.getSettings(),
+        activeBreakers,
+        settings,
         modelMode: body.modelMode ?? null,
         preferredMachineId: actor.role === 'admin' ? (body.preferredMachineId ?? null) : null,
         requiredTags: actor.role === 'admin' ? (body.requiredTags ?? null) : null,
         preferredTags: mergedPreferredTags.length > 0 ? mergedPreferredTags : null,
+    };
+
+    const multiSelection = selectMultiPoolClusterHost({
+        ...baseSelectionArgs,
+        candidates: authorizedCandidates,
+        primaryPoolId: poolAccess.primaryPoolId,
+        extraPoolIds: poolAccess.extraPoolIds,
+        routingMode: poolAccess.routingMode,
     });
-    const primarySelection = selectFrom(primaryCandidates);
-    let nodes = primaryNodes;
-    let selection = primarySelection;
+    let nodes = authorizedNodes;
+    let selection = multiSelection.selection;
     let fallbackUsed = false;
 
-    const canFallback = poolAllowsFallbackToDefault(poolId);
+    const canFallback = !poolAccess.unrestricted
+        && !poolAccess.allowedPoolIds?.includes(DEFAULT_CLUSTER_POOL_ID)
+        && poolAllowsFallbackToDefault(poolAccess.primaryPoolId);
+
     if (selection.ranked.length === 0 && canFallback) {
         const defaultNodes = (await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID }))
             .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
         if (defaultNodes.length > 0) {
             const defaultCandidates = await buildClusterCandidates(defaultNodes, body.engine, actor.userId);
-            const fallbackSelection = selectFrom(defaultCandidates);
+            const fallbackSelection = selectClusterHost({ ...baseSelectionArgs, candidates: defaultCandidates });
             if (fallbackSelection.ranked.length > 0) {
                 nodes = defaultNodes;
                 selection = fallbackSelection;
@@ -149,6 +183,16 @@ export async function createClusterRun(input: {
 
     if (selection.ranked.length === 0) {
         const reasons = Object.values(selection.excluded);
+        const driftBlocked = reasons.length > 0 && reasons.some((r) => r === 'binding_drift_blocked')
+            && reasons.every((r) => r === 'binding_drift_blocked' || r === 'offline' || r === 'cli_missing' || r === 'engine_breaker');
+        if (driftBlocked) {
+            throw new AccessError(
+                503,
+                'cluster_binding_drift_blocked',
+                '目标订阅槽位存在出口或账号指纹漂移，已触发防串号拦断保护，请管理员核查绑定状态',
+                actor.role === 'admin' || actor.role === 'co_admin' ? { excluded: selection.excluded } : undefined,
+            );
+        }
         const egressBlocked = reasons.length > 0 && reasons.every((r) => (
             r === 'egress_unreachable' || r === 'egress_region_restricted' || r === 'engine_breaker' || r === 'offline' || r === 'cli_missing'
         )) && reasons.some((r) => r === 'egress_unreachable' || r === 'egress_region_restricted');
@@ -162,7 +206,7 @@ export async function createClusterRun(input: {
         );
     }
 
-    const attemptList: Array<{ machineId: string; nodeList: typeof primaryNodes; isFallback: boolean }> = selection.ranked
+    const attemptList: Array<{ machineId: string; nodeList: typeof authorizedNodes; isFallback: boolean }> = selection.ranked
         .slice(0, 3)
         .map((c) => ({ machineId: c.machineId, nodeList: nodes, isFallback: fallbackUsed }));
 
@@ -171,7 +215,7 @@ export async function createClusterRun(input: {
             .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
         if (defaultNodes.length > 0) {
             const defaultCandidates = await buildClusterCandidates(defaultNodes, body.engine, actor.userId);
-            const fallbackSelection = selectFrom(defaultCandidates);
+            const fallbackSelection = selectClusterHost({ ...baseSelectionArgs, candidates: defaultCandidates });
             for (const c of fallbackSelection.ranked.slice(0, 2)) {
                 if (!attemptList.some((a) => a.machineId === c.machineId)) {
                     attemptList.push({ machineId: c.machineId, nodeList: defaultNodes, isFallback: true });
@@ -202,8 +246,13 @@ export async function createClusterRun(input: {
                 ...(input.botContext ? { botContext: input.botContext } : {}),
             });
             const node = choice.nodeList.find((n) => n.machineId === choice.machineId);
-            const resolvedPoolId = poolId ?? clusterStore.getMachinePoolId(choice.machineId);
             const actualPoolId = choice.isFallback ? DEFAULT_CLUSTER_POOL_ID : clusterStore.getMachinePoolId(choice.machineId);
+            const resolvedPoolId = poolAccess.primaryPoolId ?? actualPoolId;
+            const usedExtraPool = !choice.isFallback
+                && !poolAccess.unrestricted
+                && poolAccess.primaryPoolId !== null
+                && actualPoolId !== poolAccess.primaryPoolId
+                && poolAccess.extraPoolIds.includes(actualPoolId);
             return {
                 sessionId,
                 state: 'active',
@@ -212,6 +261,8 @@ export async function createClusterRun(input: {
                 leaseEpoch: 1,
                 resolvedPoolId,
                 actualPoolId,
+                ...(usedExtraPool ? { usedExtraPool: true } : {}),
+                ...(poolAccess.extraPoolIds.length > 0 ? { routingMode: poolAccess.routingMode } : {}),
                 ...(choice.isFallback ? { fallbackUsed: true } : {}),
             };
         } catch (error) {

@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const api = vi.hoisted(() => ({ rebalance: vi.fn(), reset: vi.fn(), move: vi.fn(), alert: vi.fn(), toast: vi.fn() }));
+const api = vi.hoisted(() => ({ rebalance: vi.fn(), reset: vi.fn(), move: vi.fn(), bind: vi.fn(), unbind: vi.fn(), confirm: vi.fn(), alert: vi.fn(), toast: vi.fn() }));
 
 vi.mock('react-native', () => ({ ActivityIndicator: 'ActivityIndicator', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -20,8 +20,9 @@ vi.mock('@/components/lmc/SmoothCollapsible', () => ({
 }));
 vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({ SettingsButton: 'SettingsButton' }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: api.toast }));
-vi.mock('@/modal', () => ({ Modal: { alert: api.alert } }));
-vi.mock('@/sync/apiCluster', () => ({ rebalanceClusterPool: api.rebalance, resetClusterBreakers: api.reset, updateClusterMachinePool: api.move }));
+vi.mock('@/modal', () => ({ Modal: { alert: api.alert, confirm: api.confirm } }));
+vi.mock('@/sync/apiCluster', () => ({ rebalanceClusterPool: api.rebalance, resetClusterBreakers: api.reset, updateClusterMachinePool: api.move, updateClusterMachineBinding: api.bind, clearClusterMachineBinding: api.unbind }));
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/text', () => ({
     t: (key: string, params?: Record<string, unknown>) => key.split('.').pop() + (params ? ` ${Object.values(params).join('/')}` : ''),
     getCurrentLanguage: () => 'en',
@@ -154,6 +155,91 @@ describe('ComputePoolsLivePanel', () => {
         await press('compute-pool-nodes-toggle-design');
         const ids = tree.root.findAll((n: any) => /^compute-pool-(rebalance|reset|move|breaker-reset)-/.test(n.props.testID ?? ''));
         expect(ids).toHaveLength(0);
+    });
+
+    describe('subscription slots', () => {
+        const binding = (extra: Record<string, unknown> = {}) => ({
+            locked: false, enforceDriftGuard: false, currentEgressId: 'eg1', currentEgressName: 'Egress A', lockedEgressId: null, lockedEgressName: null, egressDrift: 'unlocked',
+            engineDrifts: { claude: { actualPoolId: 's2', accountLabel: 'Main', status: 'unlocked' } }, crossEgressCollisions: [], driftStatus: 'unlocked', driftReasons: [], blockedEngines: [], ...extra,
+        });
+        const drifted = binding({
+            locked: true, enforceDriftGuard: true, lockedEgressId: 'eg9', lockedEgressName: 'Egress Z', egressDrift: 'mismatch', driftStatus: 'blocked', blockedEngines: ['claude', 'codex', 'agy'],
+            engineDrifts: { claude: { expectedPoolId: 's1', actualPoolId: 's2', accountLabel: 'Main', status: 'mismatch', crossEgressCollision: true, collisionHosts: ['Host 9'] } },
+        });
+        const raw = (slotBinding: unknown, extra: Record<string, unknown> = {}) => ({
+            ...RAW, breakers: [], canEdit: true, actualRole: 'admin' as const, ...extra,
+            pools: RAW.pools.map((pool) => (pool.id === 'design' ? {
+                ...pool, extraMemberCount: 2, driftCount: 1,
+                subscriptionSlots: [{ machineId: 'm2', machineName: 'Host 2', active: true, engines: { claude: { poolId: 's2', fiveHourRemainingPct: 80, sevenDayRemainingPct: 30, status: 'ok' } } }],
+            } : { ...pool, extraMemberCount: 0, driftCount: 0 })),
+            nodes: RAW.nodes.map((node) => (node.poolId === 'design' ? { ...node, slotBinding } : node)),
+        });
+        const open = async (...args: Parameters<typeof render>) => {
+            const view = await render(...args);
+            await view.press('compute-pool-nodes-toggle-design');
+            return view;
+        };
+
+        it('shows cross-pool members and drift beside the unchanged headcount', async () => {
+            const { one, all, text } = await render(raw(binding()));
+            expect(text(one('compute-pool-card-design'))).toContain('memberCount 7');
+            expect(text(one('compute-pool-extra-members-design'))).toBe('extraMembers 2');
+            expect(text(one('compute-pool-drift-design'))).toBe('drift 1');
+            expect(all('compute-pool-extra-members-default')).toHaveLength(0);
+            expect(all('compute-pool-drift-default')).toHaveLength(0);
+        });
+
+        it('locks what an online host runs, and says when there was nothing to lock', async () => {
+            api.bind.mockResolvedValueOnce({ machineId: 'm2', slotBinding: { lockedEgressId: 'eg1' } });
+            const { one, all, text, press, refresh } = await open(raw(binding()));
+            expect(text(one('compute-pool-slot-lock-m2'))).toBe('unlocked');
+            expect(text(one('compute-pool-slot-current-egress-m2'))).toBe('currentEgress Egress A');
+            expect(text(one('compute-pool-slot-account-m2-claude'))).toBe('Claude Code · Main (s2) · window5h 80% · window7d 30%');
+            expect(all('compute-pool-slot-guard-m2')).toHaveLength(0);
+            expect(all('compute-pool-slot-unlock-m2')).toHaveLength(0);
+            expect(one('compute-pool-slot-save-m2').props.label).toBe('lock');
+            expect(one('compute-pool-slot-save-m3').props.disabled).toBe(true);
+            await press('compute-pool-slot-save-m2');
+            expect(api.bind).toHaveBeenCalledWith('m2', { captureCurrent: true });
+            expect(refresh).toHaveBeenCalledTimes(1);
+            api.bind.mockResolvedValueOnce({ machineId: 'm2', slotBinding: null });
+            await press('compute-pool-slot-save-m2');
+            expect(api.alert).toHaveBeenCalledWith('error', 'nothingToLock');
+        });
+
+        it('explains drift, and re-locks, switches the guard or unlocks after a confirmation', async () => {
+            api.bind.mockResolvedValue({ machineId: 'm2', slotBinding: { lockedEgressId: 'eg1' } });
+            api.unbind.mockResolvedValue({ machineId: 'm2', cleared: true });
+            const { one, text, press } = await open(raw(drifted));
+            // Only the engines the host has are named as stopped.
+            expect(text(one('compute-pool-slot-drift-m2'))).toBe('blocked Claude Code, Codex');
+            expect(text(one('compute-pool-slot-issues-m2'))).toBe('egressMismatch Egress Z/Egress A|accountMismatch Claude Code/s1/s2|collisionOn Claude Code/Host 9');
+            expect(one('compute-pool-slot-save-m2').props.label).toBe('update');
+            await press('compute-pool-slot-save-m2');
+            await act(async () => { one('compute-pool-slot-guard-m2').props.onValueChange(false); });
+            expect(api.bind.mock.calls).toEqual([['m2', { captureCurrent: true }], ['m2', { enforceDriftGuard: false }]]);
+            api.confirm.mockResolvedValueOnce(false);
+            await press('compute-pool-slot-unlock-m2');
+            expect(api.unbind).not.toHaveBeenCalled();
+            api.confirm.mockResolvedValueOnce(true);
+            await press('compute-pool-slot-unlock-m2');
+            await vi.waitFor(() => expect(api.unbind).toHaveBeenCalledWith('m2'));
+        });
+
+        it.each([['the account is a co-administrator', false, true], ['the server says read-only', true, false]])('is read-only when %s', async (_name, isAdmin, canEdit) => {
+            const { one, all, tree, text } = await open(raw(drifted, { canEdit }), isAdmin);
+            expect(text(one('compute-pool-slot-lock-m2'))).toBe('locked');
+            expect(one('compute-pool-slot-issues-m2')).toBeTruthy();
+            expect(one('compute-pool-slot-guard-on-m2')).toBeTruthy();
+            for (const id of ['save', 'unlock', 'guard']) expect(all(`compute-pool-slot-${id}-m2`)).toHaveLength(0);
+            expect(tree.root.findAllByType('Switch')).toHaveLength(0);
+            expect(all('compute-pool-rebalance-design')).toHaveLength(0);
+        });
+
+        it('draws nothing for hosts of a server without slot bindings', async () => {
+            const { all } = await open(RAW);
+            expect(all('compute-pool-slot-m2')).toHaveLength(0);
+        });
     });
 
     it('degrades on an older server and keeps the last state visible after a failed refresh', async () => {

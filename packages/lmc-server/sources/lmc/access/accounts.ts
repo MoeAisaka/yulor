@@ -32,7 +32,7 @@ import {
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
 import { portableSshStore } from './portableSsh';
-import { resolveAccountClusterPoolIds } from './clusterPools';
+import { resolveAccountClusterPoolAccess, resolveAccountClusterPoolAccessBatch, type AccountClusterPoolAccess } from './clusterPools';
 import { isKnownDepartment, resolveAccountDepartment, resolveAccountDepartments, type AccountDepartmentInfo } from './dingtalk/departments';
 import { personalBotManager } from './dingtalk/personalBots';
 
@@ -118,16 +118,17 @@ export const accountsService = {
         // Organisation structure is display data here: when it cannot be read the list still loads,
         // just without department and pool columns (enforcement never reads this list).
         let departments: Map<string, AccountDepartmentInfo | null> | null = null;
-        let pools: Map<string, string | null> | null = null;
+        let poolAccessByAccount: Map<string, AccountClusterPoolAccess> | null = null;
         try {
             departments = await resolveAccountDepartments(ids);
-            pools = await resolveAccountClusterPoolIds(rows, departments);
+            poolAccessByAccount = await resolveAccountClusterPoolAccessBatch(rows, departments);
         } catch {
             departments = null;
-            pools = null;
+            poolAccessByAccount = null;
         }
         return rows.map((row) => {
-            const poolId = pools?.get(row.id) ?? null;
+            const poolAccess = poolAccessByAccount?.get(row.id) ?? null;
+            const poolId = poolAccess && !poolAccess.unrestricted ? poolAccess.primaryPoolId : null;
             return {
                 ...row,
                 adminNote: stored[row.id]?.adminNote ?? null,
@@ -135,8 +136,11 @@ export const accountsService = {
                 ...approvalView(row.id, row.role),
                 yulorTier: tiers[row.id],
                 ...(departments ? { department: departments.get(row.id) ?? null } : {}),
-                // Admins are not bound to a pool, so the field is left out for them.
+                // Admins are unrestricted across all pools, so pool restriction fields are omitted for them.
                 ...(poolId ? { effectiveClusterPoolId: poolId } : {}),
+                ...(poolAccess && !poolAccess.unrestricted && poolAccess.allowedPoolIds ? { effectiveClusterPoolIds: poolAccess.allowedPoolIds } : {}),
+                ...(poolAccess && !poolAccess.unrestricted && poolAccess.extraPoolIds.length > 0 ? { extraClusterPoolIds: poolAccess.extraPoolIds } : {}),
+                ...(poolAccess && !poolAccess.unrestricted ? { effectiveMultiPoolMode: poolAccess.routingMode } : {}),
             };
         });
     },
@@ -328,12 +332,26 @@ export const accountsService = {
         if (requestedPoolId && !clusterStore.poolExists(requestedPoolId)) {
             throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
         }
+        const requestedExtraPools = patch.clusterAccess?.extraPoolIds;
+        if (Array.isArray(requestedExtraPools)) {
+            for (const extraId of requestedExtraPools) {
+                if (!clusterStore.poolExists(extraId)) {
+                    throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
+                }
+            }
+        }
         if (patch.departmentOverrideId && !(await isKnownDepartment(patch.departmentOverrideId))) {
             throw new AccessError(404, 'department_not_found', '部门不存在，请先同步钉钉组织架构');
         }
         const before = resolveEffectiveMemberPolicy(target.id, target.role);
+        const beforePoolAccess = target.role !== 'admin'
+            ? await resolveAccountClusterPoolAccess(target.id, target.role).catch(() => null)
+            : null;
         const saved = memberPolicyStore.set(target.id, patch, actorId);
         const after = resolveEffectiveMemberPolicy(target.id, target.role, saved);
+        const afterPoolAccess = target.role !== 'admin'
+            ? await resolveAccountClusterPoolAccess(target.id, target.role).catch(() => null)
+            : null;
         if (patch.dingtalkBotAccess !== undefined) {
             // Revoking the personal robot stops it now; the stored settings stay for a later re-grant.
             if (!after.dingtalkBotAccess.personalBot) personalBotManager.stopAccount(target.id);
@@ -354,19 +372,39 @@ export const accountsService = {
         const beforeClusterEngines = before.clusterAccess.enabled ? before.clusterAccess.engines : [];
         const afterClusterEngines = after.clusterAccess.enabled ? after.clusterAccess.engines : [];
         const lostClusterEngines = beforeClusterEngines.filter((eng) => !afterClusterEngines.includes(eng));
+        const beforeAllowedPools = beforePoolAccess?.allowedPoolIds ?? [];
+        const afterAllowedPoolSet = new Set(afterPoolAccess?.allowedPoolIds ?? []);
+        const lostPools = target.role !== 'admin' && before.clusterAccess.enabled && after.clusterAccess.enabled
+            ? beforeAllowedPools.filter((pid) => !afterAllowedPoolSet.has(pid))
+            : [];
         let drainSummary: MachineRevocationDrainSummary | undefined;
+        const drainScopes: MachineRevocationScope[] = [];
         if (lostClusterEngines.length > 0) {
             const clusterMachineIds = clusterStore.listClusterMachineIds();
-            if (clusterMachineIds.length > 0) {
-                const scopes: MachineRevocationScope[] = clusterMachineIds.map((machineId) => ({
+            for (const machineId of clusterMachineIds) {
+                drainScopes.push({
                     accountId: target.id,
                     machineId,
                     engines: lostClusterEngines,
-                }));
-                const summary = await drainRevokedMachineSessions(actorId, scopes).catch(() => null);
-                if (hasNonEmptyDrainSummary(summary)) {
-                    drainSummary = summary!;
-                }
+                });
+            }
+        }
+        if (lostPools.length > 0 && afterClusterEngines.length > 0) {
+            const lostPoolSet = new Set(lostPools);
+            const machinePools = clusterStore.listMachinePoolIds();
+            for (const machineId of clusterStore.listClusterMachineIds()) {
+                if (!lostPoolSet.has(machinePools[machineId] ?? 'default')) continue;
+                drainScopes.push({
+                    accountId: target.id,
+                    machineId,
+                    engines: afterClusterEngines,
+                });
+            }
+        }
+        if (drainScopes.length > 0) {
+            const summary = await drainRevokedMachineSessions(actorId, drainScopes).catch(() => null);
+            if (hasNonEmptyDrainSummary(summary)) {
+                drainSummary = summary!;
             }
         }
         return {

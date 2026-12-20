@@ -27,6 +27,15 @@ export function resolvePoolRows(rows: readonly TeamComputePoolUsageRow[] | null 
         models: row.models ?? [],
         departmentIds: row.departmentIds ?? [],
         accountIds: row.accountIds ?? [],
+        ...(row.borrowed ? {
+            borrowed: {
+                ...row.borrowed,
+                totals: { ...emptyUsageTotals(), ...row.borrowed.totals },
+                sharePct: num(row.borrowed.sharePct),
+                byDepartment: row.borrowed.byDepartment ?? [],
+            },
+        } : {}),
+        ...(row.slots ? { slots: row.slots.map((slot) => ({ ...slot, totals: { ...emptyUsageTotals(), ...slot.totals }, engines: slot.engines ?? {} })) } : {}),
     }));
 }
 

@@ -581,6 +581,9 @@ export function TeamUserAnalyticsSection({
                                             label={clusterPoolLabel(user.computePool, defaultPoolLabel)}
                                         />
                                     )}
+                                    {user.computePool?.extraPoolIds?.length && poolRows.length > 0 ? (
+                                        <PoolChip testID={`team-member-extra-pools-${user.accountId}`} label={`+${user.computePool.extraPoolIds.length}`} />
+                                    ) : null}
                                     {!user.enabled && (
                                         <Text style={{ fontSize: 11, color: theme.colors.textDestructive }}>
                                             {t('lmc.sharing.disabledBadge')}

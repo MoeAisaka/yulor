@@ -20,12 +20,18 @@ export type MemberModelPolicy = {
     /** Models only delegated Worker sessions may run, per engine. */
     workerOnlyModels?: Partial<Record<PolicyEngine, string[]>>;
 };
+/** How sessions spread over a member's primary and extra compute pools. */
+export type ClusterMultiPoolMode = 'primary_first' | 'best_fit';
 /** Access to the dynamic compute cluster; omitted by the server means disabled. */
 export type MemberClusterAccess = {
     enabled: boolean;
     engines: PolicyEngine[];
-    /** Explicit compute-pool override; null or omitted inherits the pool bound to the member's department. */
+    /** Explicit primary-pool override; null or omitted inherits the pool bound to the member's department. */
     poolId?: string | null;
+    /** Pools an administrator granted on top of the primary one. Servers before multi-pool reject the field. */
+    extraPoolIds?: string[] | null;
+    /** Member-level routing mode; null or omitted follows the cluster default. */
+    multiPoolMode?: ClusterMultiPoolMode | null;
 };
 /** Which DingTalk robots a member may use; both default to off for non-administrators. */
 export type MemberDingtalkBotAccess = {
@@ -110,8 +116,13 @@ export type LmcAccount = {
     displayName?: string | null;
     /** Effective DingTalk department; null when unassigned, absent on older servers. */
     department?: AccountDepartmentInfo | null;
-    /** Compute pool the member's cluster sessions resolve to. */
+    /** Primary compute pool. Absent for administrators (unrestricted) and on older servers. */
     effectiveClusterPoolId?: string;
+    /** Every pool the member may run in, primary first. */
+    effectiveClusterPoolIds?: string[];
+    /** Granted pools besides the primary one; absent when there are none. */
+    extraClusterPoolIds?: string[];
+    effectiveMultiPoolMode?: ClusterMultiPoolMode;
 };
 export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; oidcLogin?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };

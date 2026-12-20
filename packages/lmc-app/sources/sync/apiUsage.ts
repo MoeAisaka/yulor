@@ -2,7 +2,7 @@ import { AuthCredentials } from '@/auth/tokenStorage';
 import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { getLmcClientId } from './apiSocket';
-import { accountRequest, type AccountDepartmentInfo } from './apiAccounts';
+import { accountRequest, type AccountDepartmentInfo, type ClusterMultiPoolMode } from './apiAccounts';
 import type { UsageChannel, UsageRecord } from 'lmc-wire';
 
 export interface UsageDataPoint {
@@ -166,6 +166,9 @@ export interface TeamUserUsageRow {
         name: string;
         isDefault: boolean;
         source: 'admin' | 'override' | 'department' | 'default';
+        /** Pools granted besides this primary one; absent when there are none. */
+        extraPoolIds?: string[];
+        multiPoolMode?: ClusterMultiPoolMode;
     };
     role: 'admin' | 'co_admin' | 'member';
     enabled: boolean;
@@ -248,7 +251,32 @@ export interface TeamDepartmentUsageRow {
     guestTotals?: TeamUserUsageRow['totals'];
 }
 
-/** Usage of one compute pool's members; every account is counted in exactly one pool. */
+/** What one department's members spent on a pool that is not their primary one. */
+export interface TeamComputePoolBorrowedDepartmentRow {
+    deptId: string;
+    deptName: string;
+    topDeptId: string;
+    topDeptName: string;
+    tokens: number;
+    requests: number;
+    sessions: number;
+    accountCount: number;
+}
+
+/** What one host of a pool actually served. */
+export interface TeamComputePoolSlotUsageRow {
+    machineId: string;
+    machineName: string;
+    slotLabel?: string;
+    egressLabel?: string;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+}
+
+/**
+ * Usage of one compute pool. Headcount puts every account in exactly one (primary) pool; newer
+ * servers attribute tokens to the pool that ran them, older ones to the member's own pool.
+ */
 export interface TeamComputePoolUsageRow {
     poolId: string;
     poolName: string;
@@ -266,6 +294,17 @@ export interface TeamComputePoolUsageRow {
     /** 0..100 with one decimal, of the whole team. */
     sharePct: number;
     accountIds: string[];
+    /** Members of other pools who are also authorized here. Absent on older servers, like everything below. */
+    extraMemberCount?: number;
+    extraAccountIds?: string[];
+    /** Part of `totals` started by members whose primary pool is elsewhere; absent when there is none. */
+    borrowed?: {
+        totals: TeamUserUsageRow['totals'];
+        /** 0..100 with one decimal, of this pool. */
+        sharePct: number;
+        byDepartment: TeamComputePoolBorrowedDepartmentRow[];
+    };
+    slots?: TeamComputePoolSlotUsageRow[];
 }
 
 export interface TeamUsageBreakdownResponse {

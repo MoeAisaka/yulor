@@ -1,4 +1,4 @@
-import type { ClusterSettings } from './clusterStore';
+import type { ClusterMultiPoolMode, ClusterSettings } from './clusterStore';
 
 /**
  * v2.9.0 compute-cluster scheduler: 3D circuit breaker (`machine × engine × pool`) and pure,
@@ -303,6 +303,10 @@ export interface ClusterCandidate {
     modelCatalog?: readonly string[] | null;
     /** Optional admin-configured network/capability affinity tags (e.g. `intranet-db`, `gpu`). */
     tags?: readonly string[] | null;
+    /** Compute pool this host belongs to (used by multi-pool routing). */
+    clusterPoolId?: string | null;
+    /** True when explicit subscription-slot drift guard blocks scheduling on this host/engine. */
+    bindingDriftBlocked?: boolean;
 }
 
 export interface ClusterSelectionInput {
@@ -414,6 +418,7 @@ export function hardFilterReason(c: ClusterCandidate, engine: ClusterEngine, bre
     if (c.poolId && breakers.has(poolBreakerKey(engine, c.poolId))) return 'pool_breaker';
     if (c.egress?.status === 'unreachable') return 'egress_unreachable';
     if (c.egress?.status === 'region_restricted') return 'egress_region_restricted';
+    if (c.bindingDriftBlocked === true) return 'binding_drift_blocked';
     if ((c.maxMachineTotal ?? 0) > 0 && (c.activeMachineTotal ?? 0) >= (c.maxMachineTotal ?? 0)) return 'machine_full';
     if ((c.maxSharedAccount ?? 0) > 0 && (c.activeAccountOnMachine ?? 0) >= (c.maxSharedAccount ?? 0)) return 'account_full';
     return null;
@@ -584,4 +589,111 @@ export function shouldRebalanceClusterSession(
         return { rebalance: true, reason: 'score_delta', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
     }
     return { rebalance: false, reason: null, target: null, currentScore: currentScored.score, currentFailure: null };
+}
+
+export function isCandidatePressured(
+    scored: ClusterScoredCandidate,
+    candidate: ClusterCandidate | undefined,
+    settings: ClusterSettings,
+): boolean {
+    if (scored.quotaPct < settings.lowQuotaFloorPct) return true;
+    if (candidate?.egress?.status === 'degraded') return true;
+    if (candidate?.memory && candidate.memory.availableBytes < dynamicMemoryFloorBytes(candidate.memory.totalBytes)) return true;
+    if ((candidate?.cpu?.usagePct ?? 0) >= CPU_SATURATED_PCT) return true;
+    return false;
+}
+
+export interface MultiPoolSelectionResult {
+    selection: ClusterSelectionResult;
+    primarySelection: ClusterSelectionResult;
+    extraSelection: ClusterSelectionResult;
+    /** Ordered attempt list (primary then backup tier depending on routingMode & pressure). */
+    orderedRanked: ClusterScoredCandidate[];
+    usedExtraPool: boolean;
+    primaryPressured: boolean;
+}
+
+/**
+ * Pure, deterministic multi-pool host selector shared by dispatch and idle rebalance.
+ * - `best_fit`: merges primary + extra pool candidates and ranks globally.
+ * - `primary_first`: prefers healthy unpressured primary pool nodes; spills to extra pools when
+ *   primary has 0 ranked nodes or is quota/egress/hardware pressured and an extra pool is healthier.
+ */
+export function selectMultiPoolClusterHost(input: Omit<ClusterSelectionInput, 'candidates'> & {
+    primaryPoolId: string | null;
+    extraPoolIds: readonly string[];
+    routingMode: ClusterMultiPoolMode;
+    candidates: readonly ClusterCandidate[];
+}): MultiPoolSelectionResult {
+    const emptySel: ClusterSelectionResult = { best: null, ranked: [], excluded: {} };
+    if (!input.primaryPoolId || input.extraPoolIds.length === 0 || input.routingMode === 'best_fit') {
+        const merged = selectClusterHost(input);
+        const bestCand = merged.best ? input.candidates.find((c) => c.machineId === merged.best!.machineId) : undefined;
+        const usedExtraPool = Boolean(
+            input.primaryPoolId
+            && bestCand?.clusterPoolId
+            && bestCand.clusterPoolId !== input.primaryPoolId,
+        );
+        return {
+            selection: merged,
+            primarySelection: merged,
+            extraSelection: emptySel,
+            orderedRanked: merged.ranked,
+            usedExtraPool,
+            primaryPressured: false,
+        };
+    }
+
+    const extraSet = new Set(input.extraPoolIds);
+    const primaryCandidates = input.candidates.filter((c) => (c.clusterPoolId ?? 'default') === input.primaryPoolId);
+    const extraCandidates = input.candidates.filter((c) => extraSet.has(c.clusterPoolId ?? 'default'));
+
+    const primarySelection = selectClusterHost({ ...input, candidates: primaryCandidates });
+    const extraSelection = selectClusterHost({ ...input, candidates: extraCandidates });
+    const combinedExcluded: Record<string, string> = {
+        ...extraSelection.excluded,
+        ...primarySelection.excluded,
+    };
+
+    const candById = new Map(input.candidates.map((c) => [c.machineId, c]));
+    const primaryBest = primarySelection.best;
+    const extraBest = extraSelection.best;
+    const primaryPressured = primaryBest
+        ? isCandidatePressured(primaryBest, candById.get(primaryBest.machineId), input.settings)
+        : false;
+    const extraPressured = extraBest
+        ? isCandidatePressured(extraBest, candById.get(extraBest.machineId), input.settings)
+        : true;
+
+    const shouldSpillToExtra = Boolean(
+        extraBest
+        && (
+            !primaryBest
+            || (
+                primaryPressured
+                && !extraPressured
+                && (
+                    primaryBest.quotaPct >= input.settings.lowQuotaFloorPct
+                    || extraBest.quotaPct >= input.settings.rebalancePeerMinQuotaPct
+                )
+            )
+        ),
+    );
+
+    const orderedRanked = shouldSpillToExtra
+        ? [...extraSelection.ranked, ...primarySelection.ranked]
+        : [...primarySelection.ranked, ...extraSelection.ranked];
+
+    return {
+        selection: {
+            best: orderedRanked[0] ?? null,
+            ranked: orderedRanked,
+            excluded: combinedExcluded,
+        },
+        primarySelection,
+        extraSelection,
+        orderedRanked,
+        usedExtraPool: shouldSpillToExtra,
+        primaryPressured,
+    };
 }

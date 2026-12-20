@@ -3,7 +3,8 @@
  * pool, fleet totals, quota colour thresholds, and which pool every host serves.
  */
 import type { UsagePoolRef, UsageQueryResult } from '@/sync/apiUsage';
-import type { ClusterPoolHealthStatus } from '@/sync/apiCluster';
+import type { ClusterNodeSlotBindingEvaluation, ClusterPoolHealthStatus } from '@/sync/apiCluster';
+import { CLUSTER_ACCESS_ENGINES } from './clusterAccess';
 import type { ClusterBreakerView, ClusterNodeView, ClusterOverviewView } from './clusterOverview';
 import { DEFAULT_CLUSTER_POOL_ID, clusterPoolLabel, type ClusterPoolView } from './clusterPools';
 import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
@@ -56,7 +57,39 @@ export function isNodeEngineReady(node: ClusterNodeView, engine: SharedMachineEn
     if (!node.active || !node.engines.includes(engine)) return false;
     const egress = node.egress?.engines[engine]?.status;
     if (egress === 'unreachable' || egress === 'region_restricted') return false;
+    if (node.slotBinding?.blockedEngines.includes(engine)) return false;
     return !nodeBreakers(node, breakers).some((breaker) => breaker.scope === 'machine' || breaker.engine === engine);
+}
+
+/** A subscription id short enough for a chip; readable ids stay whole. */
+export const shortFingerprint = (id: string): string => (id.length <= 14 ? id : `${id.slice(0, 6)}…${id.slice(-4)}`);
+
+export type SlotDriftIssue =
+    | { kind: 'egress_unbound'; expected: string }
+    | { kind: 'egress_mismatch'; expected: string; actual: string }
+    | { kind: 'account_mismatch'; engine: SharedMachineEngine; expected: string; actual: string }
+    | { kind: 'account_missing'; engine: SharedMachineEngine; expected: string }
+    | { kind: 'collision'; engine: SharedMachineEngine; hosts: string[] };
+
+/** Everything that differs from the host's lock, and subscriptions running behind several egresses. */
+export function slotDriftIssues(binding: ClusterNodeSlotBindingEvaluation): SlotDriftIssue[] {
+    const issues: SlotDriftIssue[] = [];
+    const expectedEgress = binding.lockedEgressName ?? binding.lockedEgressId ?? '—';
+    if (binding.egressDrift === 'unbound') issues.push({ kind: 'egress_unbound', expected: expectedEgress });
+    if (binding.egressDrift === 'mismatch') {
+        issues.push({ kind: 'egress_mismatch', expected: expectedEgress, actual: binding.currentEgressName ?? binding.currentEgressId ?? '—' });
+    }
+    for (const engine of CLUSTER_ACCESS_ENGINES) {
+        const drift = binding.engineDrifts[engine];
+        const expected = shortFingerprint(drift?.expectedPoolId ?? '—');
+        if (drift?.status === 'mismatch') issues.push({ kind: 'account_mismatch', engine, expected, actual: shortFingerprint(drift.actualPoolId ?? '—') });
+        if (drift?.status === 'missing') issues.push({ kind: 'account_missing', engine, expected });
+        const collision = binding.crossEgressCollisions.find((item) => item.engine === engine);
+        if (collision || drift?.crossEgressCollision) {
+            issues.push({ kind: 'collision', engine, hosts: collision?.otherMachineNames ?? drift?.collisionHosts ?? [] });
+        }
+    }
+    return issues;
 }
 
 /** Fleet totals. One subscription serving hosts in two pools is one slot. */

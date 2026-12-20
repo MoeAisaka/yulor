@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    canEditCluster,
     describeClusterBreaker,
     MAX_CLUSTER_TAGS,
     normalizeClusterOverview,
@@ -29,6 +30,60 @@ describe('cluster overview', () => {
         });
         expect(summarizeClusterNodes(view.nodes)).toEqual({ total: 2, online: 1, activeSessions: 3, busyRequests: 1 });
         expect(normalizeClusterOverview(undefined)).toEqual({ nodes: [], breakers: [], settings: null, pools: [], memberPool: null });
+    });
+
+    it('reads who may edit, the routing default and a co-administrator\u2019s own pools', () => {
+        const settings = { rebalanceIdleSessions: true, lowQuotaFloorPct: 20, rebalancePeerMinQuotaPct: 45, rebalanceScoreDelta: 18 };
+        const coAdmin = normalizeClusterOverview({
+            role: 'admin', canEdit: false, actualRole: 'co_admin', settings: { ...settings, multiPoolRoutingMode: 'best_fit' },
+            selfPoolAccess: { primaryPoolId: 'design', extraPoolIds: ['default', 'gone'], allowedPoolIds: ['design', 'default', 'gone'], routingMode: 'primary_first' },
+            pools: [{ id: 'default', name: 'Shared' }, { id: 'design', name: 'Design' }],
+        });
+        expect(coAdmin).toMatchObject({ canEdit: false, actualRole: 'co_admin', multiPoolMode: 'primary_first', settings: { multiPoolRoutingMode: 'best_fit' } });
+        expect(coAdmin.authorizedPools).toEqual([
+            { id: 'design', name: 'Design', isPrimary: true }, { id: 'default', name: 'Shared', isPrimary: false }, { id: 'gone', name: 'gone', isPrimary: false },
+        ]);
+        expect([canEditCluster(coAdmin, true), canEditCluster({ canEdit: true }, false), canEditCluster({ canEdit: true }, true), canEditCluster({}, true), canEditCluster(null, true)])
+            .toEqual([false, false, true, true, true]);
+
+        const member = normalizeClusterOverview({
+            role: 'member', pool: { id: 'design', name: 'Design' }, multiPoolMode: 'best_fit',
+            authorizedPools: [{ id: 'ops', name: 'Ops', isPrimary: false }, { id: 'design', name: 'Design', isPrimary: true }, { id: 'Bad Id' }, null],
+        });
+        expect(member.authorizedPools?.map((pool) => pool.id)).toEqual(['design', 'ops']);
+        expect(member.multiPoolMode).toBe('best_fit');
+
+        const old = normalizeClusterOverview({ settings: { ...settings, multiPoolRoutingMode: 'weird' as never } });
+        expect(old.settings).toEqual(settings);
+        for (const key of ['canEdit', 'actualRole', 'authorizedPools', 'multiPoolMode']) expect(old).not.toHaveProperty(key);
+    });
+
+    it('reads the slot binding of a host and leaves it out when the server has none', () => {
+        const [locked, bare, old] = normalizeClusterOverview({
+            nodes: [
+                {
+                    machineId: 'a', accountLabels: { claude: 'Main', codex: 7 },
+                    slotBinding: {
+                        locked: true, label: 'Slot A', enforceDriftGuard: true, lockedAt: '2026-12-20T00:00:00Z', currentEgressId: 'eg2', currentEgressName: 'Egress B',
+                        lockedEgressId: 'eg1', lockedEgressName: 'Egress A', egressDrift: 'mismatch',
+                        engineDrifts: { claude: { expectedPoolId: 's1', actualPoolId: 's2', accountLabel: 'Main', status: 'mismatch', crossEgressCollision: true, collisionHosts: ['B'] } },
+                        crossEgressCollisions: [{ engine: 'claude', subscriptionPoolId: 's2', otherMachineIds: ['b'], otherMachineNames: ['B'], otherEgressLabels: ['Egress C'] }, { engine: 'x' }],
+                        driftStatus: 'blocked', driftReasons: ['egress_mismatch', 'account_mismatch:claude'], blockedEngines: ['codex', 'claude', 'nope'],
+                    },
+                },
+                { machineId: 'b', slotBinding: {} },
+                { machineId: 'c' },
+            ],
+        }).nodes;
+        expect(locked.accountLabels).toEqual({ claude: 'Main' });
+        expect(locked.slotBinding).toMatchObject({
+            locked: true, label: 'Slot A', enforceDriftGuard: true, currentEgressId: 'eg2', lockedEgressName: 'Egress A', egressDrift: 'mismatch', driftStatus: 'blocked',
+            engineDrifts: { claude: { expectedPoolId: 's1', actualPoolId: 's2', status: 'mismatch', crossEgressCollision: true, collisionHosts: ['B'] } },
+        });
+        expect(locked.slotBinding?.crossEgressCollisions).toHaveLength(1);
+        expect([...locked.slotBinding!.blockedEngines].sort()).toEqual(['claude', 'codex']);
+        expect(bare.slotBinding).toMatchObject({ locked: false, egressDrift: 'unlocked', driftStatus: 'unlocked', currentEgressId: null, blockedEngines: [] });
+        expect(old).not.toHaveProperty('slotBinding');
     });
 
     it('reads host affinity tags defensively and defaults to none', () => {

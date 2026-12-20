@@ -20,8 +20,13 @@ import { loadFleetLiveConcurrency } from '@/lmc/hostPoolPeers';
 import { lmcAuth } from '@/lmc/auth';
 import { decryptResourceJson } from '@/lmc/access/resourceCrypto';
 import { machineRoleStore, resolveEffectiveMachineRole, type MachineDeviceRole } from '@/lmc/access/machineRoles';
-import { clusterStore, type ClusterPoolView, type MachineClusterMode } from '@/lmc/access/clusterStore';
-import { resolvePoolAttributionFromDepartment, type ClusterPoolAttributionSource } from '@/lmc/access/clusterPools';
+import { clusterStore, type ClusterMultiPoolMode, type ClusterPoolView, type MachineClusterMode } from '@/lmc/access/clusterStore';
+import {
+    resolvePoolAccessFromDepartment,
+    resolvePoolAttributionFromDepartment,
+    type ClusterPoolAttributionSource,
+} from '@/lmc/access/clusterPools';
+import { loadClusterNodes, type ClusterNode } from '@/lmc/access/clusterRuntime';
 
 const USAGE_POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const FALLBACK_DEFAULT_POOL_ID = 'default';
@@ -189,12 +194,14 @@ export interface TeamUserUsageRow {
     dingtalkBound?: boolean;
     /** Effective DingTalk department (admin override first, then the synced one); null when unassigned. */
     department?: AccountDepartmentInfo | null;
-    /** Effective compute pool attribution for this account. */
+    /** Effective compute pool attribution for this account (primary pool + optional admin-granted extra pools). */
     computePool?: {
         id: string;
         name: string;
         isDefault: boolean;
         source: ClusterPoolAttributionSource;
+        extraPoolIds?: string[];
+        multiPoolMode?: ClusterMultiPoolMode;
     };
     role: string;
     enabled: boolean;
@@ -497,6 +504,26 @@ export function buildTeamDepartmentUsage(
     });
 }
 
+export interface TeamComputePoolBorrowedDepartmentRow {
+    deptId: string;
+    deptName: string;
+    topDeptId: string;
+    topDeptName: string;
+    tokens: number;
+    requests: number;
+    sessions: number;
+    accountCount: number;
+}
+
+export interface TeamComputePoolSlotUsageRow {
+    machineId: string;
+    machineName: string;
+    slotLabel?: string;
+    egressLabel?: string;
+    totals: TeamUserUsageRow['totals'];
+    engines: Record<string, { tokens: number; requests: number }>;
+}
+
 export interface TeamComputePoolUsageRow {
     poolId: string;
     poolName: string;
@@ -504,8 +531,12 @@ export interface TeamComputePoolUsageRow {
     allowFallbackToDefault: boolean;
     departmentIds: string[];
     machineCount: number;
+    /** Primary members attributed to this pool (each member counted once, zero double-counting). */
     memberCount: number;
     activeMemberCount: number;
+    /** Additional members whose primary pool is elsewhere but who hold cross-pool authorization here. */
+    extraMemberCount?: number;
+    extraAccountIds?: string[];
     totals: TeamUserUsageRow['totals'];
     engines: Record<string, { tokens: number; requests: number }>;
     channels: Record<UsageChannel, { tokens: number; requests: number }>;
@@ -514,20 +545,64 @@ export interface TeamComputePoolUsageRow {
     /** 0..100, 1 decimal place */
     sharePct: number;
     accountIds: string[];
+    /** Cross-pool consumption on this pool's subscription slots initiated by external-pool members. */
+    borrowed?: {
+        totals: TeamUserUsageRow['totals'];
+        sharePct: number;
+        byDepartment: TeamComputePoolBorrowedDepartmentRow[];
+    };
+    /** Actual per-host / subscription-slot consumption rollup inside this pool. */
+    slots?: TeamComputePoolSlotUsageRow[];
+}
+
+export interface PoolSlotExecutionBucket {
+    totals: TeamUserUsageRow['totals'];
+    sessionIds: Set<string>;
+    engines: Record<string, { tokens: number; requests: number }>;
+    channels: Record<UsageChannel, { tokens: number; requests: number }>;
+    models: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
+    accountTokens: Map<string, number>;
+    borrowedTotals: TeamUserUsageRow['totals'];
+    borrowedSessionIds: Set<string>;
+    borrowedByDept: Map<string, {
+        deptId: string;
+        deptName: string;
+        topDeptId: string;
+        topDeptName: string;
+        tokens: number;
+        requests: number;
+        sessionIds: Set<string>;
+        accountIds: Set<string>;
+    }>;
+    slots: Map<string, {
+        machineId: string;
+        machineName: string;
+        slotLabel?: string;
+        egressLabel?: string;
+        totals: TeamUserUsageRow['totals'];
+        sessionIds: Set<string>;
+        engines: Record<string, { tokens: number; requests: number }>;
+    }>;
 }
 
 /**
  * Rolls team usage up by compute pool (`default` + custom department pools), preserving every
  * configured pool even when its period usage is 0 so administrators can spot idle capacity.
+ * - Headcount (`memberCount`, `accountIds`) counts every member ONCE in their primary pool.
+ * - `extraMemberCount` / `extraAccountIds` separately tracks cross-pool authorized members.
+ * - When `executionByPool` is supplied, tokens/requests/engines/channels/models/slots/borrowed
+ *   reflect exact execution on each pool's subscription slots rather than home-pool approximation.
  */
 export function buildTeamComputePoolUsage(
     users: readonly TeamUserUsageRow[],
     fullModelsByAccount?: ReadonlyMap<string, ReadonlyArray<{ model: string; engine: string; tokens: number; requests: number }>>,
     configuredPools: readonly ClusterPoolView[] = safeListClusterPools(),
     machinePools: Readonly<Record<string, string>> = safeListMachinePoolIds(),
+    executionByPool?: ReadonlyMap<string, PoolSlotExecutionBucket>,
 ): TeamComputePoolUsageRow[] {
     type Bucket = Omit<TeamComputePoolUsageRow, 'models' | 'sharePct'> & {
         modelMap: Map<string, { model: string; engine: string; tokens: number; requests: number }>;
+        extraAccountSet: Set<string>;
     };
     const machineCountByPool = new Map<string, number>();
     for (const pid of Object.values(machinePools)) {
@@ -551,12 +626,15 @@ export function buildTeamComputePoolUsage(
             machineCount: machineCountByPool.get(pool.id) ?? 0,
             memberCount: 0,
             activeMemberCount: 0,
+            extraMemberCount: 0,
+            extraAccountIds: [],
             totals: emptyUsageTotals(),
             engines: {},
             channels: emptyChannels(),
             aiTrafficBytes: 0,
             accountIds: [],
             modelMap: new Map(),
+            extraAccountSet: new Set(),
         });
     }
 
@@ -572,46 +650,145 @@ export function buildTeamComputePoolUsage(
                 machineCount: machineCountByPool.get(poolId) ?? 0,
                 memberCount: 0,
                 activeMemberCount: 0,
+                extraMemberCount: 0,
+                extraAccountIds: [],
                 totals: emptyUsageTotals(),
                 engines: {},
                 channels: emptyChannels(),
                 aiTrafficBytes: 0,
                 accountIds: [],
                 modelMap: new Map(),
+                extraAccountSet: new Set(),
             };
             buckets.set(poolId, bucket);
         }
         return bucket;
     };
 
+    // Always attribute member headcount strictly to their primary pool (zero double-counting),
+    // and track cross-pool extra authorizations separately.
     for (const user of users) {
         const pid = user.computePool?.id ?? FALLBACK_DEFAULT_POOL_ID;
         const bucket = ensureBucket(pid, user.computePool?.name, user.computePool?.isDefault);
         bucket.memberCount += 1;
         if (user.totals.totalTokens > 0 || user.totals.requests > 0) bucket.activeMemberCount += 1;
         bucket.accountIds.push(user.accountId);
-        addUsageTotals(bucket.totals, user.totals);
-        bucket.aiTrafficBytes += user.traffic.effectiveAiBytes ?? user.traffic.totalBytes ?? 0;
 
-        for (const [engine, stat] of Object.entries(user.engines)) {
-            const cur = bucket.engines[engine] ?? { tokens: 0, requests: 0 };
-            cur.tokens += stat.tokens;
-            cur.requests += stat.requests;
-            bucket.engines[engine] = cur;
+        if (user.role !== 'admin' && Array.isArray(user.computePool?.extraPoolIds)) {
+            for (const extraPid of user.computePool.extraPoolIds) {
+                if (!extraPid || extraPid === pid) continue;
+                const extraBucket = buckets.get(extraPid);
+                if (!extraBucket || extraBucket.extraAccountSet.has(user.accountId)) continue;
+                extraBucket.extraAccountSet.add(user.accountId);
+                extraBucket.extraAccountIds!.push(user.accountId);
+                extraBucket.extraMemberCount = extraBucket.extraAccountSet.size;
+            }
         }
-        for (const channel of USAGE_CHANNELS) {
-            const stat = user.channels?.[channel];
-            if (!stat) continue;
-            bucket.channels[channel].tokens += stat.tokens;
-            bucket.channels[channel].requests += stat.requests;
+
+        if (!executionByPool) {
+            addUsageTotals(bucket.totals, user.totals);
+            bucket.aiTrafficBytes += user.traffic.effectiveAiBytes ?? user.traffic.totalBytes ?? 0;
+
+            for (const [engine, stat] of Object.entries(user.engines)) {
+                const cur = bucket.engines[engine] ?? { tokens: 0, requests: 0 };
+                cur.tokens += stat.tokens;
+                cur.requests += stat.requests;
+                bucket.engines[engine] = cur;
+            }
+            for (const channel of USAGE_CHANNELS) {
+                const stat = user.channels?.[channel];
+                if (!stat) continue;
+                bucket.channels[channel].tokens += stat.tokens;
+                bucket.channels[channel].requests += stat.requests;
+            }
+            const models = fullModelsByAccount?.get(user.accountId) ?? user.models;
+            for (const m of models) {
+                const key = `${m.engine}:${m.model}`;
+                const cur = bucket.modelMap.get(key) ?? { model: m.model, engine: m.engine, tokens: 0, requests: 0 };
+                cur.tokens += m.tokens;
+                cur.requests += m.requests;
+                bucket.modelMap.set(key, cur);
+            }
         }
-        const models = fullModelsByAccount?.get(user.accountId) ?? user.models;
-        for (const m of models) {
-            const key = `${m.engine}:${m.model}`;
-            const cur = bucket.modelMap.get(key) ?? { model: m.model, engine: m.engine, tokens: 0, requests: 0 };
-            cur.tokens += m.tokens;
-            cur.requests += m.requests;
-            bucket.modelMap.set(key, cur);
+    }
+
+    if (executionByPool) {
+        // Build per-account token distribution across actual pools so AI traffic splits accurately.
+        const accountTotalExecTokens = new Map<string, number>();
+        const accountExecByPool = new Map<string, Array<{ poolId: string; tokens: number }>>();
+        for (const [poolId, exec] of executionByPool.entries()) {
+            const bucket = ensureBucket(poolId);
+            bucket.totals = {
+                ...exec.totals,
+                sessions: exec.sessionIds.size,
+            };
+            for (const [engine, stat] of Object.entries(exec.engines)) {
+                bucket.engines[engine] = { tokens: stat.tokens, requests: stat.requests };
+            }
+            for (const channel of USAGE_CHANNELS) {
+                const stat = exec.channels[channel];
+                if (!stat) continue;
+                bucket.channels[channel] = { tokens: stat.tokens, requests: stat.requests };
+            }
+            for (const [key, m] of exec.models.entries()) {
+                bucket.modelMap.set(key, { ...m });
+            }
+            for (const [accountId, tokens] of exec.accountTokens.entries()) {
+                if (tokens <= 0) continue;
+                accountTotalExecTokens.set(accountId, (accountTotalExecTokens.get(accountId) ?? 0) + tokens);
+                const list = accountExecByPool.get(accountId) ?? [];
+                list.push({ poolId, tokens });
+                accountExecByPool.set(accountId, list);
+            }
+            const borrowedTotalTokens = exec.borrowedTotals.totalTokens;
+            if (borrowedTotalTokens > 0 || exec.borrowedTotals.requests > 0) {
+                const byDepartment: TeamComputePoolBorrowedDepartmentRow[] = [...exec.borrowedByDept.values()]
+                    .map((d) => ({
+                        deptId: d.deptId,
+                        deptName: d.deptName,
+                        topDeptId: d.topDeptId,
+                        topDeptName: d.topDeptName,
+                        tokens: d.tokens,
+                        requests: d.requests,
+                        sessions: d.sessionIds.size,
+                        accountCount: d.accountIds.size,
+                    }))
+                    .sort((a, b) => b.tokens - a.tokens || b.requests - a.requests || a.deptName.localeCompare(b.deptName));
+                bucket.borrowed = {
+                    totals: { ...exec.borrowedTotals, sessions: exec.borrowedSessionIds.size },
+                    sharePct: bucket.totals.totalTokens > 0
+                        ? Math.round((borrowedTotalTokens / bucket.totals.totalTokens) * 1000) / 10
+                        : 0,
+                    byDepartment,
+                };
+            }
+            if (exec.slots.size > 0) {
+                bucket.slots = [...exec.slots.values()]
+                    .map((slot) => ({
+                        machineId: slot.machineId,
+                        machineName: slot.machineName,
+                        ...(slot.slotLabel ? { slotLabel: slot.slotLabel } : {}),
+                        ...(slot.egressLabel ? { egressLabel: slot.egressLabel } : {}),
+                        totals: { ...slot.totals, sessions: slot.sessionIds.size },
+                        engines: slot.engines,
+                    }))
+                    .sort((a, b) => b.totals.totalTokens - a.totals.totalTokens || b.totals.requests - a.totals.requests || a.machineName.localeCompare(b.machineName));
+            }
+        }
+        for (const user of users) {
+            const bytes = user.traffic.effectiveAiBytes ?? user.traffic.totalBytes ?? 0;
+            if (bytes <= 0) continue;
+            const totalTok = accountTotalExecTokens.get(user.accountId) ?? 0;
+            const dist = accountExecByPool.get(user.accountId);
+            if (!dist || dist.length === 0 || totalTok <= 0) {
+                const fallbackPid = user.computePool?.id ?? FALLBACK_DEFAULT_POOL_ID;
+                ensureBucket(fallbackPid, user.computePool?.name, user.computePool?.isDefault).aiTrafficBytes += bytes;
+                continue;
+            }
+            const parts = allocateShareTenths(dist.map((d) => d.tokens), Math.round(bytes));
+            for (let i = 0; i < dist.length; i += 1) {
+                ensureBucket(dist[i].poolId).aiTrafficBytes += parts[i] ?? 0;
+            }
         }
     }
 
@@ -622,7 +799,7 @@ export function buildTeamComputePoolUsage(
         || a.poolName.localeCompare(b.poolName));
     const shares = allocateShareTenths(ordered.map((b) => b.totals.totalTokens), 1000);
     return ordered.map((bucket, idx) => {
-        const { modelMap, ...row } = bucket;
+        const { modelMap, extraAccountSet: _extraSet, ...row } = bucket;
         return {
             ...row,
             models: [...modelMap.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 12),
@@ -1160,12 +1337,61 @@ export function usageAnalyticsRoutes(app: Fastify) {
         });
 
         const byAccount = new Map<string, AccState>();
+        const accountRoleById = new Map<string, string>();
         for (const acc of accounts) {
             byAccount.set(acc.id, makeEmpty());
+            accountRoleById.set(acc.id, acc.role);
         }
         const teamAccountIds = new Set(accounts.map((acc) => acc.id));
         /** Usage of group speakers without a team account, by department (top + leaf). */
         const guestByDepartment = new Map<string, { department: UsageAttribution['department']; st: AccState }>();
+
+        // Pre-resolve department & compute pool attribution + live cluster slot map so each UsageReport
+        // is accounted to the exact subscription slot / compute pool that executed it.
+        const [departmentsByAccount, liveClusterNodes] = await Promise.all([
+            resolveAccountDepartments(accounts.map((acc) => acc.id))
+                .catch(() => new Map<string, AccountDepartmentInfo | null>()),
+            typeof db.machine?.findMany === 'function'
+                ? loadClusterNodes({ poolId: null }).catch(() => [] as ClusterNode[])
+                : Promise.resolve([] as ClusterNode[]),
+        ]);
+        const configuredPools = safeListClusterPools();
+        const poolViewById = new Map(configuredPools.map((p) => [p.id, p]));
+        const departmentPoolIndex = safeDepartmentPoolIndex();
+        const machinePools = safeListMachinePoolIds();
+        const clusterNodeById = new Map(liveClusterNodes.map((n) => [n.machineId, n]));
+        const slotBindingsByMachine = typeof clusterStore?.listMachineSlotBindings === 'function'
+            ? clusterStore.listMachineSlotBindings()
+            : {};
+
+        const primaryPoolAttrByAccount = new Map<string, { poolId: string; source: ClusterPoolAttributionSource }>();
+        const poolAccessByAccount = new Map<string, ReturnType<typeof resolvePoolAccessFromDepartment>>();
+        for (const acc of accounts) {
+            const dept = departmentsByAccount.get(acc.id) ?? null;
+            primaryPoolAttrByAccount.set(acc.id, resolvePoolAttributionFromDepartment(acc.id, acc.role, dept, departmentPoolIndex));
+            poolAccessByAccount.set(acc.id, resolvePoolAccessFromDepartment(acc.id, acc.role, dept, departmentPoolIndex));
+        }
+
+        const executionByPool = new Map<string, PoolSlotExecutionBucket>();
+        const ensureExecPool = (poolId: string): PoolSlotExecutionBucket => {
+            let bucket = executionByPool.get(poolId);
+            if (!bucket) {
+                bucket = {
+                    totals: emptyUsageTotals(),
+                    sessionIds: new Set(),
+                    engines: {},
+                    channels: emptyChannelUsage(),
+                    models: new Map(),
+                    accountTokens: new Map(),
+                    borrowedTotals: emptyUsageTotals(),
+                    borrowedSessionIds: new Set(),
+                    borrowedByDept: new Map(),
+                    slots: new Map(),
+                };
+                executionByPool.set(poolId, bucket);
+            }
+            return bucket;
+        };
 
         while (totalReportsScanned < TEAM_USAGE_MAX_ROWS) {
             const remaining = TEAM_USAGE_MAX_ROWS - totalReportsScanned;
@@ -1239,7 +1465,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 st.engines[eng].tokens += tot;
                 st.engines[eng].requests += 1;
 
-                const channelEntry = st.channels[resolveStoredUsageChannel(row.data)];
+                const channel = resolveStoredUsageChannel(row.data);
+                const channelEntry = st.channels[channel];
                 channelEntry.tokens += tot;
                 channelEntry.requests += 1;
 
@@ -1248,6 +1475,119 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 mEntry.tokens += tot;
                 mEntry.requests += 1;
                 st.models.set(modelKey, mEntry);
+
+                // Attribute this turn to the exact compute pool / subscription slot that executed it.
+                const isGuestRecord = Boolean(attribution && !speakerAccountId);
+                const initiatorAccountId = isGuestRecord ? null : (speakerAccountId ?? row.accountId);
+                const initiatorRole = initiatorAccountId ? (accountRoleById.get(initiatorAccountId) ?? 'member') : 'member';
+                const initiatorDept = isGuestRecord
+                    ? (attribution?.department ?? null)
+                    : (initiatorAccountId ? (departmentsByAccount.get(initiatorAccountId) ?? null) : null);
+                const guestPrimaryPoolId = (() => {
+                    if (!attribution?.department) return FALLBACK_DEFAULT_POOL_ID;
+                    return departmentPoolIndex.get(attribution.department.leafDeptId)
+                        ?? departmentPoolIndex.get(attribution.department.topDeptId)
+                        ?? FALLBACK_DEFAULT_POOL_ID;
+                })();
+                const initiatorPrimaryPoolId = initiatorAccountId
+                    ? (primaryPoolAttrByAccount.get(initiatorAccountId)?.poolId ?? FALLBACK_DEFAULT_POOL_ID)
+                    : guestPrimaryPoolId;
+
+                const recMachineId = typeof rec.machineId === 'string' && rec.machineId.trim() ? rec.machineId.trim() : '';
+                const matchedNode = recMachineId ? clusterNodeById.get(recMachineId) : undefined;
+                const hasKnownPoolMachine = Boolean(
+                    recMachineId && (matchedNode || Object.prototype.hasOwnProperty.call(machinePools, recMachineId)),
+                );
+                const executedPoolId = hasKnownPoolMachine
+                    ? (machinePools[recMachineId] ?? matchedNode?.clusterPoolId ?? FALLBACK_DEFAULT_POOL_ID)
+                    : initiatorPrimaryPoolId;
+
+                const execBucket = ensureExecPool(executedPoolId);
+                execBucket.totals.input += rec.tokens.input;
+                execBucket.totals.output += rec.tokens.output;
+                execBucket.totals.cacheRead += rec.tokens.cacheRead;
+                execBucket.totals.cacheWrite += rec.tokens.cacheWrite;
+                execBucket.totals.totalTokens += tot;
+                execBucket.totals.requests += 1;
+                if (row.sessionId) execBucket.sessionIds.add(row.sessionId);
+
+                if (!execBucket.engines[eng]) execBucket.engines[eng] = { tokens: 0, requests: 0 };
+                execBucket.engines[eng].tokens += tot;
+                execBucket.engines[eng].requests += 1;
+
+                execBucket.channels[channel].tokens += tot;
+                execBucket.channels[channel].requests += 1;
+
+                const execModel = execBucket.models.get(modelKey) ?? { model: rec.model || 'unknown', engine: eng, tokens: 0, requests: 0 };
+                execModel.tokens += tot;
+                execModel.requests += 1;
+                execBucket.models.set(modelKey, execModel);
+
+                if (initiatorAccountId) {
+                    execBucket.accountTokens.set(initiatorAccountId, (execBucket.accountTokens.get(initiatorAccountId) ?? 0) + tot);
+                }
+
+                if (hasKnownPoolMachine && recMachineId) {
+                    let slotRow = execBucket.slots.get(recMachineId);
+                    if (!slotRow) {
+                        const slotCfg = slotBindingsByMachine[recMachineId];
+                        slotRow = {
+                            machineId: recMachineId,
+                            machineName: matchedNode?.name ?? recMachineId.slice(0, 8),
+                            ...(slotCfg?.label ? { slotLabel: slotCfg.label } : {}),
+                            ...(matchedNode?.egress?.label ? { egressLabel: matchedNode.egress.label } : {}),
+                            totals: emptyUsageTotals(),
+                            sessionIds: new Set(),
+                            engines: {},
+                        };
+                        execBucket.slots.set(recMachineId, slotRow);
+                    }
+                    slotRow.totals.input += rec.tokens.input;
+                    slotRow.totals.output += rec.tokens.output;
+                    slotRow.totals.cacheRead += rec.tokens.cacheRead;
+                    slotRow.totals.cacheWrite += rec.tokens.cacheWrite;
+                    slotRow.totals.totalTokens += tot;
+                    slotRow.totals.requests += 1;
+                    if (row.sessionId) slotRow.sessionIds.add(row.sessionId);
+                    if (!slotRow.engines[eng]) slotRow.engines[eng] = { tokens: 0, requests: 0 };
+                    slotRow.engines[eng].tokens += tot;
+                    slotRow.engines[eng].requests += 1;
+
+                    // Cross-pool borrowed usage: non-admin initiator executing on a slot outside their primary pool.
+                    if (initiatorRole !== 'admin' && executedPoolId !== initiatorPrimaryPoolId) {
+                        execBucket.borrowedTotals.input += rec.tokens.input;
+                        execBucket.borrowedTotals.output += rec.tokens.output;
+                        execBucket.borrowedTotals.cacheRead += rec.tokens.cacheRead;
+                        execBucket.borrowedTotals.cacheWrite += rec.tokens.cacheWrite;
+                        execBucket.borrowedTotals.totalTokens += tot;
+                        execBucket.borrowedTotals.requests += 1;
+                        if (row.sessionId) execBucket.borrowedSessionIds.add(row.sessionId);
+
+                        const deptId = initiatorDept?.leafDeptId ?? UNASSIGNED_DEPARTMENT_ID;
+                        const deptName = initiatorDept?.leafDeptName ?? UNASSIGNED_DEPARTMENT_NAME;
+                        const topDeptId = initiatorDept?.topDeptId ?? UNASSIGNED_DEPARTMENT_ID;
+                        const topDeptName = initiatorDept?.topDeptName ?? UNASSIGNED_DEPARTMENT_NAME;
+                        const deptKey = `${topDeptId}\u0000${deptId}`;
+                        let dEntry = execBucket.borrowedByDept.get(deptKey);
+                        if (!dEntry) {
+                            dEntry = {
+                                deptId,
+                                deptName,
+                                topDeptId,
+                                topDeptName,
+                                tokens: 0,
+                                requests: 0,
+                                sessionIds: new Set(),
+                                accountIds: new Set(),
+                            };
+                            execBucket.borrowedByDept.set(deptKey, dEntry);
+                        }
+                        dEntry.tokens += tot;
+                        dEntry.requests += 1;
+                        if (row.sessionId) dEntry.sessionIds.add(row.sessionId);
+                        if (initiatorAccountId) dEntry.accountIds.add(initiatorAccountId);
+                    }
+                }
 
                 const shiftedMs = rec.occurredAt - tzOffsetMinutes * 60_000;
                 const hourOfDay = ((Math.floor(shiftedMs / 3600_000) % 24) + 24) % 24;
@@ -1282,13 +1622,6 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const now = Date.now();
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
-        // Department accounting is additive: when the organisation structure cannot be read, usage still
-        // loads and every account simply falls into the unassigned bucket.
-        const departmentsByAccount = await resolveAccountDepartments(accounts.map((acc) => acc.id))
-            .catch(() => new Map<string, AccountDepartmentInfo | null>());
-        const configuredPools = safeListClusterPools();
-        const poolViewById = new Map(configuredPools.map((p) => [p.id, p]));
-        const departmentPoolIndex = safeDepartmentPoolIndex();
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
@@ -1321,7 +1654,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
             const displayName = formatAccountDisplayName(acc.firstName, acc.lastName);
             const dingtalkBound = Boolean(acc.dingtalkBinding?.userId);
             const department = departmentsByAccount.get(acc.id) ?? null;
-            const poolAttr = resolvePoolAttributionFromDepartment(acc.id, acc.role, department, departmentPoolIndex);
+            const poolAttr = primaryPoolAttrByAccount.get(acc.id)
+                ?? resolvePoolAttributionFromDepartment(acc.id, acc.role, department, departmentPoolIndex);
+            const poolAccess = poolAccessByAccount.get(acc.id);
             const poolMeta = poolViewById.get(poolAttr.poolId);
             return {
                 accountId: acc.id,
@@ -1335,6 +1670,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     name: poolMeta?.name ?? (poolAttr.poolId === FALLBACK_DEFAULT_POOL_ID ? FALLBACK_DEFAULT_POOL_NAME : poolAttr.poolId),
                     isDefault: poolMeta?.isDefault ?? (poolAttr.poolId === FALLBACK_DEFAULT_POOL_ID),
                     source: poolAttr.source,
+                    ...(poolAccess && !poolAccess.unrestricted && poolAccess.extraPoolIds.length > 0 ? { extraPoolIds: poolAccess.extraPoolIds } : {}),
+                    ...(poolAccess && !poolAccess.unrestricted ? { multiPoolMode: poolAccess.routingMode } : {}),
                 },
                 role: acc.role,
                 enabled: acc.enabled,
@@ -1396,7 +1733,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             aiTrafficBytes: Array.from(st.estAiByHour.values()).reduce((acc, est) => acc + est.up + est.down, 0),
         }));
         const departments = buildTeamDepartmentUsage(users, fullModelsByAccount, guests);
-        const computePools = buildTeamComputePoolUsage(users, fullModelsByAccount, configuredPools);
+        const computePools = buildTeamComputePoolUsage(users, fullModelsByAccount, configuredPools, machinePools, executionByPool);
         return { users, departments, computePools, range: { start, end }, generatedAt: now, truncated };
     });
 

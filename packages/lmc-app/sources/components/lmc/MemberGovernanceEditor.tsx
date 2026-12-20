@@ -65,7 +65,12 @@ import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 import { buildPresetMachineSelection, presetIsEmpty } from './dingtalk/PendingApprovalPanel';
 import type { OnboardingPreset } from '@/sync/apiAccounts';
 import { fetchClusterPools } from '@/sync/apiCluster';
-import { normalizeClusterPools, type ClusterPoolView } from '@/utils/lmc/clusterPools';
+import {
+    departmentClusterPoolId,
+    normalizeClusterPools,
+    supportsMultiPoolGrants,
+    type ClusterPoolView,
+} from '@/utils/lmc/clusterPools';
 import { MemberBotAccessSection, normalizeBotAccess, sameBotAccess } from './dingtalk/MemberBotAccessSection';
 
 export function MemberGovernanceEditor({
@@ -234,6 +239,14 @@ export function MemberGovernanceEditor({
             }),
         [clusterAccess, isSelf, loadFailed, loading, machineActions, member.role],
     );
+
+    const multiPool = supportsMultiPoolGrants(clusterPools) || member.effectiveMultiPoolMode !== undefined;
+    const storedPoolPolicy = member.effectivePolicy?.clusterAccess;
+    // Where the member lands without an override. The account row names the pool in force, which is
+    // only the same thing while no override is stored; the department decides wherever it is known.
+    const inheritedPoolId = clusterPools.length > 0 && member.department !== undefined
+        ? departmentClusterPoolId(clusterPools, member.department)
+        : storedPoolPolicy?.poolId ? null : member.effectiveClusterPoolId ?? null;
 
     const toggleMachine = (machineId: string) => {
         setMachineActions((prev) => {
@@ -418,7 +431,16 @@ export function MemberGovernanceEditor({
             if (visibleIds.has(id)) filteredMachines[id] = actions;
         }
         setMachineActions(filteredMachines);
-        setClusterAccess(normalizeClusterAccess(defaultPreset.policy?.clusterAccess));
+        // Presets carry no pools; the member keeps the ones granted to them even if a legacy preset carries pool fields.
+        setClusterAccess((current) => {
+            const presetAccess = normalizeClusterAccess(defaultPreset.policy?.clusterAccess);
+            return normalizeClusterAccess({
+                ...presetAccess,
+                poolId: current.poolId ?? null,
+                extraPoolIds: current.extraPoolIds ? [...current.extraPoolIds] : null,
+                multiPoolMode: current.multiPoolMode ?? null,
+            });
+        });
         if (defaultPreset.policy) {
             if (defaultPreset.policy.promptReviewLevel) {
                 setPromptReviewLevel(defaultPreset.policy.promptReviewLevel);
@@ -478,7 +500,10 @@ export function MemberGovernanceEditor({
                     disabled={saving}
                     testIDPrefix={`member-cluster-${member.id}`}
                     pools={clusterPools}
-                    resolvedPoolId={member.effectiveClusterPoolId ?? null}
+                    resolvedPoolId={inheritedPoolId}
+                    multiPool={multiPool}
+                    clusterDefaultMode={storedPoolPolicy?.multiPoolMode ? null : member.effectiveMultiPoolMode ?? null}
+                    note={multiPool && member.role === 'co_admin' ? t('orgAccess.multiPool.coAdminNote') : undefined}
                 />
             )}
 
@@ -805,6 +830,7 @@ export function MemberGovernanceEditor({
             {/* Footer actions */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4 }}>
                 <SettingsButton
+                    testID="member-policy-save"
                     size="sm"
                     variant="primary"
                     icon="checkmark-outline"

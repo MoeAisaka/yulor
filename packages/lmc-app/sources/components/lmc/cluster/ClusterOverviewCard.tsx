@@ -6,18 +6,18 @@ import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import type { ClusterOverviewState } from '@/hooks/useClusterOverview';
 import { Modal } from '@/modal';
-import { resetClusterBreakers, updateClusterSettings } from '@/sync/apiCluster';
+import { resetClusterBreakers, updateClusterSettings, type ClusterMultiPoolMode } from '@/sync/apiCluster';
 import { getCurrentLanguage, t } from '@/text';
-import { describeClusterBreaker, presentClusterNodeEgress, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
+import { canEditCluster, describeClusterBreaker, presentClusterNodeEgress, summarizeClusterNodes } from '@/utils/lmc/clusterOverview';
 import { SHARED_ENGINE_LABELS } from '@/utils/lmc/machineEngineGrants';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { usePaneInset } from '../settings/flatSettings';
-import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
+import { SettingsBadge, SettingsButton, SettingsCard, SettingsSegmentedControl, useSettingsTokens } from '../settings/settingsPrimitives';
 
 /** Cluster health at the top of the Devices pane. Only administrators can change it. */
 export function ClusterOverviewCard({
     overview,
-    canEdit,
+    canEdit: isAdmin,
     machineName,
 }: {
     overview: ClusterOverviewState;
@@ -31,13 +31,18 @@ export function ClusterOverviewCard({
     const [saving, setSaving] = React.useState(false);
     const [resetting, setResetting] = React.useState(false);
     const [pendingRebalance, setPendingRebalance] = React.useState<boolean | null>(null);
+    const [pendingMode, setPendingMode] = React.useState<ClusterMultiPoolMode | null>(null);
 
     if (overview.unavailable || (!overview.view && !overview.failed)) return null;
 
     const view = overview.view;
+    const canEdit = canEditCluster(view, isAdmin);
     const summary = summarizeClusterNodes(view?.nodes ?? []);
     const breakers = view?.breakers ?? [];
     const rebalance = pendingRebalance ?? view?.settings?.rebalanceIdleSessions ?? false;
+    // Undefined on servers without multi-pool grants: nothing to show or switch there.
+    const routingMode = pendingMode ?? view?.settings?.multiPoolRoutingMode;
+    const modeLabel = (mode: ClusterMultiPoolMode) => t(mode === 'best_fit' ? 'orgAccess.multiPool.bestFit' : 'orgAccess.multiPool.primaryFirst');
 
     const fail = (fallback: string, error: unknown) =>
         Modal.alert(t('common.error'), error instanceof Error ? error.message : fallback);
@@ -52,6 +57,21 @@ export function ClusterOverviewCard({
             fail(copy.overview.settingsFailed, error);
         } finally {
             setPendingRebalance(null);
+            setSaving(false);
+        }
+    };
+
+    const changeRoutingMode = async (next: ClusterMultiPoolMode) => {
+        if (saving || next === routingMode) return;
+        setSaving(true);
+        setPendingMode(next);
+        try {
+            await updateClusterSettings({ multiPoolRoutingMode: next });
+            await overview.refresh();
+        } catch (error) {
+            fail(copy.overview.settingsFailed, error);
+        } finally {
+            setPendingMode(null);
             setSaving(false);
         }
     };
@@ -119,6 +139,40 @@ export function ClusterOverviewCard({
                                 accessibilityLabel={copy.overview.rebalanceTitle}
                                 onValueChange={(next: boolean) => void changeRebalance(next)}
                             />
+                        </View>
+                    )}
+
+                    {routingMode && (
+                        <View testID="cluster-routing-mode" style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 10, rowGap: 8 }}>
+                            <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0, gap: 2 }}>
+                                <Text style={{ fontSize: 12.5, lineHeight: 17, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {t('orgAccess.multiPool.defaultTitle')}
+                                </Text>
+                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                    {t(routingMode === 'best_fit' ? 'orgAccess.multiPool.bestFitHint' : 'orgAccess.multiPool.primaryFirstHint')}
+                                </Text>
+                                <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                    {t('orgAccess.multiPool.defaultHint')}
+                                </Text>
+                            </View>
+                            {canEdit ? (
+                                <View style={{ maxWidth: '100%', minWidth: 0 }}>
+                                    <SettingsSegmentedControl<ClusterMultiPoolMode>
+                                        testIDPrefix="cluster-routing-mode"
+                                        size="sm"
+                                        scrollable
+                                        value={routingMode}
+                                        disabled={saving}
+                                        onChange={(next) => void changeRoutingMode(next)}
+                                        options={[
+                                            { value: 'primary_first', label: modeLabel('primary_first') },
+                                            { value: 'best_fit', label: modeLabel('best_fit') },
+                                        ]}
+                                    />
+                                </View>
+                            ) : (
+                                <SettingsBadge testID="cluster-routing-mode-badge" label={modeLabel(routingMode)} icon="shuffle-outline" />
+                            )}
                         </View>
                     )}
 

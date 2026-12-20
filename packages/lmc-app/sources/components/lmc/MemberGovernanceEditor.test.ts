@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({
     View: 'View',
+    ScrollView: 'ScrollView',
     Pressable: 'Pressable',
     ActivityIndicator: 'ActivityIndicator',
     Platform: { OS: 'web' },
@@ -383,5 +384,113 @@ describe('MemberGovernanceEditor worker-only hydration and decoupled CLI toggle'
             await act(async () => tree?.unmount());
             vi.unstubAllGlobals();
         }
+    });
+
+    const openWithPools = async (options: { pools: unknown[]; clusterAccess: Record<string, unknown>; member?: Record<string, unknown>; defaultPreset?: unknown }) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const saved: any[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname;
+            const json = (body: unknown) => ({ ok: true, json: async () => body });
+            if (path.endsWith('/cluster/pools')) return json({ pools: options.pools });
+            if (path.endsWith('/machine-grants')) return json({ grants: [] });
+            if (init?.method === 'PUT') { saved.push(JSON.parse(String(init.body))); return json({ policy: {} }); }
+            return json({ policy: { promptReviewLevel: 'strict', modelPolicy: { allowFastMode: true, allowedEffortLevels: [], allowedModels: {}, workerOnlyEngines: [], workerOnlyModels: {} }, clusterAccess: options.clusterAccess } });
+        }));
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(MemberGovernanceEditor, {
+                member: { id: 'u1', username: 'a', role: 'member', enabled: true, accessVersion: 1, effectivePolicy: { promptReviewLevel: 'strict', modelPolicy: { allowedModels: {}, allowedEffortLevels: [], allowFastMode: true }, clusterAccess: options.clusterAccess }, ...options.member } as any,
+                isSelf: false, machines: [], machineRoles: {}, defaultPreset: options.defaultPreset as any, onSaved: vi.fn(),
+            }));
+        });
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+        const all = (testID: string) => tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === testID);
+        const press = async (testID: string) => act(async () => { await all(testID)[0].props.onPress(); });
+        const save = async () => {
+            await act(async () => { await tree.root.find((n: any) => typeof n.type === 'string' && n.props.testID === 'member-policy-save').props.onPress(); await new Promise((r) => setTimeout(r, 0)); });
+            return saved.at(-1);
+        };
+        const close = async () => { await act(async () => tree.unmount()); vi.unstubAllGlobals(); };
+        return { tree, all, press, save, close };
+    };
+    const POOLS = [
+        { id: 'default', name: 'x', extraMemberCount: 0 },
+        { id: 'design', name: 'Design', departmentIds: ['20'], extraMemberCount: 0 },
+        { id: 'ops', name: 'Ops', extraMemberCount: 0 },
+    ];
+    const department = { ancestorIds: ['20', '1'] };
+    const extra = (id: string) => `member-cluster-u1-extra-pool-${id}`;
+
+    it('grants extra pools besides the primary one, and drops a pool that becomes primary', async () => {
+        const ui = await openWithPools({ pools: POOLS, clusterAccess: { enabled: true, engines: ['claude'] }, member: { department, role: 'co_admin', effectiveMultiPoolMode: 'primary_first' } });
+        try {
+            // The department already lands the member in "design", so it is not offered as an extra.
+            expect(ui.all(extra('design'))).toHaveLength(0);
+            expect(ui.all('member-cluster-u1-note')).toHaveLength(1);
+            expect(ui.all('member-cluster-u1-mode')).toHaveLength(0);
+            await ui.press(extra('ops'));
+            await ui.press(extra('default'));
+            expect(ui.all('member-cluster-u1-mode').length).toBeGreaterThan(0);
+            await ui.press('member-cluster-u1-mode-best_fit');
+            await ui.press('member-cluster-u1-pool-ops');
+            expect(ui.all(extra('ops'))).toHaveLength(0);
+            expect(ui.all(extra('design'))[0].props.accessibilityState.checked).toBe(false);
+            expect((await ui.save()).clusterAccess).toEqual({ enabled: true, engines: ['claude'], poolId: 'ops', extraPoolIds: ['default'], multiPoolMode: 'best_fit' });
+        } finally { await ui.close(); }
+    });
+
+    it('keeps a deleted extra pool visible until it is removed, and keeps grants when access is switched off', async () => {
+        const stored = { enabled: true, engines: ['claude'], extraPoolIds: ['gone', 'ops'] };
+        const ui = await openWithPools({ pools: POOLS, clusterAccess: stored, member: { department: null } });
+        try {
+            expect(ui.all(extra('gone'))[0].props.accessibilityState.checked).toBe(true);
+            expect(ui.all('member-cluster-u1-extra-stale')).toHaveLength(1);
+            await ui.press(extra('gone'));
+            expect(ui.all(extra('gone'))).toHaveLength(0);
+            expect(ui.all('member-cluster-u1-extra-stale')).toHaveLength(0);
+            await act(async () => { ui.all('member-cluster-u1-toggle')[0].props.onValueChange(false); });
+            expect((await ui.save()).clusterAccess).toEqual({ enabled: false, engines: [], extraPoolIds: ['ops'] });
+        } finally { await ui.close(); }
+    });
+
+    it('applies the onboarding defaults without taking granted pools away (even when a legacy preset carries pool fields)', async () => {
+        const ui = await openWithPools({
+            pools: POOLS,
+            member: { department: null },
+            clusterAccess: { enabled: true, engines: ['claude'], poolId: 'design', extraPoolIds: ['ops'], multiPoolMode: 'best_fit' },
+            defaultPreset: {
+                machines: [],
+                extensions: [],
+                policy: {
+                    clusterAccess: {
+                        enabled: true,
+                        engines: ['claude', 'codex'],
+                        poolId: 'ops',
+                        extraPoolIds: ['default'],
+                        multiPoolMode: 'primary_first',
+                    },
+                },
+            },
+        });
+        try {
+            await ui.press('member-policy-apply-defaults-u1');
+            expect((await ui.save()).clusterAccess).toEqual({
+                enabled: true,
+                engines: ['claude', 'codex'],
+                poolId: 'design',
+                extraPoolIds: ['ops'],
+                multiPoolMode: 'best_fit',
+            });
+        } finally { await ui.close(); }
+    });
+
+    it('offers no extra pools on a server that would reject them', async () => {
+        const ui = await openWithPools({ pools: POOLS.map(({ id, name }) => ({ id, name })), clusterAccess: { enabled: true, engines: ['claude'] } });
+        try {
+            expect(ui.all('member-cluster-u1-pool-design')).toHaveLength(1);
+            expect(ui.all('member-cluster-u1-extra-pools')).toHaveLength(0);
+            expect(ui.all('member-cluster-u1-mode')).toHaveLength(0);
+        } finally { await ui.close(); }
     });
 });

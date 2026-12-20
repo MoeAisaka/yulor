@@ -20,7 +20,7 @@ import { registerResourceRoutes } from './access/resourceRoutes';
 import { registerCommandRoutes } from './access/commandRoutes';
 import { buildMemberCloudNodeLabelMap, createAndDispatchSharedWorkerRun, filterListableSharedMachineIds, registerDeviceRunRoutes, resolveClusterMachineEngines, resumeSharedWorkerRun } from './access/deviceRuns';
 import { clusterStore } from './access/clusterStore';
-import { resolveAccountClusterPoolId } from './access/clusterPools';
+import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
@@ -648,8 +648,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                             where: { id: { in: clusterIds }, accountId: { not: actorId } },
                             select: { id: true, accountId: true, dataEncryptionKey: true },
                         });
-                        const actorPool = await resolveAccountClusterPoolId(actorAccount.id, actorAccount.role)
-                            .then((poolId) => ({ poolId }), () => null);
+                        const actorPool = await resolveAccountClusterPoolAccess(actorAccount.id, actorAccount.role)
+                            .then((poolAccess) => ({ poolAccess }), () => null);
                         for (const cm of actorPool ? clusterMachines : []) {
                             if (!cm.dataEncryptionKey) continue;
                             const engines = await db.$transaction((tx) => resolveClusterMachineEngines(tx, actorAccount, cm, actorPool!)).catch(() => null);

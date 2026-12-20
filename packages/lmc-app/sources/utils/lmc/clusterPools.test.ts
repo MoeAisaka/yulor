@@ -3,11 +3,13 @@ import {
     CLUSTER_POOL_DEPARTMENT_LIMIT,
     clusterPoolLabel,
     countPoolMachines,
+    departmentClusterPoolId,
     departmentPoolOwner,
     normalizeClusterPools,
     readClusterPoolId,
     resolveClusterPoolLabel,
     sameDepartmentIds,
+    supportsMultiPoolGrants,
     toggleClusterPoolDepartment,
     validateClusterPoolName,
 } from './clusterPools';
@@ -63,6 +65,43 @@ describe('compute pools', () => {
         });
         expect(design.hardware).toEqual({ avgMemoryAvailablePct: 40, avgCpuUsagePct: null, tightNodes: 1, busyNodes: 0 });
         expect(Object.keys(legacy).sort()).toEqual(['departmentIds', 'id', 'isDefault', 'machineCount', 'name']);
+    });
+
+    it('reads multi-pool headcount, drift and subscription slots, and tells old servers apart', () => {
+        const pools = normalizeClusterPools([
+            { id: 'default', name: 'x', memberCount: 5, extraMemberCount: 0, driftCount: 0, subscriptionSlots: [] },
+            {
+                id: 'design', name: 'Design', memberCount: 4, extraMemberCount: 2, driftCount: 1,
+                subscriptionSlots: [
+                    {
+                        machineId: 'm1', machineName: 'Host 1', label: 'Slot A', active: true, egressId: 'eg1', egressLabel: 'Egress A', locked: true, enforceDriftGuard: true,
+                        driftStatus: 'blocked', driftReasons: ['egress_mismatch', 4],
+                        engines: { claude: { poolId: 's1', accountLabel: 'Main', fiveHourRemainingPct: 140, sevenDayRemainingPct: null, status: 'mismatch', crossEgressCollision: true }, other: {} },
+                    },
+                    { machineId: 'm2-long-identifier', driftStatus: 'new-state' },
+                    { machineName: 'no id' }, null,
+                ],
+            },
+        ]);
+        expect(pools[0]).toMatchObject({ extraMemberCount: 0, driftCount: 0, subscriptionSlots: [] });
+        expect(pools[1]).toMatchObject({ memberCount: 4, extraMemberCount: 2, driftCount: 1 });
+        expect(pools[1].subscriptionSlots).toEqual([
+            {
+                machineId: 'm1', machineName: 'Host 1', label: 'Slot A', active: true, egressId: 'eg1', egressLabel: 'Egress A', locked: true, enforceDriftGuard: true,
+                driftStatus: 'blocked', driftReasons: ['egress_mismatch'],
+                engines: { claude: { poolId: 's1', accountLabel: 'Main', fiveHourRemainingPct: 100, sevenDayRemainingPct: null, status: 'mismatch', crossEgressCollision: true } },
+            },
+            { machineId: 'm2-long-identifier', machineName: 'm2-long-', active: false, egressId: null, egressLabel: null, locked: false, enforceDriftGuard: false, driftStatus: 'unlocked', driftReasons: [], engines: {} },
+        ]);
+        expect(supportsMultiPoolGrants(pools)).toBe(true);
+        expect(supportsMultiPoolGrants(normalizeClusterPools(RAW))).toBe(false);
+    });
+
+    it('resolves the inherited pool from the department chain, leaf first', () => {
+        const pools = normalizeClusterPools(RAW);
+        expect(departmentClusterPoolId(pools, { ancestorIds: ['77', '30', '20'] })).toBe('eng');
+        expect(departmentClusterPoolId(pools, { ancestorIds: ['99'] })).toBe('default');
+        expect(departmentClusterPoolId(pools, null)).toBe('default');
     });
 
     it('shows the default pool under a localized label and keeps unknown ids visible', () => {

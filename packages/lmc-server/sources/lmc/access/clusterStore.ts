@@ -16,6 +16,55 @@ export const MAX_CLUSTER_MACHINE_TAGS = 12;
 export const MACHINE_CLUSTER_MODES = ['pinned', 'cluster'] as const;
 export type MachineClusterMode = (typeof MACHINE_CLUSTER_MODES)[number];
 
+/** How multi-pool authorized members route across their primary + extra pools. */
+export const CLUSTER_MULTI_POOL_MODES = ['primary_first', 'best_fit'] as const;
+export type ClusterMultiPoolMode = (typeof CLUSTER_MULTI_POOL_MODES)[number];
+
+const SAFE_EGRESS_ID_RE = /^[\w-]{1,64}$/;
+const SAFE_SUBSCRIPTION_POOL_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export const ClusterMachineExpectedAccountsSchema = z
+    .object({
+        claude: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).optional(),
+        codex: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).optional(),
+        agy: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).optional(),
+    })
+    .strict();
+export type ClusterMachineExpectedAccounts = z.infer<typeof ClusterMachineExpectedAccountsSchema>;
+
+/** Explicit lock pinning a subscription slot to a fixed host, fixed egress profile, and expected CLI accounts. */
+export const ClusterMachineSlotBindingSchema = z
+    .object({
+        label: z.string().trim().min(1).max(48).optional(),
+        lockedEgressId: z.string().regex(SAFE_EGRESS_ID_RE).optional(),
+        expectedAccounts: ClusterMachineExpectedAccountsSchema.optional(),
+        /** When true, live egress/account drift hard-blocks scheduling on the affected host/engine. */
+        enforceDriftGuard: z.boolean().optional(),
+        lockedAt: z.string().min(1).max(64).optional(),
+        lockedBy: z.string().regex(SAFE_ID).optional(),
+    })
+    .strict();
+export type ClusterMachineSlotBinding = z.infer<typeof ClusterMachineSlotBindingSchema>;
+
+export const ClusterMachineSlotBindingPatchSchema = z
+    .object({
+        label: z.string().trim().max(48).nullable().optional(),
+        lockedEgressId: z.string().regex(SAFE_EGRESS_ID_RE).nullable().optional(),
+        expectedAccounts: z
+            .object({
+                claude: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).nullable().optional(),
+                codex: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).nullable().optional(),
+                agy: z.string().regex(SAFE_SUBSCRIPTION_POOL_RE).nullable().optional(),
+            })
+            .strict()
+            .nullable()
+            .optional(),
+        enforceDriftGuard: z.boolean().optional(),
+        captureCurrent: z.boolean().optional(),
+    })
+    .strict();
+export type ClusterMachineSlotBindingPatch = z.infer<typeof ClusterMachineSlotBindingPatchSchema>;
+
 export const ClusterMachineTagsSchema = z
     .array(z.string().trim().toLowerCase().regex(CLUSTER_TAG_RE))
     .max(MAX_CLUSTER_MACHINE_TAGS);
@@ -85,6 +134,8 @@ export const ClusterMachineConfigSchema = z
         tags: ClusterMachineTagsSchema.optional(),
         /** Absent means the built-in `default` pool. */
         poolId: z.string().regex(CLUSTER_POOL_ID_RE).optional(),
+        /** Optional explicit subscription-slot lock (fixed host + fixed egress + expected CLI account fingerprints). */
+        slotBinding: ClusterMachineSlotBindingSchema.optional(),
         updatedAt: z.string().min(1).max(64),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
@@ -101,6 +152,8 @@ export const ClusterSettingsSchema = z
         rebalancePeerMinQuotaPct: z.number().min(0).max(100),
         /** Minimum score advantage required to move a healthy idle session. */
         rebalanceScoreDelta: z.number().min(0).max(100),
+        /** Default routing mode for members authorized on multiple compute pools. */
+        multiPoolRoutingMode: z.enum(CLUSTER_MULTI_POOL_MODES).default('primary_first'),
     })
     .strict();
 export type ClusterSettings = z.infer<typeof ClusterSettingsSchema>;
@@ -113,6 +166,7 @@ export const DEFAULT_CLUSTER_SETTINGS: Readonly<ClusterSettings> = Object.freeze
     lowQuotaFloorPct: 20,
     rebalancePeerMinQuotaPct: 45,
     rebalanceScoreDelta: 18,
+    multiPoolRoutingMode: 'primary_first',
 });
 
 const StoredClusterStateSchema = z
@@ -280,10 +334,11 @@ export const clusterStore = {
             mode,
             ...(deduped.length > 0 ? { tags: deduped } : {}),
             ...(prev?.poolId ? { poolId: prev.poolId } : {}),
+            ...(prev?.slotBinding ? { slotBinding: prev.slotBinding } : {}),
             updatedAt: new Date().toISOString(),
             ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
         };
-        if (mode === 'pinned' && deduped.length === 0 && !prev?.poolId) {
+        if (mode === 'pinned' && deduped.length === 0 && !prev?.poolId && !prev?.slotBinding) {
             delete state.machines[machineId];
         } else {
             state.machines[machineId] = next;
@@ -295,22 +350,93 @@ export const clusterStore = {
         if (!SAFE_ID.test(machineId)) throw new AccessError(400, 'invalid_machine', '设备 ID 无效');
         const parsedMode = z.enum(MACHINE_CLUSTER_MODES).parse(mode);
         const state = readStateForMutation();
-        const prevTags = normalizeClusterTags(state.machines[machineId]?.tags);
-        const prevPoolId = state.machines[machineId]?.poolId;
+        const prev = state.machines[machineId];
+        const prevTags = normalizeClusterTags(prev?.tags);
+        const prevPoolId = prev?.poolId;
         const next: ClusterMachineConfig = {
             mode: parsedMode,
             ...(prevTags.length > 0 ? { tags: prevTags } : {}),
             ...(prevPoolId ? { poolId: prevPoolId } : {}),
+            ...(prev?.slotBinding ? { slotBinding: prev.slotBinding } : {}),
             updatedAt: new Date().toISOString(),
             ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
         };
-        if (parsedMode === 'pinned' && prevTags.length === 0 && !prevPoolId) {
+        if (parsedMode === 'pinned' && prevTags.length === 0 && !prevPoolId && !prev?.slotBinding) {
             delete state.machines[machineId];
         } else {
             state.machines[machineId] = next;
         }
         writeState(state);
         return next;
+    },
+    getMachineSlotBinding(machineId: string): ClusterMachineSlotBinding | null {
+        if (!SAFE_ID.test(machineId)) return null;
+        const binding = readState().machines[machineId]?.slotBinding;
+        return binding ? { ...binding, ...(binding.expectedAccounts ? { expectedAccounts: { ...binding.expectedAccounts } } : {}) } : null;
+    },
+    listMachineSlotBindings(machineIds?: readonly string[]): Record<string, ClusterMachineSlotBinding> {
+        const state = readState();
+        const out: Record<string, ClusterMachineSlotBinding> = {};
+        for (const id of machineIds ?? Object.keys(state.machines)) {
+            const binding = state.machines[id]?.slotBinding;
+            if (binding) {
+                out[id] = { ...binding, ...(binding.expectedAccounts ? { expectedAccounts: { ...binding.expectedAccounts } } : {}) };
+            }
+        }
+        return out;
+    },
+    setMachineSlotBinding(
+        machineId: string,
+        binding: ClusterMachineSlotBinding | null,
+        actorId: string,
+    ): ClusterMachineSlotBinding | null {
+        if (!SAFE_ID.test(machineId)) throw new AccessError(400, 'invalid_machine', '设备 ID 无效');
+        const state = readStateForMutation();
+        const prev = state.machines[machineId];
+        const mode: MachineClusterMode = prev?.mode ?? 'pinned';
+        const tags = normalizeClusterTags(prev?.tags);
+        const poolId = prev?.poolId;
+
+        let normalized: ClusterMachineSlotBinding | undefined;
+        if (binding) {
+            const parsed = ClusterMachineSlotBindingSchema.parse(binding);
+            const expected: ClusterMachineExpectedAccounts = {};
+            if (parsed.expectedAccounts?.claude) expected.claude = parsed.expectedAccounts.claude;
+            if (parsed.expectedAccounts?.codex) expected.codex = parsed.expectedAccounts.codex;
+            if (parsed.expectedAccounts?.agy) expected.agy = parsed.expectedAccounts.agy;
+            const hasExpected = Object.keys(expected).length > 0;
+            const hasAny = Boolean(parsed.label || parsed.lockedEgressId || hasExpected || parsed.enforceDriftGuard);
+            if (hasAny) {
+                normalized = {
+                    ...(parsed.label ? { label: parsed.label } : {}),
+                    ...(parsed.lockedEgressId ? { lockedEgressId: parsed.lockedEgressId } : {}),
+                    ...(hasExpected ? { expectedAccounts: expected } : {}),
+                    ...(parsed.enforceDriftGuard === true ? { enforceDriftGuard: true } : {}),
+                    lockedAt: parsed.lockedAt ?? new Date().toISOString(),
+                    ...(parsed.lockedBy && SAFE_ID.test(parsed.lockedBy)
+                        ? { lockedBy: parsed.lockedBy }
+                        : SAFE_ID.test(actorId) ? { lockedBy: actorId } : {}),
+                };
+            }
+        }
+
+        if (!normalized && mode === 'pinned' && tags.length === 0 && !poolId) {
+            delete state.machines[machineId];
+        } else {
+            state.machines[machineId] = {
+                mode,
+                ...(tags.length > 0 ? { tags } : {}),
+                ...(poolId ? { poolId } : {}),
+                ...(normalized ? { slotBinding: normalized } : {}),
+                updatedAt: new Date().toISOString(),
+                ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
+            };
+        }
+        writeState(state);
+        return normalized ?? null;
+    },
+    clearMachineSlotBinding(machineId: string, actorId: string): void {
+        this.setMachineSlotBinding(machineId, null, actorId);
     },
     // ---- Compute pools (v2.10.50) ----
     /** Pool a machine belongs to; unknown or deleted pools read as `default`. */
@@ -416,7 +542,7 @@ export const clusterStore = {
             reassignedMachineIds.push(machineId);
             const { poolId: _dropped, ...rest } = config;
             const tags = normalizeClusterTags(rest.tags);
-            if (rest.mode === 'pinned' && tags.length === 0) {
+            if (rest.mode === 'pinned' && tags.length === 0 && !rest.slotBinding) {
                 delete state.machines[machineId];
             } else {
                 state.machines[machineId] = {
@@ -438,13 +564,14 @@ export const clusterStore = {
         const prev = state.machines[machineId];
         const mode: MachineClusterMode = prev?.mode ?? 'pinned';
         const tags = normalizeClusterTags(prev?.tags);
-        if (poolId === DEFAULT_CLUSTER_POOL_ID && mode === 'pinned' && tags.length === 0) {
+        if (poolId === DEFAULT_CLUSTER_POOL_ID && mode === 'pinned' && tags.length === 0 && !prev?.slotBinding) {
             delete state.machines[machineId];
         } else {
             state.machines[machineId] = {
                 mode,
                 ...(tags.length > 0 ? { tags } : {}),
                 ...(poolId !== DEFAULT_CLUSTER_POOL_ID ? { poolId } : {}),
+                ...(prev?.slotBinding ? { slotBinding: prev.slotBinding } : {}),
                 updatedAt: new Date().toISOString(),
                 ...(SAFE_ID.test(actorId) ? { updatedBy: actorId } : {}),
             };

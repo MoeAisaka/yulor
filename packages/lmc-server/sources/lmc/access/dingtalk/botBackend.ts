@@ -11,7 +11,7 @@ import { DEFAULT_CLUSTER_POOL_ID } from '../clusterStore';
 import { evaluatePromptGuardrails } from '../promptGuardrails';
 import { SHARED_MACHINE_ENGINES } from '../policy';
 import { prismaDepartmentStore, resolveAccountDepartment, resolveDepartmentFromDeptIds } from './departments';
-import { isMachineInAccountPool, resolveAccountClusterPoolId } from '../clusterPools';
+import { clusterPoolLoadOpts, isMachineInAccountPool, resolveAccountClusterPoolAccess } from '../clusterPools';
 import { clusterStore } from '../clusterStore';
 import { authorizeDeviceRun, resumeSessionForActor } from '../deviceRuns';
 import { requireCollaborationAgent } from '../execution';
@@ -284,7 +284,7 @@ export function createDingtalkBotBackend(deps: {
             if (clusterStore.getMachineMode(run.machineId) !== 'cluster' || !clusterStore.hasCustomPools()) return true;
             const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
             if (!account) return false;
-            return isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolId(accountId, account.role));
+            return isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolAccess(accountId, account.role));
         },
         isSessionBusy: async (sessionId) => isSessionCurrentlyThinking(sessionId),
         /**
@@ -353,7 +353,8 @@ export function createDingtalkBotBackend(deps: {
             };
             let catalog = sessionId ? await sessionMachineCatalog(accountId, sessionId, engine) : [];
             if (catalog.length === 0) {
-                const nodes = await loadClusterNodes({ poolId: await resolveAccountClusterPoolId(accountId, role) });
+                const access = await resolveAccountClusterPoolAccess(accountId, role);
+                const nodes = await loadClusterNodes(clusterPoolLoadOpts(access));
                 catalog = nodes.filter((node) => node.active && node.cliAvailability[engine] === true).flatMap((node) => readCatalog(node.modelCatalogs?.[engine]));
             }
             // No machine reports a catalog: the member's own allowlist is all that is known.

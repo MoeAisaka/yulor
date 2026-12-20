@@ -24,6 +24,7 @@ import {
     engineBreakerKey,
     machineBreakerKey,
     selectClusterHost,
+    selectMultiPoolClusterHost,
     type ClusterEngine,
 } from './clusterScheduler';
 import {
@@ -34,7 +35,7 @@ import {
     resolveClusterAllowedEngines,
 } from './clusterRuntime';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
-import { clusterPoolForbidden, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
+import { clusterPoolForbidden, clusterPoolLoadOpts, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './clusterPools';
 import { memberPolicyStore } from './memberPolicies';
 import { notifyAccountAccessChanged } from './sessionNotifications';
 import { getSessionThinkingDurationMs, isSessionCurrentlyThinking } from './userTelemetry';
@@ -460,26 +461,29 @@ export async function selectAuthorizedDrainTargets(input: {
     const clusterAllowed = await resolveClusterAllowedEngines(input.accountId);
     const offlineClusterFallbacks: DrainTargetCandidate[] = [];
     if (clusterAllowed.includes(input.engine)) {
-        // v2.10.50: only nodes of the account's own compute pool can take over (admins: every pool).
-        // v2.10.72: when primary pool yields zero healthy online targets and `allowFallbackToDefault`
-        // is enabled, evaluate `default` pool nodes as Tier-2 emergency overflow targets.
-        const poolId = await resolveAccountClusterPoolId(account.id, account.role);
-        const nodes = (await loadClusterNodes({ poolId })).filter((n) => !excluded.has(n.machineId));
-        let primaryOnlineCount = 0;
+        // v2.10.50/v2.10.80: only nodes in the account's authorized pools can take over (admins: every pool).
+        // v2.10.72: when all authorized pools yield zero healthy online targets and `allowFallbackToDefault`
+        // is enabled on primary pool, evaluate `default` pool nodes as Tier-2 emergency overflow targets.
+        const poolAccess = await resolveAccountClusterPoolAccess(account.id, account.role);
+        const nodes = (await loadClusterNodes(clusterPoolLoadOpts(poolAccess))).filter((n) => !excluded.has(n.machineId));
+        let authorizedOnlineCount = 0;
         if (nodes.length > 0) {
             const candidates = await buildClusterCandidates(nodes, input.engine as ClusterEngine, input.accountId);
-            const selection = selectClusterHost({
+            const multiSel = selectMultiPoolClusterHost({
                 engine: input.engine as ClusterEngine,
                 candidates,
                 activeBreakers: clusterBreakers.activeKeys(),
                 settings: clusterStore.getSettings(),
                 modelMode: input.sessionModelMode ?? null,
+                primaryPoolId: poolAccess.primaryPoolId,
+                extraPoolIds: poolAccess.extraPoolIds,
+                routingMode: poolAccess.routingMode,
             });
             const nodeById = new Map(nodes.map((n) => [n.machineId, n]));
-            for (const ranked of selection.ranked) {
+            for (const ranked of multiSel.orderedRanked) {
                 const node = nodeById.get(ranked.machineId);
                 if (!node) continue;
-                primaryOnlineCount += 1;
+                authorizedOnlineCount += 1;
                 addCandidate({
                     machineId: node.machineId,
                     hostOwnerId: node.ownerId,
@@ -494,6 +498,7 @@ export async function selectAuthorizedDrainTargets(input: {
                 for (const node of nodes) {
                     if (byId.has(node.machineId)) continue;
                     if (node.cliAvailability[input.engine] === false) continue;
+                    if (node.slotBinding?.blockedEngines.includes(input.engine as ClusterEngine)) continue;
                     const egressStatus = node.egress?.engines[input.engine]?.status;
                     if (egressStatus === 'unreachable' || egressStatus === 'region_restricted') continue;
                     if (breakers.has(machineBreakerKey(node.machineId)) || breakers.has(engineBreakerKey(node.machineId, input.engine))) {
@@ -510,7 +515,10 @@ export async function selectAuthorizedDrainTargets(input: {
                 }
             }
         }
-        if (primaryOnlineCount === 0 && poolAllowsFallbackToDefault(poolId)) {
+        const canFallbackDefault = !poolAccess.unrestricted
+            && !poolAccess.allowedPoolIds?.includes(DEFAULT_CLUSTER_POOL_ID)
+            && poolAllowsFallbackToDefault(poolAccess.primaryPoolId);
+        if (authorizedOnlineCount === 0 && canFallbackDefault) {
             const defaultNodes = (await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID })).filter((n) => !excluded.has(n.machineId));
             if (defaultNodes.length > 0) {
                 const defaultCandidates = await buildClusterCandidates(defaultNodes, input.engine as ClusterEngine, input.accountId);
@@ -1595,19 +1603,22 @@ export async function migrateSharedDeviceSession(
                 && clusterStore.getMachineMode(targetId) === 'cluster'
             ) {
                 const owner = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
-                const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, owner?.role ?? 'member').catch(() => undefined);
-                if (ownerPoolId !== undefined && !isMachineInAccountPool(targetId, ownerPoolId)) {
-                    if (isMachineInAccountPool(targetId, ownerPoolId, { allowFallback: true })) {
-                        const primaryNodes = await loadClusterNodes({ poolId: ownerPoolId });
-                        const primaryCandidates = await buildClusterCandidates(primaryNodes, engine, run.accountId);
-                        const primarySel = selectClusterHost({
+                const ownerPoolAccess = await resolveAccountClusterPoolAccess(run.accountId, owner?.role ?? 'member').catch(() => undefined);
+                if (ownerPoolAccess !== undefined && !isMachineInAccountPool(targetId, ownerPoolAccess)) {
+                    if (isMachineInAccountPool(targetId, ownerPoolAccess, { allowFallback: true })) {
+                        const authorizedNodes = await loadClusterNodes(clusterPoolLoadOpts(ownerPoolAccess));
+                        const authorizedCandidates = await buildClusterCandidates(authorizedNodes, engine, run.accountId);
+                        const authSel = selectMultiPoolClusterHost({
                             engine,
-                            candidates: primaryCandidates,
+                            candidates: authorizedCandidates,
                             activeBreakers: clusterBreakers.activeKeys(),
                             settings: clusterStore.getSettings(),
                             modelMode: sessionModelMode,
+                            primaryPoolId: ownerPoolAccess.primaryPoolId,
+                            extraPoolIds: ownerPoolAccess.extraPoolIds,
+                            routingMode: ownerPoolAccess.routingMode,
                         });
-                        if (primarySel.ranked.length === 0) {
+                        if (authSel.orderedRanked.length === 0) {
                             isOverflowFallback = true;
                             return accessTransaction(tx =>
                                 requireMachineExecution(tx, run.accountId, targetId, engine, { allowDefaultOverflow: true }),

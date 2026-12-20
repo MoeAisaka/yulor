@@ -25,6 +25,8 @@ import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { formatYulorMemberTierBadgeLabel, getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
+import { MemberPoolBadges } from './cluster/MemberPoolBadges';
+import type { ClusterPoolView } from '@/utils/lmc/clusterPools';
 import { MemberDingtalkControls } from './dingtalk/MemberDingtalkControls';
 import { MemberOidcControls } from './oidc/MemberOidcControls';
 import { currentOidcCopy } from '@/sync/apiOidc';
@@ -111,6 +113,7 @@ export function MemberDetailView({
     error,
     machines,
     machineRoles,
+    clusterPools = [],
     savedDefaultPreset,
     dingtalkRows,
     oidcRows = null,
@@ -131,6 +134,8 @@ export function MemberDetailView({
     error?: string;
     machines: readonly Machine[];
     machineRoles: Record<string, MachineDeviceRole>;
+    /** Pool names for the member's badges; empty on servers without pools. */
+    clusterPools?: readonly ClusterPoolView[];
     savedDefaultPreset: OnboardingPreset | null;
     dingtalkRows: Record<string, DingtalkBindingRow> | null;
     /** Single sign-on bindings per member; null while the feature is off. */
@@ -219,6 +224,7 @@ export function MemberDetailView({
                         <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
                             {[member.username ? `@${member.username}` : null, memberRoleLabel(member.role)].filter(Boolean).join(' · ')}
                         </Text>
+                        <MemberPoolBadges member={member} pools={clusterPools} showUnrestricted />
                     </View>
                     <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
                         {member.yulorTier ? (

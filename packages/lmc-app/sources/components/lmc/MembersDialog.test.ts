@@ -885,6 +885,44 @@ describe('accountRequest & MembersDialog', () => {
         }
     });
 
+    it('shows each member\u2019s primary pool with a +N for extra ones, and leaves administrators unrestricted', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const effectivePolicy = { promptReviewLevel: 'strict', modelPolicy: { allowedModels: {}, allowedEffortLevels: [], allowFastMode: true }, clusterAccess: { enabled: true, engines: ['claude'] } };
+        const account = (id: string, role: string, extra: object = {}) => ({ id, username: id, role, enabled: true, accessVersion: 1, effectivePolicy, ...extra });
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            const path = new URL(url).pathname.replace(/^\/+/, '/');
+            const json = (body: unknown) => ({ ok: true, json: async () => body });
+            if (path === '/v1/lmc/accounts/me') return json({ account: account('root', 'admin'), capabilities: { version: 3 } });
+            if (path === '/v1/lmc/accounts') return json({ accounts: [
+                account('root', 'admin'),
+                account('co', 'co_admin', { effectiveClusterPoolId: 'design', extraClusterPoolIds: ['ops', 'default'], effectiveMultiPoolMode: 'best_fit' }),
+                account('bob', 'member', { effectiveClusterPoolId: 'design' }),
+                account('old', 'member'),
+            ] });
+            if (path === '/v1/lmc/cluster/pools') return json({ pools: [{ id: 'default', name: 'x' }, { id: 'design', name: 'Design' }, { id: 'ops', name: 'Ops' }] });
+            if (path === '/v1/lmc/machines/roles') return json({ roles: {} });
+            if (path === '/v1/lmc/invitations') return json({ invitations: [] });
+            return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+        }));
+        let tree: any;
+        try {
+            await act(async () => { tree = create(React.createElement(MembersDialog, { onClose: vi.fn() })); });
+            await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+            const text = (testID: string) => tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === testID)
+                .map((n: any) => n.findAllByType('Text').map((item: any) => item.children.join('')).join(''));
+            expect(text('member-pool-co')).toEqual(['Design']);
+            expect(text('member-extra-pools-co')).toEqual(['+2']);
+            expect(text('member-pool-bob')).toEqual(['Design']);
+            expect(text('member-extra-pools-bob')).toEqual([]);
+            expect([...text('member-pool-root'), ...text('member-pool-old')]).toEqual([]);
+            await act(async () => { tree.root.findByProps({ testID: 'member-row-root' }).props.onPress(); });
+            expect(text('member-pool-root')).toEqual(['orgAccess.multiPool.unrestricted']);
+        } finally {
+            await act(async () => tree?.unmount());
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('searches, filters (including needs-attention), keeps the pending inbox apart, and preserves state when returning from a detail page', async () => {
         const fetchMock = vi.fn(async (url: string) => {
             const path = new URL(url).pathname.replace(/^\/+/, '/');

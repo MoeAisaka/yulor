@@ -66,6 +66,9 @@ import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberAvatar, MemberDetailView, memberRoleLabel } from './MemberDetailView';
 import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { ClusterAccessSection } from './cluster/ClusterAccessSection';
+import { MemberPoolBadges } from './cluster/MemberPoolBadges';
+import { fetchClusterPools } from '@/sync/apiCluster';
+import { normalizeClusterPools, type ClusterPoolView } from '@/utils/lmc/clusterPools';
 import { DISABLED_CLUSTER_ACCESS, normalizeClusterAccess } from '@/utils/lmc/clusterAccess';
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import type { YulorTierId } from '@/utils/lmc/yulorTier';
@@ -320,6 +323,17 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         () => [...members].sort((a, b) => Number(b.approvalPending === true) - Number(a.approvalPending === true)),
         [members],
     );
+    // Pool names for the directory; a server without pools reports none and is never asked.
+    const [clusterPools, setClusterPools] = React.useState<ClusterPoolView[]>([]);
+    const hasPoolData = members.some((m) => m.effectiveClusterPoolId !== undefined);
+    React.useEffect(() => {
+        if (!hasPoolData) return;
+        let alive = true;
+        void fetchClusterPools()
+            .then((res) => { if (alive) setClusterPools(normalizeClusterPools(res.pools)); })
+            .catch(() => { /* ids stand in for names */ });
+        return () => { alive = false; };
+    }, [hasPoolData, members]);
     const [tierFilter, setTierFilter] = React.useState<YulorTierId | 'all' | 'attention'>('all');
     const tierCopy = getYulorTierCopy(language);
     // Members awaiting approval live in the inbox above; everyone else is in the directory.
@@ -464,6 +478,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     error={error}
                     machines={sortedMachines}
                     machineRoles={machineRoles}
+                    clusterPools={clusterPools}
                     savedDefaultPreset={savedDefaultPreset}
                     dingtalkRows={dingtalk.rows}
                     oidcRows={oidc.rows}
@@ -886,6 +901,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                     <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
                                                         {memberSubtitle(member)}
                                                     </Text>
+                                                    <MemberPoolBadges member={member} pools={clusterPools} />
                                                 </View>
                                                 {wide && (
                                                     <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>

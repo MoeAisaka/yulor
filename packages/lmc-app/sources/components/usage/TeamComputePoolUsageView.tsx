@@ -5,17 +5,24 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
-import type { TeamComputePoolUsageRow, TeamUserUsageRow } from '@/sync/apiUsage';
+import type { TeamComputePoolBorrowedDepartmentRow, TeamComputePoolUsageRow, TeamUserUsageRow } from '@/sync/apiUsage';
 import { compactTokens } from '@/sync/usageAnalytics';
-import { departmentMembers, sharePctOf, userAiTrafficBytes } from '@/utils/lmc/departmentUsage';
+import { UNASSIGNED_DEPARTMENT_ID, departmentMembers, sharePctOf, userAiTrafficBytes } from '@/utils/lmc/departmentUsage';
 import { t } from '@/text';
 import { PoolChip } from './PoolBits';
 import { BreakdownLine, Metric, UsageEngineBreakdown, formatUsageBytes, pct } from './TeamDepartmentUsageView';
 
+/** "Product / Design"; the parent is left out when the department is a top-level one. */
+function borrowedDepartmentName(row: TeamComputePoolBorrowedDepartmentRow): string {
+    if (row.deptId === UNASSIGNED_DEPARTMENT_ID) return t('orgAccess.department.unassigned');
+    return row.topDeptName && row.topDeptId !== row.deptId ? `${row.topDeptName} / ${row.deptName}` : row.deptName || row.deptId;
+}
+
 /**
  * One card per compute pool, idle pools included: members, tokens and share of the team.
- * Expanding shows the token split, engines and models, the bound departments and the
- * members whose sessions the pool serves.
+ * Expanding shows the token split, engines and models, the bound departments, what other
+ * pools' members spent here, what each host served, and the members: those whose primary
+ * pool this is apart from those only authorized to use it.
  */
 export function TeamComputePoolUsageView({ rows, users, teamTokens, departmentNames, memberName }: {
     /** Already localized by `resolvePoolRows`. */
@@ -30,12 +37,33 @@ export function TeamComputePoolUsageView({ rows, users, teamTokens, departmentNa
     const [expandedId, setExpandedId] = React.useState<string | null>(null);
     const sectionTitle = { fontSize: 12, fontWeight: '600' as const, color: theme.colors.textSecondary };
     const note = { fontSize: 12, color: theme.colors.textSecondary };
+    const requests = (count: number) => `${t('lmc.usage.teamColRequests')} ${count}`;
+    const sessions = (count: number) => `${t('orgAccess.usage.sessions')} ${count}`;
+    const memberLine = (user: TeamUserUsageRow, testID: string) => (
+        <BreakdownLine
+            key={user.accountId}
+            testID={testID}
+            name={memberName(user)}
+            detail={[
+                `${user.totals.requests} req`,
+                sessions(user.totals.sessions),
+                formatUsageBytes(userAiTrafficBytes(user)),
+            ].join(' · ')}
+            tokens={user.totals.totalTokens}
+            share={sharePctOf(user.totals.totalTokens, teamTokens)}
+        />
+    );
 
     return (
         <View testID="team-pool-usage-view" accessibilityLabel={t('orgAccess.usage.viewByPool')} style={{ gap: 10 }}>
             {rows.map((row) => {
                 const expanded = expandedId === row.poolId;
                 const members = expanded ? departmentMembers(row, users) : [];
+                // Reported, even when empty, by servers that attribute usage to the pool that ran it.
+                const executionBased = row.extraAccountIds !== undefined;
+                const extraMembers = expanded && row.extraAccountIds ? departmentMembers({ accountIds: row.extraAccountIds }, users) : [];
+                const borrowed = row.borrowed && (row.borrowed.totals.totalTokens > 0 || row.borrowed.totals.requests > 0) ? row.borrowed : null;
+                const poolShare = (tokens: number) => sharePctOf(tokens, row.totals.totalTokens);
                 return (
                     <View
                         key={row.poolId}
@@ -61,6 +89,16 @@ export function TeamComputePoolUsageView({ rows, users, teamTokens, departmentNa
                                             {' · '}
                                             {t('orgAccess.pools.machines', { count: row.machineCount })}
                                         </Text>
+                                        {row.extraMemberCount || (borrowed && borrowed.totals.totalTokens > 0) ? (
+                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 4 }}>
+                                                {row.extraMemberCount ? (
+                                                    <PoolChip testID={`team-pool-extra-members-${row.poolId}`} tone="accent" icon="person-add-outline" label={t('orgAccess.pools.extraMembers', { count: row.extraMemberCount })} />
+                                                ) : null}
+                                                {borrowed && borrowed.totals.totalTokens > 0 ? (
+                                                    <PoolChip testID={`team-pool-borrowed-${row.poolId}`} tone="warning" icon="swap-horizontal-outline" label={t('orgAccess.usage.borrowedShare', { value: pct(borrowed.sharePct) })} />
+                                                ) : null}
+                                            </View>
+                                        ) : null}
                                     </View>
                                 </View>
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', rowGap: 8, columnGap: 16, maxWidth: '100%', minWidth: 0, flexShrink: 1 }}>
@@ -94,25 +132,56 @@ export function TeamComputePoolUsageView({ rows, users, teamTokens, departmentNa
                                     )}
                                 </View>
                                 <UsageEngineBreakdown engines={row.engines} models={row.models} totalTokens={row.totals.totalTokens} />
+                                {borrowed ? (
+                                    <View testID={`team-pool-borrowed-section-${row.poolId}`} style={{ gap: 8 }}>
+                                        <Text style={sectionTitle}>{`${t('orgAccess.usage.borrowedTitle')} · ${compactTokens(borrowed.totals.totalTokens)} · ${pct(borrowed.sharePct)}`}</Text>
+                                        <Text style={note}>{t('orgAccess.usage.borrowedHint')}</Text>
+                                        {borrowed.byDepartment.map((dept) => (
+                                            <BreakdownLine
+                                                key={`${dept.topDeptId}:${dept.deptId}`}
+                                                testID={`team-pool-borrowed-dept-${row.poolId}-${dept.deptId}`}
+                                                name={borrowedDepartmentName(dept)}
+                                                detail={[
+                                                    requests(dept.requests),
+                                                    sessions(dept.sessions),
+                                                    dept.accountCount > 0 ? t('orgAccess.pools.memberCount', { count: dept.accountCount }) : null,
+                                                ].filter(Boolean).join(' · ')}
+                                                tokens={dept.tokens}
+                                                share={poolShare(dept.tokens)}
+                                            />
+                                        ))}
+                                    </View>
+                                ) : null}
+                                {row.slots && row.slots.length > 0 ? (
+                                    <View testID={`team-pool-slots-${row.poolId}`} style={{ gap: 8 }}>
+                                        <Text style={sectionTitle}>{t('orgAccess.usage.slotsTitle')}</Text>
+                                        <Text style={note}>{t('orgAccess.usage.slotsHint')}</Text>
+                                        {row.slots.map((slot) => (
+                                            <BreakdownLine
+                                                key={slot.machineId}
+                                                testID={`team-pool-slot-${slot.machineId}`}
+                                                name={[slot.slotLabel, slot.machineName].filter(Boolean).join(' · ')}
+                                                detail={[slot.egressLabel, requests(slot.totals.requests), sessions(slot.totals.sessions)].filter(Boolean).join(' · ')}
+                                                tokens={slot.totals.totalTokens}
+                                                share={poolShare(slot.totals.totalTokens)}
+                                            />
+                                        ))}
+                                    </View>
+                                ) : null}
                                 <View style={{ gap: 8 }}>
-                                    <Text style={sectionTitle}>{t('orgAccess.usage.members')}</Text>
+                                    <Text style={sectionTitle}>{executionBased ? t('orgAccess.usage.primaryMembers') : t('orgAccess.usage.members')}</Text>
+                                    {executionBased && members.length + extraMembers.length > 0 ? <Text style={note}>{t('orgAccess.usage.memberTotalsHint')}</Text> : null}
                                     {members.length === 0 ? (
                                         <Text style={note}>{t('orgAccess.usage.noMembers')}</Text>
-                                    ) : members.map((user) => (
-                                        <BreakdownLine
-                                            key={user.accountId}
-                                            testID={`team-pool-member-${user.accountId}`}
-                                            name={memberName(user)}
-                                            detail={[
-                                                `${user.totals.requests} req`,
-                                                `${t('orgAccess.usage.sessions')} ${user.totals.sessions}`,
-                                                formatUsageBytes(userAiTrafficBytes(user)),
-                                            ].join(' · ')}
-                                            tokens={user.totals.totalTokens}
-                                            share={sharePctOf(user.totals.totalTokens, teamTokens)}
-                                        />
-                                    ))}
+                                    ) : members.map((user) => memberLine(user, `team-pool-member-${user.accountId}`))}
                                 </View>
+                                {extraMembers.length > 0 ? (
+                                    <View testID={`team-pool-extra-section-${row.poolId}`} style={{ gap: 8 }}>
+                                        <Text style={sectionTitle}>{t('orgAccess.usage.extraMembers')}</Text>
+                                        <Text style={note}>{t('orgAccess.usage.extraMembersHint')}</Text>
+                                        {extraMembers.map((user) => memberLine(user, `team-pool-extra-member-${user.accountId}`))}
+                                    </View>
+                                ) : null}
                             </View>
                         </SmoothCollapsible>
                     </View>

@@ -45,6 +45,7 @@ import { updateClusterMachinePool, updateClusterMachineTags, updateMachineCluste
 import { formatMachineRevocationDrainNotice } from '@/utils/lmc/sessionDrainCopy';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { ClusterOverviewCard } from '@/components/lmc/cluster/ClusterOverviewCard';
+import { canEditCluster } from '@/utils/lmc/clusterOverview';
 import { ClusterMachineTagsRow } from '@/components/lmc/cluster/ClusterMachineTagsRow';
 import { ClusterMachinePoolRow } from '@/components/lmc/cluster/ClusterMachinePoolRow';
 import { ClusterPoolsCard, MemberClusterPoolCard } from '@/components/lmc/cluster/ClusterPoolsCard';
@@ -308,7 +309,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         <ClusterPoolsCard
             pools={clusterPools}
             nodes={clusterOverview.view?.nodes ?? []}
-            canEdit={currentAccount.isAdmin}
+            canEdit={canEditCluster(clusterOverview.view, currentAccount.isAdmin)}
             onChanged={refreshClusterOverview}
         />
     );
@@ -317,7 +318,13 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         <View>
             {!canManageDevices && currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
             {!canManageDevices && currentAccount.isCoAdmin && poolsCard}
-            {memberHasCluster && <MemberClusterPoolCard pool={clusterOverview.view?.memberPool ?? null} />}
+            {(memberHasCluster || (currentAccount.isCoAdmin && currentAccount.effectivePolicy?.clusterAccess?.enabled)) && (
+                <MemberClusterPoolCard
+                    pool={clusterOverview.view?.memberPool ?? null}
+                    authorizedPools={clusterOverview.view?.authorizedPools}
+                    multiPoolMode={clusterOverview.view?.multiPoolMode}
+                />
+            )}
 
             {canManageDevices && (
                 <>

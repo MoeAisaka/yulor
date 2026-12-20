@@ -7,11 +7,13 @@ vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: () => null }));
 
 import {
+    clearClusterMachineBinding,
     createClusterPool,
     createClusterSession,
     deleteClusterPool,
     fetchClusterOverview,
     fetchClusterPools,
+    updateClusterMachineBinding,
     updateClusterMachinePool,
     updateClusterPool,
     rebalanceClusterPool,
@@ -112,6 +114,25 @@ describe('cluster API client', () => {
             ['DELETE', '/v1/lmc/cluster/pools/design', undefined],
             ['PUT', '/v1/lmc/cluster/machines/m%2F1/pool', { poolId: 'design' }],
             ['PUT', '/v1/lmc/cluster/machines/m1/pool', { poolId: 'default' }],
+        ]);
+    });
+
+    it('locks, guards and clears a host\u2019s subscription slot, and sets the routing default', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ machineId: 'm/1', slotBinding: null }) });
+        vi.stubGlobal('fetch', fetchMock);
+        expect(await updateClusterMachineBinding('m/1', { captureCurrent: true })).toEqual({ machineId: 'm/1', slotBinding: null });
+        await updateClusterMachineBinding('m1', { enforceDriftGuard: false });
+        await clearClusterMachineBinding('m/1');
+        await updateClusterSettings({ multiPoolRoutingMode: 'best_fit' });
+        expect(fetchMock.mock.calls.map(([url, init]) => [
+            init.method,
+            String(url).replace('https://yulor.example.com', ''),
+            init.body ? JSON.parse(init.body) : undefined,
+        ])).toEqual([
+            ['PUT', '/v1/lmc/cluster/machines/m%2F1/binding', { captureCurrent: true }],
+            ['PUT', '/v1/lmc/cluster/machines/m1/binding', { enforceDriftGuard: false }],
+            ['DELETE', '/v1/lmc/cluster/machines/m%2F1/binding', undefined],
+            ['PATCH', '/v1/lmc/cluster/settings', { multiPoolRoutingMode: 'best_fit' }],
         ]);
     });
 

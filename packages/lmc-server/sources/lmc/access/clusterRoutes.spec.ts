@@ -64,15 +64,18 @@ vi.mock('./clusterRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./clusterRuntime')>();
     return {
         ...actual,
-        // Same contract as production: a string poolId keeps only that pool's machines.
-        loadClusterNodes: async (opts: { poolId?: string | null } = {}) => {
+        // Same contract as production: `poolIds` or `poolId` keeps only matching pool machines.
+        loadClusterNodes: async (opts: { poolId?: string | null; poolIds?: readonly string[] | null } = {}) => {
             mocks.loadCalls.push(opts);
-            return (mocks.nodes as any[]).filter((n) => typeof opts.poolId !== 'string' || (n.clusterPoolId ?? 'default') === opts.poolId);
+            const set = Array.isArray(opts.poolIds) ? new Set(opts.poolIds) : typeof opts.poolId === 'string' ? new Set([opts.poolId]) : null;
+            return (mocks.nodes as any[]).filter((n) => !set || set.has(n.clusterPoolId ?? 'default'));
         },
         buildClusterCandidates: async (nodes: any[], engine: string) => nodes.map((n) => ({
-            machineId: n.machineId, mode: 'cluster', active: true, cliAvailability: { claude: true, codex: true, agy: true },
+            machineId: n.machineId, mode: 'cluster', active: n.active !== false, cliAvailability: n.cliAvailability ?? { claude: true, codex: true, agy: true },
             poolId: n.pools?.[engine]?.poolId ?? null,
             egress: n.egress?.engines?.[engine] ?? null,
+            clusterPoolId: n.clusterPoolId ?? 'default',
+            bindingDriftBlocked: Boolean(n.slotBinding?.blockedEngines?.includes(engine)),
         })),
         rebalanceClusterRun: vi.fn(async () => null),
     };
@@ -82,6 +85,7 @@ import { registerClusterRoutes } from './clusterRoutes';
 import { memberPolicyStore } from './memberPolicies';
 import { clusterBreakers } from './clusterScheduler';
 import { clusterStore } from './clusterStore';
+import { trafficEgressStore } from './trafficEgress';
 
 const ORIGIN = 'https://yulor.example';
 function app() {
@@ -633,5 +637,193 @@ describe('cluster overview member fleet masking (v2.10.56)', () => {
             headers: { authorization: 'Basic admin-web' },
         });
         expect(bad.statusCode).toBe(401);
+    });
+});
+
+describe('compute pools v3 HTTP routes: slot binding, multi-pool overview & co_admin boundaries (v2.10.80)', () => {
+    it('supports admin-only slot binding lock/capture/clear, validates egress, and blocks co_admin/member mutations', async () => {
+        const a = app();
+        mocks.accounts.set('co', { id: 'co', enabled: true, role: 'co_admin' });
+        mocks.tokens.set('co-web', { userId: 'co', kind: 'web' });
+        const egress = trafficEgressStore.createEgress({ name: 'UK-Card-1', mode: 'label' }, 'admin');
+        trafficEgressStore.setBinding('node1', egress.id, { updatedBy: 'admin' });
+
+        // co_admin and member cannot mutate slot bindings or cluster settings.
+        for (const token of ['co-web', 'member-web']) {
+            expect((await a.inject({
+                method: 'PUT',
+                url: '/v1/lmc/cluster/machines/node1/binding',
+                headers: auth(token),
+                payload: { captureCurrent: true },
+            })).statusCode).toBe(403);
+            expect((await a.inject({
+                method: 'DELETE',
+                url: '/v1/lmc/cluster/machines/node1/binding',
+                headers: auth(token),
+            })).statusCode).toBe(403);
+            expect((await a.inject({
+                method: 'PATCH',
+                url: '/v1/lmc/cluster/settings',
+                headers: auth(token),
+                payload: { multiPoolRoutingMode: 'best_fit' },
+            })).statusCode).toBe(403);
+        }
+
+        // Unknown egress returns 404.
+        expect((await a.inject({
+            method: 'PUT',
+            url: '/v1/lmc/cluster/machines/node1/binding',
+            headers: auth('admin-web'),
+            payload: { lockedEgressId: 'nonexistent-egress' },
+        })).statusCode).toBe(404);
+
+        // captureCurrent snapshots live traffic egress + live CLI account fingerprints.
+        const captured = await a.inject({
+            method: 'PUT',
+            url: '/v1/lmc/cluster/machines/node1/binding',
+            headers: auth('admin-web'),
+            payload: { captureCurrent: true, label: 'Main Card #1', enforceDriftGuard: true },
+        });
+        expect(captured.statusCode).toBe(200);
+        expect(captured.json().slotBinding).toMatchObject({
+            label: 'Main Card #1',
+            lockedEgressId: egress.id,
+            expectedAccounts: { claude: 'p1' },
+            enforceDriftGuard: true,
+        });
+
+        // Recapturing after egress unbind replaces stale lockedEgressId cleanly instead of clinging to old lock.
+        trafficEgressStore.deleteBinding('node1');
+        const recaptured = await a.inject({
+            method: 'PUT',
+            url: '/v1/lmc/cluster/machines/node1/binding',
+            headers: auth('admin-web'),
+            payload: { captureCurrent: true },
+        });
+        expect(recaptured.statusCode).toBe(200);
+        expect(recaptured.json().slotBinding.lockedEgressId).toBeUndefined();
+        expect(recaptured.json().slotBinding.expectedAccounts).toEqual({ claude: 'p1' });
+
+        // Deleting a custom pool prunes stale member poolId/extraPoolIds references automatically.
+        clusterStore.createPool({ id: 'temp-pool', name: 'Temp' }, 'admin');
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'], extraPoolIds: ['temp-pool'] } }, 'admin');
+        expect((await a.inject({ method: 'DELETE', url: '/v1/lmc/cluster/pools/temp-pool', headers: auth('admin-web') })).statusCode).toBe(200);
+        expect(memberPolicyStore.getClusterAccess('member').extraPoolIds).toBeUndefined();
+
+        // Capturing an offline host fails closed with 409 slot_capture_unavailable without wiping existing lock.
+        (mocks.nodes[0] as any).active = false;
+        const offlineCap = await a.inject({
+            method: 'PUT',
+            url: '/v1/lmc/cluster/machines/node1/binding',
+            headers: auth('admin-web'),
+            payload: { captureCurrent: true },
+        });
+        expect(offlineCap.statusCode).toBe(409);
+        expect(offlineCap.json().code).toBe('slot_capture_unavailable');
+        expect(clusterStore.getMachineSlotBinding('node1')?.expectedAccounts).toEqual({ claude: 'p1' });
+        (mocks.nodes[0] as any).active = true;
+
+        // Clear removes binding cleanly.
+        const cleared = await a.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/cluster/machines/node1/binding',
+            headers: auth('admin-web'),
+        });
+        expect(cleared.statusCode).toBe(200);
+        expect(cleared.json()).toEqual({ machineId: 'node1', cleared: true });
+        expect(clusterStore.getMachineSlotBinding('node1')).toBeNull();
+
+        // Admin updates global multiPoolRoutingMode cleanly.
+        const patched = await a.inject({
+            method: 'PATCH',
+            url: '/v1/lmc/cluster/settings',
+            headers: auth('admin-web'),
+            payload: { multiPoolRoutingMode: 'best_fit' },
+        });
+        expect(patched.statusCode).toBe(200);
+        expect(patched.json().settings.multiPoolRoutingMode).toBe('best_fit');
+    });
+
+    it('exposes multi-pool overview for members, scopes co_admin availableEngines to own pools, and blocks drifted slots with 503', async () => {
+        const a = app();
+        clusterStore.createPool({ id: 'eng', name: 'Engineering' }, 'admin');
+        clusterStore.createPool({ id: 'design', name: 'Design' }, 'admin');
+        clusterStore.setMachineMode('node1', 'cluster', 'admin');
+        clusterStore.setMachinePool('node1', 'eng', 'admin');
+        clusterStore.setMachineMode('node2', 'cluster', 'admin');
+        clusterStore.setMachinePool('node2', 'design', 'admin');
+
+        mocks.accounts.set('co', { id: 'co', enabled: true, role: 'co_admin' });
+        mocks.tokens.set('co-web', { userId: 'co', kind: 'web' });
+        memberPolicyStore.set('co', { clusterAccess: { enabled: true, engines: ['claude', 'codex'], poolId: 'eng' } }, 'admin');
+        memberPolicyStore.set('member', {
+            clusterAccess: { enabled: true, engines: ['claude', 'codex'], poolId: 'eng', extraPoolIds: ['design'], multiPoolMode: 'best_fit' },
+        }, 'admin');
+
+        mocks.nodes = [
+            {
+                machineId: 'node1',
+                ownerId: 'admin',
+                name: 'Eng Node',
+                platform: 'linux',
+                active: true,
+                lastActiveAt: Date.now(),
+                cliAvailability: { claude: true, codex: false, agy: false },
+                modelCatalogs: {},
+                pools: { claude: { poolId: 'c1' } },
+                activeRuns: 0,
+                clusterPoolId: 'eng',
+            },
+            {
+                machineId: 'node2',
+                ownerId: 'admin',
+                name: 'Design Node',
+                platform: 'linux',
+                active: true,
+                lastActiveAt: Date.now(),
+                cliAvailability: { claude: false, codex: true, agy: false },
+                modelCatalogs: {},
+                pools: { codex: { poolId: 'x2' } },
+                activeRuns: 0,
+                clusterPoolId: 'design',
+            },
+        ];
+
+        // co_admin sees full fleet read-only (`canEdit: false`), but execution `availableEngines` only reflects `eng` (`claude`), NOT `design` (`codex`)!
+        const coOv = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('co-web') })).json();
+        expect(coOv).toMatchObject({
+            role: 'admin',
+            canEdit: false,
+            actualRole: 'co_admin',
+            availableEngines: ['claude'],
+            selfPoolAccess: { primaryPoolId: 'eng', extraPoolIds: [], allowedPoolIds: ['eng'] },
+        });
+        expect(coOv.nodes).toHaveLength(2);
+
+        // Multi-pool member sees engines across both authorized pools (`claude` + `codex`) while fleet count stays masked (1/1).
+        const memOv = (await a.inject({ method: 'GET', url: '/v1/lmc/cluster/overview', headers: auth('member-web') })).json();
+        expect(memOv).toMatchObject({
+            role: 'member',
+            onlineNodeCount: 1,
+            totalNodeCount: 1,
+            multiPoolMode: 'best_fit',
+            pool: { id: 'eng', name: 'Engineering' },
+        });
+        expect(memOv.availableEngines.sort()).toEqual(['claude', 'codex']);
+        expect(memOv.authorizedPools).toEqual([
+            { id: 'eng', name: 'Engineering', isPrimary: true },
+            { id: 'design', name: 'Design', isPrimary: false },
+        ]);
+
+        // Drift-blocked slot fails closed with 503 cluster_binding_drift_blocked.
+        (mocks.nodes[0] as any).slotBinding = { blockedEngines: ['claude'], driftStatus: 'blocked' };
+        const blocked = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('co-web'),
+            payload: { requestId: '99999999-2222-4333-8444-555555555555', engine: 'claude' },
+        });
+        expect(blocked.statusCode).toBe(503);
+        expect(blocked.json().code).toBe('cluster_binding_drift_blocked');
     });
 });

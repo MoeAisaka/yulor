@@ -12,6 +12,8 @@ import {
     poolNodes,
     quotaRemainingTone,
     resolvePoolHealth,
+    shortFingerprint,
+    slotDriftIssues,
     summarizePoolFleet,
 } from './computePoolLive';
 import { buildPoolMemberCsv, buildPoolSummaryCsv, departmentNameIndex, poolCsvFilename, resolvePoolRows } from './poolUsage';
@@ -48,6 +50,32 @@ describe('compute pool live rules', () => {
         expect(isNodeEngineReady(view.nodes[0], 'claude', view.breakers)).toBe(false);
         expect(isNodeEngineReady(view.nodes[0], 'claude', [])).toBe(true);
         expect(isNodeEngineReady(view.nodes[2], 'claude', [])).toBe(false);
+    });
+
+    it('names every drift of a locked slot and keeps blocked engines out of the ready ones', () => {
+        const [node] = normalizeClusterOverview({
+            nodes: [{
+                machineId: 'a', clusterMode: 'cluster', active: true, cliAvailability: { claude: true, codex: true },
+                slotBinding: {
+                    locked: true, enforceDriftGuard: true, currentEgressId: 'eg2', lockedEgressId: 'eg1', lockedEgressName: 'Egress A', egressDrift: 'mismatch', driftStatus: 'blocked', blockedEngines: ['claude'],
+                    engineDrifts: {
+                        claude: { expectedPoolId: 'abcdef0123456789', actualPoolId: 's2', status: 'mismatch', crossEgressCollision: true, collisionHosts: ['B'] },
+                        codex: { expectedPoolId: 's3', status: 'missing' },
+                    },
+                },
+            }],
+        }).nodes;
+        expect(slotDriftIssues(node.slotBinding!)).toEqual(expect.arrayContaining([
+            { kind: 'egress_mismatch', expected: 'Egress A', actual: 'eg2' },
+            { kind: 'account_mismatch', engine: 'claude', expected: 'abcdef…6789', actual: 's2' },
+            { kind: 'collision', engine: 'claude', hosts: ['B'] },
+            { kind: 'account_missing', engine: 'codex', expected: 's3' },
+        ]));
+        expect(slotDriftIssues(node.slotBinding!)).toHaveLength(4);
+        expect(slotDriftIssues({ ...node.slotBinding!, egressDrift: 'unbound', engineDrifts: {} })).toEqual([{ kind: 'egress_unbound', expected: 'Egress A' }]);
+        expect(slotDriftIssues({ ...node.slotBinding!, egressDrift: 'ok', engineDrifts: {} })).toEqual([]);
+        expect([isNodeEngineReady(node, 'claude', []), isNodeEngineReady(node, 'codex', [])]).toEqual([false, true]);
+        expect(shortFingerprint('main-1')).toBe('main-1');
     });
 
     it('derives health only when the server sent none', () => {
@@ -105,6 +133,17 @@ describe('compute pool usage exports', () => {
         expect(out[2][0]).toBe('Default pool');
         expect(out[3].slice(0, 6)).toEqual(['total', '', '4', '3', '3', '100']);
         expect(out[3].at(-2)).toBe('100.0');
+    });
+
+    it('fills gaps in borrowed and slot figures without inventing them for older servers', () => {
+        const base = row('design', 'Design', 90, ['u2']);
+        const [full, old] = resolvePoolRows([
+            { ...base, extraMemberCount: 1, extraAccountIds: ['u1'], borrowed: { totals: { totalTokens: 9 }, sharePct: 10 } as any, slots: [{ machineId: 'm', machineName: 'M', totals: { totalTokens: 5 } } as any] },
+            base,
+        ], 'Default pool');
+        expect(full.borrowed).toMatchObject({ totals: { totalTokens: 9, requests: 0 }, sharePct: 10, byDepartment: [] });
+        expect(full.slots?.[0]).toMatchObject({ totals: { totalTokens: 5, sessions: 0 }, engines: {} });
+        for (const key of ['borrowed', 'slots', 'extraAccountIds', 'extraMemberCount']) expect(old).not.toHaveProperty(key);
     });
 
     it('lists every member once under their pool, heaviest first', () => {

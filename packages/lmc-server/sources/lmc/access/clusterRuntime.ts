@@ -12,14 +12,16 @@ import { computeHostKey } from '../hostPoolPeers';
 import { accessTransaction } from './transaction';
 import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
-import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
-import { clusterPoolForbidden, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolId } from './clusterPools';
+import { clusterStore, DEFAULT_CLUSTER_POOL_ID, type ClusterMachineSlotBinding } from './clusterStore';
+import { clusterPoolForbidden, clusterPoolLoadOpts, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './clusterPools';
 import { marketplaceStore } from '../marketplace/store';
 import {
     clusterBreakers,
     engineBreakerKey,
+    isCandidatePressured,
     shouldRebalanceClusterSession,
     selectClusterHost,
+    selectMultiPoolClusterHost,
     HEARTBEAT_FRESH_MS,
     type ClusterCandidate,
     type ClusterEgressStatus,
@@ -154,6 +156,44 @@ export interface ClusterNodeEgress {
     engines: Partial<Record<ClusterEngine, ClusterNodeEgressEngine>>;
 }
 
+export type ClusterSlotDriftStatus = 'ok' | 'warn' | 'blocked' | 'unlocked';
+export type ClusterSlotEgressDrift = 'ok' | 'unbound' | 'mismatch' | 'unlocked';
+export type ClusterSlotAccountDrift = 'ok' | 'mismatch' | 'missing' | 'unlocked';
+
+export interface ClusterSlotEngineDrift {
+    expectedPoolId?: string;
+    actualPoolId?: string;
+    accountLabel?: string;
+    status: ClusterSlotAccountDrift;
+    crossEgressCollision?: boolean;
+    collisionHosts?: string[];
+}
+
+export interface ClusterCrossEgressCollision {
+    engine: ClusterEngine;
+    subscriptionPoolId: string;
+    otherMachineIds: string[];
+    otherMachineNames: string[];
+    otherEgressLabels: string[];
+}
+
+export interface ClusterNodeSlotBindingEvaluation {
+    locked: boolean;
+    label?: string;
+    enforceDriftGuard: boolean;
+    lockedAt?: string;
+    currentEgressId: string | null;
+    currentEgressName: string | null;
+    lockedEgressId: string | null;
+    lockedEgressName: string | null;
+    egressDrift: ClusterSlotEgressDrift;
+    engineDrifts: Partial<Record<ClusterEngine, ClusterSlotEngineDrift>>;
+    crossEgressCollisions: ClusterCrossEgressCollision[];
+    driftStatus: ClusterSlotDriftStatus;
+    driftReasons: string[];
+    blockedEngines: ClusterEngine[];
+}
+
 export interface ClusterNode {
     machineId: string;
     ownerId: string;
@@ -169,12 +209,16 @@ export interface ClusterNode {
     memory?: { totalBytes: number; availableBytes: number };
     cpu?: { cores: number; usagePct: number; load1m?: number };
     pools: Partial<Record<ClusterEngine, { poolId?: string; sevenDayRemainingPct?: number; sevenDayResetsAt?: number; fiveHourRemainingPct?: number; activeSessions?: number; busyRequests?: number }>>;
+    /** Optional human-readable subscription account labels reported by the host/quota cache. */
+    accountLabels?: Partial<Record<ClusterEngine, string>>;
     externalHosts?: AccountQuotaExternalHostConcurrency[];
     egress?: ClusterNodeEgress;
     activeRuns: number;
     tags?: string[];
     /** Compute pool the machine belongs to; absent reads as `default`. */
     clusterPoolId?: string;
+    /** Explicit subscription-slot host+egress+account binding lock and live drift evaluation. */
+    slotBinding?: ClusterNodeSlotBindingEvaluation;
 }
 
 function rec(value: unknown): Record<string, unknown> | null {
@@ -425,15 +469,213 @@ export function parseClusterEgress(opts: {
     };
 }
 
+function parseClusterAccountLabels(
+    metadata: Record<string, unknown>,
+    liveQuota?: AccountQuotaSnapshot | null,
+): Partial<Record<ClusterEngine, string>> {
+    const out: Partial<Record<ClusterEngine, string>> = {};
+    const cliAccounts = rec(metadata.cliAccounts);
+    for (const eng of SHARED_MACHINE_ENGINES) {
+        const cliSlot = rec(cliAccounts?.[eng]);
+        const fromMeta = typeof cliSlot?.label === 'string' && cliSlot.label.trim() ? cliSlot.label.trim().slice(0, 64) : undefined;
+        if (fromMeta) out[eng] = fromMeta;
+    }
+    if (liveQuota && Array.isArray(liveQuota.providers)) {
+        for (const provider of liveQuota.providers) {
+            if (!provider || (provider.engine !== 'claude' && provider.engine !== 'codex' && provider.engine !== 'agy')) continue;
+            if (out[provider.engine]) continue;
+            const rawLabel = (provider as { accountLabel?: unknown }).accountLabel;
+            if (typeof rawLabel === 'string' && rawLabel.trim()) {
+                out[provider.engine] = rawLabel.trim().slice(0, 64);
+            }
+        }
+    }
+    return out;
+}
+
 /**
- * Loads every `cluster`-mode machine owned by an enabled admin, with decrypted live state.
- * A non-null `poolId` keeps only the machines of that compute pool (what a member may see and
- * run on); `null` / omitted loads every pool (admins and system-wide monitors).
+ * Evaluates subscription-slot host+egress+account binding locks and cross-egress account collisions
+ * across a list of cluster nodes. Pure and deterministic so tests and live routes share one source of truth.
  */
-export async function loadClusterNodes(opts: { poolId?: string | null } = {}): Promise<ClusterNode[]> {
-    const poolIds = clusterStore.listMachinePoolIds();
-    const ids = typeof opts.poolId === 'string'
-        ? clusterStore.listClusterMachineIds().filter((id) => poolIds[id] === opts.poolId)
+export function evaluateClusterSlotBindings(
+    nodes: readonly ClusterNode[],
+    slotBindingsByMachine: Readonly<Record<string, ClusterMachineSlotBinding>>,
+    trafficBindings: Readonly<Record<string, MachineTrafficEgressBinding>>,
+    trafficProfilesById: ReadonlyMap<string, StoredTrafficEgressProfile>,
+): Map<string, ClusterNodeSlotBindingEvaluation> {
+    // Shared egress-key derivation used identically for peer indexing and self comparison
+    // so bound vs unbound hosts sharing the same egress name never false-positive collide.
+    const resolveEngineEgressIdentity = (
+        node: ClusterNode,
+        eng: ClusterEngine,
+        binding: MachineTrafficEgressBinding | null,
+        profile: StoredTrafficEgressProfile | null,
+    ): { key: string; label: string } => {
+        const label = profile?.name?.trim()
+            || node.egress?.engines[eng]?.label?.trim()
+            || node.egress?.label?.trim()
+            || '';
+        const key = label
+            ? `label:${label.toLowerCase()}`
+            : binding?.egressId
+                ? `egress:${binding.egressId}`
+                : '';
+        return { key, label: label || binding?.egressId || '' };
+    };
+
+    type SlotHostRef = { machineId: string; machineName: string; egressKey: string; egressLabel: string };
+    const activeBySub = new Map<string, SlotHostRef[]>();
+    for (const node of nodes) {
+        if (!node.active) continue;
+        const binding = trafficBindings[node.machineId] ?? null;
+        const profile = binding ? (trafficProfilesById.get(binding.egressId) ?? null) : null;
+        for (const eng of SHARED_MACHINE_ENGINES) {
+            if (!node.cliAvailability[eng]) continue;
+            const subPoolId = node.pools[eng]?.poolId;
+            if (!subPoolId) continue;
+            const { key: egressKey, label: egressLabel } = resolveEngineEgressIdentity(node, eng, binding, profile);
+            if (!egressKey) continue;
+            const key = `${eng}:${subPoolId}`;
+            const list = activeBySub.get(key) ?? [];
+            list.push({
+                machineId: node.machineId,
+                machineName: node.name,
+                egressKey,
+                egressLabel: egressLabel || egressKey,
+            });
+            activeBySub.set(key, list);
+        }
+    }
+
+    const out = new Map<string, ClusterNodeSlotBindingEvaluation>();
+    for (const node of nodes) {
+        const cfg = slotBindingsByMachine[node.machineId] ?? null;
+        const trafficBinding = trafficBindings[node.machineId] ?? null;
+        const currentProfile = trafficBinding ? (trafficProfilesById.get(trafficBinding.egressId) ?? null) : null;
+        const currentEgressId = trafficBinding?.egressId ?? null;
+        const currentEgressName = currentProfile?.name ?? node.egress?.label ?? null;
+        const lockedEgressId = cfg?.lockedEgressId ?? null;
+        const lockedEgressName = lockedEgressId ? (trafficProfilesById.get(lockedEgressId)?.name ?? lockedEgressId) : null;
+        const expectedAccounts = cfg?.expectedAccounts ?? {};
+        const locked = Boolean(lockedEgressId || Object.keys(expectedAccounts).length > 0);
+        const enforceDriftGuard = cfg?.enforceDriftGuard === true;
+
+        let egressDrift: ClusterSlotEgressDrift = 'unlocked';
+        if (lockedEgressId) {
+            if (!currentEgressId) egressDrift = 'unbound';
+            else if (currentEgressId !== lockedEgressId) egressDrift = 'mismatch';
+            else egressDrift = 'ok';
+        }
+
+        const driftReasons: string[] = [];
+        if (egressDrift === 'unbound') driftReasons.push('egress_unbound');
+        else if (egressDrift === 'mismatch') driftReasons.push('egress_mismatch');
+
+        const engineDrifts: Partial<Record<ClusterEngine, ClusterSlotEngineDrift>> = {};
+        const crossEgressCollisions: ClusterCrossEgressCollision[] = [];
+        const blockedEngineSet = new Set<ClusterEngine>();
+
+        if (enforceDriftGuard && (egressDrift === 'unbound' || egressDrift === 'mismatch')) {
+            for (const eng of SHARED_MACHINE_ENGINES) blockedEngineSet.add(eng);
+        }
+
+        for (const eng of SHARED_MACHINE_ENGINES) {
+            const expectedPoolId = expectedAccounts[eng];
+            const actualPoolId = node.pools[eng]?.poolId;
+            const accountLabel = node.accountLabels?.[eng];
+            let status: ClusterSlotAccountDrift = 'unlocked';
+            if (expectedPoolId) {
+                if (!actualPoolId) {
+                    status = 'missing';
+                } else if (actualPoolId !== expectedPoolId) {
+                    status = 'mismatch';
+                    driftReasons.push(`account_mismatch:${eng}`);
+                    if (enforceDriftGuard) blockedEngineSet.add(eng);
+                } else {
+                    status = 'ok';
+                }
+            }
+
+            let crossCollision = false;
+            let collisionHosts: string[] | undefined;
+            const { key: selfEgressKey } = resolveEngineEgressIdentity(node, eng, trafficBinding, currentProfile);
+            if (node.active && actualPoolId && selfEgressKey) {
+                const peers = activeBySub.get(`${eng}:${actualPoolId}`) ?? [];
+                const conflicting = peers.filter((p) => p.machineId !== node.machineId && p.egressKey !== selfEgressKey);
+                if (conflicting.length > 0) {
+                    crossCollision = true;
+                    collisionHosts = conflicting.map((c) => c.machineName);
+                    crossEgressCollisions.push({
+                        engine: eng,
+                        subscriptionPoolId: actualPoolId,
+                        otherMachineIds: conflicting.map((c) => c.machineId),
+                        otherMachineNames: conflicting.map((c) => c.machineName),
+                        otherEgressLabels: Array.from(new Set(conflicting.map((c) => c.egressLabel))),
+                    });
+                    driftReasons.push(`cross_egress_collision:${eng}`);
+                }
+            }
+
+            if (expectedPoolId || actualPoolId || accountLabel || crossCollision) {
+                engineDrifts[eng] = {
+                    ...(expectedPoolId ? { expectedPoolId } : {}),
+                    ...(actualPoolId ? { actualPoolId } : {}),
+                    ...(accountLabel ? { accountLabel } : {}),
+                    status,
+                    ...(crossCollision ? { crossEgressCollision: true, collisionHosts } : {}),
+                };
+            }
+        }
+
+        const hasHardDrift = egressDrift === 'unbound'
+            || egressDrift === 'mismatch'
+            || Object.values(engineDrifts).some((d) => d?.status === 'mismatch');
+        const hasWarn = hasHardDrift
+            || crossEgressCollisions.length > 0
+            || Object.values(engineDrifts).some((d) => d?.status === 'missing');
+        const driftStatus: ClusterSlotDriftStatus = blockedEngineSet.size > 0
+            ? 'blocked'
+            : hasWarn
+                ? 'warn'
+                : locked
+                    ? 'ok'
+                    : 'unlocked';
+
+        out.set(node.machineId, {
+            locked,
+            ...(cfg?.label ? { label: cfg.label } : {}),
+            enforceDriftGuard,
+            ...(cfg?.lockedAt ? { lockedAt: cfg.lockedAt } : {}),
+            currentEgressId,
+            currentEgressName,
+            lockedEgressId,
+            lockedEgressName,
+            egressDrift,
+            engineDrifts,
+            crossEgressCollisions,
+            driftStatus,
+            driftReasons: Array.from(new Set(driftReasons)),
+            blockedEngines: Array.from(blockedEngineSet),
+        });
+    }
+    return out;
+}
+
+/**
+ * Loads `cluster`-mode machines owned by enabled admins, with decrypted live state.
+ * - `poolIds` (non-null array) keeps machines in any of those compute pools.
+ * - `poolId` (string) keeps machines in that single compute pool.
+ * - `null` / omitted loads every pool (admins and system-wide monitors).
+ */
+export async function loadClusterNodes(opts: { poolId?: string | null; poolIds?: readonly string[] | null } = {}): Promise<ClusterNode[]> {
+    const poolIdsByMachine = clusterStore.listMachinePoolIds();
+    const filterPoolSet = Array.isArray(opts.poolIds)
+        ? new Set(opts.poolIds)
+        : typeof opts.poolId === 'string'
+            ? new Set([opts.poolId])
+            : null;
+    const ids = filterPoolSet
+        ? clusterStore.listClusterMachineIds().filter((id) => filterPoolSet.has(poolIdsByMachine[id] ?? DEFAULT_CLUSTER_POOL_ID))
         : clusterStore.listClusterMachineIds();
     if (ids.length === 0) return [];
     const machines = await db.machine.findMany({ where: { id: { in: ids }, dataEncryptionKey: { not: null } } });
@@ -448,6 +690,7 @@ export async function loadClusterNodes(opts: { poolId?: string | null } = {}): P
     const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
     const trafficBindings = trafficEgressStore.getAllBindings();
     const trafficProfilesById = new Map(trafficEgressStore.listEgresses().map((p) => [p.id, p]));
+    const slotBindingsByMachine = clusterStore.listMachineSlotBindings(ids);
     const nodes: ClusterNode[] = [];
     for (const machine of machines) {
         if (!adminOwners.has(machine.accountId)) continue;
@@ -515,6 +758,7 @@ export async function loadClusterNodes(opts: { poolId?: string | null } = {}): P
             }
         }
         const parsedPools = parseClusterPools(daemonState, metadata, liveQuota);
+        const accountLabels = parseClusterAccountLabels(metadata, liveQuota);
         const hostLoad = parseClusterHostLoad(daemonState, metadata);
         const poolLiveSum = SHARED_MACHINE_ENGINES.reduce((sum, eng) => sum + (parsedPools[eng]?.activeSessions ?? 0), 0);
         const activeRuns = Math.max(
@@ -539,11 +783,12 @@ export async function loadClusterNodes(opts: { poolId?: string | null } = {}): P
             ...(totalBytes > 0 && availableBytes >= 0 ? { memory: { totalBytes, availableBytes } } : {}),
             ...(cpuCores !== undefined && cpuUsage !== undefined ? { cpu: { cores: cpuCores, usagePct: cpuUsage, ...(cpuLoad !== undefined ? { load1m: cpuLoad } : {}) } } : {}),
             pools: parsedPools,
+            ...(Object.keys(accountLabels).length > 0 ? { accountLabels } : {}),
             ...(hostLoad.externalHosts ? { externalHosts: hostLoad.externalHosts } : {}),
             egress: parsedEgress,
             activeRuns,
             tags: clusterStore.getMachineTags(machine.id),
-            clusterPoolId: poolIds[machine.id] ?? clusterStore.getMachinePoolId(machine.id),
+            clusterPoolId: poolIdsByMachine[machine.id] ?? clusterStore.getMachinePoolId(machine.id),
         });
     }
     // Backfill per-host activeSessions from center DB runs for legacy agents that do not publish clusterPools.
@@ -553,6 +798,11 @@ export async function loadClusterNodes(opts: { poolId?: string | null } = {}): P
             if (!pool || pool.activeSessions !== undefined) continue;
             pool.activeSessions = runsByMachineEngine.get(`${node.machineId}:${eng}`) ?? 0;
         }
+    }
+    const slotEvals = evaluateClusterSlotBindings(nodes, slotBindingsByMachine, trafficBindings, trafficProfilesById);
+    for (const node of nodes) {
+        const evalResult = slotEvals.get(node.machineId);
+        if (evalResult) node.slotBinding = evalResult;
     }
     return nodes.sort((a, b) => a.machineId.localeCompare(b.machineId));
 }
@@ -644,6 +894,8 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             egress: n.egress?.engines[engine] ?? null,
             modelCatalog: catalogIds(n.modelCatalogs[engine]),
             tags: n.tags ?? [],
+            clusterPoolId: n.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID,
+            bindingDriftBlocked: Boolean(n.slotBinding?.blockedEngines.includes(engine)),
         };
     });
 }
@@ -724,37 +976,54 @@ export async function rebalanceClusterRun(input: {
 
     const runAccount = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
     const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member');
-    // The session owner's pool bounds every target, whoever asked for the move.
-    const ownerPoolId = await resolveAccountClusterPoolId(run.accountId, runAccount?.role ?? 'member');
-    const canFallback = poolAllowsFallbackToDefault(ownerPoolId);
-    const primaryNodes = await loadClusterNodes({ poolId: ownerPoolId });
-    let nodes = primaryNodes;
-    const primaryCandidates = await buildClusterCandidates(primaryNodes, engine, run.accountId);
+    // The session owner's authorized pool scope bounds every target, whoever asked for the move.
+    const ownerPoolAccess = await resolveAccountClusterPoolAccess(run.accountId, runAccount?.role ?? 'member');
+    const canFallback = !ownerPoolAccess.unrestricted
+        && !ownerPoolAccess.allowedPoolIds?.includes(DEFAULT_CLUSTER_POOL_ID)
+        && poolAllowsFallbackToDefault(ownerPoolAccess.primaryPoolId);
+    const authorizedNodes = await loadClusterNodes(clusterPoolLoadOpts(ownerPoolAccess));
+    let nodes = authorizedNodes;
+    const authorizedCandidates = await buildClusterCandidates(authorizedNodes, engine, run.accountId);
     const settings = clusterStore.getSettings();
     const breakers = clusterBreakers.activeKeys();
     const launchMeta = rec(metadata?.sharedLaunch);
     const resolvedLaunchModes = resolveSharedRuntimeLaunchModes(metadata, launchMeta ?? {});
     const sessionModelMode = resolvedLaunchModes.modelMode ?? null;
     const currentMachinePoolId = clusterStore.getMachinePoolId(run.machineId);
-    const currentOutsidePrimaryPool = ownerPoolId !== null && currentMachinePoolId !== ownerPoolId;
+    const currentOutsideAuthorizedPools = !ownerPoolAccess.unrestricted
+        && !(ownerPoolAccess.allowedPoolIds?.includes(currentMachinePoolId) ?? false);
+    const currentOnExtraPool = !ownerPoolAccess.unrestricted
+        && ownerPoolAccess.primaryPoolId !== null
+        && currentMachinePoolId !== ownerPoolAccess.primaryPoolId
+        && ownerPoolAccess.extraPoolIds.includes(currentMachinePoolId);
     let ranked: string[];
     let reason: ClusterRebindResult['reason'];
     if (input.targetMachineId) {
         if (input.targetMachineId === run.machineId) {
             throw new AccessError(409, 'already_on_target', '会话当前已在该节点运行，无需重复迁移');
         }
-        const inPrimaryPool = isMachineInAccountPool(input.targetMachineId, ownerPoolId);
-        if (!inPrimaryPool) {
-            if (!isMachineInAccountPool(input.targetMachineId, ownerPoolId, { allowFallback: true })) {
+        const inAuthorizedPools = isMachineInAccountPool(input.targetMachineId, ownerPoolAccess);
+        if (!inAuthorizedPools) {
+            if (!isMachineInAccountPool(input.targetMachineId, ownerPoolAccess, { allowFallback: true })) {
                 throw clusterPoolForbidden();
             }
-            // Emergency overflow target (`default`) is ONLY allowed while primary pool has 0 healthy nodes.
-            const primarySel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
-            if (primarySel.ranked.length > 0) {
+            // Emergency overflow target (`default`) is ONLY allowed while ALL authorized pools have 0 healthy nodes.
+            const authSel = selectMultiPoolClusterHost({
+                engine,
+                candidates: authorizedCandidates,
+                activeBreakers: breakers,
+                settings,
+                modelMode: sessionModelMode,
+                preferredTags,
+                primaryPoolId: ownerPoolAccess.primaryPoolId,
+                extraPoolIds: ownerPoolAccess.extraPoolIds,
+                routingMode: ownerPoolAccess.routingMode,
+            });
+            if (authSel.orderedRanked.length > 0) {
                 throw clusterPoolForbidden();
             }
             const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
-            nodes = [...primaryNodes, ...defaultNodes.filter((d) => !primaryNodes.some((p) => p.machineId === d.machineId))];
+            nodes = [...authorizedNodes, ...defaultNodes.filter((d) => !authorizedNodes.some((p) => p.machineId === d.machineId))];
         }
         const targetNode = nodes.find((n) => n.machineId === input.targetMachineId);
         if (!targetNode) {
@@ -763,19 +1032,31 @@ export async function rebalanceClusterRun(input: {
         if (!targetNode.active || !targetNode.cliAvailability[engine]) {
             throw new AccessError(409, 'target_unavailable', '目标节点当前离线或未就绪所选引擎');
         }
+        if (targetNode.slotBinding?.blockedEngines.includes(engine)) {
+            throw new AccessError(409, 'binding_drift_blocked', '目标订阅槽位存在出口或账号指纹漂移，已触发防串号拦断保护');
+        }
         const targetEgressStatus = targetNode.egress?.engines[engine]?.status;
         if (targetEgressStatus === 'unreachable' || targetEgressStatus === 'region_restricted') {
             throw new AccessError(409, 'target_egress_unavailable', '目标节点所选引擎的网络出口不可达或地区受限');
         }
         ranked = [input.targetMachineId];
         reason = 'manual';
-    } else if (currentOutsidePrimaryPool) {
-        // v2.10.72: Historical session sits outside the member's resolved primary pool (department change,
-        // pool reassignment, or prior overflow to `default`). Automatically migrate back into the primary
-        // pool whenever any healthy node is available there.
-        const primarySel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
-        if (primarySel.ranked.length > 0) {
-            ranked = primarySel.ranked.map((r) => r.machineId);
+    } else if (currentOutsideAuthorizedPools) {
+        // Historical session sits outside the member's authorized pools (department change, pool
+        // revocation, or prior emergency overflow). Automatically migrate back into authorized pools.
+        const authSel = selectMultiPoolClusterHost({
+            engine,
+            candidates: authorizedCandidates,
+            activeBreakers: breakers,
+            settings,
+            modelMode: sessionModelMode,
+            preferredTags,
+            primaryPoolId: ownerPoolAccess.primaryPoolId,
+            extraPoolIds: ownerPoolAccess.extraPoolIds,
+            routingMode: ownerPoolAccess.routingMode,
+        });
+        if (authSel.orderedRanked.length > 0) {
+            ranked = authSel.orderedRanked.map((r) => r.machineId);
             reason = 'pool_reassigned';
         } else if (canFallback) {
             const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
@@ -803,10 +1084,114 @@ export async function rebalanceClusterRun(input: {
         } else {
             return null;
         }
+    } else if (!ownerPoolAccess.unrestricted && ownerPoolAccess.extraPoolIds.length > 0 && ownerPoolAccess.routingMode === 'primary_first') {
+        const primaryCandidates = authorizedCandidates.filter((c) => (c.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID) === ownerPoolAccess.primaryPoolId);
+        const extraCandidates = authorizedCandidates.filter((c) => ownerPoolAccess.extraPoolIds.includes(c.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID));
+        const primarySel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+        const candById = new Map(authorizedCandidates.map((c) => [c.machineId, c]));
+        const primaryHealthyUnpressured = Boolean(
+            primarySel.best
+            && !isCandidatePressured(primarySel.best, candById.get(primarySel.best.machineId), settings),
+        );
+        if (currentOnExtraPool) {
+            if (settings.rebalanceIdleSessions && primaryHealthyUnpressured) {
+                ranked = primarySel.ranked.map((r) => r.machineId);
+                reason = 'pool_reassigned';
+            } else {
+                const extraDecision = shouldRebalanceClusterSession({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                if (extraDecision.rebalance && extraDecision.target) {
+                    const sel = selectMultiPoolClusterHost({
+                        engine,
+                        candidates: authorizedCandidates,
+                        activeBreakers: breakers,
+                        settings,
+                        currentMachineId: run.machineId,
+                        modelMode: sessionModelMode,
+                        preferredTags,
+                        primaryPoolId: ownerPoolAccess.primaryPoolId,
+                        extraPoolIds: ownerPoolAccess.extraPoolIds,
+                        routingMode: ownerPoolAccess.routingMode,
+                    });
+                    ranked = [extraDecision.target.machineId, ...sel.orderedRanked.map((r) => r.machineId).filter((id) => id !== extraDecision.target!.machineId && id !== run.machineId)];
+                    reason = extraDecision.reason ?? 'score_delta';
+                } else if (extraDecision.currentFailure && canFallback) {
+                    const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+                    const defaultCandidates = await buildClusterCandidates(defaultNodes, engine, run.accountId);
+                    const fallbackSel = selectClusterHost({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+                    if (fallbackSel.ranked.length > 0) {
+                        nodes = defaultNodes;
+                        ranked = fallbackSel.ranked.map((r) => r.machineId);
+                        reason = 'current_unhealthy';
+                    } else if (input.force) {
+                        throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                    } else {
+                        return null;
+                    }
+                } else if (input.force) {
+                    const best = selectClusterHost({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                    const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
+                    if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                    ranked = peers.map((p) => p.machineId);
+                    reason = 'manual';
+                } else {
+                    return null;
+                }
+            }
+        } else {
+            const primaryDecision = shouldRebalanceClusterSession({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+            if (primaryDecision.rebalance && primaryDecision.target) {
+                ranked = [primaryDecision.target.machineId, ...primarySel.ranked.map((r) => r.machineId).filter((id) => id !== primaryDecision.target!.machineId && id !== run.machineId)];
+                reason = primaryDecision.reason ?? 'score_delta';
+            } else {
+                const currentScored = primarySel.ranked.find((r) => r.machineId === run.machineId);
+                const currentPressured = Boolean(
+                    primaryDecision.currentFailure
+                    || (currentScored && isCandidatePressured(currentScored, candById.get(run.machineId), settings)),
+                );
+                const extraSel = selectClusterHost({ engine, candidates: extraCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+                const extraHealthyUnpressured = Boolean(
+                    extraSel.best
+                    && !isCandidatePressured(extraSel.best, candById.get(extraSel.best.machineId), settings)
+                    && (
+                        Boolean(primaryDecision.currentFailure)
+                        || !currentScored
+                        || currentScored.quotaPct >= settings.lowQuotaFloorPct
+                        || extraSel.best.quotaPct >= settings.rebalancePeerMinQuotaPct
+                    ),
+                );
+                if (primaryDecision.currentFailure && extraSel.ranked.length > 0) {
+                    ranked = extraSel.ranked.map((r) => r.machineId);
+                    reason = 'current_unhealthy';
+                } else if (settings.rebalanceIdleSessions && currentPressured && extraHealthyUnpressured) {
+                    ranked = extraSel.ranked.map((r) => r.machineId);
+                    reason = currentScored && currentScored.quotaPct < settings.lowQuotaFloorPct ? 'quota_pressure' : 'hardware_pressure';
+                } else if (primaryDecision.currentFailure && canFallback) {
+                    const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
+                    const defaultCandidates = await buildClusterCandidates(defaultNodes, engine, run.accountId);
+                    const fallbackSel = selectClusterHost({ engine, candidates: defaultCandidates, activeBreakers: breakers, settings, modelMode: sessionModelMode, preferredTags });
+                    if (fallbackSel.ranked.length > 0) {
+                        nodes = defaultNodes;
+                        ranked = fallbackSel.ranked.map((r) => r.machineId);
+                        reason = 'current_unhealthy';
+                    } else if (input.force) {
+                        throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                    } else {
+                        return null;
+                    }
+                } else if (input.force) {
+                    const best = selectClusterHost({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                    const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
+                    if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
+                    ranked = peers.map((p) => p.machineId);
+                    reason = 'manual';
+                } else {
+                    return null;
+                }
+            }
+        }
     } else {
-        const decision = shouldRebalanceClusterSession({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+        const decision = shouldRebalanceClusterSession({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
         if (!decision.rebalance || !decision.target) {
-            // If current primary host is unhealthy and no healthy primary peer exists, overflow to `default` if permitted.
             if (decision.currentFailure && canFallback) {
                 const defaultNodes = await loadClusterNodes({ poolId: DEFAULT_CLUSTER_POOL_ID });
                 const defaultCandidates = await buildClusterCandidates(defaultNodes, engine, run.accountId);
@@ -821,7 +1206,7 @@ export async function rebalanceClusterRun(input: {
                     return null;
                 }
             } else if (input.force) {
-                const best = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+                const best = selectClusterHost({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
                 const peers = best.ranked.filter((r) => r.machineId !== run.machineId);
                 if (peers.length === 0) throw new AccessError(409, 'no_cluster_node', '暂无其他健康的集群节点可迁移');
                 ranked = peers.map((p) => p.machineId);
@@ -830,7 +1215,7 @@ export async function rebalanceClusterRun(input: {
                 return null;
             }
         } else {
-            const sel = selectClusterHost({ engine, candidates: primaryCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
+            const sel = selectClusterHost({ engine, candidates: authorizedCandidates, activeBreakers: breakers, settings, currentMachineId: run.machineId, modelMode: sessionModelMode, preferredTags });
             ranked = [decision.target.machineId, ...sel.ranked.map((r) => r.machineId).filter((id) => id !== decision.target!.machineId && id !== run.machineId)];
             reason = decision.reason ?? 'score_delta';
         }

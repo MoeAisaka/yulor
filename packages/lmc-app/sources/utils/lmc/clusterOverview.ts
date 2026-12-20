@@ -3,10 +3,26 @@
  * and the New Session screen need. Unknown or missing fields degrade to empty
  * values instead of failing the screen.
  */
-import type { ClusterOverviewResponse, ClusterSettings, MachineClusterMode } from '@/sync/apiCluster';
+import type { AccountRole } from '@/sync/apiAccounts';
+import type {
+    ClusterMultiPoolMode,
+    ClusterNodeSlotBindingEvaluation,
+    ClusterOverviewResponse,
+    ClusterSettings,
+    ClusterSlotEgressDrift,
+    MachineClusterMode,
+} from '@/sync/apiCluster';
+import { readMultiPoolMode } from './clusterAccess';
 import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
 import type { ClusterBreakerCopyReason, V290Copy } from './v290Copy';
-import { DEFAULT_CLUSTER_POOL_ID, normalizeClusterPools, readClusterPoolId, type ClusterPoolView } from './clusterPools';
+import {
+    DEFAULT_CLUSTER_POOL_ID,
+    normalizeClusterPools,
+    readAccountDrift,
+    readClusterPoolId,
+    readSlotDriftStatus,
+    type ClusterPoolView,
+} from './clusterPools';
 
 export type ClusterEgressStatus = 'ok' | 'degraded' | 'unreachable' | 'region_restricted' | 'unknown';
 export type ClusterEgressOverall = 'ok' | 'degraded' | 'unreachable' | 'unknown';
@@ -45,6 +61,10 @@ export type ClusterNodeView = {
     memoryUsedPct?: number;
     /** The subscription behind each engine on this host, as the breaker keys name it. */
     subscriptions?: Partial<Record<SharedMachineEngine, string>>;
+    /** Account names behind those subscriptions, where the host reports them. */
+    accountLabels?: Partial<Record<SharedMachineEngine, string>>;
+    /** Subscription-slot lock and live drift; absent on older servers. */
+    slotBinding?: ClusterNodeSlotBindingEvaluation;
 };
 
 export type ClusterBreakerView = {
@@ -57,15 +77,29 @@ export type ClusterBreakerView = {
     until: number | null;
 };
 
+/** A pool the signed-in account may run in. */
+export type AuthorizedPoolView = { id: string; name: string; isPrimary: boolean };
+
 export type ClusterOverviewView = {
     nodes: ClusterNodeView[];
     breakers: ClusterBreakerView[];
     settings: ClusterSettings | null;
     /** Every pool, for admins and co-admins; empty when the server has no pools. */
     pools: ClusterPoolView[];
-    /** The one pool a member's sessions are scheduled in; null for admins and older servers. */
+    /** The primary pool a member's sessions are scheduled in; null for admins and older servers. */
     memberPool: { id: string; name: string } | null;
+    /** What the server says about fleet edits; undefined on older servers. */
+    canEdit?: boolean;
+    actualRole?: AccountRole;
+    /** Pools the signed-in member or co-administrator may run in, primary first; undefined when not reported. */
+    authorizedPools?: AuthorizedPoolView[];
+    /** How that account's sessions spread over them. */
+    multiPoolMode?: ClusterMultiPoolMode;
 };
+
+/** The client's own role decides first; a server that says read-only always wins. */
+export const canEditCluster = (view: Pick<ClusterOverviewView, 'canEdit'> | null | undefined, isAdmin: boolean): boolean =>
+    isAdmin && view?.canEdit !== false;
 
 type Raw = Record<string, unknown>;
 
@@ -156,6 +190,56 @@ export function parseClusterBreakerKey(key: string): Pick<ClusterBreakerView, 's
 const pctOf = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined;
 
+const EGRESS_DRIFTS: readonly ClusterSlotEgressDrift[] = ['ok', 'unbound', 'mismatch', 'unlocked'];
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => text(item) !== null) : []);
+
+function readSlotBinding(raw: unknown): ClusterNodeSlotBindingEvaluation | null {
+    if (!isRecord(raw)) return null;
+    const label = text(raw.label);
+    const lockedAt = text(raw.lockedAt);
+    const engineDrifts: ClusterNodeSlotBindingEvaluation['engineDrifts'] = {};
+    for (const engine of SHARED_MACHINE_ENGINES) {
+        const entry = isRecord(raw.engineDrifts) ? raw.engineDrifts[engine] : null;
+        if (!isRecord(entry)) continue;
+        const expectedPoolId = text(entry.expectedPoolId);
+        const actualPoolId = text(entry.actualPoolId);
+        const accountLabel = text(entry.accountLabel);
+        engineDrifts[engine] = {
+            ...(expectedPoolId ? { expectedPoolId } : {}),
+            ...(actualPoolId ? { actualPoolId } : {}),
+            ...(accountLabel ? { accountLabel } : {}),
+            status: readAccountDrift(entry.status),
+            ...(entry.crossEgressCollision === true ? { crossEgressCollision: true, collisionHosts: texts(entry.collisionHosts) } : {}),
+        };
+    }
+    return {
+        locked: raw.locked === true,
+        ...(label ? { label } : {}),
+        enforceDriftGuard: raw.enforceDriftGuard === true,
+        ...(lockedAt ? { lockedAt } : {}),
+        currentEgressId: text(raw.currentEgressId),
+        currentEgressName: text(raw.currentEgressName),
+        lockedEgressId: text(raw.lockedEgressId),
+        lockedEgressName: text(raw.lockedEgressName),
+        egressDrift: EGRESS_DRIFTS.find((item) => item === raw.egressDrift) ?? 'unlocked',
+        engineDrifts,
+        crossEgressCollisions: (Array.isArray(raw.crossEgressCollisions) ? raw.crossEgressCollisions : []).filter(isRecord).flatMap((entry) => {
+            const subscriptionPoolId = text(entry.subscriptionPoolId);
+            if (!isEngine(entry.engine) || !subscriptionPoolId) return [];
+            return [{
+                engine: entry.engine,
+                subscriptionPoolId,
+                otherMachineIds: texts(entry.otherMachineIds),
+                otherMachineNames: texts(entry.otherMachineNames),
+                otherEgressLabels: texts(entry.otherEgressLabels),
+            }];
+        }),
+        driftStatus: readSlotDriftStatus(raw.driftStatus),
+        driftReasons: texts(raw.driftReasons),
+        blockedEngines: SHARED_MACHINE_ENGINES.filter((engine) => Array.isArray(raw.blockedEngines) && raw.blockedEngines.includes(engine)),
+    };
+}
+
 /** Host figures for the pool dashboard; a field the server did not send stays absent. */
 function readNodeLiveFields(raw: Raw): Partial<ClusterNodeView> {
     const out: Partial<ClusterNodeView> = {};
@@ -183,6 +267,16 @@ function readNodeLiveFields(raw: Raw): Partial<ClusterNodeView> {
         }
         if (Object.keys(subscriptions).length > 0) out.subscriptions = subscriptions;
     }
+    if (isRecord(raw.accountLabels)) {
+        const accountLabels: Partial<Record<SharedMachineEngine, string>> = {};
+        for (const engine of SHARED_MACHINE_ENGINES) {
+            const label = text(raw.accountLabels[engine]);
+            if (label) accountLabels[engine] = label;
+        }
+        if (Object.keys(accountLabels).length > 0) out.accountLabels = accountLabels;
+    }
+    const slotBinding = readSlotBinding(raw.slotBinding);
+    if (slotBinding) out.slotBinding = slotBinding;
     return out;
 }
 
@@ -214,6 +308,33 @@ function readMemberPool(raw: unknown): { id: string; name: string } | null {
     return { id, name: text(raw.name)?.trim().slice(0, 48) || id };
 }
 
+/** Members get named pools; a co-administrator's own access lists ids, named from the fleet's pools. */
+function readAuthorizedPools(raw: ClusterOverviewResponse | null | undefined, pools: readonly ClusterPoolView[]): AuthorizedPoolView[] | undefined {
+    const own = raw?.selfPoolAccess;
+    const rows = Array.isArray(raw?.authorizedPools)
+        ? raw.authorizedPools.filter(isRecord)
+        : isRecord(own)
+            ? [own.primaryPoolId, ...(Array.isArray(own.extraPoolIds) ? own.extraPoolIds : [])]
+                .map((id, index) => ({ id, name: pools.find((pool) => pool.id === id)?.name, isPrimary: index === 0 }))
+            : null;
+    if (!rows) return undefined;
+    const out: AuthorizedPoolView[] = [];
+    for (const row of rows) {
+        const pool = readMemberPool(row);
+        if (pool && !out.some((item) => item.id === pool.id)) out.push({ ...pool, isPrimary: row.isPrimary === true });
+    }
+    return out.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+}
+
+function readSettings(raw: ClusterOverviewResponse['settings']): ClusterSettings | null {
+    if (!raw || typeof raw.rebalanceIdleSessions !== 'boolean') return null;
+    const { multiPoolRoutingMode, ...rest } = raw;
+    const mode = readMultiPoolMode(multiPoolRoutingMode);
+    return { ...(rest as ClusterSettings), ...(mode ? { multiPoolRoutingMode: mode } : {}) };
+}
+
+const ROLES: readonly AccountRole[] = ['admin', 'co_admin', 'member'];
+
 function readBreaker(raw: unknown): ClusterBreakerView | null {
     const entry: Raw = isRecord(raw) ? raw : {};
     const key = text(entry.key);
@@ -231,17 +352,22 @@ function readBreaker(raw: unknown): ClusterBreakerView | null {
 export function normalizeClusterOverview(raw: ClusterOverviewResponse | null | undefined): ClusterOverviewView {
     const nodes = raw?.nodes;
     const breakers = raw?.breakers;
-    const settings = raw?.settings;
+    const pools = normalizeClusterPools(raw?.pools);
+    const actualRole = ROLES.find((role) => role === raw?.actualRole);
+    const authorizedPools = readAuthorizedPools(raw, pools);
+    const multiPoolMode = readMultiPoolMode(raw?.multiPoolMode ?? raw?.selfPoolAccess?.routingMode);
     return {
         nodes: (Array.isArray(nodes) ? nodes : []).map(readNode).filter((node): node is ClusterNodeView => node !== null),
         breakers: (Array.isArray(breakers) ? breakers : [])
             .map(readBreaker)
             .filter((item): item is ClusterBreakerView => item !== null),
-        settings: settings && typeof settings.rebalanceIdleSessions === 'boolean'
-            ? settings as ClusterSettings
-            : null,
-        pools: normalizeClusterPools(raw?.pools),
+        settings: readSettings(raw?.settings),
+        pools,
         memberPool: readMemberPool(raw?.pool),
+        ...(typeof raw?.canEdit === 'boolean' ? { canEdit: raw.canEdit } : {}),
+        ...(actualRole ? { actualRole } : {}),
+        ...(authorizedPools ? { authorizedPools } : {}),
+        ...(multiPoolMode ? { multiPoolMode } : {}),
     };
 }
 

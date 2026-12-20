@@ -45,7 +45,7 @@ export { resolveSharedRuntimeLaunchModes };
 import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
 import { advanceClusterLease, readVaultMeta } from './clusterSessionSync';
 import { parseClusterEgress, parseClusterPools, rebalanceClusterRun } from './clusterRuntime';
-import { isMachineInAccountPool, resolveAccountClusterPoolId } from './clusterPools';
+import { isMachineInAccountPool, resolveAccountClusterPoolAccess, type AccountClusterPoolAccess } from './clusterPools';
 import { prismaDepartmentStore } from './dingtalk/departments';
 import {
     clusterBreakers,
@@ -414,8 +414,8 @@ export async function resolveClusterMachineEngines(
     tx: Prisma.TransactionClient,
     actor: { id: string; enabled: boolean; role: string },
     machine: { id: string; accountId: string; dataEncryptionKey: unknown },
-    /** The actor's compute pool when the caller already resolved it (lists); resolved here otherwise. */
-    opts: { poolId?: string | null; allowDefaultOverflow?: boolean } = {},
+    /** Pre-resolved pool scope (lists) or single poolId (legacy callers); resolved here otherwise. */
+    opts: { poolId?: string | null; poolAccess?: AccountClusterPoolAccess | null; allowDefaultOverflow?: boolean } = {},
 ): Promise<SharedMachineEngine[] | null> {
     if (!actor.enabled) return null;
     if (machine.accountId === actor.id || machine.dataEncryptionKey == null) return null;
@@ -426,12 +426,14 @@ export async function resolveClusterMachineEngines(
     if (memberPolicyStore.isApprovalPending(actor.id)) return null;
     const access = resolveEffectiveMemberPolicy(actor.id, actor.role as AccountRole).clusterAccess;
     if (!access.enabled || access.engines.length === 0) return null;
-    // v2.10.50: strict pool isolation by default. v2.10.72: emergency overflow to `default` is
-    // ONLY granted when a scheduler/existing-overflow caller explicitly sets `allowDefaultOverflow`.
-    const poolId = opts.poolId !== undefined
-        ? opts.poolId
-        : await resolveAccountClusterPoolId(actor.id, actor.role, prismaDepartmentStore(tx));
-    if (!isMachineInAccountPool(machine.id, poolId, { allowFallback: opts.allowDefaultOverflow === true })) return null;
+    // v2.10.50: strict pool isolation by default; v2.10.80: supports admin-granted extraPoolIds.
+    // v2.10.72: emergency overflow to `default` is ONLY granted when explicitly flagged.
+    const poolScope = opts.poolAccess !== undefined
+        ? opts.poolAccess
+        : opts.poolId !== undefined
+            ? opts.poolId
+            : await resolveAccountClusterPoolAccess(actor.id, actor.role, prismaDepartmentStore(tx));
+    if (!isMachineInAccountPool(machine.id, poolScope, { allowFallback: opts.allowDefaultOverflow === true })) return null;
     return SHARED_MACHINE_ENGINES.filter((eng) => access.engines.includes(eng));
 }
 
@@ -1647,7 +1649,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 if (clusterIds.length > 0) {
                     const clusterMachines = await db.machine.findMany({ where: { id: { in: clusterIds }, accountId: { not: actor.userId } }, select: { id: true, accountId: true, dataEncryptionKey: true } });
                     // Resolved once; a failed lookup lists no cluster machine at all (fail-closed).
-                    const actorPool = await resolveAccountClusterPoolId(actorAccount.id, actorAccount.role).then((poolId) => ({ poolId }), () => null);
+                    const actorPool = await resolveAccountClusterPoolAccess(actorAccount.id, actorAccount.role).then((poolAccess) => ({ poolAccess }), () => null);
                     for (const cm of actorPool ? clusterMachines : []) {
                         const engines = await db.$transaction(tx => resolveClusterMachineEngines(tx, actorAccount, cm, actorPool!)).catch(() => null);
                         if (engines && engines.length > 0) clusterEntries.set(cm.id, ['read', ...engines.map((e) => `execute:${e}`)]);
@@ -2065,7 +2067,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const ids = clusterStore.listClusterMachineIds();
                 if (ids.length > 0) {
                     const rows = await db.machine.findMany({ where: { id: { in: ids }, accountId: { not: actorUserId } }, select: { id: true, accountId: true, dataEncryptionKey: true } });
-                    const portablePool = await resolveAccountClusterPoolId(portableActor.id, portableActor.role).then((poolId) => ({ poolId }), () => null);
+                    const portablePool = await resolveAccountClusterPoolAccess(portableActor.id, portableActor.role).then((poolAccess) => ({ poolAccess }), () => null);
                     for (const row of portablePool ? rows : []) {
                         const engines = await db.$transaction(tx => resolveClusterMachineEngines(tx, portableActor, row, portablePool!)).catch(() => null);
                         if (engines && engines.length > 0) {

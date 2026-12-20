@@ -7,6 +7,9 @@ import type {
     ClusterPoolEngineMetrics,
     ClusterPoolHardwareSummary,
     ClusterPoolHealthStatus,
+    ClusterPoolSubscriptionSlotView,
+    ClusterSlotAccountDrift,
+    ClusterSlotDriftStatus,
 } from '@/sync/apiCluster';
 import { SHARED_MACHINE_ENGINES, type SharedMachineEngine } from './machineEngineGrants';
 
@@ -28,12 +31,18 @@ export type ClusterPoolView = {
     machineIds?: string[];
     onlineNodeCount?: number;
     activeRuns?: number;
+    /** Primary members; everyone is counted in exactly one pool. */
     memberCount?: number;
+    /** Members of other pools also authorized here. Reported by every server that knows multi-pool grants. */
+    extraMemberCount?: number;
     departmentNames?: Array<{ deptId: string; name: string; path: string }>;
     engines?: Partial<Record<SharedMachineEngine, ClusterPoolEngineMetrics>>;
     hardware?: ClusterPoolHardwareSummary;
     activeBreakerCount?: number;
     health?: ClusterPoolHealthStatus;
+    subscriptionSlots?: ClusterPoolSubscriptionSlotView[];
+    /** Hosts with a drifted or shared subscription slot. */
+    driftCount?: number;
 };
 
 type Raw = Record<string, unknown>;
@@ -83,11 +92,53 @@ function readPoolEngines(value: unknown): ClusterPoolView['engines'] {
     return out;
 }
 
+const SLOT_DRIFT: readonly ClusterSlotDriftStatus[] = ['ok', 'warn', 'blocked', 'unlocked'];
+const ACCOUNT_DRIFT: readonly ClusterSlotAccountDrift[] = ['ok', 'mismatch', 'missing', 'unlocked'];
+export const readSlotDriftStatus = (value: unknown): ClusterSlotDriftStatus => SLOT_DRIFT.find((item) => item === value) ?? 'unlocked';
+export const readAccountDrift = (value: unknown): ClusterSlotAccountDrift => ACCOUNT_DRIFT.find((item) => item === value) ?? 'unlocked';
+const readText = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+function readSubscriptionSlots(value: readonly unknown[]): ClusterPoolSubscriptionSlotView[] {
+    return value.filter(isRecord).flatMap((row) => {
+        const machineId = readText(row.machineId);
+        if (!machineId) return [];
+        const label = readText(row.label);
+        const engines: ClusterPoolSubscriptionSlotView['engines'] = {};
+        for (const engine of SHARED_MACHINE_ENGINES) {
+            const raw = isRecord(row.engines) ? row.engines[engine] : null;
+            if (!isRecord(raw)) continue;
+            const poolId = readText(raw.poolId);
+            const accountLabel = readText(raw.accountLabel);
+            engines[engine] = {
+                ...(poolId ? { poolId } : {}),
+                ...(accountLabel ? { accountLabel } : {}),
+                fiveHourRemainingPct: readPct(raw.fiveHourRemainingPct),
+                sevenDayRemainingPct: readPct(raw.sevenDayRemainingPct),
+                status: readAccountDrift(raw.status),
+                ...(raw.crossEgressCollision === true ? { crossEgressCollision: true } : {}),
+            };
+        }
+        return [{
+            machineId,
+            machineName: readText(row.machineName) ?? machineId.slice(0, 8),
+            ...(label ? { label } : {}),
+            active: row.active === true,
+            egressId: readText(row.egressId),
+            egressLabel: readText(row.egressLabel),
+            locked: row.locked === true,
+            enforceDriftGuard: row.enforceDriftGuard === true,
+            driftStatus: readSlotDriftStatus(row.driftStatus),
+            driftReasons: readStrings(row.driftReasons),
+            engines,
+        }];
+    });
+}
+
 /** Only the live fields the server actually sent, so an older one yields an empty object. */
 function readPoolLiveFields(entry: Raw): Partial<ClusterPoolView> {
     const out: Partial<ClusterPoolView> = {};
     if (typeof entry.allowFallbackToDefault === 'boolean') out.allowFallbackToDefault = entry.allowFallbackToDefault;
-    for (const key of ['onlineNodeCount', 'activeRuns', 'memberCount', 'activeBreakerCount'] as const) {
+    for (const key of ['onlineNodeCount', 'activeRuns', 'memberCount', 'extraMemberCount', 'activeBreakerCount', 'driftCount'] as const) {
         const value = readCount(entry[key]);
         if (value !== undefined) out[key] = value;
     }
@@ -111,6 +162,7 @@ function readPoolLiveFields(entry: Raw): Partial<ClusterPoolView> {
     }
     const health = POOL_HEALTH.find((status) => status === entry.health);
     if (health) out.health = health;
+    if (Array.isArray(entry.subscriptionSlots)) out.subscriptionSlots = readSubscriptionSlots(entry.subscriptionSlots);
     return out;
 }
 
@@ -166,6 +218,25 @@ export function resolveClusterPoolLabel(
     const id = poolId || DEFAULT_CLUSTER_POOL_ID;
     const found = pools.find((pool) => pool.id === id);
     return found ? clusterPoolLabel(found, defaultLabel) : id === DEFAULT_CLUSTER_POOL_ID ? defaultLabel : id;
+}
+
+/** True once the server reports cross-pool members, i.e. it accepts multi-pool grants. */
+export const supportsMultiPoolGrants = (pools: readonly ClusterPoolView[]): boolean =>
+    pools.some((pool) => pool.extraMemberCount !== undefined);
+
+/**
+ * The pool a member gets without an override, resolved like the server does: the first of their
+ * departments, leaf to top, that a custom pool binds, else the default pool.
+ */
+export function departmentClusterPoolId(
+    pools: readonly ClusterPoolView[],
+    department: { ancestorIds?: readonly string[] } | null,
+): string {
+    for (const deptId of department?.ancestorIds ?? []) {
+        const owner = departmentPoolOwner(pools, deptId);
+        if (owner) return owner.id;
+    }
+    return DEFAULT_CLUSTER_POOL_ID;
 }
 
 export type ClusterPoolNameProblem = 'empty' | 'too_long' | 'duplicate';

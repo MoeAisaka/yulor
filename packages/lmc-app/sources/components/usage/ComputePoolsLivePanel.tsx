@@ -11,9 +11,17 @@ import { SettingsButton } from '@/components/lmc/settings/settingsPrimitives';
 import { uiFont, uiRadius, uiSpace, uiTones, type UiTone } from '@/components/ui/tokens';
 import { Modal } from '@/modal';
 import type { ClusterOverviewState } from '@/hooks/useClusterOverview';
-import { rebalanceClusterPool, resetClusterBreakers, updateClusterMachinePool, type ClusterPoolHealthStatus } from '@/sync/apiCluster';
+import {
+    clearClusterMachineBinding,
+    rebalanceClusterPool,
+    resetClusterBreakers,
+    updateClusterMachineBinding,
+    updateClusterMachinePool,
+    type ClusterPoolHealthStatus,
+    type ClusterPoolSubscriptionSlotView,
+} from '@/sync/apiCluster';
 import { getCurrentLanguage, t } from '@/text';
-import { describeClusterBreaker, presentClusterNodeEgress, type ClusterBreakerView, type ClusterNodeView } from '@/utils/lmc/clusterOverview';
+import { canEditCluster, describeClusterBreaker, presentClusterNodeEgress, type ClusterBreakerView, type ClusterNodeView } from '@/utils/lmc/clusterOverview';
 import { clusterPoolLabel, type ClusterPoolView } from '@/utils/lmc/clusterPools';
 import {
     isNodeEngineReady,
@@ -29,6 +37,7 @@ import { SHARED_ENGINE_LABELS, type SharedMachineEngine } from '@/utils/lmc/mach
 import { getV290Copy } from '@/utils/lmc/v290Copy';
 import { DashboardCard } from './DashboardCard';
 import { PoolChip, PoolMeter } from './PoolBits';
+import { SlotBindingSection } from './SlotBindingSection';
 
 const ENGINES: readonly SharedMachineEngine[] = ['claude', 'codex', 'agy'];
 const HEALTH_TONE: Record<ClusterPoolHealthStatus, UiTone> = { healthy: 'success', degraded: 'warning', offline: 'danger', empty: 'neutral' };
@@ -75,16 +84,41 @@ function usePoolActions(refresh: () => Promise<void>) {
             await updateClusterMachinePool(node.machineId, poolId);
             return t('orgAccess.poolLive.moved', { name: label });
         }),
+        lockSlot: (machineId: string) => run(`bind:${machineId}`, t('orgAccess.slotBinding.saveFailed'), async () => {
+            const { slotBinding } = await updateClusterMachineBinding(machineId, { captureCurrent: true });
+            // The server stores a lock only for what the host reports; say so when that was nothing.
+            if (!slotBinding?.lockedEgressId && !Object.keys(slotBinding?.expectedAccounts ?? {}).length) {
+                throw new Error(t('orgAccess.slotBinding.nothingToLock'));
+            }
+            return t('orgAccess.slotBinding.lockDone');
+        }),
+        setDriftGuard: (machineId: string, enforceDriftGuard: boolean) => run(`guard:${machineId}`, t('orgAccess.slotBinding.saveFailed'), async () => {
+            await updateClusterMachineBinding(machineId, { enforceDriftGuard });
+            return t('orgAccess.slotBinding.guardSaved');
+        }),
+        unlockSlot: async (machineId: string, name: string) => {
+            const confirmed = await Modal.confirm(
+                t('orgAccess.slotBinding.unlockTitle'),
+                t('orgAccess.slotBinding.unlockBody', { name }),
+                { cancelText: t('common.cancel'), confirmText: t('orgAccess.slotBinding.unlock'), destructive: true },
+            );
+            if (!confirmed) return;
+            await run(`unbind:${machineId}`, t('orgAccess.slotBinding.saveFailed'), async () => {
+                await clearClusterMachineBinding(machineId);
+                return t('orgAccess.slotBinding.unlockDone');
+            });
+        },
     };
 }
-type PoolActions = ReturnType<typeof usePoolActions>;
+export type PoolActions = ReturnType<typeof usePoolActions>;
 
 /**
  * Live compute-pool dashboard: fleet totals, then one card per pool with its health,
  * subscription quota by engine and, on demand, its hosts. Administrators rebalance idle
- * sessions, clear breakers and move hosts from here; co-administrators read.
+ * sessions, clear breakers, move hosts and lock subscription slots from here;
+ * co-administrators read.
  */
-export function ComputePoolsLivePanel({ overview, canEdit, machineName }: {
+export function ComputePoolsLivePanel({ overview, canEdit: isAdmin, machineName }: {
     overview: ClusterOverviewState;
     canEdit: boolean;
     machineName: (machineId: string) => string | undefined;
@@ -95,6 +129,7 @@ export function ComputePoolsLivePanel({ overview, canEdit, machineName }: {
     const [refreshing, setRefreshing] = React.useState(false);
     const actions = usePoolActions(overview.refresh);
     const { view } = overview;
+    const canEdit = canEditCluster(view, isAdmin);
     const fleet = React.useMemo(() => (view ? summarizePoolFleet(view) : null), [view]);
     const note = { ...uiFont.caption, color: theme.colors.textSecondary };
 
@@ -207,6 +242,12 @@ function PoolCard({ pool, pools, nodes, breakers: allBreakers, canEdit, actions,
                     {pool.hardware && pool.hardware.tightNodes > 0 ? (
                         <PoolChip tone="warning" icon="speedometer-outline" label={t('orgAccess.poolLive.tight', { count: pool.hardware.tightNodes })} />
                     ) : null}
+                    {pool.extraMemberCount ? (
+                        <PoolChip testID={`compute-pool-extra-members-${pool.id}`} tone="accent" icon="person-add-outline" label={t('orgAccess.pools.extraMembers', { count: pool.extraMemberCount })} />
+                    ) : null}
+                    {pool.driftCount ? (
+                        <PoolChip testID={`compute-pool-drift-${pool.id}`} tone="warning" icon="warning-outline" label={t('orgAccess.pools.drift', { count: pool.driftCount })} />
+                    ) : null}
                 </View>
                 <Text style={{ ...note, fontVariant: ['tabular-nums'] }}>
                     {[
@@ -278,7 +319,7 @@ function PoolCard({ pool, pools, nodes, breakers: allBreakers, canEdit, actions,
                 <SmoothCollapsible expanded={expanded && nodes.length > 0} unmountWhenCollapsed>
                     <View testID={`compute-pool-nodes-${pool.id}`} style={{ gap: uiSpace.sm, paddingTop: uiSpace.sm }}>
                         {[...nodes].sort((a, b) => Number(b.active) - Number(a.active) || (a.name ?? a.machineId).localeCompare(b.name ?? b.machineId)).map((node) => (
-                            <PoolNodeRow key={node.machineId} node={node} pools={pools} breakers={allBreakers} canEdit={canEdit} actions={actions} machineName={machineName} />
+                            <PoolNodeRow key={node.machineId} node={node} slot={pool.subscriptionSlots?.find((slot) => slot.machineId === node.machineId)} pools={pools} breakers={allBreakers} canEdit={canEdit} actions={actions} machineName={machineName} />
                         ))}
                     </View>
                 </SmoothCollapsible>
@@ -331,8 +372,9 @@ function EngineCapacityRow({ pool, engine }: { pool: ClusterPoolView; engine: Sh
     );
 }
 
-function PoolNodeRow({ node, pools, breakers: allBreakers, canEdit, actions, machineName }: {
+function PoolNodeRow({ node, slot, pools, breakers: allBreakers, canEdit, actions, machineName }: {
     node: ClusterNodeView;
+    slot: ClusterPoolSubscriptionSlotView | undefined;
     pools: readonly ClusterPoolView[];
     breakers: readonly ClusterBreakerView[];
     canEdit: boolean;
@@ -422,6 +464,9 @@ function PoolNodeRow({ node, pools, breakers: allBreakers, canEdit, actions, mac
                     </View>
                 );
             })}
+            {node.slotBinding ? (
+                <SlotBindingSection node={node} binding={node.slotBinding} slot={slot} name={nameOf(node.machineId)} canEdit={canEdit} actions={actions} />
+            ) : null}
             <SmoothCollapsible expanded={moving && canEdit} unmountWhenCollapsed>
                 <View accessibilityRole="radiogroup" accessibilityLabel={t('orgAccess.poolLive.move')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {pools.map((pool) => {

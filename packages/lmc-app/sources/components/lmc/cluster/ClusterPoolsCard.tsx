@@ -6,7 +6,7 @@ import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
-import { createClusterPool, deleteClusterPool, updateClusterPool } from '@/sync/apiCluster';
+import { createClusterPool, deleteClusterPool, updateClusterPool, type ClusterMultiPoolMode } from '@/sync/apiCluster';
 import { dingtalkDepartments, syncDingtalkDepartments, type DingtalkDepartmentRow } from '@/sync/apiDingtalk';
 import { t } from '@/text';
 import {
@@ -20,6 +20,7 @@ import {
     type ClusterPoolNameProblem,
     type ClusterPoolView,
 } from '@/utils/lmc/clusterPools';
+import type { AuthorizedPoolView } from '@/utils/lmc/clusterOverview';
 import { poolSubscriptionSlots } from '@/utils/lmc/computePoolLive';
 import { usePaneInset } from '../settings/flatSettings';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from '../settings/settingsPrimitives';
@@ -252,8 +253,14 @@ export function ClusterPoolsCard({
                                 {pool.memberCount !== undefined ? (
                                     <SettingsBadge testID={`cluster-pool-members-${pool.id}`} label={t('orgAccess.pools.memberCount', { count: pool.memberCount })} icon="people-outline" />
                                 ) : null}
+                                {pool.extraMemberCount ? (
+                                    <SettingsBadge testID={`cluster-pool-extra-members-${pool.id}`} label={t('orgAccess.pools.extraMembers', { count: pool.extraMemberCount })} tone="accent" icon="person-add-outline" />
+                                ) : null}
                                 {slots !== null ? (
                                     <SettingsBadge testID={`cluster-pool-slots-${pool.id}`} label={t('orgAccess.pools.slots', { count: slots })} icon="card-outline" />
+                                ) : null}
+                                {pool.driftCount ? (
+                                    <SettingsBadge testID={`cluster-pool-drift-${pool.id}`} label={t('orgAccess.pools.drift', { count: pool.driftCount })} tone="warning" icon="warning-outline" />
                                 ) : null}
                                 {!pool.isDefault && overflow !== undefined && (overflow || !canEdit) ? (
                                     <SettingsBadge
@@ -265,7 +272,7 @@ export function ClusterPoolsCard({
                                 ) : null}
                                 <View style={{ flexGrow: 1 }} />
                                 {canEdit && !pool.isDefault ? (
-                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1, maxWidth: '100%', gap: 6 }}>
                                         <SettingsButton
                                             testID={`cluster-pool-rename-btn-${pool.id}`}
                                             size="sm"
@@ -414,8 +421,15 @@ export function ClusterPoolsCard({
     );
 }
 
-/** What a member sees: the one pool their cluster sessions are scheduled in. */
-export function MemberClusterPoolCard({ pool }: { pool: { id: string; name: string } | null }) {
+/** What a member sees: the pool their cluster sessions are scheduled in, and any extra ones granted to them. */
+export function MemberClusterPoolCard({ pool: reportedPool, authorizedPools = [], multiPoolMode }: {
+    pool: { id: string; name: string } | null;
+    /** Absent on older servers; primary first. */
+    authorizedPools?: readonly AuthorizedPoolView[];
+    multiPoolMode?: ClusterMultiPoolMode;
+}) {
+    const pool = authorizedPools.find((item) => item.isPrimary) ?? reportedPool;
+    const extras = authorizedPools.filter((item) => item.id !== pool?.id);
     const tokens = useSettingsTokens();
     const { theme } = tokens;
     const inset = usePaneInset();
@@ -437,7 +451,19 @@ export function MemberClusterPoolCard({ pool }: { pool: { id: string; name: stri
                     icon="layers-outline"
                 />
             </View>
-            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>{t('orgAccess.pools.yourPoolHint')}</Text>
+            {extras.length > 0 ? (
+                <View testID="devices-member-extra-pools" style={{ gap: 6, paddingVertical: 4 }}>
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>{t('orgAccess.multiPool.extraLabel')}</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {extras.map((item) => <SettingsBadge key={item.id} label={clusterPoolLabel(item, t('orgAccess.pools.defaultPool'))} icon="layers-outline" />)}
+                    </View>
+                </View>
+            ) : null}
+            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                {extras.length === 0
+                    ? t('orgAccess.pools.yourPoolHint')
+                    : t(multiPoolMode === 'best_fit' ? 'orgAccess.multiPool.bestFitHint' : 'orgAccess.multiPool.primaryFirstHint')}
+            </Text>
         </SettingsCard>
     );
 }

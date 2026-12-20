@@ -24,7 +24,7 @@ vi.mock('../settings/settingsPrimitives', () => {
 vi.mock('@/text', () => ({ t: (key: string, params?: Record<string, unknown>) => key.split('.').pop() + (params ? ` ${Object.values(params).join('/')}` : '') }));
 
 import { normalizeClusterPools } from '@/utils/lmc/clusterPools';
-import { ClusterPoolsCard } from './ClusterPoolsCard';
+import { ClusterPoolsCard, MemberClusterPoolCard } from './ClusterPoolsCard';
 
 const engine = (slots: number) => ({ distinctSubscriptionPools: slots });
 const LIVE = normalizeClusterPools([
@@ -54,6 +54,33 @@ describe('ClusterPoolsCard', () => {
         expect(all('cluster-pool-overflow-badge-design')).toHaveLength(0);
         expect(one('cluster-pool-overflow-design').props.value).toBe(false);
         expect(all('cluster-pool-overflow-default')).toHaveLength(0);
+    });
+
+    it('keeps cross-pool members apart from the headcount and flags drifted slots', async () => {
+        const { one, all } = await render({ pools: normalizeClusterPools([
+            { id: 'default', name: 'x', memberCount: 5, extraMemberCount: 0, driftCount: 0 },
+            { id: 'design', name: 'Design', memberCount: 4, extraMemberCount: 2, driftCount: 1 },
+        ]) });
+        expect(one('cluster-pool-members-design').props.label).toBe('memberCount 4');
+        expect(one('cluster-pool-extra-members-design').props.label).toBe('extraMembers 2');
+        expect(one('cluster-pool-drift-design').props).toMatchObject({ label: 'drift 1', tone: 'warning' });
+        expect(all('cluster-pool-extra-members-default')).toHaveLength(0);
+        expect(all('cluster-pool-drift-default')).toHaveLength(0);
+    });
+
+    it('shows a member the primary pool, the extra ones and how they are used', async () => {
+        const card = async (props: Record<string, unknown>) => {
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(MemberClusterPoolCard, props as any)); });
+            return { tree, text: tree.root.findAllByType('Text').map((n: any) => n.children.join('')), badges: tree.root.findAllByType('SettingsBadge').map((n: any) => n.props.label) };
+        };
+        const old = await card({ pool: { id: 'design', name: 'Design' } });
+        expect(old.badges).toEqual(['Design']);
+        expect(old.text).toContain('yourPoolHint');
+        const multi = await card({ pool: null, multiPoolMode: 'best_fit', authorizedPools: [{ id: 'design', name: 'Design', isPrimary: true }, { id: 'default', name: 'x', isPrimary: false }] });
+        expect(multi.badges).toEqual(['Design', 'defaultPool']);
+        expect(multi.text).toContain('bestFitHint');
+        expect((await card({ pool: null })).tree.toJSON()).toBeNull();
     });
 
     it('saves the overflow switch, and falls back to the stored value when that fails', async () => {

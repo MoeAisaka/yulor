@@ -87,6 +87,27 @@ vi.mock('./clusterPools', async (importOriginal) => {
     return {
         ...actual,
         resolveAccountClusterPoolId: (...a: unknown[]) => h.resolvedPoolId(...a),
+        resolveAccountClusterPoolAccess: async (...a: unknown[]) => {
+            const primaryPoolId = await h.resolvedPoolId(...a);
+            if (primaryPoolId === null) {
+                return {
+                    unrestricted: true,
+                    primaryPoolId: null,
+                    extraPoolIds: [],
+                    allowedPoolIds: null,
+                    routingMode: 'primary_first',
+                    routingModeSource: 'cluster_default',
+                };
+            }
+            return {
+                unrestricted: false,
+                primaryPoolId,
+                extraPoolIds: [],
+                allowedPoolIds: [primaryPoolId],
+                routingMode: 'primary_first',
+                routingModeSource: 'cluster_default',
+            };
+        },
     };
 });
 
