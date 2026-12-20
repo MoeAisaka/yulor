@@ -2,7 +2,7 @@ import { codexUsageLimits } from '@/codex/usageLimits';
 import type { AccountQuotaWindow } from 'lmc-wire';
 import { codexExecutable, runtimeRelease } from '@/runtime/managedRuntime';
 
-export type CodexCredits = { balance: number | null; unlimited: boolean; capturedAt: number; stale: boolean; windows?: AccountQuotaWindow[] };
+export type CodexCredits = { balance: number | null; unlimited: boolean; capturedAt: number; stale: boolean; plan?: string | null; windows?: AccountQuotaWindow[] };
 export function parseCodexCredits(value: any, now = Date.now()): CodexCredits | null {
     const pool = value?.rateLimitsByLimitId?.codex ?? value?.rateLimits;
     if (!pool || (pool.limitId && pool.limitId !== 'codex')) return null;
@@ -11,8 +11,13 @@ export function parseCodexCredits(value: any, now = Date.now()): CodexCredits | 
     const credits = pool.credits ?? {};
     const raw = credits.balance;
     const balance = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+    const planType = typeof pool.planType === 'string' && /^[a-z0-9 +_-]{1,40}$/i.test(pool.planType.trim())
+        ? pool.planType.trim()
+        : undefined;
     return { balance: Number.isFinite(balance) && balance >= 0 && balance <= Number.MAX_SAFE_INTEGER ? balance : null,
-        unlimited: credits.unlimited === true, capturedAt: now, stale: false, ...(windows.length ? { windows } : {}) };
+        unlimited: credits.unlimited === true, capturedAt: now, stale: false,
+        ...(planType ? { plan: planType } : {}),
+        ...(windows.length ? { windows } : {}) };
 }
 
 /** Account-only probe: no thread creation, prompts, credential copies or session restart. */

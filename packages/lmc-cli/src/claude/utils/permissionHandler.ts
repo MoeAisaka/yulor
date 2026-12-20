@@ -10,7 +10,7 @@ import type { CanCallToolOptions, PermissionResult } from "../sdk/types";
 import { Session } from "../session";
 import { EnhancedMode, PermissionMode } from "../loop";
 import { getToolDescriptor } from "./getToolDescriptor";
-import type { MissionGateController } from "@/modules/missions/missionGate";
+import type { MissionGateAction, MissionGateController, MissionGateResult } from "@/modules/missions/missionGate";
 import { isClaudeBypassEquivalent, mapToClaudeMode } from "./permissionMode";
 import type { AttentionNotifier } from "@/modules/attention/attentionEvents";
 
@@ -52,9 +52,14 @@ export class PermissionHandler {
     private permissionMode: PermissionMode = 'default';
     private onPermissionRequestCallback?: (toolCallId: string) => void;
     private missionGateController: MissionGateController | null = null;
+    private missionAuthorizer: ((action: MissionGateAction) => Promise<MissionGateResult>) | null = null;
 
     setMissionGateController(controller: MissionGateController | null): void {
         this.missionGateController = controller;
+    }
+
+    setMissionAuthorizer(authorizer: ((action: MissionGateAction) => Promise<MissionGateResult>) | null): void {
+        this.missionAuthorizer = authorizer;
     }
     /** Callback to change permission mode on the active query (set by claudeRemote) */
     private setPermissionModeCallback?: (mode: PermissionMode) => Promise<void>;
@@ -228,18 +233,21 @@ export class PermissionHandler {
         // Autopilot Mission deterministic gate runs FIRST — before allowedTools, bypassPermissions, or human cards.
         const meta = this.session.client.getMetadata();
         if (meta?.missionGated === true && Boolean(meta?.missionId)) {
-            if (!this.missionGateController) {
+            if (!this.missionAuthorizer && !this.missionGateController) {
                 return {
                     behavior: 'deny',
                     message: 'Autopilot Mission gate controller is not attached; refusing tool execution fail-closed.',
                 };
             }
-            const decision = await this.missionGateController.authorize({
+            const action: MissionGateAction = {
                 toolName,
                 args: input,
                 cwd: meta.path,
                 worktreeRoot: meta.path,
-            });
+            };
+            const decision = this.missionAuthorizer
+                ? await this.missionAuthorizer(action)
+                : await this.missionGateController!.authorize(action);
             if (decision.allowed) {
                 return { behavior: 'allow', updatedInput: (input && typeof input === 'object' ? input : {}) as Record<string, unknown> };
             }

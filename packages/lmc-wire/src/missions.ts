@@ -447,8 +447,8 @@ export const MISSION_HOOK_COVERAGE_MATRIX: readonly MissionHookCoverageEntry[] =
         postEdit: 'enforced',
         preCommit: 'enforced',
         onStop: 'enforced',
-        wiredInRuntime: false,
-        note: 'Deterministic 4-point hook enforcement is implemented in AutopilotRunner and gitWorkflowHandlers; live daemon runner attachment is staged separately so interactive sessions stay unaffected.',
+        wiredInRuntime: true,
+        note: 'Live daemon mission loop and all three engines (Claude, Codex, Antigravity) enforce deterministic preToolUse/postEdit/preCommit/onStop hooks and Red-Gate Reject-and-Park when missionGated=true.',
     },
     {
         profile: 'interactive_default_or_plan',

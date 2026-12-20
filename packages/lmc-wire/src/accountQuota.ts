@@ -79,7 +79,7 @@ export const AccountQuotaProviderSchema = z.object({
     machineId: z.string().max(128).optional(),
     machineIds: z.array(z.string().max(128)).max(16).optional(),
     machineNames: z.array(z.string().max(80)).max(16).optional(),
-    status: z.enum(['ready', 'region_restricted', 'sign_in_required', 'unavailable', 'not_installed']).optional(),
+    status: z.enum(['ready', 'region_restricted', 'sign_in_required', 'egress_unreachable', 'unavailable', 'not_installed']).optional(),
     checkedAt: z.number().finite().positive().optional(),
     groups: z.array(z.object({
         id: z.enum(['gemini', 'claude_gpt']),
@@ -122,12 +122,57 @@ const ENGINE_SORT_RANK: Record<AccountQuotaProvider['engine'], number> = {
     agy: 2,
 };
 
+function hasUsableQuotaWindows(provider: AccountQuotaProvider): boolean {
+    if (provider.engine === 'agy') {
+        return Boolean(provider.groups?.some((group) => group.windows.some((w) => w.remaining !== null)));
+    }
+    return provider.windows.some((w) => w.remaining !== null);
+}
+
 function quotaSampleScore(provider: AccountQuotaProvider): [number, number] {
-    const ready = provider.engine === 'agy'
-        ? (provider.status === 'ready' && !provider.stale ? 2 : provider.capturedAt != null ? 1 : 0)
-        : (!provider.stale && provider.capturedAt != null ? 2 : provider.capturedAt != null ? 1 : 0);
+    const hasWindows = hasUsableQuotaWindows(provider);
+    const live = provider.engine === 'agy'
+        ? (provider.status === 'ready' && !provider.stale)
+        : (!provider.stale && provider.capturedAt != null);
+    const ready = hasWindows
+        ? (live ? 4 : 2)
+        : (live ? 1 : 0);
     const ts = provider.capturedAt ?? provider.checkedAt ?? 0;
     return [ready, ts];
+}
+
+function pickBetterUsageCredits(
+    primary: AccountQuotaProvider['usageCredits'],
+    secondary: AccountQuotaProvider['usageCredits'],
+): AccountQuotaProvider['usageCredits'] {
+    if (!primary) return secondary ?? undefined;
+    if (!secondary) return primary;
+    if (primary.stale !== secondary.stale) return primary.stale ? secondary : primary;
+    return secondary.capturedAt > primary.capturedAt ? secondary : primary;
+}
+
+function pickBetterSupplemental(
+    primary: AccountQuotaProvider['supplemental'],
+    secondary: AccountQuotaProvider['supplemental'],
+): AccountQuotaProvider['supplemental'] {
+    if (!primary) return secondary ?? undefined;
+    if (!secondary) return primary;
+    if (primary.stale !== secondary.stale) return primary.stale ? secondary : primary;
+    return (secondary.capturedAt ?? 0) > (primary.capturedAt ?? 0) ? secondary : primary;
+}
+
+function mergeProviderSamples(primary: AccountQuotaProvider, secondary: AccountQuotaProvider): AccountQuotaProvider {
+    const usageCredits = pickBetterUsageCredits(primary.usageCredits, secondary.usageCredits);
+    const supplemental = pickBetterSupplemental(primary.supplemental, secondary.supplemental);
+    return {
+        ...primary,
+        accountLabel: primary.accountLabel ?? secondary.accountLabel,
+        egressLabel: primary.egressLabel ?? secondary.egressLabel,
+        plan: primary.plan ?? secondary.plan,
+        resetCredits: primary.resetCredits ?? secondary.resetCredits,
+        ...(usageCredits !== undefined ? { usageCredits } : {}),
+        ...(supplemental !== undefined ? { supplemental } : {}),
+    };
 }
 
 function isBetterQuotaSample(candidate: AccountQuotaProvider, current: AccountQuotaProvider): boolean {
@@ -204,19 +249,9 @@ export function mergeMachineQuotaSnapshots(
                 if (mn && !existing.machineNames.includes(mn)) existing.machineNames.push(mn);
             }
             if (isBetterQuotaSample(candidate, existing.winner)) {
-                existing.winner = {
-                    ...candidate,
-                    accountLabel: candidate.accountLabel ?? existing.winner.accountLabel,
-                    egressLabel: candidate.egressLabel ?? existing.winner.egressLabel,
-                    plan: candidate.plan ?? existing.winner.plan,
-                };
+                existing.winner = mergeProviderSamples(candidate, existing.winner);
             } else {
-                existing.winner = {
-                    ...existing.winner,
-                    accountLabel: existing.winner.accountLabel ?? candidate.accountLabel,
-                    egressLabel: existing.winner.egressLabel ?? candidate.egressLabel,
-                    plan: existing.winner.plan ?? candidate.plan,
-                };
+                existing.winner = mergeProviderSamples(existing.winner, candidate);
             }
         }
     }

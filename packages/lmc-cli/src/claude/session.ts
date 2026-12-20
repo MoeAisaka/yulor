@@ -6,6 +6,7 @@ import type { JsRuntime } from "./runClaude";
 import type { SandboxConfig } from "@/persistence";
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
+import type { LiveMissionRuntime } from '@/modules/missions/liveMissionRuntime';
 
 export class Session {
     onMcpStartupReady?: (mcpServers: { name: string; status: string }[]) => void;
@@ -31,6 +32,8 @@ export class Session {
     checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     readonly isSharedAccount: boolean;
+    /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
+    readonly missionRuntime?: LiveMissionRuntime | null;
 
     getRefreshSettings: () => { model?: string; effort?: string; permissionMode?: string; fastMode?: boolean } = () => ({});
     getNativeMode: () => EnhancedMode = () => ({});
@@ -92,6 +95,8 @@ export class Session {
         checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
         /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
         isSharedAccount?: boolean,
+        /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
+        missionRuntime?: LiveMissionRuntime | null,
     }) {
         this.path = opts.path;
         this.api = opts.api;
@@ -111,6 +116,7 @@ export class Session {
         this.marketplaceCatalogPrompt = opts.marketplaceCatalogPrompt;
         this.checkMarketplaceDelta = opts.checkMarketplaceDelta;
         this.isSharedAccount = Boolean(opts.isSharedAccount);
+        this.missionRuntime = opts.missionRuntime ?? null;
 
         // Start keep alive
         this.client.keepAlive(this.thinking, this.mode);

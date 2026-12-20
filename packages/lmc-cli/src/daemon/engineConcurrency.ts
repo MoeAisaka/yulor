@@ -31,6 +31,16 @@ export function createEngineConcurrencyTracker(now: () => number = Date.now) {
         forget(pid: number): void {
             busySince.delete(pid);
         },
+        /** True when the tracked runner reported active thinking within SESSION_BUSY_TTL_MS. */
+        isBusy(pid: number): boolean {
+            const since = busySince.get(pid);
+            if (since === undefined) return false;
+            if (now() - since > SESSION_BUSY_TTL_MS) {
+                busySince.delete(pid);
+                return false;
+            }
+            return true;
+        },
         count(live: Iterable<{ pid: number; engine: QuotaEngine | null }>): EngineConcurrency {
             const out: EngineConcurrency = {
                 claude: { busy: 0, live: 0 },

@@ -361,8 +361,27 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
         });
 
         scope.get('/v1/lmc/missions/:id', async (req) => {
-            const { account } = await requireOwnerOrWebAuth(req);
+            const rawToken = bearerToken(req);
+            const verified = rawToken ? await deps.verifyToken(rawToken) : null;
             const { id } = req.params as { id: string };
+            if (verified && isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止访问自主任务接口');
+            }
+            if (verified?.kind === 'session') {
+                const { account, extras } = await requireRuntimeAuth(req);
+                const mission = missionStore.getForAccount(account.id, id);
+                if (!mission) throw new AccessError(404, 'mission_not_found', '未找到对应任务');
+                const callerSessionId = typeof extras?.sessionId === 'string' ? extras.sessionId : undefined;
+                const callerMachineId = typeof extras?.machineId === 'string' ? extras.machineId : undefined;
+                if (!callerSessionId || !mission.sessionId || mission.sessionId !== callerSessionId) {
+                    throw new AccessError(403, 'session_scope_mismatch', '会话令牌仅可读取绑定到本会话的自主任务');
+                }
+                if (callerMachineId && mission.machineId && mission.machineId !== callerMachineId) {
+                    throw new AccessError(403, 'machine_scope_mismatch', '会话令牌不可跨机器读取其他自主任务');
+                }
+                return { ok: true, mission };
+            }
+            const { account } = await requireOwnerOrWebAuth(req);
             const mission = missionStore.getForAccount(account.id, id);
             if (!mission) throw new AccessError(404, 'mission_not_found', '未找到对应任务');
             return { ok: true, mission };

@@ -157,6 +157,10 @@ export async function allowsRuntimeHttp(
     if (method === 'GET' && (pathname === '/v1/lmc/missions/hooks' || pathname === '/v1/lmc/missions/hooks/coverage')) {
         return true;
     }
+    // Bound mission session may read its OWN mission state (enforced per-session in routes.ts; never list-all).
+    if (method === 'GET' && /^\/v1\/lmc\/missions\/[A-Za-z0-9][A-Za-z0-9._-]{3,63}$/.test(pathname)) {
+        return true;
+    }
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;

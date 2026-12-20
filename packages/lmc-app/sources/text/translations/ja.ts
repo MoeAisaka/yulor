@@ -63,6 +63,7 @@ export const ja: TranslationStructure = {
         quotaUnknown: "データなし",
         quotaStatus_region_restricted: "地域制限 · クォータを取得できません",
         quotaStatus_sign_in_required: "サインインが必要",
+        quotaStatus_egress_unreachable: "プロキシまたは出口に接続できません · クォータを取得できません",
         quotaStatus_unavailable: "クォータは一時的に利用できません",
         quotaStatus_not_installed: "Antigravity がインストールされていません",
         quotaPending: "初回利用時に開始",

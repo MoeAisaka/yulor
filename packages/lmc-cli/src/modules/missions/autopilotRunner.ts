@@ -184,6 +184,8 @@ export interface AutopilotRunnerOptions {
     getActiveHumanSessionsOnSlot?: (subscriptionFingerprint?: string) => Promise<number> | number;
     getPoolLoadRatio?: () => Promise<number> | number;
     allowBudgetOnlyFallbackWhenQuotaUnavailable?: boolean;
+    /** Optional initial consecutive-turn count carried across daemon loop ticks for natural cooldown pacing. */
+    initialConsecutiveTurns?: number;
     timeZone?: string;
     now?: () => number;
     rng?: () => number;
@@ -233,6 +235,7 @@ export class AutopilotRunner {
 
     constructor(private readonly opts: AutopilotRunnerOptions) {
         this.mission = opts.mission;
+        this.consecutiveTurns = Math.max(0, Math.trunc(opts.initialConsecutiveTurns ?? 0));
         const localNow = this.nowMs();
         this.leaseAcquiredLocalMs = localNow;
         this.leaseRemainingMsAtAcquire = opts.mission.lease
@@ -303,6 +306,15 @@ export class AutopilotRunner {
 
     getMission(): AutopilotMission {
         return this.mission;
+    }
+
+    getConsecutiveTurns(): number {
+        return this.consecutiveTurns;
+    }
+
+    /** Adopts a fresher server mission snapshot (e.g. after Web approval or same-daemon epoch renewal). */
+    adoptLiveMission(mission: AutopilotMission, serverNowMs = this.nowMs()): void {
+        this.syncCachedLease(mission, serverNowMs);
     }
 
     getGateController(): MissionGateController {

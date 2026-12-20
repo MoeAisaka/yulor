@@ -140,6 +140,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // Create permission handler
     const attention = createSessionAttentionNotifier(() => session.client);
     const permissionHandler = new PermissionHandler(session, attention);
+    if (session.missionRuntime) {
+        permissionHandler.setMissionGateController(session.missionRuntime.gateController);
+        permissionHandler.setMissionAuthorizer(session.missionRuntime.authorizeToolCall);
+    }
 
     // Drop any permission requests left over in agent state from a
     // previous CLI process that died while a tool prompt was open. The

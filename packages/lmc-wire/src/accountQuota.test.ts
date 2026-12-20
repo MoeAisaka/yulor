@@ -132,6 +132,73 @@ describe('multi-machine quota pool merging', () => {
         expect(merged.providers).toHaveLength(2);
         expect(merged.providers.map((p) => p.machineId)).toEqual(['m-1', 'm-2']);
     });
+
+    it('never lets an empty-window credits-only Codex snapshot overwrite valid windows from another machine on the same pool', () => {
+        const merged = mergeMachineQuotaSnapshots([
+            {
+                machineId: 'm-mini',
+                machineName: 'MacMini',
+                snapshot: {
+                    providers: [{
+                        engine: 'codex',
+                        poolId: 'codex-main',
+                        accountLabel: 'Main #1',
+                        egressLabel: 'UK-1',
+                        plan: 'pro',
+                        capturedAt: start - 60_000,
+                        refreshFailed: false,
+                        stale: true,
+                        windows: [
+                            { id: 'five_hour', remaining: 91, resetsAt: start + 180 * 60_000, durationMins: 300, pending: false },
+                            { id: 'seven_day', remaining: 76, resetsAt: start + 5 * 86_400_000, durationMins: 10080, pending: false },
+                        ],
+                        supplemental: { remaining: 88, capturedAt: start - 60_000, resetsAt: start + 5 * 86_400_000, pending: false, stale: false },
+                        resetCredits: { count: 1, expiresAt: start + 86_400_000 },
+                    }],
+                },
+            },
+            {
+                machineId: 'm-book',
+                machineName: 'MacBook',
+                snapshot: {
+                    providers: [{
+                        engine: 'codex',
+                        poolId: 'codex-main',
+                        plan: null,
+                        capturedAt: start,
+                        refreshFailed: false,
+                        stale: false,
+                        windows: [],
+                        usageCredits: { balance: 553.39, unlimited: false, capturedAt: start, stale: false },
+                        supplemental: null,
+                        resetCredits: null,
+                    }],
+                },
+            },
+        ]);
+
+        expect(merged.providers).toHaveLength(1);
+        const codex = merged.providers[0];
+        expect(codex.windows.map(w => [w.id, w.remaining])).toEqual([['five_hour', 91], ['seven_day', 76]]);
+        expect(codex.usageCredits).toEqual({ balance: 553.39, unlimited: false, capturedAt: start, stale: false });
+        expect(codex.supplemental?.remaining).toBe(88);
+        expect(codex.resetCredits?.count).toBe(1);
+        expect(codex.machineIds).toEqual(['m-mini', 'm-book']);
+    });
+
+    it('accepts egress_unreachable status on AccountQuotaSnapshotSchema and favors healthy sibling pool sample over egress_unreachable', () => {
+        const parsed = AccountQuotaSnapshotSchema.parse({
+            providers: [makeAgy({ status: 'egress_unreachable', capturedAt: null, checkedAt: start, stale: true, refreshFailed: true, groups: [] })],
+        });
+        expect(parsed.providers[0].status).toBe('egress_unreachable');
+
+        const merged = mergeMachineQuotaSnapshots([
+            { machineId: 'm-down', snapshot: { providers: [makeAgy({ poolId: 'agy-main', status: 'egress_unreachable', capturedAt: null, checkedAt: start + 5000, stale: true, refreshFailed: true, groups: [] })] } },
+            { machineId: 'm-ok', snapshot: { providers: [makeAgy({ poolId: 'agy-main', status: 'ready', capturedAt: start })] } },
+        ]);
+        expect(merged.providers[0].status).toBe('ready');
+        expect(merged.providers[0].groups?.[0].windows[0].remaining).toBe(80);
+    });
 });
 
 describe('pool concurrency from per-machine counts', () => {

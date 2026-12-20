@@ -141,6 +141,12 @@ interface DifftasticResponse {
 export interface SpawnSessionOptions {
     /** Internal daemon-only context; never accepted from ordinary spawn RPC. */
     sharedRuntimeFile?: string;
+    /** Internal daemon-only Autopilot Mission context; never accepted from ordinary spawn RPC. */
+    missionContext?: {
+        missionId: string;
+        daemonInstanceId: string;
+        canonicalRepoRoot?: string;
+    };
     /** Internal daemon-only flag: marks a turn-boundary automatic MCP reload relaunch. */
     autoReloadMcp?: boolean;
     /** Internal daemon-only revision string carried across auto-reload for rollback latch. */

@@ -521,6 +521,12 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
             const canToggle = collapsible && !managing;
             const showMeters = engine !== 'agy' || p.status === 'ready' || retainedAgy;
             const figures = showMeters ? quotaSummaryFigures(p, now) : [];
+            const statusLabel = p.status && p.status !== 'ready' ? t(`localFeatures.quotaStatus_${p.status}`) : null;
+            // A proxy outage is the reason there is nothing to read, so it is named on every
+            // engine, and over a retained sample too, instead of a row of dashes.
+            const egressDown = p.status === 'egress_unreachable';
+            const showFigures = figures.length > 0 && !(egressDown && figures.every(figure => figure.remaining === null));
+            const showBodyStatus = !!statusLabel && (egressDown || (engine === 'agy' && !retainedAgy));
             const concurrency = quotaConcurrency(p);
             const concurrencyFigure = quotaConcurrencySummary(p);
             const concurrencyFigureLabel = concurrencyFigure ? `${t('localFeatures.quotaConcurrency')} ${concurrencyFigure.busy} / ${concurrencyFigure.limit}` : null;
@@ -535,17 +541,17 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                 <View style={styles.headerSide}>
                     {collapsed
                         ? <View testID={`${cardTestID}-summary`} style={styles.summary}
-                            accessibilityLabel={[figures.length ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
+                            accessibilityLabel={[showFigures ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : egressDown ? statusLabel : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
                             {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
                             {/* Above 80 % of the limit, a mark in the meter's tone; the reading is in the line's label. */}
                             {concurrencyFigure && <View testID={`${cardTestID}-summary-concurrency`}>
                                 <Ionicons name="pulse-outline" size={11} color={quotaToneColor(concurrencyFigure.tone, theme.dark)} />
                             </View>}
-                            {figures.length
+                            {showFigures
                                 ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
                                     {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
                                 </Text>)
-                                : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{p.status && p.status !== 'ready' ? t(`localFeatures.quotaStatus_${p.status}`) : '—'}</Text>}
+                                : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{statusLabel ?? '—'}</Text>}
                         </View>
                         : <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
                             <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />
@@ -631,7 +637,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     </View>
                 )}
                 <View testID={`${cardTestID}-body`} style={[styles.body, count > 1 && styles.bodyFill]}>
-                    {engine === 'agy' && p.status && p.status !== 'ready' && !retainedAgy && <Text testID="quota-agy-status" style={styles.note}>{t(`localFeatures.quotaStatus_${p.status}`)}</Text>}
+                    {showBodyStatus && <Text testID={engine === 'agy' ? 'quota-agy-status' : `${cardTestID}-status`} style={styles.note}>{statusLabel}</Text>}
                     {showMeters && quotaMeterGroups(p).map(group => {
                         const exhausted = exhaustedSlot(group.slots, now);
                         return <View key={group.id} testID={engine === 'agy' ? `quota-agy-${group.id}` : undefined} style={{ gap: 5 }}>

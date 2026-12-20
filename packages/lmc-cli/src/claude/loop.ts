@@ -8,6 +8,7 @@ import { claudeNativeLauncher } from './native/launcher';
 import { ApiClient } from "@/lib"
 import type { JsRuntime } from "./runClaude"
 import type { SandboxConfig } from "@/persistence"
+import type { LiveMissionRuntime } from "@/modules/missions/liveMissionRuntime"
 
 // Re-export permission mode type from api/types
 // Single unified type with 7 modes - Codex modes mapped at SDK boundary
@@ -57,6 +58,8 @@ interface LoopOptions {
     checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     isSharedAccount?: boolean
+    /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
+    missionRuntime?: LiveMissionRuntime | null
     /** Invoked when exiting specifically for a refresh or engine-switch handoff. */
     onRefreshHandoff?: () => void
 }
@@ -84,6 +87,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         marketplaceCatalogPrompt: opts.marketplaceCatalogPrompt,
         checkMarketplaceDelta: opts.checkMarketplaceDelta,
         isSharedAccount: opts.isSharedAccount,
+        missionRuntime: opts.missionRuntime,
     });
 
     opts.onSessionReady?.(session)

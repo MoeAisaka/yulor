@@ -199,6 +199,27 @@ describe('multi-machine CLI account hints', () => {
     });
 });
 
+describe('egress_unreachable', () => {
+    const retained = provider(80, 60, { engine: 'agy', status: 'egress_unreachable', stale: true, refreshFailed: true,
+        groups: [{ id: 'gemini', windows: [{ id: 'seven_day', remaining: 70, resetsAt: now + 60_000, durationMins: 10080, pending: false }] }] });
+
+    it('names the network fault in the machine hint for every engine, with or without a retained sample', async () => {
+        const { formatMachineQuotaHint } = await import('./quotaDisplay');
+        for (const engine of ['claude', 'codex', 'agy'] as const) {
+            const snapshot = { providers: [provider(80, 60, { engine, status: 'egress_unreachable', accountLabel: 'Main', egressLabel: 'JP' })] };
+            expect(formatMachineQuotaHint({ engine, snapshot, now })).toBe('Main · JP · Egress');
+        }
+        expect(formatMachineQuotaHint({ engine: 'agy', snapshot: { providers: [retained] }, now })).toBe('Egress');
+        expect(formatMachineQuotaHint({ engine: 'agy', snapshot: { providers: [retained] }, now, online: false })).toBeNull();
+    });
+
+    it('never presents a retained sample as a current reading', () => {
+        expect(antigravityPoolRemaining(retained, 'gemini', now)).toBeNull();
+        expect(primaryWeeklyRemaining(retained, now)).toBeNull();
+        expect(quotaSummaryFigures(retained, now)).toEqual([{ id: 'gemini', remaining: null }]);
+    });
+});
+
 describe('one card shape for every engine', () => {
     const agy = (extra: Partial<AccountQuotaProvider> = {}): AccountQuotaProvider => ({
         engine: 'agy', status: 'ready', plan: null, capturedAt: now - 60_000, refreshFailed: false, stale: false, resetCredits: null, windows: [],

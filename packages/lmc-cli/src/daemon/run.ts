@@ -55,7 +55,7 @@ import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledLmcVersion, stopDa
 import { SUPERVISED_FLAG } from './supervision';
 import { startDaemonControlServer } from './controlServer';
 import { statSync, mkdirSync, writeFileSync, existsSync } from 'fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'path';
 import { projectPath } from '@/projectPath';
 import {
@@ -101,6 +101,7 @@ import {
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
+import { setAgyEgressUnreachableProvider } from './antigravityQuota';
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
 import { computeHostKey, createHostConcurrencyBridge, fetchCenterPoolPeersHttp } from './hostConcurrency';
 import { createDeviceMetricsHandler } from './deviceMetrics';
@@ -112,6 +113,7 @@ import {
 } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
+import { startDaemonMissionLoop } from './missionLoop';
 import {
   buildMachineConcurrencySnapshot,
   computeMachineConcurrencySnapshot,
@@ -447,6 +449,9 @@ export async function startDaemon(): Promise<void> {
       );
     };
     // Per-engine sessions on this machine (owner and shared alike): live runners and those mid-turn.
+    // Stable per-host/profile daemon identity shared between missionLoop and mission session relaunches/refreshes,
+    // surviving daemon restarts/upgrades while remaining strictly distinct across different machines or daemon profiles.
+    const missionDaemonInstanceId = `dmn_${createHash('sha256').update(`${machineId}:${configuration.lmcHomeDir}`).digest('hex').slice(0, 20)}`;
     const engineConcurrency = createEngineConcurrencyTracker();
     const getLocalEngineConcurrency = (): EngineConcurrency => {
       pruneAndCountLiveSessions();
@@ -676,6 +681,17 @@ export async function startDaemon(): Promise<void> {
           delete extraEnv.HAPPY_FORK_CODEX_THREAD_ID;
           delete extraEnv.HAPPY_FORK_AGY_CONVERSATION_ID;
         }
+        if (options.missionContext?.missionId && options.missionContext?.daemonInstanceId) {
+          extraEnv.LMC_MISSION_ID = options.missionContext.missionId;
+          extraEnv.LMC_MISSION_GATED = '1';
+          extraEnv.LMC_MISSION_DAEMON_INSTANCE_ID = options.missionContext.daemonInstanceId;
+          if (options.missionContext.canonicalRepoRoot) {
+            extraEnv.LMC_MISSION_CANONICAL_REPO_ROOT = options.missionContext.canonicalRepoRoot;
+          }
+          delete extraEnv.HAPPY_FORK_CLAUDE_SESSION_ID;
+          delete extraEnv.HAPPY_FORK_CODEX_THREAD_ID;
+          delete extraEnv.HAPPY_FORK_AGY_CONVERSATION_ID;
+        }
         if (options.autoReloadMcp) {
           extraEnv.HAPPY_AUTO_RELOAD_MCP = '1';
         }
@@ -730,7 +746,7 @@ export async function startDaemon(): Promise<void> {
         // Note: Empty string is valid (means use current/most recent tmux session)
         // tmux -e puts credentials in process arguments and its persistent server
         // may retain old auth variables. A supplied login uses a direct child.
-        if (!tmuxAvailable || tmuxSessionName === undefined || credentialEngine || options.sharedRuntimeFile) {
+        if (!tmuxAvailable || tmuxSessionName === undefined || credentialEngine || options.sharedRuntimeFile || options.missionContext) {
           useTmux = false;
           if (credentialEngine && tmuxSessionName !== undefined) {
             logger.debug('[DAEMON RUN] Using a direct child for the selected model credential');
@@ -1186,6 +1202,13 @@ export async function startDaemon(): Promise<void> {
               HAPPY_RECONNECT_SEQ: String(tracked.encryption.seq),
               HAPPY_RECONNECT_METADATA_VERSION: String(tracked.encryption.metadataVersion),
               HAPPY_RECONNECT_AGENT_STATE_VERSION: String(tracked.encryption.agentStateVersion),
+              ...(metadata.missionGated === true && typeof metadata.missionId === 'string' && metadata.missionId.trim()
+                ? {
+                  LMC_MISSION_ID: metadata.missionId.trim(),
+                  LMC_MISSION_GATED: '1',
+                  LMC_MISSION_DAEMON_INSTANCE_ID: missionDaemonInstanceId,
+                }
+                : {}),
             }),
           });
         } finally {
@@ -2209,7 +2232,11 @@ export async function startDaemon(): Promise<void> {
         });
       },
     });
-    const stopEgressHealth = () => egressHealthController.stop();
+    setAgyEgressUnreachableProvider(() => egressHealthController.getLatest()?.engines.agy?.status === 'unreachable');
+    const stopEgressHealth = () => {
+      setAgyEgressUnreachableProvider(null);
+      egressHealthController.stop();
+    };
     hostConcurrencyBridge = createHostConcurrencyBridge({
       lmcHomeDir: configuration.lmcHomeDir,
       serverUrl: configuration.serverUrl,
@@ -2228,6 +2255,36 @@ export async function startDaemon(): Promise<void> {
     const stopRoutineRunner = startDaemonRoutineRunner({
       token: credentials.token,
       getLiveSessionIds: () => getCurrentChildren().map(s => s.happySessionId).filter((id): id is string => Boolean(id)),
+    });
+    const stopMissionLoop = startDaemonMissionLoop({
+      token: credentials.token,
+      machineId,
+      daemonInstanceId: missionDaemonInstanceId,
+      isEngineAvailable: (eng) => startupMachineMetadata.cliAvailability?.[eng] === true,
+      hasLiveSession: (sid) => Boolean(findLiveSession(sid)?.pid),
+      isSessionBusy: (sid) => {
+        const live = findLiveSession(sid);
+        return Boolean(live?.pid && engineConcurrency.isBusy(live.pid));
+      },
+      getLocalEngineConcurrency,
+      spawnMissionSession: async (req) => {
+        const res = await spawnSession({
+          directory: req.directory,
+          agent: req.agent,
+          ...(req.model ? { modelMode: req.model } : {}),
+          permissionMode: 'default',
+          title: req.title,
+          approvedNewDirectoryCreation: false,
+          missionContext: req.missionContext,
+        });
+        if (res.type === 'success' && res.sessionId) {
+          return { ok: true, sessionId: res.sessionId };
+        }
+        return {
+          ok: false,
+          error: res.type === 'error' ? res.errorMessage : `Unexpected spawn result: ${res.type}`,
+        };
+      },
     });
     const stopQuotaSnapshotPublisher = startQuotaSnapshotPublisher({
       token: credentials.token,
@@ -2467,6 +2524,7 @@ export async function startDaemon(): Promise<void> {
       stopEgressHealth();
       stopHostConcurrency();
       stopRoutineRunner();
+      stopMissionLoop();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();
       stopMarketplaceInventoryPublisher();
@@ -2607,6 +2665,7 @@ export async function startDaemon(): Promise<void> {
       stopEgressHealth();
       stopHostConcurrency();
       stopRoutineRunner();
+      stopMissionLoop();
       stopQuotaSnapshotPublisher();
       machineCapabilitiesPublisher.stop();
       stopMarketplaceInventoryPublisher();

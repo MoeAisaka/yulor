@@ -198,6 +198,26 @@ function evaluateSingleProvider(
         };
     }
 
+    // Proxy/egress outage: transient connectivity failure (never bypass via budget-only fallback, wait for recovery).
+    if (provider.status === 'egress_unreachable') {
+        const nextWakeAt = computeNextBackoffWakeAt(
+            null,
+            input.consecutiveNoResetChecks ?? 0,
+            input.pacing,
+            nowMs,
+            rng,
+        );
+        return {
+            decision: 'wait_quota',
+            selectedSubscriptionFingerprint: fp,
+            minRemainingPct: null,
+            effectiveThresholdPct,
+            resetsAt: null,
+            nextWakeAt,
+            reason: `Engine ${provider.engine} proxy/egress unreachable; waiting for network recovery`,
+        };
+    }
+
     const { minRemainingPct, bottleneckResetMs: earliestResetMs, hasCreditBalance } = extractQuotaMetrics(provider, input.model, effectiveThresholdPct);
     const staleGraceMs = input.staleGraceMs ?? DEFAULT_STALE_GRACE_MS;
     const isStale = provider.stale === true || provider.refreshFailed === true || provider.status === 'unavailable';

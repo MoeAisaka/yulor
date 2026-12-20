@@ -579,6 +579,7 @@ export interface StartEgressHealthOptions {
 export interface EgressHealthController {
     stop: () => void;
     triggerNow: (opts?: { resetFailures?: boolean }) => void;
+    getLatest: () => DaemonEgressHealth | undefined;
 }
 
 /**
@@ -758,5 +759,6 @@ export function startEgressHealth(opts: StartEgressHealthOptions): EgressHealthC
             unsubscribeConfig();
         },
         triggerNow,
+        getLatest: () => lastPublished,
     };
 }

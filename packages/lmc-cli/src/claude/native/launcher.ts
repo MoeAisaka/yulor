@@ -148,6 +148,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         pendingHookAttention.clear();
     };
     const permissions = new PermissionHandler(session, attention);
+    if (session.missionRuntime) {
+        permissions.setMissionGateController(session.missionRuntime.gateController);
+        permissions.setMissionAuthorizer(session.missionRuntime.authorizeToolCall);
+    }
     permissions.reset('Previous Claude transport exited');
     await permissions.handleModeChange(normalizeRemotePermissionMode(settings.permissionMode));
     let stopWatchingConfiguration = () => {};

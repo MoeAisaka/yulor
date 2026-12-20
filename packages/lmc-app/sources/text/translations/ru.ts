@@ -63,6 +63,7 @@ export const ru: TranslationStructure = {
         quotaUnknown: "Нет данных",
         quotaStatus_region_restricted: "Ограничение региона · квота недоступна",
         quotaStatus_sign_in_required: "Требуется вход",
+        quotaStatus_egress_unreachable: "Прокси или сетевой выход недоступен · квота недоступна",
         quotaStatus_unavailable: "Квота временно недоступна",
         quotaStatus_not_installed: "Antigravity не установлен",
         quotaPending: "Отсчёт начнётся после первого использования",

@@ -88,6 +88,11 @@ import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailu
 import { createWorkerUnreportedTurnGuard } from '@/modules/orchestration/workerUnreportedTurn';
 import { agyTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
 import { translateAgyAcpPermissionToMissionAction, type MissionGateController } from '@/modules/missions/missionGate';
+import {
+  attachLiveMissionRuntime,
+  readMissionBirthFromEnv,
+  type LiveMissionRuntime,
+} from '@/modules/missions/liveMissionRuntime';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -321,6 +326,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const isSideChat = process.env.HAPPY_SIDE_CHAT === '1';
   const forkAgyConversationId = process.env.HAPPY_FORK_AGY_CONVERSATION_ID;
   const initialResumeConversationId = opts.resume ?? forkAgyConversationId;
+  const missionBirth = readMissionBirthFromEnv();
 
   const { state, metadata } = createSessionMetadata({
     flavor: 'agy',
@@ -335,6 +341,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   metadata.effortLevel = initialSelection.effort;
   metadata.permissionMode = normalizeRemotePermissionMode(opts.permissionMode) ?? 'default';
   metadata.sessionCapabilities = engineCapabilities('agy');
+  if (missionBirth) {
+    metadata.missionId = missionBirth.missionId;
+    metadata.missionGated = true;
+  }
   if (initialResumeConversationId) {
     metadata.agyConversationId = initialResumeConversationId;
   }
@@ -695,6 +705,20 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     );
   };
   const initialGroupSafeAccess = groupSafeAccess(marketplaceBundle);
+  const liveMissionRuntime: LiveMissionRuntime | null = missionBirth
+    ? await attachLiveMissionRuntime({
+      missionId: missionBirth.missionId,
+      daemonInstanceId: missionBirth.daemonInstanceId,
+      engine: 'agy',
+      permissionMode,
+      machineId: settings.machineId,
+      sessionId: session.sessionId,
+      worktreeRoot: process.cwd(),
+      canonicalRepoRoot: missionBirth.canonicalRepoRoot,
+      token: typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token,
+      isSharedAccount: Boolean(policyAccountId),
+    })
+    : null;
   const backend = new AgyBackend({
     conversationId: activeConversationId,
     cwd: process.cwd(),
@@ -718,9 +742,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
     missionGated: session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId),
     onMissionPermissionRequest: async (params) => {
+      const action = translateAgyAcpPermissionToMissionAction(params, process.cwd());
+      if (liveMissionRuntime) {
+        const verdict = await liveMissionRuntime.authorizeToolCall(action);
+        return verdict.allowed;
+      }
       const gate = (opts as { missionGateController?: MissionGateController }).missionGateController;
       if (!gate) return false;
-      const action = translateAgyAcpPermissionToMissionAction(params, process.cwd());
       const verdict = await gate.authorize(action);
       return verdict.allowed;
     },
@@ -1077,6 +1105,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     ...(ownerDirectSqlServers.length > 0 ? { directSqlServers: ownerDirectSqlServers } : {}),
     isGroupBot: marketplaceBundle?.groupSafeOnly === true,
     getPermissionMode: () => permissionMode,
+    ...(liveMissionRuntime ? {
+      missionPort: liveMissionRuntime.missionPort,
+      missionHookRunner: liveMissionRuntime.hookRunner,
+      missionId: liveMissionRuntime.missionId,
+    } : {}),
   });
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
@@ -1388,11 +1421,18 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         const promptToSend = systemBlocks.length > 0
           ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
+        const missionTurnStartedAt = Date.now();
         await backend.sendPrompt(process.cwd(), promptToSend);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
+        if (liveMissionRuntime) {
+          await liveMissionRuntime.onTurnCompleted({
+            lastAssistantText: lastTurnAssistantText,
+            deltaActiveWallMs: Math.max(0, Date.now() - missionTurnStartedAt),
+          });
+        }
       } catch (error) {
         if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');
@@ -1404,6 +1444,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           }
           log(`Turn ended: ${msg}`);
           await workerFailures?.onFailure(msg);
+          await liveMissionRuntime?.onTurnError(msg);
           sendEnvelopes(sessionManager.endTurn('failed'));
         }
       }
@@ -1458,6 +1499,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (afterSettledCleaned) return;
         afterSettledCleaned = true;
         reconnectionHandle?.cancel();
+        liveMissionRuntime?.dispose();
         happyServer.stop();
         void sharedPolicyRuntime?.stop();
         if (process.stdin.isTTY) {

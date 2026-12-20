@@ -55,6 +55,7 @@ import {
     UPDATE_MISSION_PROGRESS_TOOL,
     type MissionToolPort,
 } from '@/modules/missions/missionTools';
+import type { DeterministicHookRunner } from '@/modules/missions/deterministicHooks';
 import {
     createHttpYulorPort,
     runAdminManageMarketplace,
@@ -491,6 +492,10 @@ export interface OrchestrationHost {
     getPermissionMode?: () => string | undefined;
     /** Optional Autopilot Mission runtime port bound to this session. */
     missionPort?: MissionToolPort | null;
+    /** Optional Autopilot Mission deterministic hook runner (threads preCommit hooks into workspaceHub). */
+    missionHookRunner?: DeterministicHookRunner | null;
+    /** Bound Autopilot Mission ID when this session is mission-gated. */
+    missionId?: string | null;
 }
 
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
@@ -796,6 +801,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             sharedTerminalEnv: host?.sharedTerminalEnv,
             isGroupBot: host?.isGroupBot === true,
             ...(host?.getPermissionMode ? { getPermissionMode: host.getPermissionMode } : {}),
+            ...(host?.missionHookRunner ? { missionHookRunner: host.missionHookRunner } : {}),
+            ...(host?.missionId ? { missionId: host.missionId } : {}),
         },
     );
 

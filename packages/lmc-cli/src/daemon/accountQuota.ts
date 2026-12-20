@@ -319,20 +319,34 @@ export function createDashboardQuotaReader(
             agyEnabled ? agyCache(() => readAgy(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
             useNativeClaude ? claudeCache(() => readClaude(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
         ]);
+        const usageCreditsSnapshot = credits.value
+            ? {
+                balance: credits.value.balance,
+                unlimited: credits.value.unlimited,
+                capturedAt: credits.value.capturedAt,
+                stale: credits.value.stale,
+            }
+            : null;
         const baseProviders: AccountQuotaProvider[] = hasDashboardConnector
             ? (dashboard.value ?? projectAccountQuota(null)).providers.map(p =>
-                p.engine === 'codex' ? { ...p, usageCredits: credits.value ?? null,
+                p.engine === 'codex' ? { ...p,
+                    plan: p.plan ?? plan(credits.value?.plan),
+                    usageCredits: usageCreditsSnapshot,
                     ...(!credits.value?.stale && credits.value?.windows?.length ? { windows: credits.value.windows, capturedAt: credits.value.capturedAt, stale: false, refreshFailed: false } : {}) } : p)
             : [];
         if (!hasDashboardConnector && codexEnabled) {
+            const hasCodexWindows = Boolean(credits.value?.windows?.length);
             baseProviders.push({
                 engine: 'codex',
-                plan: null,
-                capturedAt: credits.value?.capturedAt ?? null,
+                plan: plan(credits.value?.plan),
+                // Do not stamp a fresh provider `capturedAt` / `stale: false` when only `usageCredits`
+                // arrived without 5h/7d windows; otherwise an empty-window sample looks fresher than
+                // sibling machines in the same subscription pool that hold valid windows.
+                capturedAt: hasCodexWindows ? (credits.value?.capturedAt ?? null) : null,
                 refreshFailed: !credits.value || credits.value.stale,
-                stale: !credits.value || credits.value.stale,
+                stale: !credits.value || credits.value.stale || !hasCodexWindows,
                 windows: credits.value?.windows ?? [],
-                usageCredits: credits.value ?? null,
+                usageCredits: usageCreditsSnapshot,
                 supplemental: null,
                 resetCredits: null,
             });

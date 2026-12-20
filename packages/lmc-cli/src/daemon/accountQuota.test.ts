@@ -175,3 +175,35 @@ it('supports standalone native Claude quota reporting without a local dashboard 
     expect(readDashboard).toHaveBeenCalledTimes(1);
     expect(readClaude).not.toHaveBeenCalled();
 });
+
+it('marks standalone credits-only Codex snapshots without 5h/7d windows as stale window readings while preserving fresh usageCredits and plan', async () => {
+    const readCredits = vi.fn(async () => ({
+        balance: 553.39,
+        unlimited: false,
+        capturedAt: now,
+        stale: false,
+        plan: 'free',
+    }));
+    const reader = createDashboardQuotaReader(
+        async () => ({
+            providers: {
+                codex: { enabled: true, poolId: 'codex-main', label: 'Main #1' },
+            },
+        }),
+        vi.fn(),
+        readCredits,
+        vi.fn(),
+        vi.fn(),
+    );
+    const snap = await reader(true);
+    expect(snap.providers).toHaveLength(1);
+    expect(snap.providers[0]).toMatchObject({
+        engine: 'codex',
+        plan: 'free',
+        capturedAt: null,
+        stale: true,
+        refreshFailed: false,
+        windows: [],
+        usageCredits: { balance: 553.39, unlimited: false, capturedAt: now, stale: false },
+    });
+});

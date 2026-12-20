@@ -38,6 +38,10 @@ export const SESSION_SCOPED_ENV_KEYS = [
     'LMC_MCP_INCLUDE_ADMIN',
     'LMC_MCP_ACTOR_ROLE',
     'LMC_MCP_EXCLUDE_ACCOUNT_TOOLS',
+    'LMC_MISSION_ID',
+    'LMC_MISSION_GATED',
+    'LMC_MISSION_DAEMON_INSTANCE_ID',
+    'LMC_MISSION_CANONICAL_REPO_ROOT',
     'CODEX_THREAD_ID',
     // launchd exports this to the job it starts and every descendant inherits
     // it, so a daemon spawned by a session would otherwise look launchd-started.

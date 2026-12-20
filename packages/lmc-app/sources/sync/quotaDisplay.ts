@@ -355,7 +355,10 @@ export function formatMachineQuotaHint(params: {
     if (egress) parts.push(egress);
 
     if (online && provider) {
-        if (engine === 'agy') {
+        if (provider.status === 'egress_unreachable') {
+            // Network fault on any engine: name it, never fall through to a silent label.
+            parts.push('Egress');
+        } else if (engine === 'agy') {
             if (provider.status === 'ready') {
                 const gemini = antigravityPoolRemaining(provider, 'gemini', now);
                 const claudeGpt = antigravityPoolRemaining(provider, 'claude_gpt', now);

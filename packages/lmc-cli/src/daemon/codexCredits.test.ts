@@ -24,4 +24,10 @@ describe('official Codex credit balance', () => {
         expect(probe).toHaveBeenCalledTimes(2);
         now += 60001; probe.mockResolvedValue(null); expect(await read()).toBeNull();
     });
+    it('extracts planType from Codex rateLimits when present', () => {
+        const res = parseCodexCredits({
+            rateLimits: { limitId: 'codex', planType: 'free', credits: { balance: '553.39', unlimited: false } },
+        }, 2000);
+        expect(res).toEqual({ balance: 553.39, unlimited: false, capturedAt: 2000, stale: false, plan: 'free' });
+    });
 });

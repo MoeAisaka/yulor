@@ -44,6 +44,11 @@ import { AsyncLock } from '@/utils/lock';
 import { createCodexAutomaticGoal } from './codexAutomaticGoal';
 import packageJson from '../../package.json';
 import type { MissionGateController } from '@/modules/missions/missionGate';
+import {
+    attachLiveMissionRuntime,
+    readMissionBirthFromEnv,
+    type LiveMissionRuntime,
+} from '@/modules/missions/liveMissionRuntime';
 import { MessageQueue2, type PendingAttachment } from '@/utils/MessageQueue2';
 import { attachQueuePublisher, bindQueuedReportConsumer } from '@/utils/sessionQueueControl';
 import { readMessageIntent } from '@/utils/queueControlRequest';
@@ -291,6 +296,7 @@ export async function runCodex(opts: {
     const forkedFromSessionId = process.env.HAPPY_FORKED_FROM_SESSION_ID;
     const forkedFromMessageId = process.env.HAPPY_FORKED_FROM_MESSAGE_ID;
     const isSideChat = process.env.HAPPY_SIDE_CHAT === '1';
+    const missionBirth = readMissionBirthFromEnv();
 
     const { state, metadata } = createSessionMetadata({
         flavor: 'codex',
@@ -314,6 +320,10 @@ export async function runCodex(opts: {
     metadata.codexServiceTier = serviceTier;
     if (serviceTier !== undefined) metadata.fastMode = serviceTier === 'fast';
     metadata.codexContextLimits = contextLimits;
+    if (missionBirth) {
+        metadata.missionId = missionBirth.missionId;
+        metadata.missionGated = true;
+    }
 
     const sharedRuntime = getSharedRuntime();
     const preSessionOverrideAccountId = !sharedRuntime
@@ -441,6 +451,9 @@ export async function runCodex(opts: {
     let activeTurnModeHash: string | null = null;
     let activeTurnMode: EnhancedMode | null = null;
     let activeTurnIsHub = false;
+    let liveMissionRuntime: LiveMissionRuntime | null = null;
+    let missionTurnStartedAt = 0;
+    let missionTurnTokens = 0;
 
     session.onFileEvent((fileEvent) => {
         const ev = fileEvent.content.data.ev;
@@ -853,6 +866,7 @@ export async function runCodex(opts: {
             }
 
             // Stop Happy MCP server
+            liveMissionRuntime?.dispose();
             happyServer.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
@@ -913,6 +927,7 @@ export async function runCodex(opts: {
                 await session.close();
             }
             try { await client.disconnect(); } catch {}
+            liveMissionRuntime?.dispose();
             happyServer.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
@@ -973,6 +988,7 @@ export async function runCodex(opts: {
                 await session.close();
             }
             try { await client.disconnect(); } catch {}
+            liveMissionRuntime?.dispose();
             happyServer.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
@@ -1254,6 +1270,22 @@ export async function runCodex(opts: {
         return { ok: true };
     });
 
+    if (missionBirth) {
+        liveMissionRuntime = await attachLiveMissionRuntime({
+            missionId: missionBirth.missionId,
+            daemonInstanceId: missionBirth.daemonInstanceId,
+            engine: 'codex',
+            permissionMode: initialPermissionMode,
+            machineId,
+            sessionId: session.sessionId,
+            worktreeRoot: process.cwd(),
+            canonicalRepoRoot: missionBirth.canonicalRepoRoot,
+            token: typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token,
+            isSharedAccount: Boolean(policyAccountId),
+            sandboxManagedByLmc: Boolean(client.sandboxEnabled),
+        });
+    }
+
     // Approval handler: routes server → client approval requests to our permission handler
     client.setApprovalHandler(async (params) => {
         const toolName = params.type === 'exec'
@@ -1285,17 +1317,22 @@ export async function runCodex(opts: {
             missionGated: isMissionGated,
         });
         if (isMissionGated) {
+            const action = {
+                toolName,
+                args: input,
+                cwd: params.type === 'exec' && params.cwd ? params.cwd : session.getMetadata()?.path,
+                worktreeRoot: session.getMetadata()?.path,
+            };
+            if (liveMissionRuntime) {
+                const verdict = await liveMissionRuntime.authorizeToolCall(action);
+                return verdict.allowed ? 'approved' : 'denied';
+            }
             const gate = (opts as { missionGateController?: MissionGateController }).missionGateController;
             if (!gate) {
                 logger.debug(`[Codex] Mission gated without controller; denying ${toolName} fail-closed`);
                 return 'denied';
             }
-            const verdict = await gate.authorize({
-                toolName,
-                args: input,
-                cwd: params.type === 'exec' && params.cwd ? params.cwd : session.getMetadata()?.path,
-                worktreeRoot: session.getMetadata()?.path,
-            });
+            const verdict = await gate.authorize(action);
             return verdict.allowed ? 'approved' : 'denied';
         }
         if (decision === 'denied') {
@@ -1377,19 +1414,29 @@ export async function runCodex(opts: {
                 'result'
             );
         } else if (msg.type === 'task_started') {
-            if (!isSubagentScopedEvent) lastTurnAssistantText = '';
+            if (!isSubagentScopedEvent) {
+                lastTurnAssistantText = '';
+                missionTurnStartedAt = Date.now();
+                missionTurnTokens = 0;
+            }
             messageBuffer.addMessage('Starting task...', 'status');
         } else if (msg.type === 'token_count') {
             session.recordCodexUsage({ ...msg, threadId: (msg as any).threadId ?? (msg as any).thread_id ?? client.threadId }, activeTurnMode?.model ?? remoteModeState.currentModel ?? null, thinking);
             const usage = codexTurnUsage(msg);
-            if (usage) meter.add(usage);
+            if (usage) {
+                meter.add(usage);
+                missionTurnTokens += Math.max(0, (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0));
+            }
         } else if (msg.type === 'task_complete') {
             // Ready is emitted from the main loop's idle check so pushes only fire once
             // after the queue is actually drained.
             const failure = describeCodexFailure(msg);
             if (failure) {
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
-                if (!isSubagentScopedEvent) void failures?.onFailure(failure);
+                if (!isSubagentScopedEvent) {
+                    void failures?.onFailure(failure);
+                    void liveMissionRuntime?.onTurnError(failure);
+                }
                 messageBuffer.addMessage(`Task failed: ${failure}`, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
@@ -1398,13 +1445,24 @@ export async function runCodex(opts: {
                     const finalReply = lastTurnAssistantText;
                     lastTurnAssistantText = '';
                     void unreportedTurnGuard?.onTurnCompleted(finalReply);
+                    if (liveMissionRuntime) {
+                        const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
+                        void liveMissionRuntime.onTurnCompleted({
+                            lastAssistantText: finalReply,
+                            deltaTokens: missionTurnTokens,
+                            deltaActiveWallMs: wallMs,
+                        });
+                    }
                 }
             }
         } else if (msg.type === 'turn_aborted') {
             const failure = describeCodexFailure(msg);
             if (failure) {
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
-                if (!isSubagentScopedEvent) void failures?.onFailure(failure);
+                if (!isSubagentScopedEvent) {
+                    void failures?.onFailure(failure);
+                    void liveMissionRuntime?.onTurnError(failure);
+                }
                 messageBuffer.addMessage(`Turn aborted: ${failure}`, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
@@ -1626,6 +1684,11 @@ export async function runCodex(opts: {
         sharedProject: sharedRuntime?.project,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         getPermissionMode: () => remoteModeState.currentPermissionMode,
+        ...(liveMissionRuntime ? {
+            missionPort: liveMissionRuntime.missionPort,
+            missionHookRunner: liveMissionRuntime.hookRunner,
+            missionId: liveMissionRuntime.missionId,
+        } : {}),
     });
     // Taking a session over: same door as agent mail, for the same reason.
     const inherited = await consumePendingHandoff(session);
@@ -2294,6 +2357,7 @@ export async function runCodex(opts: {
         agentMail.stop();
         stopWatchingConfiguration?.();
         logger.debug('[codex]: happyServer.stop');
+        liveMissionRuntime?.dispose();
         happyServer.stop();
         await ownerDirectSqlBridge?.stop();
         await sharedPolicyRuntime?.stop();

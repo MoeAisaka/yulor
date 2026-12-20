@@ -1,5 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { projectAgyQuota, createAgyQuotaReader, invokeAgyQuotaCommand } from './antigravityQuota';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { projectAgyQuota, createAgyQuotaReader, invokeAgyQuotaCommand, hasRecentAgyCliNetworkAuthError } from './antigravityQuota';
 import { applyQuotaConfiguration, projectAccountQuota } from './accountQuota';
 afterEach(() => vi.useRealTimers());
 const now = Date.now();
@@ -139,5 +142,61 @@ describe('invokeAgyQuotaCommand (agy 1.5.22+ direct usage --json + legacy fallba
         expect(exec).toHaveBeenCalledWith('/usr/local/bin/agy', ['usage', '--json'], expect.objectContaining({ timeout: 45_000 }));
         expect(projectAgyQuota(result).status).toBe('unavailable');
         expect(projectAgyQuota({ status: 'ERROR', error: 'Eligibility check failed: net/http: TLS handshake timeout' }).status).toBe('unavailable');
+    });
+
+    it('classifies proxy/network OAuth refresh failures as egress_unreachable instead of sign_in_required', async () => {
+        // 1. Plain-text stdout with exit code 0 ("Please sign in...") + live egressUnreachable signal
+        const execExitZero = vi.fn().mockResolvedValue({
+            stdout: 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n',
+            stderr: '',
+        });
+        const rawRes = await invokeAgyQuotaCommand(execExitZero, '/usr/local/bin/agy');
+        expect(projectAgyQuota(rawRes, now, { egressUnreachable: false, hasRecentNetworkAuthError: false }).status).toBe('sign_in_required');
+        expect(projectAgyQuota(rawRes, now, { egressUnreachable: true }).status).toBe('egress_unreachable');
+        expect(projectAgyQuota(rawRes, now, { hasRecentNetworkAuthError: true }).status).toBe('egress_unreachable');
+
+        // 2. Fresh cli.log network OAuth refresh error tail detection (with per-line glog timestamp check)
+        const dir = mkdtempSync(join(tmpdir(), 'agy-log-test-'));
+        try {
+            const logFile = join(dir, 'cli.log');
+            const formatGlog = (tsMs: number) => {
+                const d = new Date(tsMs);
+                const p2 = (n: number) => String(n).padStart(2, '0');
+                return `W${p2(d.getMonth() + 1)}${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.123456`;
+            };
+            const liveNow = Date.now();
+            writeFileSync(
+                logFile,
+                `${formatGlog(liveNow - 2_000)} 250 browser.go:402] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n`,
+                'utf8',
+            );
+            expect(hasRecentAgyCliNetworkAuthError(logFile, liveNow, 60_000)).toBe(true);
+            // Stale file mtime outside maxAgeMs must NOT trigger false positives
+            expect(hasRecentAgyCliNetworkAuthError(logFile, liveNow + 120_000, 60_000)).toBe(false);
+            // Stale error line (5m old) sitting in the 8 KiB tail while a fresh unrelated line updates mtime must NOT mask genuine sign-out!
+            writeFileSync(
+                logFile,
+                `${formatGlog(liveNow - 300_000)} 250 browser.go:402] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n` +
+                `${formatGlog(liveNow - 1_000)} 250 manager.go:100] User signed out cleanly\n`,
+                'utf8',
+            );
+            expect(hasRecentAgyCliNetworkAuthError(logFile, liveNow, 60_000)).toBe(false);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+
+        // 3. createAgyQuotaReader downgrades sign_in_required to egress_unreachable and preserves last valid sample
+        const reader = createAgyQuotaReader(
+            vi.fn()
+                .mockResolvedValueOnce(raw())
+                .mockResolvedValueOnce({ status: 'ERROR', error: 'Please sign in to view account usage' }),
+            { isEgressUnreachable: () => true },
+        );
+        const initial = await reader(true);
+        expect(initial.status).toBe('ready');
+        const outage = await reader(true);
+        expect(outage.status).toBe('egress_unreachable');
+        expect(outage.stale).toBe(true);
+        expect(outage.groups).toEqual(initial.groups);
     });
 });

@@ -58,6 +58,11 @@ import { join } from 'node:path';
 import { RawJSONLinesSchema, type RawJSONLines } from './types';
 import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
+import {
+    attachLiveMissionRuntime,
+    readMissionBirthFromEnv,
+    type LiveMissionRuntime,
+} from '@/modules/missions/liveMissionRuntime';
 import { workerBirthFromEnv } from '@/modules/orchestration/workerBirth';
 import { resolveWorkerPermissionMode } from '@/modules/orchestration/workerPermission';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
@@ -210,6 +215,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const forkedFromSessionId = process.env.HAPPY_FORKED_FROM_SESSION_ID;
     const forkedFromMessageId = process.env.HAPPY_FORKED_FROM_MESSAGE_ID;
     const isSideChat = process.env.HAPPY_SIDE_CHAT === '1';
+    const missionBirth = readMissionBirthFromEnv();
 
     let metadata: Metadata = {
         path: workingDirectory,
@@ -246,6 +252,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         ...(forkedFromSessionId ? { parentSessionId: forkedFromSessionId } : {}),
         ...(forkedFromMessageId ? { forkedFromMessageId } : {}),
         ...(isSideChat ? { isSideChat: true } : {}),
+        ...(missionBirth ? { missionId: missionBirth.missionId, missionGated: true } : {}),
     };
 
     // Check for session reconnection env vars (set by daemon for resume-in-place)
@@ -855,6 +862,20 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         return { engine: 'Claude Code', id, transcriptPath: join(getProjectPath(workingDirectory), `${id}.jsonl`) };
     });
     let consumeQueuedReport: ((id: string, attempt: number, dispatchId?: string) => void) | undefined;
+    const liveMissionRuntime: LiveMissionRuntime | null = missionBirth
+        ? await attachLiveMissionRuntime({
+            missionId: missionBirth.missionId,
+            daemonInstanceId: missionBirth.daemonInstanceId,
+            engine: 'claude',
+            permissionMode: initialPermissionMode ?? 'default',
+            machineId,
+            sessionId: session.sessionId,
+            worktreeRoot: workingDirectory,
+            canonicalRepoRoot: missionBirth.canonicalRepoRoot,
+            token: typeof session.getAuthToken === 'function' ? session.getAuthToken() : credentials.token,
+            isSharedAccount: effectiveIsolatedSharedAccount,
+        })
+        : null;
     const happyServer = await startHappyServer(session, agentMail.mail, handoffPort, {
         cwd: workingDirectory,
         machineId,
@@ -870,6 +891,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sharedProject: sharedRuntime?.project,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         getPermissionMode: () => currentPermissionMode,
+        ...(liveMissionRuntime ? {
+            missionPort: liveMissionRuntime.missionPort,
+            missionHookRunner: liveMissionRuntime.hookRunner,
+            missionId: liveMissionRuntime.missionId,
+        } : {}),
     });
     let hadUserInteraction = Boolean(
         reconnectSessionId
@@ -1450,6 +1476,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
             // Stop Happy MCP server
             await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);
+            liveMissionRuntime?.dispose();
             happyServer.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
@@ -1575,17 +1602,35 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 };
             };
             sessionInstance.handoff = handoffPort;
+            let missionTurnStartedAt = 0;
+            let missionTurnTokens = 0;
             sessionInstance.onTurnStarted = (promptText) => {
                 hadUserInteraction = true;
+                missionTurnStartedAt = Date.now();
+                missionTurnTokens = 0;
                 failures?.observeTurnPrompt(promptText);
                 unreportedTurnGuard?.observeTurnPrompt(promptText);
             };
-            sessionInstance.onTurnFailure = (detail) => { void failures?.onFailure(detail); };
+            sessionInstance.onTurnFailure = (detail) => {
+                void failures?.onFailure(detail);
+                void liveMissionRuntime?.onTurnError(detail);
+            };
             sessionInstance.onTurnCompleted = (lastAssistantText) => {
                 void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);
                 void syncSessionClaudeCredentials().catch(() => {});
+                if (liveMissionRuntime) {
+                    const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
+                    void liveMissionRuntime.onTurnCompleted({
+                        lastAssistantText,
+                        deltaTokens: missionTurnTokens,
+                        deltaActiveWallMs: wallMs,
+                    });
+                }
             };
-            sessionInstance.onTurnUsage = (usage) => meter.add(usage);
+            sessionInstance.onTurnUsage = (usage) => {
+                meter.add(usage);
+                missionTurnTokens += Math.max(0, (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0));
+            };
             sessionInstance.onTurnTotal = (total) => meter.reconcile(total);
         },
         onAbort: resetCurrentModeDefaults,
@@ -1624,6 +1669,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             return blocks.length > 0 ? blocks.join('\n\n') : null;
         },
         isSharedAccount: effectiveIsolatedSharedAccount,
+        missionRuntime: liveMissionRuntime,
         onRefreshHandoff: () => { refreshHandoff = true; },
     });
 

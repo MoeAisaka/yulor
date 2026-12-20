@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { tmpdir } from 'node:os';
 import type { AccountQuotaProvider, AccountQuotaWindow } from 'lmc-wire';
 import { findAgyBin } from '../agy/constants';
 
@@ -24,12 +26,99 @@ function isUsageSubcommandUnsupported(error: any): boolean {
     return /unknown\s+(?:sub)?command|unrecognized\s+(?:command|arguments?)|invalid\s+choice|unexpected\s+argument|usage:\s+agy/i.test(combined);
 }
 
-const TRANSIENT_NETWORK_ERROR_RE = /tls:|x509:|certificate|handshake|timed?\s*out|deadline exceeded|econnreset|econnrefused|enotfound|network is unreachable|\beof\b/i;
+const TRANSIENT_NETWORK_ERROR_RE = /tls:|x509:|certificate|handshake|timed?\s*out|deadline exceeded|econnreset|econnrefused|enotfound|network is unreachable|no route to host|unexpected eof|connection reset|socket hang up|proxy|\beof\b/i;
+const AGY_CLI_LOG_NETWORK_AUTH_RE = /token (?:refresh|validation) failed due to network error|oauth2\.googleapis\.com\/token[^\n]*(?:eof|timed?\s*out|refused|reset|unreachable|proxy)/i;
+const AGY_CLI_LOG_TAIL_BYTES = 8 * 1024;
+const AGY_CLI_LOG_MAX_AGE_MS = 60_000;
+
+let agyEgressUnreachableProvider: (() => boolean) | null = null;
+
+/** Registers a live daemon egress-health callback so network/proxy outages never get misclassified as signed-out. */
+export function setAgyEgressUnreachableProvider(fn: (() => boolean) | null): void {
+    agyEgressUnreachableProvider = fn;
+}
+
+const AGY_CLI_LOG_GLOG_TS_RE = /^[IWEF](\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?/;
+
+function parseRecentGlogLineTimestampMs(line: string, now: number): number | null {
+    const m = AGY_CLI_LOG_GLOG_TS_RE.exec(line);
+    if (!m) return null;
+    const month = Number(m[1]) - 1;
+    const day = Number(m[2]);
+    const hour = Number(m[3]);
+    const minute = Number(m[4]);
+    const second = Number(m[5]);
+    const nowDate = new Date(now);
+    const years = [nowDate.getUTCFullYear() - 1, nowDate.getUTCFullYear(), nowDate.getUTCFullYear() + 1];
+    let bestTs: number | null = null;
+    let bestDiff = Infinity;
+    for (const yr of years) {
+        // Go glog formats timestamps in the host OS local timezone (same host as lmc-cli).
+        const candidate = new Date(yr, month, day, hour, minute, second).getTime();
+        if (!Number.isFinite(candidate)) continue;
+        const diff = Math.abs(now - candidate);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            bestTs = candidate;
+        }
+    }
+    return bestTs;
+}
+
+/**
+ * Inspects the tail of `~/.gemini/antigravity-cli/cli.log` only when freshly updated within `maxAgeMs`.
+ * When an upstream proxy drops OAuth token refresh (`Post "https://oauth2.googleapis.com/token": EOF`),
+ * `agy usage --json` still prints "Please sign in..." to stdout/stderr while logging the true network error here.
+ * Checks each matching line's own glog timestamp when present so stale proxy errors sitting in the tail
+ * can never mask a later genuine sign-out after newer unrelated log lines touch file mtime.
+ */
+export function hasRecentAgyCliNetworkAuthError(
+    logPath = join(homedir(), '.gemini', 'antigravity-cli', 'cli.log'),
+    now = Date.now(),
+    maxAgeMs = AGY_CLI_LOG_MAX_AGE_MS,
+): boolean {
+    let fd = -1;
+    try {
+        const st = statSync(logPath);
+        if (!st.isFile() || st.size <= 0) return false;
+        if (now - st.mtimeMs > maxAgeMs) return false;
+        const readLen = Math.min(st.size, AGY_CLI_LOG_TAIL_BYTES);
+        const start = Math.max(0, st.size - readLen);
+        fd = openSync(logPath, 'r');
+        const buf = Buffer.allocUnsafe(readLen);
+        const n = readSync(fd, buf, 0, readLen, start);
+        if (n <= 0) return false;
+        const lines = buf.subarray(0, n).toString('utf8').split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const line = lines[i];
+            if (!AGY_CLI_LOG_NETWORK_AUTH_RE.test(line)) continue;
+            const lineTs = parseRecentGlogLineTimestampMs(line, now);
+            if (lineTs !== null) {
+                // Allow slight clock jitter (+10s future) while strictly rejecting lines older than maxAgeMs.
+                if (now - lineTs <= maxAgeMs && lineTs - now <= 10_000) return true;
+                continue;
+            }
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
+    } finally {
+        if (fd >= 0) {
+            try { closeSync(fd); } catch { /* ignore */ }
+        }
+    }
+}
+
+export interface ProjectAgyQuotaOptions {
+    egressUnreachable?: boolean;
+    hasRecentNetworkAuthError?: boolean;
+}
 
 function classifyAgyCliFailure(error: any): { status: 'ERROR'; error: string } {
-    const combined = `${String(error?.stderr ?? '')}\n${String(error?.message ?? '')}`;
+    const combined = `${String(error?.stderr ?? '')}\n${String(error?.stdout ?? '')}\n${String(error?.message ?? '')}`;
     if (TRANSIENT_NETWORK_ERROR_RE.test(combined)) {
-        return { status: 'ERROR', error: '' };
+        return { status: 'ERROR', error: 'network error' };
     }
     if (/not.*available.*location|region|eligibility/i.test(combined)) {
         return { status: 'ERROR', error: 'region restricted' };
@@ -63,10 +152,10 @@ export async function invokeAgyQuotaCommand(
     const options = { cwd: tmpdir(), timeout: 45_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: 'utf8' as const };
 
     try {
-        const { stdout } = await exec(binary, ['usage', '--json'], options);
+        const { stdout, stderr } = await exec(binary, ['usage', '--json'], options);
         const parsed = tryParseStructuredJson(stdout);
         if (parsed) return parsed;
-        return { status: 'ERROR' };
+        return classifyAgyCliFailure({ stdout, stderr });
     } catch (error: any) {
         const parsedStdout = tryParseStructuredJson(error?.stdout);
         if (parsedStdout && typeof parsedStdout.status === 'string') {
@@ -91,14 +180,25 @@ export function unavailableAgy(status: AccountQuotaProvider['status'], now = Dat
     return { engine: 'agy', plan: null, status, checkedAt: now, capturedAt: null, stale: true, refreshFailed: true, windows: [], groups: [], resetCredits: null };
 }
 /** Project only recognized quota pools. Never send account/project IDs or raw errors. */
-export function projectAgyQuota(raw: unknown, now = Date.now()): AccountQuotaProvider {
+export function projectAgyQuota(raw: unknown, now = Date.now(), opts?: ProjectAgyQuotaOptions): AccountQuotaProvider {
     const root = obj(raw), command = obj(root.command), data = obj(command.data);
     if (root.status !== 'SUCCESS') {
         const error = typeof root.error === 'string' ? root.error.toLowerCase() : '';
-        if (TRANSIENT_NETWORK_ERROR_RE.test(error)) {
-            return unavailableAgy('unavailable', now);
+        const egressDown = opts?.egressUnreachable === true;
+        const recentNetAuthErr = opts?.hasRecentNetworkAuthError === true;
+        if (TRANSIENT_NETWORK_ERROR_RE.test(error) || error === 'network error') {
+            return unavailableAgy(egressDown ? 'egress_unreachable' : 'unavailable', now);
         }
-        return unavailableAgy(/not.*available.*location|region|eligibility/.test(error) ? 'region_restricted' : /sign in|not authenticated|unauthenticated/.test(error) ? 'sign_in_required' : 'unavailable', now);
+        if (/not.*available.*location|region|eligibility/.test(error)) {
+            return unavailableAgy('region_restricted', now);
+        }
+        if (/sign in|not authenticated|unauthenticated/.test(error)) {
+            if (egressDown || recentNetAuthErr) {
+                return unavailableAgy('egress_unreachable', now);
+            }
+            return unavailableAgy('sign_in_required', now);
+        }
+        return unavailableAgy(egressDown ? 'egress_unreachable' : 'unavailable', now);
     }
     if (!['usage', 'quota'].includes(command.name) || root.num_turns !== 0 || !Array.isArray(data.groups)) return unavailableAgy('unavailable', now);
     const groups: NonNullable<AccountQuotaProvider['groups']> = [];
@@ -130,12 +230,47 @@ export function retainAgyQuotaSample(previous: AccountQuotaProvider | null | und
 }
 
 /** Opt-in, serialized, five-minute cache. Native read-only command; no credential access. */
-export function createAgyQuotaReader(run = (): Promise<unknown> => invokeAgyQuotaCommand()) {
+export function createAgyQuotaReader(
+    run = (): Promise<unknown> => invokeAgyQuotaCommand(),
+    deps?: {
+        isEgressUnreachable?: () => boolean;
+        hasRecentNetworkAuthError?: (now: number) => boolean;
+    },
+) {
     let cached: AccountQuotaProvider | null = null, at = 0, pending: Promise<AccountQuotaProvider> | null = null;
+    const checkEgressDown = () => {
+        try {
+            return deps?.isEgressUnreachable
+                ? deps.isEgressUnreachable()
+                : (agyEgressUnreachableProvider?.() ?? false);
+        } catch {
+            return false;
+        }
+    };
+    const checkRecentLogNetErr = (now: number) => {
+        try {
+            return deps?.hasRecentNetworkAuthError
+                ? deps.hasRecentNetworkAuthError(now)
+                : hasRecentAgyCliNetworkAuthError(undefined, now);
+        } catch {
+            return false;
+        }
+    };
     return (force = false) => {
         if (!force && cached && Date.now() - at < (cached.status === 'ready' ? 300_000 : 30_000)) return Promise.resolve(cached);
         if (pending) return pending;
-        pending = run().then(raw => obj(raw).status === 'NOT_INSTALLED' ? unavailableAgy('not_installed') : projectAgyQuota(raw), () => unavailableAgy('unavailable'))
+        pending = run().then((raw) => {
+            if (obj(raw).status === 'NOT_INSTALLED') return unavailableAgy('not_installed');
+            const now = Date.now();
+            const egressUnreachable = checkEgressDown();
+            const root = obj(raw);
+            const rawErr = typeof root.error === 'string' ? root.error : '';
+            const mightBeAuth = root.status !== 'SUCCESS' && /sign in|not authenticated|unauthenticated/i.test(rawErr);
+            return projectAgyQuota(raw, now, {
+                egressUnreachable,
+                hasRecentNetworkAuthError: mightBeAuth && !egressUnreachable ? checkRecentLogNetErr(now) : false,
+            });
+        }, () => unavailableAgy(checkEgressDown() ? 'egress_unreachable' : 'unavailable'))
             .then(result => { cached = retainAgyQuotaSample(cached, result); at = Date.now(); return cached; }).finally(() => { pending = null; });
         return pending;
     };

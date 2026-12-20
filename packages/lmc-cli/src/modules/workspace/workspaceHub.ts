@@ -52,6 +52,7 @@ import {
     unstageGitFile,
     type GitWorkflowContext,
 } from './gitWorkflowHandlers';
+import type { DeterministicHookRunner } from '@/modules/missions/deterministicHooks';
 import type { WorkspaceMutatingToolName } from './workspaceToolSchemas';
 
 export type WorkspaceToolResponse = { text: string; isError: boolean };
@@ -253,6 +254,10 @@ export function createWorkspaceSessionHub(
         isGroupBot?: boolean;
         /** Live engine permission mode; mutating/exec workspace tools are refused while it is 'plan' or 'read-only'. */
         getPermissionMode?: () => string | undefined;
+        /** Optional Autopilot Mission deterministic hook runner (enforces preCommit hooks on mission sessions). */
+        missionHookRunner?: DeterministicHookRunner | null;
+        /** Bound Autopilot Mission ID when this session is mission-gated. */
+        missionId?: string | null;
     } = {},
 ): WorkspaceSessionHub {
     const storageRoot = options.storageRoot ?? configuration.lmcHomeDir;
@@ -1016,6 +1021,8 @@ export function createWorkspaceSessionHub(
             confinedRoot: sharedConfinedRoot,
             sharedTerminalEnv: options.sharedTerminalEnv,
             untrustedRepo: isSharedRestricted(),
+            ...(options.missionHookRunner ? { missionHookRunner: options.missionHookRunner } : {}),
+            ...(options.missionId ? { missionId: options.missionId } : {}),
         });
         client.rpcHandlerManager.registerHandler('checkpoint-create', async (params: { label?: string; reason?: string; missionId?: string; pinnedBaseline?: boolean }) => {
             const refused = refuseUserWorkspaceWriteRpc('checkpoint-create', { allowShared: canUseSharedLinuxBwrapCheckpoints() });

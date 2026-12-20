@@ -399,7 +399,10 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
         expect(await allowsRuntimeHttp(normalScope, 'PATCH', '/v1/lmc/missions/mis_1234/budget')).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'PATCH', '/v1/lmc/missions/mis_1234/gate-policy')).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/cancel')).toBe(false);
-        // Narrow runtime fencing & park endpoints ARE permitted for non-bot session scopes
+        // Narrow runtime fencing, park, and single-mission read endpoints ARE permitted for non-bot session scopes (list-all stays denied)
+        expect(await allowsRuntimeHttp(normalScope, 'GET', '/v1/lmc/missions')).toBe(false);
+        expect(await allowsRuntimeHttp(normalScope, 'GET', '/v1/lmc/missions/mis_1234')).toBe(true);
+        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/missions/mis_1234')).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/lease/acquire')).toBe(true);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/park-approval')).toBe(true);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/missions/mis_1234/grant/begin')).toBe(true);

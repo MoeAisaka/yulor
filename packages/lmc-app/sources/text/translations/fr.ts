@@ -63,6 +63,7 @@ export const fr: TranslationStructure = {
         quotaUnknown: "Aucune donnée",
         quotaStatus_region_restricted: "Région restreinte · quota indisponible",
         quotaStatus_sign_in_required: "Connexion requise",
+        quotaStatus_egress_unreachable: "Proxy ou sortie réseau injoignable · quota indisponible",
         quotaStatus_unavailable: "Quota temporairement indisponible",
         quotaStatus_not_installed: "Antigravity n’est pas installé",
         quotaPending: "Démarre à la première utilisation",

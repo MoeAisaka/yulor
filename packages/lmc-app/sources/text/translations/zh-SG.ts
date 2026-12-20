@@ -63,6 +63,7 @@ export const zhSG: TranslationStructure = {
         quotaUnknown: "暂无数据",
         quotaStatus_region_restricted: "地区受限 · 暂无法读取额度",
         quotaStatus_sign_in_required: "需要登入",
+        quotaStatus_egress_unreachable: "代理或出口不可达 · 暂无法读取额度",
         quotaStatus_unavailable: "额度暂时不可用",
         quotaStatus_not_installed: "尚未安装反重力",
         quotaPending: "首次使用后起算",
