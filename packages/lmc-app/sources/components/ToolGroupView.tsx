@@ -143,8 +143,8 @@ interface AgentWorkGroupViewProps {
 export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) => {
     const chatMaxWidth = useChatMaxWidth();
     const { group, metadata, sessionId, onToggle, onAnchorLayoutChange } = props;
-    const expanded = isTimelineExpanded(props.expanded);
     const isCompleted = group.completedAt !== null;
+    const expanded = isTimelineExpanded(props.expanded, isCompleted);
     const handleAnchoredToggle = useAnchoredToggle(expanded, onToggle, onAnchorLayoutChange);
     const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m));
     const statuses = tools.map(m => getTimelineStatus(m.tool, !isCompleted));
@@ -170,7 +170,7 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     return (
         <View style={styles.outerContainer}>
             <View style={[styles.innerContainer, { maxWidth: chatMaxWidth }]}>
-                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} expanded={expanded} header={<CollapseHeader key="header"
+                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} expanded={expanded} onCollapse={onToggle} header={<CollapseHeader key="header"
                     expanded={expanded}
                     hasRunning={!isCompleted && group.hasRunning}
                     label={timelineLabel}

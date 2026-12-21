@@ -240,22 +240,45 @@ describe('on a phone', () => {
     });
 });
 
+function readWebpDimensions(buf: Buffer): { width: number; height: number } {
+    const fourCC = buf.toString('ascii', 12, 16);
+    if (fourCC === 'VP8X') {
+        const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+        const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+        return { width, height };
+    }
+    if (fourCC === 'VP8 ') {
+        const width = buf.readUInt16LE(26) & 0x3fff;
+        const height = buf.readUInt16LE(28) & 0x3fff;
+        return { width, height };
+    }
+    if (fourCC === 'VP8L') {
+        const bits = buf.readUInt32LE(21);
+        const width = (bits & 0x3fff) + 1;
+        const height = ((bits >> 14) & 0x3fff) + 1;
+        return { width, height };
+    }
+    throw new Error(`Unsupported WebP chunk: ${fourCC}`);
+}
+
 describe('pictures', () => {
     const root = resolve(__dirname, '../../..');
     const map = readFileSync(resolve(__dirname, 'wikiShots.ts'), 'utf8');
     const ids = [...map.matchAll(/^    '?([a-z-]+)'?: \{$/gm)].map(([, id]) => id);
 
-    it('exist for six articles, in both themes, and stay small', () => {
+    it('exist for six articles, in both themes, and stay crisp and compact', () => {
         expect(ids).toEqual(['capability-tier', 'new-session', 'projects', 'autopilot', 'marketplace-policy', 'team-usage']);
-        const files = ids.flatMap((id) => ['light', 'dark'].map((theme) => `${id}-${theme}.png`));
+        const files = ids.flatMap((id) => ['light', 'dark'].map((theme) => `${id}-${theme}.webp`));
         for (const id of ids) expect(byId(id), id).toBeDefined();
         for (const file of files) {
             expect(map).toContain(`assets/images/wiki/${file}`);
-            const png = readFileSync(resolve(root, 'assets/images/wiki', file));
-            expect(png.readUInt32BE(16) / png.readUInt32BE(20), file).toBeCloseTo(1.6, 2);
+            const webp = readFileSync(resolve(root, 'assets/images/wiki', file));
+            const { width, height } = readWebpDimensions(webp);
+            expect(width / height, file).toBeCloseTo(1.6, 2);
+            expect(width, file).toBeGreaterThanOrEqual(1400);
         }
         expect(readdirSync(resolve(root, 'assets/images/wiki')).sort()).toEqual([...files].sort());
-        expect(files.reduce((sum, file) => sum + statSync(resolve(root, 'assets/images/wiki', file)).size, 0)).toBeLessThan(500 * 1024);
+        expect(files.reduce((sum, file) => sum + statSync(resolve(root, 'assets/images/wiki', file)).size, 0)).toBeLessThan(950 * 1024);
         expect(existsSync(resolve(root, 'scripts/captureWikiShots.mjs'))).toBe(true);
     });
 

@@ -203,6 +203,54 @@ export interface MarketplaceItemView {
     personal?: { communityShare: CommunityShareStateView | null };
     /** Present on `scope: 'community'` items. */
     community?: CommunityItemMetaView;
+    /** Personal, community and team items only; missing on servers without version history. */
+    version?: number;
+    versionCount?: number;
+    latestChangeNote?: string;
+    /** Whether this account may edit the item, and which stored item an edit goes to. */
+    canEdit?: boolean;
+    editableItemId?: string;
+    editableScope?: MarketplaceEditableScope;
+}
+
+export type MarketplaceEditableScope = 'personal' | 'team';
+
+/** What one version contained. Secret values are never part of it. */
+export interface MarketplaceVersionSnapshot {
+    name: string;
+    nameEn?: string;
+    description: string;
+    descriptionEn?: string;
+    category: MarketplaceCategory;
+    icon?: string;
+    docsUrl?: string;
+    mcp?: MarketplaceMcpSpec;
+    skill?: MarketplaceSkillSpec;
+    workflow?: MarketplaceWorkflowSpec;
+    context?: MarketplaceContextSpec;
+}
+
+export interface MarketplaceItemVersion {
+    version: number;
+    createdAt: number;
+    actorId: string;
+    actorName?: string;
+    changeNote?: string;
+    /** The older version this one brought back. */
+    rolledBackFromVersion?: number;
+    snapshot: MarketplaceVersionSnapshot;
+}
+
+export interface MarketplaceItemVersionsResponse {
+    itemId: string;
+    scope: 'personal' | 'team' | 'community';
+    kind: MarketplaceKind;
+    currentVersion: number;
+    canEdit: boolean;
+    editableItemId?: string;
+    editableScope?: MarketplaceEditableScope;
+    /** Newest first. */
+    versions: MarketplaceItemVersion[];
 }
 
 export type SecretSlotType = 'api_key' | 'ssh' | 'account' | 'database' | 'custom';
@@ -335,6 +383,12 @@ export interface CustomItemPayload {
     context?: MarketplaceContextSpec;
     secretValues?: Record<string, string>;
 }
+
+export type MarketplaceItemPatch = Partial<Omit<CustomItemPayload, 'id' | 'kind'>> & {
+    /** Shown in the version history. Older servers refuse the field, so it is only sent when written. */
+    changeNote?: string;
+};
+export const MARKETPLACE_CHANGE_NOTE_MAX = 240;
 
 export type AiPersonalizationBaseStyle =
     | 'default'
@@ -549,7 +603,7 @@ export const createPersonalMarketplaceItem = (payload: CustomItemPayload) =>
         body: JSON.stringify(payload),
     }), true);
 
-export const updatePersonalMarketplaceItem = (itemId: string, patch: Partial<Omit<CustomItemPayload, 'id' | 'kind'>>) =>
+export const updatePersonalMarketplaceItem = (itemId: string, patch: MarketplaceItemPatch) =>
     tracked(accountRequest<{ item: MarketplaceItemView } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/custom/${encodeURIComponent(itemId)}`,
         { method: 'PATCH', body: JSON.stringify(patch) },
@@ -621,6 +675,29 @@ export const createAdminMarketplaceItem = (payload: CustomItemPayload) =>
         method: 'POST',
         body: JSON.stringify(payload),
     }), true);
+
+export const updateAdminMarketplaceItem = (itemId: string, patch: MarketplaceItemPatch) =>
+    tracked(accountRequest<{ item?: MarketplaceItemView } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}`,
+        { method: 'PATCH', body: JSON.stringify(patch) },
+    ), true);
+
+const VERSION_PATHS = { personal: 'custom', community: 'community', team: 'admin/items' } as const;
+
+/** Newest first. Items from other places (built in, host, local) have no history. */
+export const fetchMarketplaceItemVersions = (itemId: string, scope: keyof typeof VERSION_PATHS) =>
+    accountRequest<MarketplaceItemVersionsResponse>(
+        `/v1/lmc/marketplace/${VERSION_PATHS[scope]}/${encodeURIComponent(itemId)}/versions`,
+    );
+
+/** Publishes the content of an older version as a new one. A shared copy is restored through its source item. */
+export const rollbackMarketplaceItem = (itemId: string, scope: MarketplaceEditableScope, targetVersion: number, changeNote?: string) => {
+    const note = changeNote?.trim().slice(0, MARKETPLACE_CHANGE_NOTE_MAX);
+    return tracked(accountRequest<{ item?: MarketplaceItemView; currentVersion: number; rolledBackFromVersion: number } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/${VERSION_PATHS[scope]}/${encodeURIComponent(itemId)}/rollback`,
+        { method: 'POST', body: JSON.stringify({ targetVersion, ...(note ? { changeNote: note } : {}) }) },
+    ), true);
+};
 
 export const deleteAdminMarketplaceItem = (itemId: string) =>
     tracked(accountRequest<{ success: boolean } & MarketplaceRevisions>(

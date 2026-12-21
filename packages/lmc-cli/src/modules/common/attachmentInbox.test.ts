@@ -58,19 +58,32 @@ describe('attachment inbox', () => {
         expect(await Promise.all(saved.map(items => readFile(items[0].path, 'utf8')))).toEqual(['first image', 'second image']);
     });
 
-    it('refuses symlinked .lmc-inbox escape and blocks host home fallback inside shared isolated sessions', async () => {
+    it('never writes through a symlinked .lmc-inbox: falls back to agent home for owner sessions and rejects shared isolated sessions', async () => {
         const dir = await project();
         const outside = await project();
         await symlink(outside, join(dir, '.lmc-inbox'));
-        await expect(saveAttachmentsToInbox(
-            [{ data: new TextEncoder().encode('escape'), mimeType: 'text/plain', name: 'evil.txt' }],
-            { projectPath: dir, sessionId: 's-sym', now },
-        )).rejects.toThrow(/符号链接/);
+
+        // Non-shared owner session (e.g. Windows NTFS junction or repo symlink):
+        // must never write into the symlink target, and should fall back safely to agent home.
+        const fallbackSaved = await saveAttachmentsToInbox(
+            [{ data: new TextEncoder().encode('safe-fallback'), mimeType: 'text/plain', name: 'pic.txt' }],
+            { projectPath: dir, sessionId: 's-owner-sym', now },
+        );
+        expect(fallbackSaved).toHaveLength(1);
+        expect(fallbackSaved[0].path).toBe(join(home, 'inbox', 's-owner-sym', '20260908-130509-pic.txt'));
+        expect(await readFile(fallbackSaved[0].path, 'utf8')).toBe('safe-fallback');
         expect(await readdir(outside)).toEqual([]);
 
+        // Shared isolated session: must refuse symlinked .lmc-inbox outright and block host home fallback.
         const prevShared = process.env.LMC_SHARED_WORKSPACE_ROOT;
         process.env.LMC_SHARED_WORKSPACE_ROOT = dir;
         try {
+            await expect(saveAttachmentsToInbox(
+                [{ data: new TextEncoder().encode('escape'), mimeType: 'text/plain', name: 'evil.txt' }],
+                { projectPath: dir, sessionId: 's-sym', now },
+            )).rejects.toThrow(/符号链接/);
+            expect(await readdir(outside)).toEqual([]);
+
             await expect(saveAttachmentsToInbox(
                 [{ data: new TextEncoder().encode('fallback'), mimeType: 'text/plain', name: 'f.txt' }],
                 { projectPath: '/nonexistent/shared/dir', sessionId: 's-shared', now },
@@ -79,5 +92,19 @@ describe('attachment inbox', () => {
             if (prevShared === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
             else process.env.LMC_SHARED_WORKSPACE_ROOT = prevShared;
         }
+    });
+
+    it('handles a dangling .lmc-inbox symlink without creating its target directory', async () => {
+        const dir = await project();
+        const outsideParent = await project();
+        const danglingTarget = join(outsideParent, 'should-not-exist');
+        await symlink(danglingTarget, join(dir, '.lmc-inbox'));
+
+        const saved = await saveAttachmentsToInbox(
+            [{ data: new TextEncoder().encode('hello'), mimeType: 'text/plain', name: 'a.txt' }],
+            { projectPath: dir, sessionId: 's-dangling', now },
+        );
+        expect(saved[0].path).toBe(join(home, 'inbox', 's-dangling', '20260908-130509-a.txt'));
+        expect(await readdir(outsideParent)).toEqual([]);
     });
 });

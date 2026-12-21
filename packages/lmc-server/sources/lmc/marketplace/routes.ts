@@ -14,6 +14,7 @@ import {
     AdminAudiencePatchSchema,
     AdminPolicyPatchSchema,
     AiPersonalizationPatchSchema,
+    CapabilityRollbackInputSchema,
     CommunityLikeInputSchema,
     CommunityReviewInputSchema,
     CommunityShareInputSchema,
@@ -267,6 +268,16 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             }
         };
 
+        const loadActorName = async (userId: string): Promise<string | undefined> => {
+            if (!deps.loadAuthorProfile) return undefined;
+            try {
+                const profile = await deps.loadAuthorProfile(userId);
+                return profile?.name?.trim() || undefined;
+            } catch {
+                return undefined;
+            }
+        };
+
         // ── Member & Admin Sanitized Marketplace APIs (Zero plaintext secrets) ──
 
         scope.get('/v1/lmc/marketplace', async (req) => {
@@ -335,7 +346,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(CustomItemInputSchema, req.body);
-            const item = marketplaceStore.createPersonalItem(actor.id, input, actor.role);
+            const actorName = await loadActorName(actor.id);
+            const item = marketplaceStore.createPersonalItem(actor.id, input, actor.role, { actorName });
             return { item };
         });
 
@@ -343,8 +355,29 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
-            const item = marketplaceStore.updatePersonalItem(actor.id, id, patch, actor.role);
+            const actorName = await loadActorName(actor.id);
+            const item = marketplaceStore.updatePersonalItem(actor.id, id, patch, actor.role, { actorName });
             return { item };
+        });
+
+        scope.get('/v1/lmc/marketplace/custom/:id/versions', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取能力版本历史');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            return marketplaceStore.listPersonalItemVersions(actor.id, id);
+        });
+
+        scope.post('/v1/lmc/marketplace/custom/:id/rollback', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可回滚能力版本');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            const { targetVersion, changeNote } = parse(CapabilityRollbackInputSchema, req.body ?? {});
+            const actorName = await loadActorName(actor.id);
+            return marketplaceStore.rollbackPersonalItem(actor.id, id, targetVersion, actor.role, { changeNote, actorName });
         });
 
         scope.delete('/v1/lmc/marketplace/custom/:id', async (req) => {
@@ -378,6 +411,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { id } = parse(itemParamsSchema, req.params);
             const { liked } = parse(CommunityLikeInputSchema, req.body ?? {});
             return marketplaceStore.likeCommunityItem(actor.id, id, liked);
+        });
+
+        scope.get('/v1/lmc/marketplace/community/:id/versions', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取能力版本历史');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            return marketplaceStore.listCommunityItemVersions(actor.id, actor.role, id);
         });
 
         scope.post('/v1/lmc/marketplace/items/:id/invoke', { bodyLimit: 4096 }, async (req) => {
@@ -517,7 +559,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireMarketplaceManager(req);
             const input = parse(CustomItemInputSchema, req.body);
-            const created = marketplaceStore.createAdminCatalogItem(actor.id, input, actor.role);
+            const actorName = await loadActorName(actor.id);
+            const created = marketplaceStore.createAdminCatalogItem(actor.id, input, actor.role, { actorName });
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.create',
@@ -531,14 +574,44 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
-            marketplaceStore.updateAdminCatalogItem(id, patch, actor.role);
+            const actorName = await loadActorName(actor.id);
+            const updated = marketplaceStore.updateAdminCatalogItem(id, patch, actor.role, { actorId: actor.id, actorName });
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.update',
-                detail: { itemId: id },
+                detail: { itemId: id, version: updated.version ?? 1, ...(updated.changeNote ? { changeNote: updated.changeNote } : {}) },
             });
             const audienceCtx = await loadAudienceCtx(actor.id);
             return { item: marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === id) };
+        });
+
+        scope.get('/v1/lmc/marketplace/admin/items/:id/versions', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取能力版本历史');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.listAdminItemVersions(actor.id, actor.role, id, audienceCtx);
+        });
+
+        scope.post('/v1/lmc/marketplace/admin/items/:id/rollback', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireMarketplaceManager(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { targetVersion, changeNote } = parse(CapabilityRollbackInputSchema, req.body ?? {});
+            const actorName = await loadActorName(actor.id);
+            const result = marketplaceStore.rollbackAdminCatalogItem(actor.id, id, targetVersion, actor.role, { changeNote, actorName });
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.catalog.rollback',
+                detail: { itemId: id, targetVersion, currentVersion: result.currentVersion },
+            });
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return {
+                item: marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === id),
+                currentVersion: result.currentVersion,
+                rolledBackFromVersion: result.rolledBackFromVersion,
+            };
         });
 
         scope.delete('/v1/lmc/marketplace/admin/items/:id', async (req) => {

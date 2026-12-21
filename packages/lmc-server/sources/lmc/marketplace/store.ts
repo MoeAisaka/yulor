@@ -24,6 +24,7 @@ import {
 import {
     AI_PERSONALIZATION_BASE_STYLES,
     AI_PERSONALIZATION_LEVELS,
+    MAX_CAPABILITY_VERSIONS,
     SAFE_ACCOUNT_ID_RE,
     SAFE_DEPT_ID_RE,
     SAFE_FIELD_KEY_RE,
@@ -35,6 +36,8 @@ import {
     type AiPersonalizationPatch,
     type AiPersonalizationViewResponse,
     type BuiltinCatalogItem,
+    type CapabilityVersionSnapshot,
+    type CapabilityVersionsResponse,
     type CommunityItemMetaView,
     type CommunityItemStatus,
     type CommunityReviewAction,
@@ -63,6 +66,7 @@ import {
     type RuntimeWorkflowSpec,
     type SecretSlotType,
     type StoredAccountMarketplaceState,
+    type StoredCapabilityVersion,
     type StoredAiPersonalization,
     type StoredCatalogItem,
     type StoredCommunitySharedItem,
@@ -580,6 +584,190 @@ function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
     };
 }
 
+function cloneJsonValue<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** Builds a sanitized, non-secret snapshot suitable for version history and rollback. */
+function buildCapabilityVersionSnapshot(
+    item: Pick<
+        StoredMemberCustomItem | StoredCatalogItem | StoredCommunitySharedItem,
+        'name' | 'nameEn' | 'description' | 'descriptionEn' | 'category' | 'icon' | 'docsUrl' | 'mcp' | 'skill' | 'workflow' | 'context'
+    >,
+    opts: { communitySafe?: boolean } = {},
+): CapabilityVersionSnapshot {
+    const cleanMcp = item.mcp
+        ? (opts.communitySafe ? sanitizeMcpSpecForCommunity(item.mcp) : sanitizeMcpSpecForView(item.mcp))
+        : undefined;
+    return {
+        name: item.name,
+        ...(item.nameEn ? { nameEn: item.nameEn } : {}),
+        description: item.description,
+        ...(item.descriptionEn ? { descriptionEn: item.descriptionEn } : {}),
+        category: item.category,
+        ...(item.icon ? { icon: item.icon } : {}),
+        ...(item.docsUrl ? { docsUrl: item.docsUrl } : {}),
+        ...(cleanMcp ? { mcp: cloneJsonValue(cleanMcp) } : {}),
+        ...(item.skill ? { skill: cloneJsonValue(item.skill) } : {}),
+        ...(item.workflow ? { workflow: cloneJsonValue(item.workflow) } : {}),
+        ...(item.context ? { context: cloneJsonValue(item.context) } : {}),
+    };
+}
+
+function normalizeChangeNote(raw: string | undefined): string | undefined {
+    const trimmed = raw?.trim().slice(0, 240);
+    return trimmed || undefined;
+}
+
+function normalizeActorName(raw: string | undefined): string | undefined {
+    const trimmed = raw?.trim().slice(0, 120);
+    return trimmed || undefined;
+}
+
+function urlTargetFieldsFingerprint(mcp: StoredCatalogItem['mcp']): string {
+    const urlFields = (mcp?.fields ?? [])
+        .filter((f) => f.target === 'url')
+        .map((f) => ({
+            key: f.key,
+            defaultValue: f.defaultValue ?? null,
+            secret: Boolean(f.secret),
+            required: Boolean(f.required),
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+    return JSON.stringify(urlFields);
+}
+
+function teamMcpHoldsProtectedSecrets(item: StoredCatalogItem): boolean {
+    if (Object.keys(item.sealedSecretFields ?? {}).length > 0) return true;
+    const mcp = item.mcp;
+    if (!mcp) return false;
+    if (Object.values(mcp.headers ?? {}).some((v) => typeof v === 'string' && v.includes('${secret:'))) return true;
+    if (Object.values(mcp.env ?? {}).some((v) => typeof v === 'string' && v.includes('${secret:'))) return true;
+    return false;
+}
+
+function assertCoAdminCannotRedirectSealedTeamMcp(
+    actorRole: AccountRole,
+    existing: StoredCatalogItem,
+    nextMcp: StoredCatalogItem['mcp'],
+    secretValues?: Record<string, string>,
+): void {
+    if (actorRole === 'admin') return;
+    if (!existing.mcp || !teamMcpHoldsProtectedSecrets(existing)) return;
+    if (nextMcp) {
+        const endpointChanged = nextMcp.transport !== existing.mcp.transport
+            || (nextMcp.url ?? '') !== (existing.mcp.url ?? '')
+            || (nextMcp.command ?? '') !== (existing.mcp.command ?? '')
+            || JSON.stringify(nextMcp.args ?? []) !== JSON.stringify(existing.mcp.args ?? [])
+            || urlTargetFieldsFingerprint(nextMcp) !== urlTargetFieldsFingerprint(existing.mcp);
+        if (endpointChanged) {
+            throw new AccessError(403, 'team_mcp_secrets_admin_only', '修改包含已保存凭据的团队 MCP 地址或传输配置仅限管理员操作');
+        }
+    }
+    if (secretValues && Object.keys(secretValues).length > 0) {
+        const urlFieldKeys = new Set(
+            [...(existing.mcp.fields ?? []), ...(nextMcp?.fields ?? [])]
+                .filter((f) => f.target === 'url')
+                .map((f) => f.key),
+        );
+        for (const key of Object.keys(secretValues)) {
+            if (urlFieldKeys.has(key)) {
+                throw new AccessError(403, 'team_mcp_secrets_admin_only', '修改包含已保存凭据的团队 MCP 地址或传输配置仅限管理员操作');
+            }
+        }
+    }
+}
+
+function pruneSealedSecretsForMcp(
+    existingSecrets: Record<string, string> | undefined,
+    restoredMcp: McpSpec | undefined,
+): Record<string, string> | undefined {
+    if (!existingSecrets || Object.keys(existingSecrets).length === 0) return undefined;
+    if (!restoredMcp) return undefined;
+    const allowedHeaders = new Set(Object.keys(restoredMcp.headers ?? {}));
+    const allowedEnv = new Set(Object.keys(restoredMcp.env ?? {}));
+    const allowedFieldKeys = new Set((restoredMcp.fields ?? []).map((f) => f.key));
+    const kept: Record<string, string> = {};
+    for (const [k, v] of Object.entries(existingSecrets)) {
+        if (k.startsWith('header:')) {
+            if (allowedHeaders.has(k.slice('header:'.length))) kept[k] = v;
+        } else if (k.startsWith('env:')) {
+            if (allowedEnv.has(k.slice('env:'.length))) kept[k] = v;
+        } else if (allowedFieldKeys.has(k)) {
+            kept[k] = v;
+        }
+    }
+    return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
+ * Ensures an item has at least one baseline snapshot in its version history.
+ * Legacy stored items created before versioning existed synthesize v1 lazily from their current state.
+ */
+function ensureVersionHistory(
+    item: StoredMemberCustomItem | StoredCatalogItem | StoredCommunitySharedItem,
+    fallbackActorId: string,
+    opts: { communitySafe?: boolean; fallbackActorName?: string } = {},
+): StoredCapabilityVersion[] {
+    if (Array.isArray(item.versions) && item.versions.length > 0) {
+        return item.versions.map((entry) => ({
+            ...entry,
+            snapshot: buildCapabilityVersionSnapshot(entry.snapshot, opts),
+        }));
+    }
+    const baseVersion = typeof item.version === 'number' && Number.isInteger(item.version) && item.version >= 1
+        ? item.version
+        : 1;
+    const actorName = normalizeActorName(
+        opts.fallbackActorName ?? ('authorName' in item ? item.authorName : undefined),
+    );
+    const legacyApprovedAt = 'status' in item && item.status === 'published'
+        ? (item.publishedAt ?? item.updatedAt ?? Date.now())
+        : undefined;
+    return [
+        {
+            version: baseVersion,
+            createdAt: item.createdAt || item.updatedAt || Date.now(),
+            actorId: 'createdBy' in item ? item.createdBy : ('authorAccountId' in item ? item.authorAccountId : fallbackActorId),
+            ...(actorName ? { actorName } : {}),
+            ...(item.changeNote ? { changeNote: item.changeNote } : {}),
+            ...(legacyApprovedAt !== undefined ? { approvedAt: legacyApprovedAt } : {}),
+            snapshot: buildCapabilityVersionSnapshot(item, opts),
+        },
+    ];
+}
+
+function appendCapabilityVersion(
+    history: StoredCapabilityVersion[],
+    entry: StoredCapabilityVersion,
+): StoredCapabilityVersion[] {
+    const filtered = history.filter((item) => item.version !== entry.version);
+    const combined = [...filtered, entry];
+    return combined.length > MAX_CAPABILITY_VERSIONS
+        ? combined.slice(combined.length - MAX_CAPABILITY_VERSIONS)
+        : combined;
+}
+
+function hasSubstantiveItemPatchChanges(
+    existing: StoredMemberCustomItem | StoredCatalogItem,
+    next: StoredMemberCustomItem | StoredCatalogItem,
+    patch: CustomItemPatch,
+): boolean {
+    if (patch.secretValues && Object.keys(patch.secretValues).length > 0) return true;
+    if (patch.mcp?.headers && Object.values(patch.mcp.headers).some((v) => v.trim().length > 0)) return true;
+    if (patch.mcp?.env && Object.values(patch.mcp.env).some((v) => v.trim().length > 0)) return true;
+    return JSON.stringify(buildCapabilityVersionSnapshot(existing))
+        !== JSON.stringify(buildCapabilityVersionSnapshot(next));
+}
+
+function canManagerEditTeamItem(item: StoredCatalogItem, role: AccountRole): boolean {
+    if (!canManageTeamCapabilities(role)) return false;
+    if (role === 'admin') return true;
+    if (item.mcp?.transport === 'stdio') return false;
+    if (storedAdminItemUsesIdentityToken(item)) return false;
+    return true;
+}
+
 /** The one built-in MCP a group-chat robot session keeps: the platform's own tools. */
 const GROUP_SAFE_BUILTIN_MCP = 'lmc';
 /** Built-in memory item, and the one shared read-only space a group-safe session may query.
@@ -608,6 +796,12 @@ interface UnifiedCatalogEntry {
     context?: BuiltinCatalogItem['context'];
     sealedSecretFields?: Record<string, string>;
     personalEnabled?: boolean;
+    version?: number;
+    versionCount?: number;
+    latestChangeNote?: string;
+    canEdit?: boolean;
+    editableItemId?: string;
+    editableScope?: 'personal' | 'team';
     updatedAt: number | null;
 }
 
@@ -678,6 +872,11 @@ function collectCatalogEntriesForAccount(
             workflow: teamItem.workflow,
             context: teamItem.context,
             sealedSecretFields: teamItem.sealedSecretFields,
+            version: teamItem.version ?? 1,
+            versionCount: teamItem.versions?.length ?? 1,
+            ...(teamItem.changeNote ? { latestChangeNote: teamItem.changeNote } : {}),
+            editableItemId: teamItem.id,
+            editableScope: 'team',
             updatedAt: teamItem.updatedAt,
         });
     }
@@ -726,6 +925,12 @@ function collectCatalogEntriesForAccount(
                 context: personal.context,
                 sealedSecretFields: personal.sealedSecretFields,
                 personalEnabled: personal.enabled,
+                version: personal.version ?? 1,
+                versionCount: personal.versions?.length ?? 1,
+                ...(personal.changeNote ? { latestChangeNote: personal.changeNote } : {}),
+                canEdit: true,
+                editableItemId: personal.id,
+                editableScope: 'personal',
                 updatedAt: personal.updatedAt,
             });
         }
@@ -755,6 +960,12 @@ function collectCatalogEntriesForAccount(
             skill: shared.skill,
             workflow: shared.workflow,
             context: shared.context,
+            version: shared.version ?? 1,
+            versionCount: shared.versions?.length ?? 1,
+            ...(shared.changeNote ? { latestChangeNote: shared.changeNote } : {}),
+            ...(isAuthor && shared.status !== 'taken_down'
+                ? { canEdit: true, editableItemId: shared.sourceItemId, editableScope: 'personal' as const }
+                : {}),
             updatedAt: shared.updatedAt,
         });
     }
@@ -920,6 +1131,7 @@ function syncCommunityItemAfterEdit(
     accountId: string,
     custom: StoredMemberCustomItem,
     role: AccountRole,
+    meta?: { actorName?: string; rolledBackFromVersion?: number },
 ): void {
     const existing = state.communityItems?.[communityItemIdFor(accountId, custom.id)];
     if (!existing || existing.authorAccountId !== accountId) return;
@@ -928,8 +1140,49 @@ function syncCommunityItemAfterEdit(
     const needsReview = isCommunityManagerRole(role)
         ? custom.kind === 'mcp' && JSON.stringify(content.mcp ?? null) !== JSON.stringify(existing.mcp ?? null)
         : communityFunctionalFingerprint(content) !== communityFunctionalFingerprint(existing);
-    const { nameEn: _n, descriptionEn: _d, icon: _i, docsUrl: _u, mcp: _m, skill: _s, workflow: _w, context: _c, ...kept } = existing;
-    const next: StoredCommunitySharedItem = { ...kept, ...content, updatedAt: Date.now() };
+    const now = Date.now();
+    const {
+        nameEn: _n,
+        descriptionEn: _d,
+        icon: _i,
+        docsUrl: _u,
+        mcp: _m,
+        skill: _s,
+        workflow: _w,
+        context: _c,
+        changeNote: _cn,
+        ...kept
+    } = existing;
+    const nextVersion = custom.version ?? existing.version ?? 1;
+    const prevVersion = existing.version ?? 1;
+    const contentChanged = JSON.stringify(buildCapabilityVersionSnapshot(existing, { communitySafe: true }))
+        !== JSON.stringify(buildCapabilityVersionSnapshot(content, { communitySafe: true }));
+    let nextVersions = ensureVersionHistory(existing, accountId, {
+        communitySafe: true,
+        fallbackActorName: existing.authorName,
+    });
+    const staysPublished = existing.status === 'published' && !needsReview;
+    if (nextVersion !== prevVersion || contentChanged || meta?.rolledBackFromVersion !== undefined) {
+        const actorName = normalizeActorName(meta?.actorName ?? existing.authorName);
+        nextVersions = appendCapabilityVersion(nextVersions, {
+            version: nextVersion,
+            createdAt: now,
+            actorId: accountId,
+            ...(actorName ? { actorName } : {}),
+            ...(custom.changeNote ? { changeNote: custom.changeNote } : {}),
+            ...(meta?.rolledBackFromVersion !== undefined ? { rolledBackFromVersion: meta.rolledBackFromVersion } : {}),
+            ...(staysPublished ? { approvedAt: now } : {}),
+            snapshot: buildCapabilityVersionSnapshot(content, { communitySafe: true }),
+        });
+    }
+    const next: StoredCommunitySharedItem = {
+        ...kept,
+        ...content,
+        version: nextVersion,
+        ...(custom.changeNote ? { changeNote: custom.changeNote } : {}),
+        versions: nextVersions,
+        updatedAt: now,
+    };
     if (needsReview && (existing.status === 'published' || existing.status === 'rejected')) {
         next.status = 'pending_review';
         delete next.rejectReason;
@@ -1197,6 +1450,31 @@ function buildResolvedItemView(
         workflow: entry.workflow,
         context: entry.context,
         ...(entry.kind === 'context' && entry.context ? { estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
+        ...(entry.version !== undefined ? { version: entry.version } : {}),
+        ...(entry.versionCount !== undefined ? { versionCount: entry.versionCount } : {}),
+        ...(entry.latestChangeNote ? { latestChangeNote: entry.latestChangeNote } : {}),
+        ...(entry.scope === 'team'
+            ? (canManagerEditTeamItem(
+                {
+                    id: entry.id,
+                    kind: entry.kind,
+                    name: entry.name,
+                    description: entry.description,
+                    category: entry.category,
+                    policy: entry.policy,
+                    mcp: entry.mcp,
+                    sealedSecretFields: entry.sealedSecretFields,
+                    createdAt: 0,
+                    updatedAt: entry.updatedAt ?? 0,
+                    createdBy: '',
+                },
+                role,
+            )
+                ? { canEdit: true, editableItemId: entry.id, editableScope: 'team' as const }
+                : {})
+            : (entry.canEdit
+                ? { canEdit: true, ...(entry.editableItemId ? { editableItemId: entry.editableItemId } : {}), ...(entry.editableScope ? { editableScope: entry.editableScope } : {}) }
+                : {})),
         updatedAt: managed?.updatedAt ?? sub?.updatedAt ?? entry.updatedAt,
     };
 }
@@ -2407,7 +2685,12 @@ export const marketplaceStore = {
         return view;
     },
 
-    createPersonalItem(accountId: string, input: CustomItemInput, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
+    createPersonalItem(
+        accountId: string,
+        input: CustomItemInput,
+        role: AccountRole = 'member',
+        actorMeta?: { actorName?: string },
+    ): ResolvedMarketplaceItemView {
         validateItemPayload(input, {
             allowStdio: role === 'admin',
             blockInternalUrls: role !== 'admin',
@@ -2460,6 +2743,7 @@ export const marketplaceStore = {
         }
 
         const now = Date.now();
+        const actorName = normalizeActorName(actorMeta?.actorName);
         const stored: StoredMemberCustomItem = {
             id,
             kind: input.kind,
@@ -2476,9 +2760,19 @@ export const marketplaceStore = {
             ...(input.workflow ? { workflow: input.workflow } : {}),
             ...(input.context ? { context: input.context } : {}),
             ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : {}),
+            version: 1,
             createdAt: now,
             updatedAt: now,
         };
+        stored.versions = [
+            {
+                version: 1,
+                createdAt: now,
+                actorId: accountId,
+                ...(actorName ? { actorName } : {}),
+                snapshot: buildCapabilityVersionSnapshot(stored),
+            },
+        ];
         acct.customItems[id] = stored;
         state.revision += 1;
         writeState(state);
@@ -2490,13 +2784,29 @@ export const marketplaceStore = {
         return view;
     },
 
-    updatePersonalItem(accountId: string, itemId: string, patch: CustomItemPatch, role: AccountRole = 'member'): ResolvedMarketplaceItemView {
+    updatePersonalItem(
+        accountId: string,
+        itemId: string,
+        patch: CustomItemPatch,
+        role: AccountRole = 'member',
+        actorMeta?: { actorName?: string },
+    ): ResolvedMarketplaceItemView {
         const state = readState();
         const acct = ensureAccount(state, accountId);
         const existing = acct.customItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
 
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
+        if (
+            patch.mcp
+            && nextMcp
+            && existing.mcp?.url
+            && !nextMcp.url
+            && nextMcp.fields.some((f) => f.target === 'url' && f.secret)
+            && existing.mcp.url.includes('${')
+        ) {
+            nextMcp.url = existing.mcp.url;
+        }
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
@@ -2554,26 +2864,49 @@ export const marketplaceStore = {
                 else sealedSecretFields[k] = sealMarketplaceSecret(v.trim(), aadFor(accountId, `custom-item:${itemId}`, k));
             }
         }
+        const finalSealedSecrets = patch.mcp && nextMcp
+            ? pruneSealedSecretsForMcp(sealedSecretFields, nextMcp)
+            : (Object.keys(sealedSecretFields).length > 0 ? sealedSecretFields : undefined);
 
-        acct.customItems[itemId] = {
+        const now = Date.now();
+        const candidate: StoredMemberCustomItem = {
             ...existing,
             ...(patch.name !== undefined ? { name: patch.name } : {}),
-            ...(patch.nameEn !== undefined ? { nameEn: patch.nameEn } : {}),
+            ...(patch.nameEn !== undefined ? { nameEn: patch.nameEn || undefined } : {}),
             ...(patch.description !== undefined ? { description: patch.description } : {}),
-            ...(patch.descriptionEn !== undefined ? { descriptionEn: patch.descriptionEn } : {}),
+            ...(patch.descriptionEn !== undefined ? { descriptionEn: patch.descriptionEn || undefined } : {}),
             ...(patch.category !== undefined ? { category: patch.category } : {}),
-            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
-            ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl } : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon || undefined } : {}),
+            ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl || undefined } : {}),
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
             ...(nextMcp ? { mcp: nextMcp } : {}),
             ...(nextSkill ? { skill: nextSkill } : {}),
             ...(nextWorkflow ? { workflow: nextWorkflow } : {}),
             ...(nextContext ? { context: nextContext } : {}),
-            ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : { sealedSecretFields: undefined }),
-            updatedAt: Date.now(),
+            ...(finalSealedSecrets ? { sealedSecretFields: finalSealedSecrets } : { sealedSecretFields: undefined }),
+            updatedAt: now,
         };
+        const substantive = hasSubstantiveItemPatchChanges(existing, candidate, patch);
+        const actorName = normalizeActorName(actorMeta?.actorName);
+        if (substantive) {
+            const baseHistory = ensureVersionHistory(existing, accountId, { fallbackActorName: actorName });
+            const nextVersion = (existing.version ?? 1) + 1;
+            const note = normalizeChangeNote(patch.changeNote);
+            candidate.version = nextVersion;
+            if (note) candidate.changeNote = note;
+            else delete candidate.changeNote;
+            candidate.versions = appendCapabilityVersion(baseHistory, {
+                version: nextVersion,
+                createdAt: now,
+                actorId: accountId,
+                ...(actorName ? { actorName } : {}),
+                ...(note ? { changeNote: note } : {}),
+                snapshot: buildCapabilityVersionSnapshot(candidate),
+            });
+        }
+        acct.customItems[itemId] = candidate;
         // A shared item follows its source; an edit that would leak a secret is refused as a whole.
-        syncCommunityItemAfterEdit(state, accountId, acct.customItems[itemId], role);
+        syncCommunityItemAfterEdit(state, accountId, acct.customItems[itemId], role, { actorName });
         state.revision += 1;
         writeState(state);
 
@@ -2582,6 +2915,127 @@ export const marketplaceStore = {
         const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
         decorateCommunityViews(state, accountId, [view]);
         return view;
+    },
+
+    listPersonalItemVersions(accountId: string, itemId: string): CapabilityVersionsResponse {
+        const state = readState();
+        const acct = state.accounts[accountId];
+        const existing = acct?.customItems?.[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
+        const history = ensureVersionHistory(existing, accountId);
+        const currentVersion = existing.version ?? history[history.length - 1]?.version ?? 1;
+        return {
+            itemId,
+            scope: 'personal',
+            kind: existing.kind,
+            currentVersion,
+            canEdit: true,
+            editableItemId: itemId,
+            editableScope: 'personal',
+            versions: [...history].sort((a, b) => b.version - a.version),
+        };
+    },
+
+    rollbackPersonalItem(
+        accountId: string,
+        itemId: string,
+        targetVersion: number,
+        role: AccountRole = 'member',
+        opts?: { changeNote?: string; actorName?: string },
+    ): { item: ResolvedMarketplaceItemView; currentVersion: number; rolledBackFromVersion: number } {
+        const state = readState();
+        const acct = ensureAccount(state, accountId);
+        const existing = acct.customItems[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
+        const actorName = normalizeActorName(opts?.actorName);
+        const baseHistory = ensureVersionHistory(existing, accountId, { fallbackActorName: actorName });
+        const currentVersion = existing.version ?? baseHistory[baseHistory.length - 1]?.version ?? 1;
+        if (targetVersion === currentVersion) {
+            throw new AccessError(400, 'already_at_version', '当前已是该版本，无需回滚');
+        }
+        const target = baseHistory.find((entry) => entry.version === targetVersion);
+        if (!target) {
+            throw new AccessError(404, 'version_not_found', `未找到版本 v${targetVersion}`);
+        }
+
+        const restoredSnap = cloneJsonValue(target.snapshot);
+        let restoredMcp = restoredSnap.mcp;
+        if (restoredMcp && existing.mcp?.url && !restoredMcp.url && restoredMcp.fields.some((f) => f.target === 'url' && f.secret) && existing.mcp.url.includes('${')) {
+            restoredMcp = { ...restoredMcp, url: existing.mcp.url };
+        }
+        validateItemPayload(
+            {
+                kind: existing.kind,
+                mcp: restoredMcp,
+                skill: restoredSnap.skill,
+                workflow: restoredSnap.workflow,
+                context: restoredSnap.context,
+            },
+            {
+                allowStdio: role === 'admin',
+                blockInternalUrls: role !== 'admin',
+            },
+        );
+
+        const now = Date.now();
+        const nextVersion = currentVersion + 1;
+        const note = normalizeChangeNote(opts?.changeNote) ?? `回滚至 v${targetVersion}`;
+        const prunedSecrets = pruneSealedSecretsForMcp(existing.sealedSecretFields, restoredMcp);
+        const nextItem: StoredMemberCustomItem = {
+            id: existing.id,
+            kind: existing.kind,
+            name: restoredSnap.name,
+            ...(restoredSnap.nameEn ? { nameEn: restoredSnap.nameEn } : {}),
+            description: restoredSnap.description,
+            ...(restoredSnap.descriptionEn ? { descriptionEn: restoredSnap.descriptionEn } : {}),
+            category: restoredSnap.category,
+            ...(restoredSnap.icon ? { icon: restoredSnap.icon } : {}),
+            ...(restoredSnap.docsUrl ? { docsUrl: restoredSnap.docsUrl } : {}),
+            enabled: existing.enabled,
+            ...(restoredMcp ? { mcp: restoredMcp } : {}),
+            ...(restoredSnap.skill ? { skill: restoredSnap.skill } : {}),
+            ...(restoredSnap.workflow ? { workflow: restoredSnap.workflow } : {}),
+            ...(restoredSnap.context ? { context: restoredSnap.context } : {}),
+            ...(prunedSecrets ? { sealedSecretFields: prunedSecrets } : {}),
+            version: nextVersion,
+            changeNote: note,
+            versions: appendCapabilityVersion(baseHistory, {
+                version: nextVersion,
+                createdAt: now,
+                actorId: accountId,
+                ...(actorName ? { actorName } : {}),
+                changeNote: note,
+                rolledBackFromVersion: targetVersion,
+                snapshot: buildCapabilityVersionSnapshot({
+                    name: restoredSnap.name,
+                    nameEn: restoredSnap.nameEn,
+                    description: restoredSnap.description,
+                    descriptionEn: restoredSnap.descriptionEn,
+                    category: restoredSnap.category,
+                    icon: restoredSnap.icon,
+                    docsUrl: restoredSnap.docsUrl,
+                    mcp: restoredMcp,
+                    skill: restoredSnap.skill,
+                    workflow: restoredSnap.workflow,
+                    context: restoredSnap.context,
+                }),
+            }),
+            createdAt: existing.createdAt,
+            updatedAt: now,
+        };
+        acct.customItems[itemId] = nextItem;
+        syncCommunityItemAfterEdit(state, accountId, nextItem, role, {
+            actorName,
+            rolledBackFromVersion: targetVersion,
+        });
+        state.revision += 1;
+        writeState(state);
+
+        const entries = collectCatalogEntriesForAccount(state, accountId, false);
+        const updatedEntry = entries.find((e) => e.id === itemId)!;
+        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        decorateCommunityViews(state, accountId, [view]);
+        return { item: view, currentVersion: nextVersion, rolledBackFromVersion: targetVersion };
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
@@ -2666,6 +3120,43 @@ export const marketplaceStore = {
             } else {
                 status = 'published';
             }
+            const shareVersion = custom.version ?? 1;
+            const shareSnapshot = buildCapabilityVersionSnapshot(content, { communitySafe: true });
+            const shareApproved = status === 'published';
+            // Never copy private pre-share change notes onto the initial public share record.
+            const publicShareNote = existing ? custom.changeNote : undefined;
+            const nextCommunityVersions = existing
+                ? (() => {
+                    const prevHistory = ensureVersionHistory(existing, accountId, {
+                        communitySafe: true,
+                        fallbackActorName: authorName,
+                    });
+                    const latest = prevHistory[prevHistory.length - 1];
+                    const changed = !latest
+                        || latest.version !== shareVersion
+                        || JSON.stringify(latest.snapshot) !== JSON.stringify(shareSnapshot);
+                    return changed
+                        ? appendCapabilityVersion(prevHistory, {
+                            version: shareVersion,
+                            createdAt: now,
+                            actorId: accountId,
+                            actorName: authorName,
+                            ...(publicShareNote ? { changeNote: publicShareNote } : {}),
+                            ...(shareApproved ? { approvedAt: now } : {}),
+                            snapshot: shareSnapshot,
+                        })
+                        : prevHistory;
+                })()
+                : [
+                    {
+                        version: shareVersion,
+                        createdAt: now,
+                        actorId: accountId,
+                        actorName: authorName,
+                        ...(shareApproved ? { approvedAt: now } : {}),
+                        snapshot: shareSnapshot,
+                    },
+                ];
             communityItems[sharedItemId] = {
                 id: sharedItemId,
                 sourceItemId: itemId,
@@ -2681,6 +3172,9 @@ export const marketplaceStore = {
                 ...(existing?.reviewedBy ? { reviewedBy: existing.reviewedBy } : {}),
                 ...(existing?.reviewedAt ? { reviewedAt: existing.reviewedAt } : {}),
                 likes: existing?.likes ?? {},
+                version: shareVersion,
+                ...(publicShareNote ? { changeNote: publicShareNote } : {}),
+                versions: nextCommunityVersions,
                 createdAt: existing?.createdAt ?? now,
                 updatedAt: now,
                 publishedAt: status === 'published' ? (existing?.publishedAt ?? now) : (existing?.publishedAt ?? null),
@@ -2693,6 +3187,39 @@ export const marketplaceStore = {
         const view = buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
         decorateCommunityViews(state, accountId, [view]);
         return view;
+    },
+
+    listCommunityItemVersions(
+        accountId: string,
+        role: AccountRole,
+        sharedItemId: string,
+    ): CapabilityVersionsResponse {
+        const state = readState();
+        const shared = state.communityItems?.[sharedItemId];
+        if (!shared) throw new AccessError(404, 'not_found', '共享能力项不存在');
+        const isAuthor = shared.authorAccountId === accountId;
+        const isManager = canManageTeamCapabilities(role);
+        const canView = shared.status === 'published' || isAuthor || isManager;
+        if (!canView) throw new AccessError(404, 'not_found', '共享能力项不存在');
+        const history = ensureVersionHistory(shared, shared.authorAccountId, {
+            communitySafe: true,
+            fallbackActorName: shared.authorName,
+        });
+        // Non-author, non-manager readers only see versions that actually passed review.
+        const visibleHistory = isAuthor || isManager
+            ? history
+            : history.filter((entry) => typeof entry.approvedAt === 'number');
+        const currentVersion = shared.version ?? visibleHistory[visibleHistory.length - 1]?.version ?? 1;
+        const canEdit = isAuthor && shared.status !== 'taken_down' && Boolean(state.accounts[accountId]?.customItems?.[shared.sourceItemId]);
+        return {
+            itemId: sharedItemId,
+            scope: 'community',
+            kind: shared.kind,
+            currentVersion,
+            canEdit,
+            ...(canEdit ? { editableItemId: shared.sourceItemId, editableScope: 'personal' as const } : {}),
+            versions: [...visibleHistory].sort((a, b) => b.version - a.version),
+        };
     },
 
     /**
@@ -2765,6 +3292,17 @@ export const marketplaceStore = {
         const now = Date.now();
         const before = item.status;
         const invalid = () => new AccessError(409, 'invalid_community_state', '该共享能力项当前状态不支持此操作');
+        const stampApprovedLatestVersion = () => {
+            const history = ensureVersionHistory(item, item.authorAccountId, {
+                communitySafe: true,
+                fallbackActorName: item.authorName,
+            });
+            if (history.length > 0) {
+                const lastIdx = history.length - 1;
+                history[lastIdx] = { ...history[lastIdx], approvedAt: now };
+            }
+            item.versions = history;
+        };
         if (action === 'approve') {
             if (before === 'published') {
                 // Already published: approving again changes nothing.
@@ -2772,6 +3310,7 @@ export const marketplaceStore = {
                 item.status = 'published';
                 item.publishedAt = item.publishedAt ?? now;
                 delete item.rejectReason;
+                stampApprovedLatestVersion();
             }
         } else if (action === 'reject') {
             if (before === 'rejected') {
@@ -2800,6 +3339,7 @@ export const marketplaceStore = {
             item.status = 'published';
             item.publishedAt = item.publishedAt ?? now;
             delete item.rejectReason;
+            if (before !== 'published') stampApprovedLatestVersion();
             if (!item.promoted) {
                 item.promoted = true;
                 item.promotedAt = now;
@@ -2939,7 +3479,12 @@ export const marketplaceStore = {
         return { itemId, audience: normalized, revision: state.revision };
     },
 
-    createAdminCatalogItem(actorId: string, input: CustomItemInput, actorRole: AccountRole = 'admin'): StoredCatalogItem {
+    createAdminCatalogItem(
+        actorId: string,
+        input: CustomItemInput,
+        actorRole: AccountRole = 'admin',
+        actorMeta?: { actorName?: string },
+    ): StoredCatalogItem {
         validateItemPayload(input, { allowStdio: actorRole === 'admin' });
         if (actorRole !== 'admin' && payloadUsesIdentityToken(input)) {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
@@ -2991,6 +3536,7 @@ export const marketplaceStore = {
         }
 
         const now = Date.now();
+        const actorName = normalizeActorName(actorMeta?.actorName);
         const normalizedAudience = input.audience ? normalizeMarketplaceAudience(input.audience) : undefined;
         const stored: StoredCatalogItem = {
             id,
@@ -3009,17 +3555,32 @@ export const marketplaceStore = {
             ...(input.workflow ? { workflow: input.workflow } : {}),
             ...(input.context ? { context: input.context } : {}),
             ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : {}),
+            version: 1,
             createdAt: now,
             updatedAt: now,
             createdBy: actorId,
         };
+        stored.versions = [
+            {
+                version: 1,
+                createdAt: now,
+                actorId,
+                ...(actorName ? { actorName } : {}),
+                snapshot: buildCapabilityVersionSnapshot(stored),
+            },
+        ];
         state.adminItems[id] = stored;
         state.revision += 1;
         writeState(state);
         return stored;
     },
 
-    updateAdminCatalogItem(itemId: string, patch: CustomItemPatch, actorRole: AccountRole = 'admin'): StoredCatalogItem {
+    updateAdminCatalogItem(
+        itemId: string,
+        patch: CustomItemPatch,
+        actorRole: AccountRole = 'admin',
+        actorMeta?: { actorId?: string; actorName?: string },
+    ): StoredCatalogItem {
         const state = readState();
         const existing = state.adminItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
@@ -3030,6 +3591,17 @@ export const marketplaceStore = {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
         }
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
+        if (
+            patch.mcp
+            && nextMcp
+            && existing.mcp?.url
+            && !nextMcp.url
+            && nextMcp.fields.some((f) => f.target === 'url' && f.secret)
+            && existing.mcp.url.includes('${')
+        ) {
+            nextMcp.url = existing.mcp.url;
+        }
+        assertCoAdminCannotRedirectSealedTeamMcp(actorRole, existing, patch.mcp ? nextMcp : undefined, patch.secretValues);
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
         const nextContext = patch.context ?? existing.context;
@@ -3084,31 +3656,191 @@ export const marketplaceStore = {
                 else sealedSecretFields[k] = sealMarketplaceSecret(v.trim(), aadFor('__team__', `custom-item:${itemId}`, k));
             }
         }
+        const finalSealedSecrets = patch.mcp && nextMcp
+            ? pruneSealedSecretsForMcp(sealedSecretFields, nextMcp)
+            : (Object.keys(sealedSecretFields).length > 0 ? sealedSecretFields : undefined);
 
+        const now = Date.now();
         const nextAudience = patch.audience !== undefined
             ? normalizeMarketplaceAudience(patch.audience)
             : existing.audience;
-        state.adminItems[itemId] = {
+        const candidate: StoredCatalogItem = {
             ...existing,
             ...(patch.name !== undefined ? { name: patch.name } : {}),
-            ...(patch.nameEn !== undefined ? { nameEn: patch.nameEn } : {}),
+            ...(patch.nameEn !== undefined ? { nameEn: patch.nameEn || undefined } : {}),
             ...(patch.description !== undefined ? { description: patch.description } : {}),
-            ...(patch.descriptionEn !== undefined ? { descriptionEn: patch.descriptionEn } : {}),
+            ...(patch.descriptionEn !== undefined ? { descriptionEn: patch.descriptionEn || undefined } : {}),
             ...(patch.category !== undefined ? { category: patch.category } : {}),
-            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
-            ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl } : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon || undefined } : {}),
+            ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl || undefined } : {}),
             ...(patch.policy !== undefined ? { policy: patch.policy } : {}),
             audience: nextAudience && nextAudience.mode === 'targeted' ? nextAudience : undefined,
             ...(nextMcp ? { mcp: nextMcp } : {}),
             ...(nextSkill ? { skill: nextSkill } : {}),
             ...(nextWorkflow ? { workflow: nextWorkflow } : {}),
             ...(nextContext ? { context: nextContext } : {}),
-            ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : { sealedSecretFields: undefined }),
-            updatedAt: Date.now(),
+            ...(finalSealedSecrets ? { sealedSecretFields: finalSealedSecrets } : { sealedSecretFields: undefined }),
+            updatedAt: now,
         };
+        const substantive = hasSubstantiveItemPatchChanges(existing, candidate, patch);
+        if (substantive) {
+            const actorId = actorMeta?.actorId || existing.createdBy || 'admin';
+            const actorName = normalizeActorName(actorMeta?.actorName);
+            const baseHistory = ensureVersionHistory(existing, existing.createdBy || actorId);
+            const nextVersion = (existing.version ?? 1) + 1;
+            const note = normalizeChangeNote(patch.changeNote);
+            candidate.version = nextVersion;
+            if (note) candidate.changeNote = note;
+            else delete candidate.changeNote;
+            candidate.versions = appendCapabilityVersion(baseHistory, {
+                version: nextVersion,
+                createdAt: now,
+                actorId,
+                ...(actorName ? { actorName } : {}),
+                ...(note ? { changeNote: note } : {}),
+                snapshot: buildCapabilityVersionSnapshot(candidate),
+            });
+        }
+        state.adminItems[itemId] = candidate;
         state.revision += 1;
         writeState(state);
         return state.adminItems[itemId];
+    },
+
+    listAdminItemVersions(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        audienceCtx?: AccountAudienceContext | null,
+    ): CapabilityVersionsResponse {
+        const state = readState();
+        const existing = state.adminItems[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        const isManager = canManageTeamCapabilities(role);
+        if (!isManager) {
+            const managed = state.accounts[accountId]?.managedItemOverrides?.[itemId];
+            const inAudience = matchesMarketplaceAudience(normalizeMarketplaceAudience(existing.audience), accountId, audienceCtx)
+                || managed?.enabled === true;
+            if (existing.policy === 'disabled' || !inAudience) {
+                throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+            }
+        }
+        const history = ensureVersionHistory(existing, existing.createdBy || 'admin');
+        const currentVersion = existing.version ?? history[history.length - 1]?.version ?? 1;
+        const canEdit = canManagerEditTeamItem(existing, role);
+        return {
+            itemId,
+            scope: 'team',
+            kind: existing.kind,
+            currentVersion,
+            canEdit,
+            ...(canEdit ? { editableItemId: itemId, editableScope: 'team' as const } : {}),
+            versions: [...history].sort((a, b) => b.version - a.version),
+        };
+    },
+
+    rollbackAdminCatalogItem(
+        actorId: string,
+        itemId: string,
+        targetVersion: number,
+        actorRole: AccountRole = 'admin',
+        opts?: { changeNote?: string; actorName?: string },
+    ): { stored: StoredCatalogItem; currentVersion: number; rolledBackFromVersion: number } {
+        const state = readState();
+        const existing = state.adminItems[itemId];
+        if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
+        if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
+            throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员修改');
+        }
+        if (actorRole !== 'admin' && storedAdminItemUsesIdentityToken(existing)) {
+            throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
+        }
+        const baseHistory = ensureVersionHistory(existing, existing.createdBy || actorId);
+        const currentVersion = existing.version ?? baseHistory[baseHistory.length - 1]?.version ?? 1;
+        if (targetVersion === currentVersion) {
+            throw new AccessError(400, 'already_at_version', '当前已是该版本，无需回滚');
+        }
+        const target = baseHistory.find((entry) => entry.version === targetVersion);
+        if (!target) {
+            throw new AccessError(404, 'version_not_found', `未找到版本 v${targetVersion}`);
+        }
+
+        const restoredSnap = cloneJsonValue(target.snapshot);
+        let restoredMcp = restoredSnap.mcp;
+        if (restoredMcp && existing.mcp?.url && !restoredMcp.url && restoredMcp.fields.some((f) => f.target === 'url' && f.secret) && existing.mcp.url.includes('${')) {
+            restoredMcp = { ...restoredMcp, url: existing.mcp.url };
+        }
+        if (actorRole !== 'admin' && restoredMcp?.transport === 'stdio') {
+            throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 仅限管理员修改');
+        }
+        if (actorRole !== 'admin' && payloadUsesIdentityToken({ mcp: restoredMcp })) {
+            throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
+        }
+        assertCoAdminCannotRedirectSealedTeamMcp(actorRole, existing, restoredMcp);
+        validateItemPayload(
+            {
+                kind: existing.kind,
+                mcp: restoredMcp,
+                skill: restoredSnap.skill,
+                workflow: restoredSnap.workflow,
+                context: restoredSnap.context,
+            },
+            { allowStdio: actorRole === 'admin' },
+        );
+
+        const now = Date.now();
+        const actorName = normalizeActorName(opts?.actorName);
+        const nextVersion = currentVersion + 1;
+        const note = normalizeChangeNote(opts?.changeNote) ?? `回滚至 v${targetVersion}`;
+        const prunedSecrets = pruneSealedSecretsForMcp(existing.sealedSecretFields, restoredMcp);
+        const nextItem: StoredCatalogItem = {
+            id: existing.id,
+            kind: existing.kind,
+            name: restoredSnap.name,
+            ...(restoredSnap.nameEn ? { nameEn: restoredSnap.nameEn } : {}),
+            description: restoredSnap.description,
+            ...(restoredSnap.descriptionEn ? { descriptionEn: restoredSnap.descriptionEn } : {}),
+            category: restoredSnap.category,
+            ...(restoredSnap.icon ? { icon: restoredSnap.icon } : {}),
+            ...(restoredSnap.docsUrl ? { docsUrl: restoredSnap.docsUrl } : {}),
+            policy: existing.policy,
+            ...(existing.audience ? { audience: existing.audience } : {}),
+            ...(restoredMcp ? { mcp: restoredMcp } : {}),
+            ...(restoredSnap.skill ? { skill: restoredSnap.skill } : {}),
+            ...(restoredSnap.workflow ? { workflow: restoredSnap.workflow } : {}),
+            ...(restoredSnap.context ? { context: restoredSnap.context } : {}),
+            ...(prunedSecrets ? { sealedSecretFields: prunedSecrets } : {}),
+            version: nextVersion,
+            changeNote: note,
+            versions: appendCapabilityVersion(baseHistory, {
+                version: nextVersion,
+                createdAt: now,
+                actorId,
+                ...(actorName ? { actorName } : {}),
+                changeNote: note,
+                rolledBackFromVersion: targetVersion,
+                snapshot: buildCapabilityVersionSnapshot({
+                    name: restoredSnap.name,
+                    nameEn: restoredSnap.nameEn,
+                    description: restoredSnap.description,
+                    descriptionEn: restoredSnap.descriptionEn,
+                    category: restoredSnap.category,
+                    icon: restoredSnap.icon,
+                    docsUrl: restoredSnap.docsUrl,
+                    mcp: restoredMcp,
+                    skill: restoredSnap.skill,
+                    workflow: restoredSnap.workflow,
+                    context: restoredSnap.context,
+                }),
+            }),
+            createdAt: existing.createdAt,
+            updatedAt: now,
+            createdBy: existing.createdBy,
+        };
+        state.adminItems[itemId] = nextItem;
+        state.revision += 1;
+        writeState(state);
+        return { stored: nextItem, currentVersion: nextVersion, rolledBackFromVersion: targetVersion };
     },
 
     deleteAdminCatalogItem(itemId: string, actorRole: AccountRole = 'admin'): void {

@@ -1,9 +1,13 @@
 import React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { updateSubscriptionMock, createAdminItemMock } = vi.hoisted(() => ({
+const { updateSubscriptionMock, createAdminItemMock, updatePersonalMock, updateAdminMock, versionsMock, rollbackMock } = vi.hoisted(() => ({
+    updatePersonalMock: vi.fn(),
+    updateAdminMock: vi.fn(),
+    versionsMock: vi.fn(),
+    rollbackMock: vi.fn(),
     createAdminItemMock: vi.fn().mockResolvedValue({}),
     updateSubscriptionMock: vi.fn().mockResolvedValue({ ok: true }),
 }));
@@ -82,12 +86,18 @@ vi.mock('@/sync/apiMarketplace', () => ({
     createAdminMarketplaceItem: createAdminItemMock,
     fetchAdminMarketplaceAudienceOptions: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),
+    MARKETPLACE_CHANGE_NOTE_MAX: 240,
+    updatePersonalMarketplaceItem: updatePersonalMock,
+    updateAdminMarketplaceItem: updateAdminMock,
+    fetchMarketplaceItemVersions: versionsMock,
+    rollbackMarketplaceItem: rollbackMock,
     estimateContextTokens: () => 0,
     renderMarketplaceWorkflow: vi.fn(),
     updateMarketplaceSubscription: updateSubscriptionMock,
 }));
 
-import { CustomExtensionOverlay, ItemConfigOverlay } from './MarketplaceOverlay';
+import { CustomExtensionOverlay, ItemConfigOverlay, ItemDetailOverlay } from './MarketplaceOverlay';
+import { MarketplaceVersionHistoryModal } from './MarketplaceVersionHistoryModal';
 import type { MarketplaceItemView } from '@/sync/apiMarketplace';
 
 function makeDingTalkDocsItem(): MarketplaceItemView {
@@ -341,5 +351,160 @@ describe('creating a team item', () => {
         expect(createAdminItemMock.mock.calls[0][0]).not.toHaveProperty('audience');
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+});
+
+describe('editing and version history', () => {
+    const skill = (patch: object = {}) => ({
+        ...makeDingTalkDocsItem(), id: 'review', kind: 'skill', scope: 'personal', name: '代码审查', nameEn: '代码审查', description: '旧简介', descriptionEn: '旧简介', mcp: undefined, fields: [], missingRequiredFields: [],
+        skill: { slug: 'review', content: '# 旧' }, personal: { communityShare: null }, version: 3, latestChangeNote: '补充清单', canEdit: true, editableItemId: 'review', editableScope: 'personal', ...patch,
+    }) as unknown as MarketplaceItemView;
+    const remote = (patch: object = {}) => skill({ id: 'tickets', kind: 'mcp', skill: undefined, editableItemId: 'tickets', mcp: { serverName: 'tickets', transport: 'http', url: 'https://example.com/mcp', headers: { Authorization: '' }, fields: [] }, ...patch });
+    const mounted: any[] = [];
+    const mount = async (element: any) => { let tree: any; await act(async () => { tree = create(element); }); mounted.push(tree); return tree; };
+    const get = (tree: any, id: string) => tree.root.findAll((node: any) => node.props.testID === id && typeof node.type === 'string')[0];
+    const press = (tree: any, id: string) => act(async () => { await get(tree, id).props.onPress(); });
+    const type = (tree: any, id: string, value: string) => act(async () => { get(tree, id).props.onChangeText(value); });
+    const words = (node: any): string => (node.children ?? []).map((child: any) => (typeof child === 'string' ? child : words(child))).join('');
+    const editor = (item: MarketplaceItemView, over: object = {}) => mount(React.createElement(CustomExtensionOverlay, {
+        visible: false, isAdmin: false, editingItem: item, audienceOptions: { status: 'idle', data: null }, onLoadAudienceOptions: vi.fn(), onClose: vi.fn(), onCreated: vi.fn(), ...over,
+    }));
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        for (const mock of [updatePersonalMock, updateAdminMock, versionsMock, rollbackMock]) mock.mockReset().mockResolvedValue({});
+    });
+    afterEach(async () => { await act(async () => { mounted.splice(0).forEach((tree) => tree.unmount()); }); });
+
+    it('starts from the stored content and publishes only what changed', async () => {
+        const [onClose, onCreated] = [vi.fn(), vi.fn()];
+        const tree = await editor(skill(), { onClose, onCreated });
+        expect(get(tree, 'marketplace-edit-content').props.value).toBe('# 旧');
+        expect(words(get(tree, 'marketplace-edit-identifier'))).toContain('review');
+        expect(get(tree, 'marketplace-custom-quickstart')).toBeUndefined();
+        await press(tree, 'marketplace-edit-submit');
+        expect(updatePersonalMock).not.toHaveBeenCalled();
+        expect(words(get(tree, 'marketplace-edit-error'))).toContain('没有改动');
+        await type(tree, 'marketplace-edit-content', '# 新');
+        await type(tree, 'marketplace-edit-note', ' 重写 ');
+        await press(tree, 'marketplace-edit-submit');
+        expect(updatePersonalMock.mock.calls).toEqual([['review', { skill: { slug: 'review', content: '# 新' }, changeNote: '重写' }]]);
+        expect([onCreated.mock.calls.length, onClose.mock.calls.length]).toEqual([1, 1]);
+    });
+
+    it('keeps an encrypted header unless a new value is typed', async () => {
+        const tree = await editor(remote());
+        const secret = get(tree, 'marketplace-edit-secret-Authorization');
+        expect([secret.props.value, secret.props.placeholder]).toEqual(['', '留空保留已加密凭据']);
+        await type(tree, 'marketplace-edit-url', 'https://example.com/v2');
+        await press(tree, 'marketplace-edit-submit');
+        expect(updatePersonalMock.mock.calls[0][1].mcp).toMatchObject({ serverName: 'tickets', url: 'https://example.com/v2', headers: { Authorization: '' } });
+        expect(updatePersonalMock.mock.calls[0][1]).not.toHaveProperty('changeNote');
+    });
+
+    it('saves team items through the admin route and keeps the form after a failure', async () => {
+        updateAdminMock.mockRejectedValueOnce(new Error('denied'));
+        const onClose = vi.fn();
+        const tree = await editor(skill({ scope: 'team', editableScope: 'team', personal: undefined }), { isAdmin: true, onClose });
+        await type(tree, 'marketplace-edit-name', '新名字');
+        await press(tree, 'marketplace-edit-submit');
+        expect(updateAdminMock).toHaveBeenCalledWith('review', { name: '新名字', nameEn: '新名字' });
+        expect(words(get(tree, 'marketplace-edit-error'))).toBe('denied');
+        expect(get(tree, 'marketplace-edit-name').props.value).toBe('新名字');
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('mentions the review only to those it concerns', async () => {
+        const shared = { personal: { communityShare: { status: 'published' } } };
+        expect(get(await editor(skill(shared)), 'marketplace-edit-review-note')).toBeDefined();
+        expect(get(await editor(skill(shared), { isAdmin: true }), 'marketplace-edit-review-note')).toBeUndefined();
+        expect(get(await editor(skill()), 'marketplace-edit-review-note')).toBeUndefined();
+    });
+
+    it('offers editing and history in the details, by permission and server', async () => {
+        const [onEdit, onShowVersions] = [vi.fn(), vi.fn()];
+        const detail = (item: MarketplaceItemView) => mount(React.createElement(ItemDetailOverlay, { item, isAdmin: false, adminMode: false, busy: false, onClose: vi.fn(), onToggle: vi.fn(), onConfigure: vi.fn(), onPreview: vi.fn(), onRun: vi.fn(), onDelete: vi.fn(), onPolicyChange: vi.fn(), onEdit, onShowVersions } as any));
+        const own = await detail(skill());
+        expect(words(get(own, 'marketplace-detail-version'))).toContain('v3补充清单');
+        await press(own, 'marketplace-detail-edit');
+        await press(own, 'marketplace-detail-versions');
+        expect([onEdit.mock.calls.length, onShowVersions.mock.calls.length]).toEqual([1, 1]);
+        const reader = await detail(skill({ scope: 'team', canEdit: undefined, editableItemId: undefined, editableScope: undefined }));
+        expect([get(reader, 'marketplace-detail-edit'), Boolean(get(reader, 'marketplace-detail-versions'))]).toEqual([undefined, true]);
+        expect(get(await detail(skill({ version: undefined, canEdit: undefined })), 'marketplace-detail-version')).toBeUndefined();
+    });
+
+    const snapshot = (content: string) => ({ name: '代码审查', description: '旧简介', category: 'custom', skill: { slug: 'review', content } });
+    const history = (over: object = {}) => ({
+        itemId: 'review', scope: 'personal', kind: 'skill', currentVersion: 3, canEdit: true, editableItemId: 'review', editableScope: 'personal',
+        versions: [
+            { version: 3, createdAt: 3, actorId: 'a', actorName: '林一', changeNote: '回滚至 v1', rolledBackFromVersion: 1, snapshot: snapshot('# 一') },
+            { version: 2, createdAt: 2, actorId: 'a', actorName: '林一', changeNote: '补充清单', snapshot: snapshot('# 一\n二') },
+            { version: 1, createdAt: 1, actorId: 'a', snapshot: snapshot('# 一') },
+        ], ...over,
+    });
+    const versions = (item: MarketplaceItemView, over: object = {}) => mount(React.createElement(MarketplaceVersionHistoryModal, { item, isManager: false, onClose: vi.fn(), onRestored: vi.fn(), ...over }));
+
+    it('lists the versions, their notes and what restoring would change', async () => {
+        versionsMock.mockResolvedValue(history());
+        const tree = await versions(skill());
+        expect(versionsMock).toHaveBeenCalledWith('review', 'personal');
+        expect(words(get(tree, 'marketplace-version-3'))).toContain('当前版本回滚自 v1');
+        // The server's own note only repeats the badge.
+        expect(words(get(tree, 'marketplace-version-3'))).not.toContain('回滚至');
+        expect(words(get(tree, 'marketplace-version-2'))).toContain('补充清单');
+        expect(words(get(tree, 'marketplace-version-changes-2'))).toBe('恢复后会改变：正文 +1 −0 行');
+        expect(words(get(tree, 'marketplace-version-changes-1'))).toBe('内容与当前版本相同');
+        expect([3, 2, 1].map((version) => Boolean(get(tree, `marketplace-version-restore-${version}`)))).toEqual([false, true, false]);
+        expect(get(tree, 'marketplace-version-content-2')).toBeUndefined();
+        await press(tree, 'marketplace-version-toggle-2');
+        expect(words(get(tree, 'marketplace-version-content-2'))).toContain('# 一\n二');
+    });
+
+    it('restores after a confirmation and reads everything again', async () => {
+        versionsMock.mockResolvedValueOnce(history()).mockResolvedValue(history({ currentVersion: 4 }));
+        let finish: any;
+        rollbackMock.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+        const onRestored = vi.fn().mockRejectedValue(new Error('offline'));
+        const tree = await versions(skill(), { onRestored });
+        await press(tree, 'marketplace-version-restore-2');
+        expect(rollbackMock).not.toHaveBeenCalled();
+        expect(words(get(tree, 'marketplace-version-confirm-2'))).toContain('v4');
+        await type(tree, 'marketplace-version-note', '更清楚');
+        await act(async () => { void get(tree, 'marketplace-version-confirm-restore').props.onPress(); });
+        await act(async () => { void get(tree, 'marketplace-version-confirm-restore').props.onPress(); });
+        expect(get(tree, 'marketplace-version-confirm-restore').props.disabled).toBe(true);
+        await act(async () => { finish({ currentVersion: 4, rolledBackFromVersion: 2 }); });
+        expect(rollbackMock.mock.calls).toEqual([['review', 'personal', 2, '更清楚']]);
+        expect([onRestored.mock.calls.length, versionsMock.mock.calls.length]).toEqual([1, 2]);
+        expect(words(get(tree, 'marketplace-versions-restored'))).toContain('当前为 v4');
+        expect(get(tree, 'marketplace-version-confirm-2')).toBeUndefined();
+    });
+
+    it('restores an author’s shared copy through the item behind it, and says why a restore failed', async () => {
+        versionsMock.mockResolvedValue(history({ scope: 'community' }));
+        rollbackMock.mockRejectedValue(new Error('secret found'));
+        const tree = await versions(skill({ id: 'community-1', scope: 'community' }));
+        expect(versionsMock).toHaveBeenCalledWith('community-1', 'community');
+        await press(tree, 'marketplace-version-restore-2');
+        expect(words(get(tree, 'marketplace-version-confirm-2'))).toContain('重新审核');
+        await press(tree, 'marketplace-version-confirm-restore');
+        expect(rollbackMock).toHaveBeenCalledWith('review', 'personal', 2, '');
+        expect(words(get(tree, 'marketplace-version-error'))).toBe('secret found');
+    });
+
+    it('is read-only for readers, and calm without a history', async () => {
+        versionsMock.mockResolvedValue(history({ canEdit: false, editableItemId: undefined, editableScope: undefined }));
+        const reader = await versions(skill({ canEdit: undefined }), { onEdit: vi.fn() });
+        expect(['marketplace-version-restore-2', 'marketplace-versions-edit'].map((id) => get(reader, id))).toEqual([undefined, undefined]);
+        expect(get(reader, 'marketplace-version-toggle-2')).toBeDefined();
+        expect(words(get(reader, 'marketplace-version-changes-2'))).toBe('与当前版本不同：正文 +1 −0 行');
+        versionsMock.mockRejectedValue(Object.assign(new Error('x'), { status: 404 }));
+        expect(get(await versions(skill()), 'marketplace-versions-missing')).toBeDefined();
+        versionsMock.mockRejectedValue(new Error('offline'));
+        const failed = await versions(skill());
+        versionsMock.mockResolvedValue(history());
+        await press(failed, 'marketplace-versions-retry');
+        expect(get(failed, 'marketplace-versions-list')).toBeDefined();
     });
 });

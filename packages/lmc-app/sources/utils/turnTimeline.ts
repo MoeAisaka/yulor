@@ -100,9 +100,14 @@ export function formatTimelineOffset(ms: number): string {
     return `+${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Turns start expanded; only an explicit user choice collapses the process. */
-export function isTimelineExpanded(choice?: boolean): boolean {
-    return choice ?? true;
+/**
+ * Running turns stay expanded so users can follow live progress; completed turns
+ * auto-collapse once the model finishes so long tool logs never bury the main
+ * conversation. Any explicit user toggle always takes precedence.
+ */
+export function isTimelineExpanded(choice?: boolean, completed: boolean = false): boolean {
+    if (choice !== undefined) return choice;
+    return !completed;
 }
 
 /** Fold ordinary work only. Progress prose and exceptional/actionable steps are

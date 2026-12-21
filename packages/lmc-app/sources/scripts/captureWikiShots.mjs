@@ -62,16 +62,16 @@ function fakeBackend() {
         revision: 1, isAdmin: true, managedSecrets: [],
         summary: { mcpActive: 3, mcpTotal: 6, skillActive: 0, skillTotal: 0, workflowActive: 0, workflowTotal: 0, contextActive: 0, contextTotal: 0, managedSecretCount: 0 },
         items: [
-            item('image-gen', '图片素材创作', '生成活动首图与产品概念图', { ...aimed({ deptIds: ['design'], accountIds: ['demo-0', 'demo-3'], excludeAccountIds: ['demo-1'] }), icon: 'image-outline', enabled: true }),
+            item('image-gen', '图片素材创作', '生成活动首图与产品概念图', { ...aimed({ deptIds: ['design'], accountIds: ['demo-0'], excludeAccountIds: [] }), icon: 'image-outline', enabled: true }),
             item('fetch', '网页抓取', '抓取公开网页并转为 Markdown', { enabled: true, policy: 'default_on', icon: 'cloud-download-outline' }),
             item('e2e', '浏览器自动化测试', '跨页面端到端断言与多视口验证', { ...aimed({ deptIds: ['dev', 'qa'] }), icon: 'flask-outline', enabled: true }),
             item('docs', '开发文档查询', '拉取开源框架最新文档与示例', { icon: 'library-outline' }),
         ],
     };
     fake['/v1/lmc/marketplace/admin/audience-options'] = {
-        departments: [['prod', '产品技术中心', null, 18], ['dev', '研发部', 'prod', 11], ['design', '设计部', 'prod', 4], ['qa', '质量部', 'prod', 3], ['ops', '运营中心', null, 9]]
+        departments: [['prod', '产品技术中心', null, 5], ['dev', '研发部', 'prod', 2], ['design', '设计部', 'prod', 2], ['qa', '质量部', 'prod', 1], ['ops', '运营中心', null, 1]]
             .map(([deptId, name, parentId, memberCount]) => ({ corpId: 'demo', deptId, name, parentId, memberCount })),
-        members: accounts.slice(1).map((account, i) => ({ ...account, deptIds: [['dev'], ['design'], ['dev'], ['dev'], ['ops'], ['qa']][i], deptPath: ['研发部', '设计部', '研发部', '研发部', '运营中心', '质量部'][i], topDeptName: null })),
+        members: accounts.slice(1).map((account, i) => ({ ...account, deptIds: [['dev'], ['design'], ['dev'], ['design'], ['qa'], ['ops']][i], deptPath: ['研发部', '设计部', '研发部', '设计部', '质量部', '运营中心'][i], topDeptName: null })),
     };
 
     const mission = {
@@ -113,6 +113,10 @@ function fakeBackend() {
             { id: 'a', role: 'user', content: { type: 'text', text: '结算测试偶尔会失败，帮我找到原因并修好，连续跑 20 次都要通过。' } },
             { id: 'b', role: 'agent', content: [{ type: 'text', uuid: 'b', parentUUID: null, text: '原因找到了：倒计时用了真实时钟，机器繁忙时会晚一拍。我已改成可控时钟，并补了两条用例。\n\n- 连续 20 次运行全部通过\n- 其余 312 条测试不受影响\n\n接下来需要把分支推送到远端。' }] },
         ].map((message, i) => ({ localId: null, createdAt: now - (3 - i) * 60e3, isSidechain: false, serverSeq: i + 1, ...message })));
+        store.applyMessages('s2', [
+            { id: 's2-a', role: 'user', content: { type: 'text', text: '把商品详情页的规格选择区整理成紧凑双列布局，移动端自动折成单列。' } },
+            { id: 's2-b', role: 'agent', content: [{ type: 'text', uuid: 's2-b', parentUUID: null, text: '已完成 `ProductSpecSelector.tsx` 布局调整，并通过桌面端与移动端视口检查：\n\n- 宽屏采用等宽双列网格，标签切换无宽度抖动\n- 窄屏自动折叠为单列并保留底部固定操作栏\n- 相关 18 条样式与交互单测全部通过' }] },
+        ].map((message, i) => ({ localId: null, createdAt: now - (5 - i) * 60e3, isSidechain: false, serverSeq: i + 1, ...message })));
         store.applyLoaded();
         store.applyReady();
         for (const [id] of sessions) store.applyMessagesLoaded(id);
@@ -185,26 +189,25 @@ export async function openApp({ width, height, scale = 1, dark = false, mobile =
 
 const go = (route) => (app) => app.evaluate(`__load('expo-router/build/imperative-api.js').router.navigate('${route}'), 1`);
 
-/** All 16:10, at a size where the text can still be read once enlarged. */
+/** All 16:10, full-bleed crisp 2x captures with zero half-sliced crops or 8-bit banding. */
 const SCENES = {
-    'capability-tier': { width: 1184, height: 740, run: (app) => app.evaluate(`__load('components/lmc/YulorTierDialog.tsx').openYulorTierDialog(), 1`) },
-    'new-session': { width: 1120, height: 700, run: async (app) => {
+    'capability-tier': { width: 1280, height: 800, run: (app) => app.evaluate(`__load('components/lmc/YulorTierDialog.tsx').openYulorTierDialog(), 1`) },
+    'new-session': { width: 1360, height: 850, run: async (app) => {
         await app.evaluate(`[...document.querySelectorAll('[role=button]')].find((node) => /Medium/.test(node.innerText) && node.offsetHeight < 40 && node.getBoundingClientRect().left > 360).click(), 1`);
     } },
-    projects: { width: 1120, height: 700, clip: { x: 0, y: 0, width: 800, height: 500 }, scale: 1.25, run: () => {} },
-    autopilot: { width: 1310, height: 860, clip: { x: 350, y: 260, width: 960, height: 600 }, run: go('/session/s1') },
-    'marketplace-policy': { width: 960, height: 600, run: async (app) => {
+    projects: { width: 1280, height: 800, run: go('/session/s2') },
+    autopilot: { width: 1360, height: 850, run: go('/session/s1') },
+    'marketplace-policy': { width: 1280, height: 800, run: async (app) => {
         await app.evaluate(`__load('settings/LmcSettingsDialog.tsx').openLmcSettings('marketplace'), 1`);
         await app.pause(1500);
         await app.press('marketplace-admin-mode-toggle');
         await app.press('marketplace-audience-image-gen');
     } },
-    'team-usage': { width: 1120, height: 700, run: async (app) => {
+    'team-usage': { width: 1360, height: 850, run: async (app) => {
         await app.evaluate(`__load('components/lmc/UsageDialog.tsx').openUsage(), 1`);
         await app.pause(1500);
         await app.press('usage-scope-team');
         await app.press('usage-period-7days');
-        await app.evaluate(`(() => { let node = document.querySelector('[data-testid="usage-total-card"]'); while (node && !(node.scrollHeight > node.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(node).overflowY))) node = node.parentElement; node.scrollTop = 145; return 1; })()`);
     } },
 };
 
@@ -217,9 +220,10 @@ async function main() {
     const worker = async () => {
         for (let job = jobs.shift(); job; job = jobs.shift()) {
             const { name, dark } = job;
-            const { width, height, run, clip, scale = 1.1 } = SCENES[name];
+            const { width, height, run, clip, scale = 2 } = SCENES[name];
             const app = await openApp({ width, height, scale, dark });
-            const file = path.join(out, `${name}-${dark ? 'dark' : 'light'}.png`);
+            const rawFile = path.join(out, `${name}-${dark ? 'dark' : 'light'}.raw.png`);
+            const file = path.join(out, `${name}-${dark ? 'dark' : 'light'}.webp`);
             try {
                 await run(app);
                 await app.pause(1500);
@@ -227,11 +231,14 @@ async function main() {
                 await app.evaluate('document.activeElement?.blur(), document.querySelector("#error-overlay, #error-toast")?.remove(), 1');
                 await app.page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
                 await app.pause(500);
-                await app.shoot(file, clip);
-                execFileSync('python3', ['-c', 'import sys; from PIL import Image; f = sys.argv[1]; Image.open(f).convert("RGB").quantize(112, method=Image.Quantize.MAXCOVERAGE, kmeans=1, dither=Image.Dither.NONE).save(f, optimize=True)', file]);
+                await app.shoot(rawFile, clip);
+                // True-color 24-bit RGB downsampled from crisp 2x Retina to 1600x1000 WebP (quality 92, zero 8-bit banding).
+                execFileSync('python3', ['-c', 'import sys; from PIL import Image; src, dst = sys.argv[1], sys.argv[2]; im = Image.open(src).convert("RGB"); im.thumbnail((1600, 1000), Image.Resampling.LANCZOS); im.save(dst, "WEBP", quality=92, method=6)', rawFile, file]);
+                fs.rmSync(rawFile, { force: true });
                 console.log(`${path.basename(file)} ${Math.round(fs.statSync(file).size / 1024)} KB`);
             } catch (error) {
-                await app.shoot(file.replace('.png', '.failed.png'));
+                fs.rmSync(rawFile, { force: true });
+                await app.shoot(file.replace('.webp', '.failed.png'));
                 console.error(`${path.basename(file)}: ${error.message}`);
                 process.exitCode = 1;
             } finally {

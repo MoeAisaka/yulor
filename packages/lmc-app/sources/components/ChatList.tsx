@@ -488,15 +488,16 @@ const ChatListInternal = React.memo((props: {
             );
         }
         if (item.type === 'agent-work-group') {
+            const isCompleted = item.completedAt !== null;
             return (
                 <AgentWorkGroupView
                     group={item}
                     metadata={props.metadata}
                     sessionId={props.sessionId}
-                    expanded={isTimelineExpanded(timelineChoices[`${props.sessionId}:${item.id}`])}
+                    expanded={isTimelineExpanded(timelineChoices[`${props.sessionId}:${item.id}`], isCompleted)}
                     onToggle={() => setTimelineChoices(prev => {
                         const key = `${props.sessionId}:${item.id}`;
-                        return { ...prev, [key]: !isTimelineExpanded(prev[key]) };
+                        return { ...prev, [key]: !isTimelineExpanded(prev[key], isCompleted) };
                     })}
                     onAnchorLayoutChange={preserveToolGroupAnchor}
                 />

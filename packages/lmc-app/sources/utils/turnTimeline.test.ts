@@ -61,11 +61,13 @@ describe('per-turn timeline', () => {
 });
 
 describe('D24 process visibility', () => {
-    it('defaults to expanded regardless of lifecycle and preserves explicit choices', () => {
+    it('keeps active turns expanded, auto-collapses completed turns, and preserves explicit choices', () => {
         expect(isTimelineExpanded()).toBe(true);
-        expect(isTimelineExpanded(undefined)).toBe(true);
-        expect(isTimelineExpanded(true)).toBe(true);
-        expect(isTimelineExpanded(false)).toBe(false);
+        expect(isTimelineExpanded(undefined, false)).toBe(true);
+        expect(isTimelineExpanded(undefined, true)).toBe(false);
+        expect(isTimelineExpanded(true, true)).toBe(true);
+        expect(isTimelineExpanded(false, false)).toBe(false);
+        expect(isTimelineExpanded(false, true)).toBe(false);
     });
     it.each(['Bash', 'exec_command'])('shows recent work plus earlier active %s calls and preserves prose', name => {
         const progress: Message = { kind: 'agent-text', id: 'prose', createdAt: 2500, localId: null, text: 'Status update' };

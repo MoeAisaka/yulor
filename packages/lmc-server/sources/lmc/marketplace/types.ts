@@ -175,8 +175,72 @@ export const CustomItemInputSchema = z.object({
 }).strict();
 export type CustomItemInput = z.infer<typeof CustomItemInputSchema>;
 
-export const CustomItemPatchSchema = CustomItemInputSchema.partial().omit({ id: true, kind: true }).strict();
+export const CustomItemPatchSchema = z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    nameEn: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(400).optional(),
+    descriptionEn: z.string().trim().max(400).optional(),
+    category: z.enum(MARKETPLACE_CATEGORIES).optional(),
+    icon: z.string().trim().max(64).optional(),
+    docsUrl: z.string().trim().max(512).optional(),
+    policy: z.enum(MARKETPLACE_POLICIES).optional(),
+    audience: MarketplaceAudienceSchema.optional(),
+    enabled: z.boolean().optional(),
+    mcp: McpSpecSchema.optional(),
+    skill: SkillSpecSchema.optional(),
+    workflow: WorkflowSpecSchema.optional(),
+    context: ContextSpecSchema.optional(),
+    secretValues: z.record(z.string().regex(SAFE_FIELD_KEY_RE), z.string().max(4096)).optional(),
+    /** Optional release / change note recorded in version history when updating this capability. */
+    changeNote: z.string().trim().max(240).optional(),
+}).strict();
 export type CustomItemPatch = z.infer<typeof CustomItemPatchSchema>;
+
+export const MAX_CAPABILITY_VERSIONS = 20;
+
+export const CapabilityRollbackInputSchema = z.object({
+    targetVersion: z.number().int().min(1).max(10_000),
+    changeNote: z.string().trim().max(240).optional(),
+}).strict();
+export type CapabilityRollbackInput = z.infer<typeof CapabilityRollbackInputSchema>;
+
+/** Sanitized non-secret content snapshot stored per capability version. */
+export interface CapabilityVersionSnapshot {
+    name: string;
+    nameEn?: string;
+    description: string;
+    descriptionEn?: string;
+    category: MarketplaceCategory;
+    icon?: string;
+    docsUrl?: string;
+    mcp?: McpSpec;
+    skill?: SkillSpec;
+    workflow?: WorkflowSpec;
+    context?: ContextSpec;
+}
+
+export interface StoredCapabilityVersion {
+    version: number;
+    createdAt: number;
+    actorId: string;
+    actorName?: string;
+    changeNote?: string;
+    rolledBackFromVersion?: number;
+    /** Timestamp when this community snapshot passed review (only approved versions are visible to non-author readers). */
+    approvedAt?: number;
+    snapshot: CapabilityVersionSnapshot;
+}
+
+export interface CapabilityVersionsResponse {
+    itemId: string;
+    scope: 'personal' | 'team' | 'community';
+    kind: MarketplaceKind;
+    currentVersion: number;
+    canEdit: boolean;
+    editableItemId?: string;
+    editableScope?: 'personal' | 'team';
+    versions: StoredCapabilityVersion[];
+}
 
 export const SubscriptionPatchSchema = z.object({
     enabled: z.boolean().optional(),
@@ -266,6 +330,11 @@ export interface StoredCatalogItem {
     workflow?: WorkflowSpec;
     context?: ContextSpec;
     sealedSecretFields?: Record<string, string>;
+    /** Monotonic version counter (1 for initial creation; incremented on substantive edits/rollbacks). */
+    version?: number;
+    changeNote?: string;
+    /** Capped history of sanitized non-secret version snapshots (newest last in storage). */
+    versions?: StoredCapabilityVersion[];
     createdAt: number;
     updatedAt: number;
     createdBy: string;
@@ -287,6 +356,11 @@ export interface StoredMemberCustomItem {
     workflow?: WorkflowSpec;
     context?: ContextSpec;
     sealedSecretFields?: Record<string, string>;
+    /** Monotonic version counter (1 for initial creation; incremented on substantive edits/rollbacks). */
+    version?: number;
+    changeNote?: string;
+    /** Capped history of sanitized non-secret version snapshots (newest last in storage). */
+    versions?: StoredCapabilityVersion[];
     createdAt: number;
     updatedAt: number;
 }
@@ -494,6 +568,11 @@ export interface StoredCommunitySharedItem {
     reviewedAt?: number;
     /** Liker account id -> time of the like. The author can never appear here. */
     likes: Record<string, number>;
+    /** Synced version number from the author's source item (1 when absent on legacy records). */
+    version?: number;
+    changeNote?: string;
+    /** Sanitized community-safe snapshots only (never includes pre-share private history). */
+    versions?: StoredCapabilityVersion[];
     createdAt: number;
     updatedAt: number;
     publishedAt: number | null;
@@ -598,6 +677,13 @@ export interface ResolvedMarketplaceItemView {
     personal?: { communityShare: CommunityShareStateView | null };
     /** Present on `scope: 'community'` items. */
     community?: CommunityItemMetaView;
+    /** Version metadata for user-authored personal, community-shared, and team-published items. */
+    version?: number;
+    versionCount?: number;
+    latestChangeNote?: string;
+    canEdit?: boolean;
+    editableItemId?: string;
+    editableScope?: 'personal' | 'team';
     updatedAt: number | null;
 }
 

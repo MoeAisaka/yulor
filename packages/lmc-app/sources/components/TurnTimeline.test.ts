@@ -89,4 +89,26 @@ describe('TurnTimeline clock isolation', () => {
         expect(elapsed(tree)).toEqual(['0s', '0s']);
         await act(async () => tree.unmount());
     });
+
+    it('renders a bottom collapse affordance when a long completed timeline is manually expanded', async () => {
+        const onCollapse = vi.fn();
+        const messages = Array.from({ length: 6 }, (_, i) =>
+            call(`s${i}`, START + i * 1000, START + (i + 1) * 1000),
+        ).reverse();
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(TurnTimeline as any, {
+                group: { type: 'agent-work-group', id: 'g-done', messages, hasRunning: false, hasPendingPermission: false, startedAt: START, completedAt: START + 7000 },
+                metadata: null,
+                sessionId: 's1',
+                expanded: true,
+                onCollapse,
+                header: React.createElement('View', { testID: 'hdr' }),
+            }));
+        });
+        const footer = tree.root.findByProps({ testID: 'timeline-collapse-footer' });
+        await act(async () => { footer.props.onPress(); });
+        expect(onCollapse).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+    });
 });

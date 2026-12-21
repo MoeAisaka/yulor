@@ -5,6 +5,7 @@ import { WebAlertModal } from './components/WebAlertModal';
 import { WebPromptModal } from './components/WebPromptModal';
 import { CustomModal } from './components/CustomModal';
 import { isModalDismissible } from './modalDismissal';
+import { ImagePreviewLayer, closeImagePreview, isImagePreviewOpen } from '@/components/ImagePreviewModal';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -51,6 +52,7 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const hideAllModals = useCallback(() => {
+        closeImagePreview();
         setState({ modals: [] });
     }, []);
 
@@ -64,6 +66,10 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
     }, [hideModal]);
 
     const dismissTopModal = useCallback(() => {
+        if (isImagePreviewOpen()) {
+            closeImagePreview();
+            return true;
+        }
         const currentModal = state.modals[state.modals.length - 1];
         if (!currentModal) {
             return false;
@@ -131,6 +137,7 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
                     )}
                 </>
             )}
+            <ImagePreviewLayer />
         </ModalContext.Provider>
     );
 }

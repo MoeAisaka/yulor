@@ -54,6 +54,9 @@ import {
     ManagedSecretsOverlay,
     WorkflowRunOverlay,
 } from './MarketplaceOverlay';
+import { VersionPill } from './MarketplaceEditOverlay';
+import { MarketplaceVersionHistoryModal } from './MarketplaceVersionHistoryModal';
+import { hasVersionHistory, resolveEditSource } from './marketplaceVersions';
 import { SettingsSegmentedControl } from './settingsPrimitives';
 import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
 import { useTabPanel } from '@/hooks/useTabPanel';
@@ -212,6 +215,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [previewItem, setPreviewItem] = React.useState<MarketplaceItemView | null>(null);
     const [runWorkflowItem, setRunWorkflowItem] = React.useState<MarketplaceItemView | null>(null);
     const [showCustomCreator, setShowCustomCreator] = React.useState(false);
+    // Kept as opened, so a refresh in the background cannot reset a half-written edit.
+    const [editing, setEditing] = React.useState<{ source: MarketplaceItemView; openedFrom: string } | null>(null);
+    const [versionsItemId, setVersionsItemId] = React.useState<string | null>(null);
     const [audienceItemId, setAudienceItemId] = React.useState<string | null>(null);
     const [showSecretsModal, setShowSecretsModal] = React.useState(false);
     const [showInstalledModal, setShowInstalledModal] = React.useState(false);
@@ -338,6 +344,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         () => (detailItemId ? items.find((i) => i.id === detailItemId) ?? null : null),
         [detailItemId, items],
     );
+    const versionsItem = versionsItemId ? items.find((item) => item.id === versionsItemId) ?? null : null;
+    const startEditing = (item: MarketplaceItemView) => setEditing({ source: resolveEditSource(item, items), openedFrom: item.id });
     const audienceItem = audienceItemId ? items.find((item) => item.id === audienceItemId) ?? null : null;
 
     const visibleItemsAllKinds = React.useMemo(
@@ -983,6 +991,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         </Text>
                                     </View>
                                 ) : null}
+                                {hasVersionHistory(item) && item.version >= 2 ? <VersionPill testID={`marketplace-version-pill-${item.id}`} version={item.version} /> : null}
                                 {inlineHint ? (
                                     <Text
                                         testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
@@ -1978,7 +1987,22 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 onRun={(it) => setRunWorkflowItem(it)}
                 onDelete={handleDeleteCustom}
                 onPolicyChange={handlePolicyChange}
+                onEdit={startEditing}
+                onShowVersions={(it) => setVersionsItemId(it.id)}
             />
+            {versionsItem ? (
+                <MarketplaceVersionHistoryModal
+                    item={versionsItem}
+                    isManager={isAdmin}
+                    onClose={() => { setVersionsItemId(null); setDetailItemId(versionsItem.id); }}
+                    onEdit={() => { setVersionsItemId(null); startEditing(versionsItem); }}
+                    onRestored={() => {
+                        invalidateAllProbes();
+                        noteChange(versionsItem.kind);
+                        return refresh(true);
+                    }}
+                />
+            ) : null}
             <ManagedSecretsOverlay
                 visible={showSecretsModal}
                 managedSecrets={managedSecrets}
@@ -2009,12 +2033,17 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 visible={showCustomCreator}
                 isAdmin={isAdmin}
                 defaultKind={kindTab}
+                editingItem={editing?.source}
                 audienceOptions={audienceOptions.options}
                 onLoadAudienceOptions={audienceOptions.load}
-                onClose={() => setShowCustomCreator(false)}
+                onClose={() => {
+                    setShowCustomCreator(false);
+                    // Back to where the edit began, which then shows the new version.
+                    if (editing) { setDetailItemId(editing.openedFrom); setEditing(null); }
+                }}
                 onCreated={() => {
                     invalidateAllProbes();
-                    noteChange(kindTab);
+                    noteChange(editing?.source.kind ?? kindTab);
                     return refresh(true);
                 }}
             />

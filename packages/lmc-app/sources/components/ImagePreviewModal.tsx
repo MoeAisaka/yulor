@@ -1,18 +1,91 @@
 import * as React from 'react';
 import { Image, Platform, View, useWindowDimensions } from 'react-native';
+import { create } from 'zustand';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Modal } from '@/modal';
+import { BaseModal } from '@/modal/components/BaseModal';
+import { renderOnboardingOverlayPortal } from '@/components/lmc/onboardingPortal';
 import { Text } from './StyledText';
 import { t } from '@/text';
 
-/** Reuse the already resolved/decrypted image; opening a preview never reads another session. */
+type ImagePreviewEntry = { uri: string; label: string };
+
+const useImagePreviewStore = create<{
+    current: ImagePreviewEntry | null;
+    open: (uri: string, label: string) => void;
+    close: () => void;
+}>((set) => ({
+    current: null,
+    open: (uri, label) => set({ current: { uri, label } }),
+    close: () => set({ current: null }),
+}));
+
+/**
+ * Reuse the already resolved/decrypted image in a floating lightbox layer that
+ * sits above any open dialog without unmounting it (preserving scroll position
+ * and form state underneath).
+ */
 export function openImagePreview(uri: string, label: string) {
-    Modal.show({ component: ImagePreviewModal, props: { uri, label } });
+    useImagePreviewStore.getState().open(uri, label);
 }
+
+export function closeImagePreview() {
+    useImagePreviewStore.getState().close();
+}
+
+export function isImagePreviewOpen(): boolean {
+    return useImagePreviewStore.getState().current !== null;
+}
+
+const stopWebEvent = (event: { stopPropagation: () => void }) => event.stopPropagation();
+const webStopHandlers = Platform.OS === 'web'
+    ? { onClick: stopWebEvent, onPointerDown: stopWebEvent, onTouchStart: stopWebEvent }
+    : {};
+
+export const ImagePreviewLayer = React.memo(function ImagePreviewLayer() {
+    const current = useImagePreviewStore((state) => state.current);
+    const close = useImagePreviewStore((state) => state.close);
+
+    if (!current) return null;
+
+    if (Platform.OS === 'web') {
+        return renderOnboardingOverlayPortal(
+            <View
+                testID="image-preview-layer"
+                {...webStopHandlers}
+                style={styles.webOverlay}
+            >
+                <Pressable
+                    testID="image-preview-backdrop"
+                    interaction="none"
+                    accessible={false}
+                    focusable={false}
+                    importantForAccessibility="no"
+                    onPress={close}
+                    style={styles.webBackdrop}
+                />
+                <View style={styles.webContent} {...webStopHandlers}>
+                    <ImagePreviewModal uri={current.uri} label={current.label} onClose={close} />
+                </View>
+            </View>,
+        );
+    }
+
+    return (
+        <BaseModal
+            visible
+            transparent
+            closeOnBackdrop
+            closeOnRequestClose
+            onClose={close}
+        >
+            <ImagePreviewModal uri={current.uri} label={current.label} onClose={close} />
+        </BaseModal>
+    );
+});
 
 type Pose = { scale: number; x: number; y: number };
 const initialPose: Pose = { scale: 1, x: 0, y: 0 };
@@ -50,15 +123,49 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
     }, [uri]);
 
     React.useEffect(() => {
-        if (Platform.OS !== 'web') return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return;
+        const win = typeof globalThis !== 'undefined' ? (globalThis as unknown as { window?: Window }).window : undefined;
+        if (Platform.OS !== 'web' || !win || typeof win.addEventListener !== 'function') return;
+        const swallow = (event: KeyboardEvent) => {
             event.preventDefault();
             event.stopPropagation();
+            event.stopImmediatePropagation?.();
+        };
+        const swallowNextEscapeKeyUp = () => {
+            let cleared = false;
+            const cleanup = () => {
+                if (cleared) return;
+                cleared = true;
+                clearTimeout(timer);
+                win.removeEventListener('keyup', onPendingKeyUp, true);
+            };
+            const onPendingKeyUp = (event: KeyboardEvent) => {
+                if (event.key !== 'Escape') return;
+                swallow(event);
+                cleanup();
+            };
+            // Clean up if window loses focus before keyup fires so a later Escape still works.
+            const timer = setTimeout(cleanup, 1500);
+            win.addEventListener('keyup', onPendingKeyUp, true);
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            swallow(event);
+            // react-native-web ModalContent closes the underlying dialog on Escape keyup;
+            // swallow the matching keyup after this preview unmounts so the dialog stays open.
+            swallowNextEscapeKeyUp();
             onClose();
         };
-        document.addEventListener('keydown', onKeyDown, true);
-        return () => document.removeEventListener('keydown', onKeyDown, true);
+        const onKeyUp = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            swallow(event);
+            onClose();
+        };
+        win.addEventListener('keydown', onKeyDown, true);
+        win.addEventListener('keyup', onKeyUp, true);
+        return () => {
+            win.removeEventListener('keydown', onKeyDown, true);
+            win.removeEventListener('keyup', onKeyUp, true);
+        };
     }, [onClose]);
 
     const update = React.useCallback((next: Pose) => {
@@ -251,7 +358,41 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
 }
 
 const styles = StyleSheet.create({
-    container: { backgroundColor: '#141414', borderRadius: 16, overflow: 'hidden' },
+    webOverlay: {
+        position: 'fixed' as any,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 10600,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.62)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+        pointerEvents: 'auto' as any,
+    } as any,
+    webBackdrop: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+    },
+    webContent: {
+        zIndex: 1,
+    },
+    container: {
+        backgroundColor: '#141414',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+        overflow: 'hidden',
+        ...Platform.select({
+            web: { boxShadow: '0 24px 64px rgba(0, 0, 0, 0.48)' } as any,
+            default: {},
+        }),
+    },
     toolbar: { height: 50, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4 },
     title: { color: 'white', flex: 1, fontSize: 14 },
     button: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },

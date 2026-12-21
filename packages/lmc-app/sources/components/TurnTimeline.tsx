@@ -24,8 +24,8 @@ export function timelineStatusLabel(status: TimelineStatus): string {
     return t(`toolGroup.timeline.${status}`);
 }
 
-export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, expanded, header }: {
-    group: AgentWorkGroupItem; metadata: Metadata | null; sessionId: string; expanded: boolean; header: React.ReactNode;
+export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, expanded, header, onCollapse }: {
+    group: AgentWorkGroupItem; metadata: Metadata | null; sessionId: string; expanded: boolean; header: React.ReactNode; onCollapse?: () => void;
 }) {
     const [showEarlier, setShowEarlier] = React.useState(false);
     const [selected, setSelected] = React.useState<string | null>(null);
@@ -67,12 +67,32 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             </Pressable>,
         );
     }
+    const foldableCount = expandedSelection.items.reduce((sum, item) => (
+        item.type === 'step' ? sum + (item.status === 'completed' ? 1 : 0)
+            : item.type === 'parallel' ? sum + (item.steps.every((s) => s.status === 'completed') ? item.steps.length : 0)
+                : sum
+    ), 0);
+    const collapseFooter = !active && expanded && onCollapse && foldableCount >= 6 ? (
+        <Pressable
+            key="collapse-footer"
+            testID="timeline-collapse-footer"
+            accessibilityRole="button"
+            onPress={onCollapse}
+            style={({ pressed }) => [styles.earlier, styles.collapseFooter, pressed && styles.highlight]}
+        >
+            <Text style={styles.earlierText}>
+                {t('lmc.list.collapse')}
+            </Text>
+        </Pressable>
+    ) : null;
     let lastProcessSectionIndex = -1;
+    let lastFoldableSectionIndex = -1;
     const flush = () => {
         if (!hasHeader && alwaysVisibleRows.length === 0 && foldableRows.length === 0) {
             return;
         }
         const onlyFoldable = !hasHeader && alwaysVisibleRows.length === 0;
+        const hadFoldable = foldableRows.length > 0;
         if (onlyFoldable) {
             sections.push(
                 <SmoothCollapsible key={sectionKey} expanded={expanded} unmountWhenCollapsed>
@@ -95,6 +115,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             );
         }
         lastProcessSectionIndex = sections.length - 1;
+        if (hadFoldable) lastFoldableSectionIndex = lastProcessSectionIndex;
         hasHeader = false;
         alwaysVisibleRows = [];
         foldableRows = [];
@@ -127,6 +148,9 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
         }
     }
     flush();
+    if (collapseFooter && lastFoldableSectionIndex >= 0) {
+        sections.splice(lastFoldableSectionIndex + 1, 0, collapseFooter);
+    }
     if (turnChecklist) {
         // Place the checklist at the bottom of this turn's execution chain, directly
         // above the formal final response text (both while streaming and once completed).
@@ -232,5 +256,6 @@ const styles = StyleSheet.create(theme => ({
     },
     parallelTitle: { paddingHorizontal: 8, fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
     earlier: { minHeight: 28, justifyContent: 'center', marginBottom: 4, borderRadius: 6, paddingHorizontal: 8 },
+    collapseFooter: { marginHorizontal: 16, marginTop: 2, alignSelf: 'flex-start' },
     earlierText: { fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
 }));

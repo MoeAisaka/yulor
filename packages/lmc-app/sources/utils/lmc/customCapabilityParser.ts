@@ -95,9 +95,10 @@ export function tokenizeArgsLine(line: string): string[] {
     return tokenizeShellLine(line);
 }
 
-function formatArgsText(args: string[]): string {
+/** The reverse of `tokenizeArgsLine`. */
+export function formatArgsText(args: string[]): string {
     return args
-        .map((arg) => (/[\s"']/.test(arg) ? `"${arg.replace(/(["\\])/g, '\\$1')}"` : arg))
+        .map((arg) => (/[\s"'\\]/.test(arg) || arg === '' ? `"${arg.replace(/(["\\])/g, '\\$1')}"` : arg))
         .join(' ');
 }
 

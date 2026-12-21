@@ -22,6 +22,8 @@ import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
+import { DialogButton, MarketplaceEditOverlay, VersionPill } from './MarketplaceEditOverlay';
+import { editTarget, hasVersionHistory } from './marketplaceVersions';
 import { DEFAULT_MARKETPLACE_AUDIENCE, formatAudienceBadge, isOutsideAudience } from './marketplaceAudience';
 import {
     createAdminMarketplaceItem,
@@ -440,7 +442,26 @@ export function ItemConfigOverlay({
     );
 }
 
-export function CustomExtensionOverlay({
+interface CustomExtensionOverlayProps {
+    visible: boolean;
+    isAdmin: boolean;
+    defaultKind?: MarketplaceKind;
+    /** Edits this item instead of adding one. For a shared copy, pass the item behind it. */
+    editingItem?: MarketplaceItemView | null;
+    audienceOptions: AudienceOptionsState;
+    onLoadAudienceOptions: () => void;
+    onClose: () => void;
+    /** Also called after an edit was published. */
+    onCreated: () => Promise<void> | void;
+}
+
+export function CustomExtensionOverlay({ editingItem, ...props }: CustomExtensionOverlayProps) {
+    return editingItem
+        ? <MarketplaceEditOverlay key={editingItem.id} item={editingItem} isManager={props.isAdmin} onClose={props.onClose} onSaved={props.onCreated} />
+        : <CreateExtensionOverlay {...props} />;
+}
+
+function CreateExtensionOverlay({
     visible,
     isAdmin,
     defaultKind = 'mcp',
@@ -448,15 +469,7 @@ export function CustomExtensionOverlay({
     onLoadAudienceOptions,
     onClose,
     onCreated,
-}: {
-    visible: boolean;
-    isAdmin: boolean;
-    defaultKind?: MarketplaceKind;
-    audienceOptions: AudienceOptionsState;
-    onLoadAudienceOptions: () => void;
-    onClose: () => void;
-    onCreated: () => Promise<void> | void;
-}) {
+}: Omit<CustomExtensionOverlayProps, 'editingItem'>) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -1502,6 +1515,8 @@ export function ItemDetailOverlay({
     onRun,
     onDelete,
     onPolicyChange,
+    onEdit,
+    onShowVersions,
 }: {
     item: MarketplaceItemView | null;
     isAdmin: boolean;
@@ -1514,6 +1529,8 @@ export function ItemDetailOverlay({
     onRun: (item: MarketplaceItemView) => void;
     onDelete: (item: MarketplaceItemView) => Promise<void> | void;
     onPolicyChange: (item: MarketplaceItemView, policy: MarketplacePolicy) => Promise<void> | void;
+    onEdit?: (item: MarketplaceItemView) => void;
+    onShowVersions?: (item: MarketplaceItemView) => void;
 }) {
     const { theme } = useUnistyles();
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -1690,6 +1707,25 @@ export function ItemDetailOverlay({
                                 </Pressable>
                             );
                         })}
+                    </View>
+                </View>
+            ) : null}
+
+            {hasVersionHistory(item) ? (
+                <View testID="marketplace-detail-version" style={{ gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.divider }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                        <VersionPill testID="marketplace-detail-version-pill" version={item.version} />
+                        <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: item.latestChangeNote ? theme.colors.text : theme.colors.textSecondary, ...Typography.default() }}>
+                            {item.latestChangeNote ?? (item.version > 1 ? (zh ? '这个版本没有更新说明' : 'No change note for this version') : (zh ? '初始版本' : 'First version'))}
+                        </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {editTarget(item) && onEdit ? (
+                            <DialogButton testID="marketplace-detail-edit" icon="create-outline" label={zh ? '编辑 / 发布新版本' : 'Edit / new version'} onPress={() => { onClose(); onEdit(item); }} />
+                        ) : null}
+                        {onShowVersions ? (
+                            <DialogButton testID="marketplace-detail-versions" icon="git-commit-outline" label={zh ? '版本历史' : 'Version history'} onPress={() => { onClose(); onShowVersions(item); }} />
+                        ) : null}
                     </View>
                 </View>
             ) : null}

@@ -61,14 +61,14 @@ export function formatFeedbackAdminNotification(
     const lines: string[] = [
         `### 新产品反馈 · ${categoryLabel}`,
         '',
-        `**标题**：${escapeMarkdownText(titleText)}`,
-        `**提交人**：${escapeMarkdownText(authorLine)}`,
+        `- **标题**：${escapeMarkdownText(titleText)}`,
+        `- **提交人**：${escapeMarkdownText(authorLine)}`,
     ];
     if (excerpt) {
-        lines.push(`**描述**：${escapeMarkdownText(excerpt)}`);
+        lines.push(`- **描述**：${escapeMarkdownText(excerpt)}`);
     }
     if (attCount > 0) {
-        lines.push(`**截图**：附带 ${attCount} 张截图`);
+        lines.push(`- **截图**：附带 ${attCount} 张截图`);
     }
     lines.push('');
     lines.push(

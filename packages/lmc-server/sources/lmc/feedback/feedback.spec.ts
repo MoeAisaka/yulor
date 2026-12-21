@@ -525,7 +525,10 @@ describe('feedback board store and Fastify routes', () => {
             );
             expect(formatted.pushTitle).toBe('新产品反馈 · Bug');
             expect(formatted.pushBody).toContain('Fix [bold] *line* break');
-            expect(formatted.dingtalkMarkdown).toContain('附带 1 张截图');
+            expect(formatted.dingtalkMarkdown).toContain('- **标题**：');
+            expect(formatted.dingtalkMarkdown).toContain('- **提交人**：');
+            expect(formatted.dingtalkMarkdown).toContain('- **描述**：');
+            expect(formatted.dingtalkMarkdown).toContain('- **截图**：附带 1 张截图');
             expect(formatted.dingtalkMarkdown).toContain('\\[bold\\]');
             expect(formatted.dingtalkMarkdown).toContain(ORIGIN);
 

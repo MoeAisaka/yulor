@@ -46,15 +46,22 @@ function isWithinCanonicalDir(root: string, target: string): boolean {
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+class UnsafeInboxDirectoryError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'UnsafeInboxDirectoryError';
+    }
+}
+
 async function assertSafeInboxDirectory(projectRoot: string, dir: string): Promise<void> {
     const lst = await lstat(dir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) {
-        throw new Error('附件收件目录不可使用符号链接');
+        throw new UnsafeInboxDirectoryError('附件收件目录不可使用符号链接');
     }
     const canonRoot = await realpath(projectRoot);
     const canonDir = await realpath(dir);
     if (!isWithinCanonicalDir(canonRoot, canonDir) || canonDir !== join(canonRoot, '.lmc-inbox')) {
-        throw new Error('附件收件目录越界，已拒绝写入');
+        throw new UnsafeInboxDirectoryError('附件收件目录越界，已拒绝写入');
     }
 }
 
@@ -71,10 +78,29 @@ async function writeExclusiveNoFollow(filePath: string, data: Buffer | string, m
 export async function resolveInboxDir(projectPath: string | null | undefined, sessionId: string): Promise<string> {
     if (projectPath && await writable(projectPath)) {
         const dir = join(projectPath, '.lmc-inbox');
-        await mkdir(dir, { recursive: true });
-        await assertSafeInboxDirectory(projectPath, dir);
-        await writeExclusiveNoFollow(join(dir, '.gitignore'), '*\n', 0o644).catch(() => undefined);
-        return dir;
+        try {
+            let existing: Awaited<ReturnType<typeof lstat>> | null = null;
+            try {
+                existing = await lstat(dir);
+            } catch (err) {
+                if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+            }
+            if (!existing) {
+                await mkdir(dir, { recursive: true });
+            }
+            await assertSafeInboxDirectory(projectPath, dir);
+            await writeExclusiveNoFollow(join(dir, '.gitignore'), '*\n', 0o644).catch(() => undefined);
+            return dir;
+        } catch (error) {
+            if (isSharedIsolatedProcess() || !(error instanceof UnsafeInboxDirectoryError)) {
+                throw error;
+            }
+            logger.debug('[inbox] Project .lmc-inbox is a symlink or outside project root; falling back to agent home inbox', {
+                projectPath,
+                dir,
+                reason: error.message,
+            });
+        }
     }
     if (isSharedIsolatedProcess()) {
         throw new Error('共享隔离会话工作目录不可写，已拒绝回落写入宿主机目录');
