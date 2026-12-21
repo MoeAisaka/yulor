@@ -14,7 +14,7 @@ import {
     updateHoverTooltipText,
     type HoverTooltipPlacement,
 } from '@/components/lmc/HoverTooltip';
-import { CompactControlTextContext } from './textLayoutContext';
+import { CompactControlTextContext, InteractiveControlTextContext } from './textLayoutContext';
 
 const COMPACT_CONTROL_ROLES = new Set(['checkbox', 'radio', 'tab', 'switch', 'menuitem']);
 
@@ -192,10 +192,11 @@ export const InteractionPressable = React.memo(React.forwardRef<
                 'yulor-pressed': feedback.pressed ? 'true' : undefined,
             },
         } : {})} />;
+    const element = <InteractiveControlTextContext.Provider value={true}>{pressableElement}</InteractiveControlTextContext.Provider>;
     if (props.accessibilityRole && COMPACT_CONTROL_ROLES.has(props.accessibilityRole)) {
-        return <CompactControlTextContext.Provider value={true}>{pressableElement}</CompactControlTextContext.Provider>;
+        return <CompactControlTextContext.Provider value={true}>{element}</CompactControlTextContext.Provider>;
     }
-    return pressableElement;
+    return element;
 }));
 
 /** Keep legacy opacity controls on the same hover/focus system without changing actions. */
@@ -225,7 +226,7 @@ export const InteractionTouchableOpacity = React.memo(React.forwardRef<
             return rest;
         })()
         : props;
-    return <NativeTouchableOpacity {...forwardedProps} ref={ref}
+    return <InteractiveControlTextContext.Provider value={true}><NativeTouchableOpacity {...forwardedProps} ref={ref}
         {...(Platform.OS === 'web' ? {
             onPressIn: tooltipHandlers ? tooltipHandlers.onPressIn : feedback.onPressIn,
             onPressOut: feedback.onPressOut,
@@ -241,5 +242,5 @@ export const InteractionTouchableOpacity = React.memo(React.forwardRef<
                 'yulor-disabled': disabled ? 'true' : undefined,
                 'yulor-pressed': feedback.pressed ? 'true' : undefined,
             },
-        } : {})} />;
+        } : {})} /></InteractiveControlTextContext.Provider>;
 }));

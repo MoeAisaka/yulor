@@ -11,6 +11,7 @@ import {
     Platform
 } from 'react-native';
 import { AnimatedBlurBackdrop } from '@/components/AnimatedOverlay';
+import { CompactControlTextContext, InteractiveControlTextContext, ModalSelectableTextContext } from '@/components/textLayoutContext';
 
 // On web, stop events from propagating to expo-router's modal overlay
 // which intercepts clicks when it applies pointer-events: none to body
@@ -24,6 +25,20 @@ let openStaticWebModals = 0;
 const staticWebModalAttribute = 'data-lmc-static-modal-open';
 /** Just past the 130ms CSS exit in interaction.css, so the last frame is already transparent. */
 const STATIC_WEB_EXIT_MS = 135;
+
+/**
+ * Text in a dialog can be selected unless it labels a control. Context crosses the portal, so a
+ * dialog rendered from within a button also drops what that button said about its own label.
+ */
+function ModalTextScope({ children }: { children: React.ReactNode }) {
+    return (
+        <ModalSelectableTextContext.Provider value={true}>
+            <InteractiveControlTextContext.Provider value={false}>
+                <CompactControlTextContext.Provider value={false}>{children}</CompactControlTextContext.Provider>
+            </InteractiveControlTextContext.Provider>
+        </ModalSelectableTextContext.Provider>
+    );
+}
 
 interface BaseModalProps {
     visible: boolean;
@@ -126,7 +141,7 @@ export function BaseModal({
                         pointerEvents={visible ? 'auto' : 'none'}
                         style={styles.content}
                     >
-                        {children}
+                        <ModalTextScope>{children}</ModalTextScope>
                     </View>
                 </KeyboardAvoidingView>
             </Modal>
@@ -185,7 +200,7 @@ export function BaseModal({
                         }
                     ]}
                 >
-                    {children}
+                    <ModalTextScope>{children}</ModalTextScope>
                 </Animated.View>
             </KeyboardAvoidingView>
         </Modal>

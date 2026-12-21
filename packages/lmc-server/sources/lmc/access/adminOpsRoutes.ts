@@ -15,6 +15,7 @@ import { sharedActionTarget } from './execution';
 import { dispatchSharedDeviceRun, requireMachineExecution } from './deviceRuns';
 import { memberPolicyStore } from './memberPolicies';
 import { getLiveSessionRuntimeState } from './userTelemetry';
+import { collectControlPlaneServerHealth } from './serverHealth';
 
 const idParamsSchema = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) });
 
@@ -78,8 +79,8 @@ export function resolveAdminSessionTitle(meta: Record<string, unknown> | null): 
     return { title: null, isCustomTitle: false };
 }
 
-async function requireActiveAdmin(request: { userId: string; runtimeScope?: unknown }) {
-    if (request.runtimeScope) {
+async function requireActiveAdmin(request: { userId: string; runtimeScope?: unknown; authKind?: unknown }) {
+    if (request.runtimeScope || request.authKind === 'session') {
         throw new AccessError(403, 'runtime_scope_forbidden', '会话级令牌无权访问管理员运维接口');
     }
     const actor = await db.account.findUnique({
@@ -713,6 +714,28 @@ export function registerAdminOpsRoutes(app: FastifyInstance) {
             }
             log({ module: 'api', level: 'error' }, `Admin batch refresh failed: ${error}`);
             return reply.code(500).send({ error: '批量刷新旧会话失败' });
+        }
+    });
+
+    // GET /v1/lmc/admin/server-health - Read-only control-plane host/container health telemetry (admin & co_admin)
+    app.get('/v1/lmc/admin/server-health', {
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        try {
+            await requireActiveAdmin(request as any);
+            const health = await collectControlPlaneServerHealth({
+                pingDatabase: async () => {
+                    await db.$queryRaw`SELECT 1`;
+                },
+            });
+            return reply.send(health);
+        } catch (error) {
+            if (error instanceof AccessError) {
+                return reply.code(error.status).send({ error: error.message, code: error.code });
+            }
+            log({ module: 'api', level: 'error' }, `Admin server-health probe failed: ${error}`);
+            return reply.code(500).send({ error: '读取控制面服务器健康状态失败' });
         }
     });
 

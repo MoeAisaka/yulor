@@ -7,6 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { StableTabLabel } from './StableTabLabel';
 import { useTactilePop } from '@/hooks/useTactilePop';
 import { t } from '@/text';
 import {
@@ -116,9 +117,7 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
                     >
                         <View style={styles.tabHead}>
                             <Ionicons name={LEADERBOARD_AXIS_ICONS[tab.board]} size={14} color={active ? accent : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.tabLabel, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.tabLabelActive]}>
-                                {leaderboardBoardLabel(tab.board)}
-                            </Text>
+                            <StableTabLabel label={leaderboardBoardLabel(tab.board)} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.tabLabel} />
                             {showHints && tab.leader ? (
                                 <Text numberOfLines={1} style={[styles.tabHint, { color: theme.colors.textSecondary }]}>{tab.leader}</Text>
                             ) : null}
@@ -325,7 +324,6 @@ const styles = StyleSheet.create(() => ({
     tab: { height: 36, paddingHorizontal: 10, borderRadius: 6, justifyContent: 'flex-end' },
     tabHead: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
     tabLabel: { fontSize: 13, lineHeight: 18, ...Typography.default() },
-    tabLabelActive: { ...Typography.default('semiBold') },
     tabHint: { fontSize: 11, lineHeight: 15, maxWidth: 88, ...Typography.default() },
     railUnderline: { bottom: 0, height: 2, borderRadius: 1 },
     tabUnderline: { height: 2, borderRadius: 1, marginHorizontal: 2 },

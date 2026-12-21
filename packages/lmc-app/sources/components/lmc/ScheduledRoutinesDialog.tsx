@@ -838,6 +838,11 @@ export function openScheduledRoutines() {
     });
 }
 
+/** The missions tab itself, for buttons: takes no argument, so a press event is never read as a mission id. */
+export function openMissionsHub() {
+    openMissionsDashboard();
+}
+
 /** Opens straight on the missions tab, with one mission brought to the top. */
 export function openMissionsDashboard(focusMissionId?: string) {
     Modal.show({

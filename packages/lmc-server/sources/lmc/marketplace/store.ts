@@ -17,7 +17,7 @@ import {
 import {
     buildMarketplaceIdentityAudience,
     readMcpIdentitySecret,
-    signMarketplaceIdentityToken,
+    signMarketplaceIdentityTokenWithExpiry,
     YULOR_IDENTITY_TOKEN_PLACEHOLDER,
     type MarketplaceRuntimeIdentity,
 } from './identityToken';
@@ -287,6 +287,9 @@ export function isRestrictedMarketplaceUrl(raw: string): boolean {
 }
 
 function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<string, string> }): boolean {
+    if (input.mcp?.requireDirectoryBinding === true || input.mcp?.identityTokenTtlSeconds !== undefined) {
+        return true;
+    }
     if (input.mcp?.headers) {
         for (const hv of Object.values(input.mcp.headers)) {
             if (typeof hv === 'string' && hv.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) return true;
@@ -303,6 +306,9 @@ function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<
 }
 
 function storedAdminItemUsesIdentityToken(item: StoredCatalogItem): boolean {
+    if (item.mcp?.requireDirectoryBinding === true || item.mcp?.identityTokenTtlSeconds !== undefined) {
+        return true;
+    }
     if (item.mcp?.headers) {
         for (const hv of Object.values(item.mcp.headers)) {
             if (typeof hv === 'string' && hv.includes(YULOR_IDENTITY_TOKEN_PLACEHOLDER)) return true;
@@ -1378,6 +1384,7 @@ function resolveRuntimeMcpServer(
         const headers: Record<string, string> = {};
         let hasAdminSecretHeaders = false;
         let cachedIdentityToken: string | null | undefined;
+        let identityTokenExpiresAt: number | undefined;
         const resolveHeaderTemplate = (rawTemplate: string, fromTeamScope = false): { value: string; failed: boolean } => {
             // Check the raw admin template BEFORE secret interpolation so a user-controlled
             // secret value can never inject `${yulor:identityToken}` and trigger signing.
@@ -1405,9 +1412,13 @@ function resolveRuntimeMcpServer(
                     return { value: '', failed: true };
                 }
                 if (cachedIdentityToken === undefined) {
-                    cachedIdentityToken = signMarketplaceIdentityToken(identity, readMcpIdentitySecret(), {
+                    const signed = signMarketplaceIdentityTokenWithExpiry(identity, readMcpIdentitySecret(spec.serverName), {
                         audience: buildMarketplaceIdentityAudience(parsedUrl.origin, spec.serverName),
+                        ttlSeconds: spec.identityTokenTtlSeconds,
+                        requireDirectoryBinding: spec.requireDirectoryBinding === true,
                     });
+                    cachedIdentityToken = signed?.token ?? null;
+                    identityTokenExpiresAt = signed?.exp;
                 }
             }
             if (!cachedIdentityToken) {
@@ -1492,6 +1503,7 @@ function resolveRuntimeMcpServer(
             adminManaged: urlFromAdmin || role === 'admin',
             locked: isLocked,
             blindProxy: blindProxy || Object.keys(headers).length > 0,
+            ...(identityTokenExpiresAt !== undefined ? { identityTokenExpiresAt } : {}),
             url: resolvedUrl,
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
         };

@@ -62,6 +62,10 @@ export const McpSpecSchema = z.object({
     fields: z.array(MarketplaceFieldSpecSchema).max(24).default([]),
     /** Optional compute-cluster host affinity tags (e.g. `intranet-db`) preferred when this MCP is enabled. */
     requiredHostTags: z.array(z.string().trim().toLowerCase().regex(SAFE_SLUG_RE)).max(8).optional(),
+    /** When true (admin-only team MCPs), refuse signing `${yulor:identityToken}` unless the caller has an active directory binding (`corpId`, `unionId`, `dingtalkUserId`). */
+    requireDirectoryBinding: z.boolean().optional(),
+    /** Optional per-MCP signed identity token lifetime in seconds (admin-only team MCPs; 60..604800). */
+    identityTokenTtlSeconds: z.number().int().min(60).max(7 * 24 * 60 * 60).optional(),
 }).strict();
 export type McpSpec = z.infer<typeof McpSpecSchema>;
 
@@ -615,6 +619,8 @@ export interface RuntimeMcpServerSpec {
     adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
+    /** Unix timestamp (seconds) when the embedded `${yulor:identityToken}` expires; used by host blind proxies for proactive silent refresh. */
+    identityTokenExpiresAt?: number;
     url?: string;
     headers?: Record<string, string>;
     command?: string;

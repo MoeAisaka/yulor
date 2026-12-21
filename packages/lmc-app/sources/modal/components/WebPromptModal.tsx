@@ -153,11 +153,11 @@ export function WebPromptModal({ config, onClose, onConfirm }: WebPromptModalPro
                 style={styles.container}
             >
                 <View style={styles.content}>
-                    <Text style={[styles.title, Typography.default('semiBold')]}>
+                    <Text selectable style={[styles.title, Typography.default('semiBold')]}>
                         {config.title}
                     </Text>
                     {config.message && (
-                        <Text style={[styles.message, Typography.default()]}>
+                        <Text selectable style={[styles.message, Typography.default()]}>
                             {config.message}
                         </Text>
                     )}

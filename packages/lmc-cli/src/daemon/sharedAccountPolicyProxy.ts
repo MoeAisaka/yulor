@@ -69,6 +69,16 @@ import {
     type NmemSharedLookup,
 } from './nmemReadOnlyFirewall';
 import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
+import {
+    applyRefreshedBundleToTargets,
+    createMarketplaceIdentityRefresher,
+    extractIdentityTokenExpirySeconds,
+    headersContainIdentityToken,
+    IDENTITY_TOKEN_REFRESH_LEAD_SECONDS,
+    MAX_REFRESHABLE_MCP_BODY_BYTES,
+    type MarketplaceIdentityRefresher,
+    type RefreshableUpstreamTarget,
+} from '@/modules/marketplace/blindMcpProxy';
 import { createPinnedLookup, isStrictlyPublicIp, resolveAndPinHost, resolvePublicHostViaDoh, type HostLookup } from '@/modules/security/networkSsrfGuard';
 
 export {
@@ -103,6 +113,7 @@ const ALWAYS_STRIPPED_MCP_HEADERS = new Set([
     'upgrade',
     'content-length',
     'authorization',
+    'x-yulor-identity',
     'x-nmem-api-key',
     'x-mem-api-key',
     'x-nmem-space-id',
@@ -302,6 +313,16 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     codexHomeDir?: string;
     /** DNS resolver for member-supplied upstream MCP hosts (tests inject one; defaults to dns.lookup). */
     upstreamHostLookup?: HostLookup;
+    /** Session auth token provider for silent in-memory refresh of short-TTL Marketplace identity tokens. */
+    getAuthToken?: () => string | null | undefined;
+    /** Optional Marketplace runtime fetcher override for deterministic tests. */
+    fetchMarketplaceBundle?: (authToken: string) => Promise<MarketplaceRuntimeBundle | null>;
+    /** Lead time before `exp` (seconds) to proactively refresh short-TTL identity tokens (default: 300s). */
+    identityRefreshLeadSeconds?: number;
+    /** Minimum interval between forced 401 refreshes (ms; default: 3000ms). */
+    identityMinForceIntervalMs?: number;
+    /** Optional clock override for deterministic tests. */
+    nowMs?: () => number;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -1177,24 +1198,21 @@ function defaultAppNameForEngine(engine: SharedAccountEngine): string {
     }
 }
 
-interface ResolvedUpstreamMcpTarget {
-    url: URL;
-    lockedHeaders: Record<string, string>;
-    strippedHeaderNames: Set<string>;
+interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     /** Marketplace item ID when mounted from a Marketplace bundle (used for community invocation attribution). */
     marketplaceItemId?: string;
     /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
     readOnlyNmemSpace?: string;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
     memberNmemSpaces?: NmemMemberSpaces;
-    /**
-     * Host policy routes (incl. nowledge-mem) and Marketplace servers an admin manages may reach the
-     * intranet. Anything else (member custom / community HTTP/SSE MCPs) must resolve to public
-     * addresses only, checked and pinned before every upstream request.
-     */
-    adminManaged?: boolean;
     /** Resolver used for the public-address check; defaults to dns.lookup. */
     hostLookup?: HostLookup;
+}
+
+interface UpstreamIdentityRefreshContext {
+    refresher: MarketplaceIdentityRefresher;
+    leadSeconds: number;
+    nowMs: () => number;
 }
 
 /** The validated address an upstream request is pinned to; null when the target is admin-managed. */
@@ -1364,6 +1382,7 @@ function proxyMcpRequest(
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
     onCommunityMcpInvoke?: (itemId: string) => void,
+    refreshCtx?: UpstreamIdentityRefreshContext,
 ): void {
     const { readOnlyNmemSpace, memberNmemSpaces } = target;
     const route = readOnlyNmemSpace !== undefined
@@ -1382,7 +1401,7 @@ function proxyMcpRequest(
             }
             : null;
     if (!route) {
-        void forwardMcpRequest(req, res, target, engine, undefined, onCommunityMcpInvoke).catch((error) => {
+        void forwardMcpRequest(req, res, target, engine, undefined, onCommunityMcpInvoke, refreshCtx).catch((error) => {
             logger.debug('[sharedAccountPolicyProxy] Upstream MCP route failure:', error);
             sendJson(res, 500, { error: 'proxy_internal_error' });
         });
@@ -1561,20 +1580,43 @@ async function forwardMcpRequest(
     engine: SharedAccountEngine,
     checked?: CheckedNmemRequest,
     onCommunityMcpInvoke?: (itemId: string) => void,
+    refreshCtx?: UpstreamIdentityRefreshContext,
 ): Promise<void> {
     const method = (req.method ?? 'POST').toUpperCase();
     if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
         sendJson(res, 405, { error: 'method_not_allowed' });
         return;
     }
-    // Resolved before any body listener is attached: the unread request body stays buffered meanwhile.
-    const pinned = await pinUpstreamMcpTarget(target);
-    if (!pinned.ok) {
+    if (target.revoked) {
         req.resume();
-        sendUpstreamHostBlocked(res, pinned.detail);
+        sendJson(res, 403, { error: 'upstream_mcp_revoked' });
         return;
     }
-    if (res.destroyed) return;
+
+    const useBufferedRefresh = !checked && target.refreshable && Boolean(refreshCtx);
+    let bufferedBody: Buffer | null = null;
+    if (useBufferedRefresh && refreshCtx) {
+        try {
+            bufferedBody = await readBodyLimited(req, MAX_REFRESHABLE_MCP_BODY_BYTES);
+        } catch (err) {
+            const tooLarge = (err as { statusCode?: number } | null)?.statusCode === 413;
+            sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? 'payload_too_large' : 'invalid_request_body' });
+            return;
+        }
+        const nowSec = Math.floor(refreshCtx.nowMs() / 1000);
+        if (target.identityTokenExpiresAt !== null && target.identityTokenExpiresAt - nowSec < refreshCtx.leadSeconds) {
+            await refreshCtx.refresher.ensureFresh({ force: false, currentExpiresAt: target.identityTokenExpiresAt });
+            if (target.revoked) {
+                sendJson(res, 403, { error: 'upstream_mcp_revoked' });
+                return;
+            }
+            const afterSec = Math.floor(refreshCtx.nowMs() / 1000);
+            if (target.identityTokenExpiresAt !== null && target.identityTokenExpiresAt <= afterSec) {
+                sendJson(res, 503, { error: 'identity_token_refresh_failed' });
+                return;
+            }
+        }
+    }
 
     const trackItemId = method === 'POST' && isCommunityMarketplaceItemId(target.marketplaceItemId)
         ? target.marketplaceItemId
@@ -1583,72 +1625,140 @@ async function forwardMcpRequest(
     let sniffBuf = '';
     let isToolsCall = false;
     if (trackItemId && !checked) {
-        req.on('data', (chunk: Buffer | string) => {
-            if (isToolsCall || sniffedBytes >= 2048) return;
-            const part = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-            sniffBuf += part.slice(0, Math.max(0, 2048 - sniffedBytes));
-            sniffedBytes += Buffer.byteLength(part, 'utf8');
-            if (/"method"\s*:\s*"tools\/call"/.test(sniffBuf)) {
-                isToolsCall = true;
+        if (bufferedBody !== null) {
+            isToolsCall = /"method"\s*:\s*"tools\/call"/.test(bufferedBody.subarray(0, 2048).toString('utf8'));
+        } else {
+            req.on('data', (chunk: Buffer | string) => {
+                if (isToolsCall || sniffedBytes >= 2048) return;
+                const part = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+                sniffBuf += part.slice(0, Math.max(0, 2048 - sniffedBytes));
+                sniffedBytes += Buffer.byteLength(part, 'utf8');
+                if (/"method"\s*:\s*"tools\/call"/.test(sniffBuf)) {
+                    isToolsCall = true;
+                }
+            });
+        }
+    }
+
+    const dispatchAttempt = async (allowRetryOn401: boolean): Promise<void> => {
+        if (target.revoked) {
+            sendJson(res, 403, { error: 'upstream_mcp_revoked' });
+            return;
+        }
+        // Resolved before any streaming body listener is attached: unread body stays buffered meanwhile.
+        const pinned = await pinUpstreamMcpTarget(target);
+        if (!pinned.ok) {
+            if (bufferedBody === null && !checked) req.resume();
+            sendUpstreamHostBlocked(res, pinned.detail);
+            return;
+        }
+        if (res.destroyed) return;
+
+        const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
+        if (bufferedBody !== null && bufferedBody.length > 0 && !checked) {
+            upstreamHeaders['content-length'] = String(bufferedBody.length);
+        }
+        const invalidHeaderName = findInvalidHttpHeaderName(upstreamHeaders);
+        if (invalidHeaderName) {
+            logger.debug(`[sharedAccountPolicyProxy] Refusing upstream MCP request with invalid HTTP header: ${invalidHeaderName}`);
+            sendJson(res, 502, {
+                error: 'invalid_upstream_mcp_headers',
+                header: invalidHeaderName,
+            });
+            return;
+        }
+
+        const prevHeadersSnapshot = allowRetryOn401 ? JSON.stringify(target.lockedHeaders) : '';
+        const transport = target.url.protocol === 'https:' ? https : http;
+        await new Promise<void>((resolveAttempt) => {
+            let settled = false;
+            const finish = () => {
+                if (!settled) {
+                    settled = true;
+                    resolveAttempt();
+                }
+            };
+            let upstreamReq: http.ClientRequest;
+            try {
+                upstreamReq = transport.request(
+                    upstreamMcpRequestOptions(target, method, upstreamHeaders, pinned.pin),
+                    (upstreamRes) => {
+                        const status = upstreamRes.statusCode ?? 502;
+                        if (status === 401 && allowRetryOn401 && useBufferedRefresh && refreshCtx && !res.destroyed) {
+                            upstreamRes.resume();
+                            void refreshCtx.refresher.ensureFresh({ force: true, currentExpiresAt: target.identityTokenExpiresAt }).then(async ({ refreshed }) => {
+                                if (res.destroyed) {
+                                    finish();
+                                    return;
+                                }
+                                if (target.revoked) {
+                                    sendJson(res, 403, { error: 'upstream_mcp_revoked' });
+                                    finish();
+                                    return;
+                                }
+                                const nextHeadersSnapshot = JSON.stringify(target.lockedHeaders);
+                                if (refreshed && nextHeadersSnapshot !== prevHeadersSnapshot) {
+                                    await dispatchAttempt(false);
+                                    finish();
+                                    return;
+                                }
+                                sendJson(res, 401, { error: 'upstream_mcp_unauthorized' });
+                                finish();
+                            }).catch(() => {
+                                if (!res.destroyed) sendJson(res, 401, { error: 'upstream_mcp_unauthorized' });
+                                finish();
+                            });
+                            return;
+                        }
+                        if (trackItemId && isToolsCall && status >= 200 && status < 300) {
+                            onCommunityMcpInvoke?.(trackItemId);
+                        }
+                        const responseHeaders = pickMcpResponseHeaders(upstreamRes);
+                        if (checked?.filterToolsList) {
+                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders);
+                            finish();
+                            return;
+                        }
+                        res.writeHead(status, responseHeaders);
+                        upstreamRes.pipe(res);
+                        upstreamRes.on('end', finish);
+                        upstreamRes.on('error', () => {
+                            if (!res.writableEnded) res.end();
+                            finish();
+                        });
+                    },
+                );
+            } catch (error) {
+                logger.debug('[sharedAccountPolicyProxy] Failed creating upstream MCP request:', error instanceof Error ? error.message : String(error));
+                sendJson(res, 502, { error: 'upstream_mcp_request_failed' });
+                finish();
+                return;
+            }
+
+            upstreamReq.on('error', (error) => {
+                logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
+                sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
+                finish();
+            });
+
+            res.on('close', () => {
+                if (!res.writableEnded) {
+                    upstreamReq.destroy();
+                }
+                finish();
+            });
+
+            if (checked) {
+                upstreamReq.end(checked.body);
+            } else if (bufferedBody !== null) {
+                upstreamReq.end(bufferedBody);
+            } else {
+                req.pipe(upstreamReq);
             }
         });
-    }
+    };
 
-    const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
-    const invalidHeaderName = findInvalidHttpHeaderName(upstreamHeaders);
-    if (invalidHeaderName) {
-        logger.debug(`[sharedAccountPolicyProxy] Refusing upstream MCP request with invalid HTTP header: ${invalidHeaderName}`);
-        sendJson(res, 502, {
-            error: 'invalid_upstream_mcp_headers',
-            header: invalidHeaderName,
-        });
-        return;
-    }
-
-    const transport = target.url.protocol === 'https:' ? https : http;
-    let upstreamReq: http.ClientRequest;
-    try {
-        upstreamReq = transport.request(
-            upstreamMcpRequestOptions(target, method, upstreamHeaders, pinned.pin),
-            (upstreamRes) => {
-                const status = upstreamRes.statusCode ?? 502;
-                if (trackItemId && isToolsCall && status >= 200 && status < 300) {
-                    onCommunityMcpInvoke?.(trackItemId);
-                }
-                const responseHeaders = pickMcpResponseHeaders(upstreamRes);
-                if (checked?.filterToolsList) {
-                    relayReadOnlyToolsList(upstreamRes, res, responseHeaders);
-                    return;
-                }
-                res.writeHead(status, responseHeaders);
-                upstreamRes.pipe(res);
-                upstreamRes.on('error', () => {
-                    if (!res.writableEnded) res.end();
-                });
-            },
-        );
-    } catch (error) {
-        logger.debug('[sharedAccountPolicyProxy] Failed creating upstream MCP request:', error instanceof Error ? error.message : String(error));
-        sendJson(res, 502, { error: 'upstream_mcp_request_failed' });
-        return;
-    }
-
-    upstreamReq.on('error', (error) => {
-        logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
-        sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
-    });
-
-    res.on('close', () => {
-        if (!res.writableEnded) {
-            upstreamReq.destroy();
-        }
-    });
-
-    if (checked) {
-        upstreamReq.end(checked.body);
-    } else {
-        req.pipe(upstreamReq);
-    }
+    await dispatchAttempt(useBufferedRefresh);
 }
 
 function decodeThreadSegment(rawSegment: string): string | null {
@@ -2329,11 +2439,16 @@ export async function startSharedAccountPolicyRuntime(
             continue;
         }
         upstreamMcpTargets.set(serverName, {
+            serverName,
             url: parsedUrl,
             lockedHeaders,
             strippedHeaderNames,
             // Host policy routes (incl. nowledge-mem) are configured by the host owner.
             adminManaged: true,
+            managedByMarketplace: false,
+            identityTokenExpiresAt: null,
+            refreshable: false,
+            revoked: false,
             ...(readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
             ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
                 ? { memberNmemSpaces: { memberSpaceId, ...(memberSharedSpaceId ? { sharedAllSpaceId: memberSharedSpaceId } : {}) } }
@@ -2380,12 +2495,19 @@ export async function startSharedAccountPolicyRuntime(
                 for (const key of Object.keys(lockedHeaders)) {
                     strippedHeaderNames.add(key.toLowerCase());
                 }
+                const identityTokenExpiresAt = extractIdentityTokenExpirySeconds(lockedHeaders, srv.identityTokenExpiresAt);
+                const refreshable = identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
                 upstreamMcpTargets.set(srv.serverName, {
+                    serverName: srv.serverName,
                     url: parsedUrl,
                     lockedHeaders,
                     strippedHeaderNames,
                     ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
                     adminManaged: srv.adminManaged === true,
+                    managedByMarketplace: true,
+                    identityTokenExpiresAt,
+                    refreshable,
+                    revoked: false,
                     ...(opts.upstreamHostLookup ? { hostLookup: opts.upstreamHostLookup } : {}),
                 });
             } else if (srv.transport === 'stdio' && srv.command) {
@@ -2399,6 +2521,29 @@ export async function startSharedAccountPolicyRuntime(
             }
         }
     }
+
+    const identityNowMs = opts.nowMs ?? (() => Date.now());
+    const identityRefreshLeadSeconds = opts.identityRefreshLeadSeconds ?? IDENTITY_TOKEN_REFRESH_LEAD_SECONDS;
+    const identityRefresher = createMarketplaceIdentityRefresher({
+        getAuthToken: opts.getAuthToken,
+        fetchBundle: opts.fetchMarketplaceBundle,
+        leadSeconds: identityRefreshLeadSeconds,
+        minForceIntervalMs: opts.identityMinForceIntervalMs,
+        nowMs: identityNowMs,
+        onBundleRefreshed: (bundle) => applyRefreshedBundleToTargets(upstreamMcpTargets, bundle, ALWAYS_STRIPPED_MCP_HEADERS),
+    });
+    const prevSyncMarketplaceRules = syncMarketplaceRules;
+    syncMarketplaceRules = (nextBundle) => {
+        if (nextBundle) {
+            identityRefresher.applyBundle(nextBundle);
+        }
+        prevSyncMarketplaceRules(nextBundle);
+    };
+    const identityRefreshCtx: UpstreamIdentityRefreshContext = {
+        refresher: identityRefresher,
+        leadSeconds: identityRefreshLeadSeconds,
+        nowMs: identityNowMs,
+    };
 
     let captureTarget: ResolvedCaptureTarget | null = null;
     const agyPluginLinks: ManagedAgyPluginLink[] = [];
@@ -2606,7 +2751,7 @@ export async function startSharedAccountPolicyRuntime(
                 }
                 proxyMcpRequest(req, res, target, opts.engine, (itemId) => {
                     communityInvocationReporter.reportInvoke(itemId, 'mcp');
-                });
+                }, identityRefreshCtx);
                 return;
             }
 

@@ -273,6 +273,7 @@ vi.mock('../MemberManagedSecretsSection', () => ({
 // The nightly-maintenance card renders from this status; a bare `{}` body has no `config`.
 vi.mock('@/sync/adminOpsApi', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/adminOpsApi')>()),
+    fetchAdminServerHealth: vi.fn().mockResolvedValue(null),
     fetchStaleRefreshStatus: vi.fn().mockResolvedValue({
         config: { enabled: false, windowStartHour: 1, windowStartMinute: 15 },
         lastRunDate: null,

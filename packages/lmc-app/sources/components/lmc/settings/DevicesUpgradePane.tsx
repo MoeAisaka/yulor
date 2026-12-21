@@ -62,6 +62,7 @@ import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngin
 import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { useSettingsNavigation } from './settingsNavigation';
 import { PlatformNoticeAdminSection } from './PlatformNoticeAdminSection';
+import { ServerHealthCard } from './ServerHealthCard';
 import {
     SettingsBadge,
     SettingsButton,
@@ -316,6 +317,7 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
 
     return (
         <View>
+            {(canManageDevices || currentAccount.isCoAdmin) && <ServerHealthCard />}
             {!canManageDevices && currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
             {!canManageDevices && currentAccount.isCoAdmin && poolsCard}
             {(memberHasCluster || (currentAccount.isCoAdmin && currentAccount.effectivePolicy?.clusterAccess?.enabled)) && (

@@ -17,6 +17,7 @@ import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLim
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
 import { UpgradeManager } from '@/runtime/upgradeManager';
 import { stageRelease, activateRelease, latestVersion, rollbackRelease } from '@/runtime/releaseInstaller';
+import { startReleaseRetentionLoop } from '@/runtime/releaseRetention';
 import { AUTO_UPGRADE, checkEngineUpgrades } from '@/runtime/autoUpgrade';
 import { decideRefresh } from '@/runtime/refreshDecision';
 import { runtimeVersion, runsSelectedAgent, readRuntimeSelection, refreshSupported, claudeExecutable, codexExecutable } from '@/runtime/managedRuntime';
@@ -2400,11 +2401,13 @@ export async function startDaemon(): Promise<void> {
       });
     };
 
+    let triggerReleaseRetention: (() => void) | undefined;
     const upgradeManager = new UpgradeManager(configuration.lmcHomeDir, {
       ready: () => runsSelectedAgent(),
       stage: stageRelease,
       activate: async release => {
         await activateRelease(release);
+        triggerReleaseRetention?.();
         if (release.engine === 'agent' && !runsSelectedAgent()) {
           scheduleAgentHandoff();
         }
@@ -2499,6 +2502,23 @@ export async function startDaemon(): Promise<void> {
     const autoUpgradeFirst=setTimeout(autoUpgrade,AUTO_UPGRADE.firstCheckMs);autoUpgradeFirst.unref();
     const autoUpgradeTimer=setInterval(autoUpgrade,AUTO_UPGRADE.intervalMs);autoUpgradeTimer.unref();
 
+    const releaseRetention = startReleaseRetentionLoop({
+      lmcHomeDir: configuration.lmcHomeDir,
+      isUpgradeActive: async () => {
+        const job = (await upgradeManager.status()).job;
+        return Boolean(job && (job.state === 'installing' || job.state === 'activating'));
+      },
+      onReport: (trigger, report) => {
+        if (report.removed.length > 0 || report.errors.length > 0) {
+          logger.info(`[RETENTION] ${trigger} 清理完成: removed=${report.removed.length}, keptProtected=${report.keptProtected}, keptRecent=${report.keptRecent}, skippedLive=${report.skippedActiveProcess}, errors=${report.errors.length}`);
+        } else if (report.skippedReason) {
+          logger.debug(`[RETENTION] ${trigger} 已跳过: ${report.skippedReason}`);
+        }
+      },
+      onError: (trigger, error) => logger.warn(`[RETENTION] ${trigger} 历史版本清理失败`, error),
+    });
+    triggerReleaseRetention = releaseRetention.triggerAfterUpgrade;
+
     let restartOnStaleVersionAndHeartbeat: ReturnType<typeof setInterval> | undefined;
     handoffToSelectedAgent = async () => {
       if (shuttingDown) return;
@@ -2512,6 +2532,7 @@ export async function startDaemon(): Promise<void> {
       clearInterval(upgradeTimer);
       clearTimeout(autoUpgradeFirst);
       clearInterval(autoUpgradeTimer);
+      await releaseRetention.stop();
 
       // Release ownership BEFORE spawning the new daemon. Otherwise the spawned
       // `lmc daemon start` reads our still-present daemon.state.json, sees
@@ -2646,6 +2667,10 @@ export async function startDaemon(): Promise<void> {
         clearInterval(restartOnStaleVersionAndHeartbeat);
         logger.debug('[DAEMON RUN] Health check interval cleared');
       }
+      clearInterval(upgradeTimer);
+      clearTimeout(autoUpgradeFirst);
+      clearInterval(autoUpgradeTimer);
+      await releaseRetention.stop();
 
       // Update daemon state before shutting down
       await apiMachine.updateDaemonState((state: DaemonState | null) => ({

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import Svg, { Circle, Defs, LinearGradient, Path, Polygon, Stop } from 'react-native-svg';
+import Svg, { Defs, LinearGradient, Path, Polygon, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -147,19 +147,30 @@ export function TrophyCabinet({ items, columns = 4 }: { items: readonly Leaderbo
     );
 }
 
+/**
+ * The gauge arc in viewBox units: a half circle standing on a flat baseline, with the same margin
+ * on every side. Flat ends keep track and fill flush: a round cap would hang below the baseline,
+ * leaving a grey stub beside a nearly full arc and a gold dot on an empty one.
+ */
+const GAUGE = { r: 42, stroke: 7, margin: 4.5 } as const;
+const GAUGE_BASE = GAUGE.margin + GAUGE.stroke / 2 + GAUGE.r;
+const GAUGE_WIDTH = 2 * GAUGE_BASE;
+const GAUGE_HEIGHT = GAUGE_BASE + GAUGE.margin;
+const GAUGE_ARC = `M${GAUGE_BASE - GAUGE.r},${GAUGE_BASE} A${GAUGE.r},${GAUGE.r} 0 0 1 ${GAUGE_BASE + GAUGE.r},${GAUGE_BASE}`;
+
 /** Semicircular Crystal Purity gauge with the CP figure and its B/T · H breakdown. */
 export function PurityGauge({ purity, breakdown, size = 168 }: { purity: number; breakdown: string | null; size?: number }) {
     const { theme } = useUnistyles();
     const palette = leaderboardV3Palette(theme);
     const id = `cp${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const ratio = Math.max(0, Math.min(1, Number.isFinite(purity) ? purity : 0));
-    const r = 42;
-    const length = Math.PI * r;
-    const height = Math.round(size * 0.56);
+    const length = Math.PI * GAUGE.r;
+    const scale = size / GAUGE_WIDTH;
+    const height = Math.round(GAUGE_HEIGHT * scale);
     return (
         <View testID="leaderboard-purity-gauge" accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(ratio * 100) }} style={styles.gauge}>
             <View style={{ width: size, height }}>
-                <Svg width={size} height={height} viewBox="0 0 100 56">
+                <Svg width={size} height={height} viewBox={`0 0 ${GAUGE_WIDTH} ${GAUGE_HEIGHT}`}>
                     <Defs>
                         <LinearGradient id={id} x1="0" y1="0" x2="1" y2="0">
                             <Stop offset="0" stopColor={palette.metals.gold.lo} />
@@ -167,12 +178,13 @@ export function PurityGauge({ purity, breakdown, size = 168 }: { purity: number;
                             <Stop offset="1" stopColor={palette.metals.gold.hi} />
                         </LinearGradient>
                     </Defs>
-                    <Path d={`M8,50 A${r},${r} 0 0 1 92,50`} fill="none" stroke={palette.frostBorder} strokeWidth={7} strokeLinecap="round" />
-                    <Path d={`M8,50 A${r},${r} 0 0 1 92,50`} fill="none" stroke={`url(#${id})`} strokeWidth={7} strokeLinecap="round" {...arcDash(length, ratio)} {...PROGRESS_ARC} />
-                    <Circle cx={50} cy={50} r={2} fill={palette.champagne} />
+                    <Path d={GAUGE_ARC} fill="none" stroke={palette.frostBorder} strokeWidth={GAUGE.stroke} strokeLinecap="butt" />
+                    {ratio > 0 ? (
+                        <Path d={GAUGE_ARC} fill="none" stroke={`url(#${id})`} strokeWidth={GAUGE.stroke} strokeLinecap="butt" {...arcDash(length, ratio)} {...PROGRESS_ARC} />
+                    ) : null}
                 </Svg>
-                <View style={styles.gaugeCenter} pointerEvents="none">
-                    <Text style={[styles.gaugeValue, { color: theme.colors.text }]}>{`CP ${Math.round(ratio * 100)}%`}</Text>
+                <View style={[styles.gaugeCenter, { bottom: Math.round(GAUGE.margin * scale) + 6 }]} pointerEvents="none">
+                    <Text style={[styles.gaugeValue, size < 160 && styles.gaugeValueSmall, { color: theme.colors.text }]}>{`CP ${Math.round(ratio * 100)}%`}</Text>
                 </View>
             </View>
             {breakdown ? <Text testID="leaderboard-profile-purity" style={[styles.gaugeText, { color: theme.colors.textSecondary }]}>{breakdown}</Text> : null}
@@ -191,7 +203,8 @@ const styles = StyleSheet.create(() => ({
     tileHint: { fontSize: 11, lineHeight: 14, textAlign: 'center', ...Typography.default() },
     tileTrack: { alignSelf: 'stretch', height: 3, borderRadius: 2, flexDirection: 'row', overflow: 'hidden', marginHorizontal: 4 },
     gauge: { alignItems: 'center', gap: 6 },
-    gaugeCenter: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center' },
+    gaugeCenter: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
     gaugeValue: { fontSize: 20, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    gaugeValueSmall: { fontSize: 16, lineHeight: 22 },
     gaugeText: { fontSize: 12, lineHeight: 16, textAlign: 'center', ...Typography.default() },
 }));

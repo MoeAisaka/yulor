@@ -10,6 +10,7 @@ import { getDateLocale, t } from '@/text';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { uiStableGutter } from '@/components/ui/tokens';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { StableTabLabel } from './leaderboard/StableTabLabel';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
 import { playListSwap } from '@/utils/lmc/sessionListMotion';
@@ -351,9 +352,7 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
                         onPress={() => onChange(option)}
                         style={[styles.segment, { backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent' }]}
                     >
-                        <Text numberOfLines={1} style={[styles.segmentText, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.segmentTextActive]}>
-                            {label(option)}
-                        </Text>
+                        <StableTabLabel label={label(option)} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.segmentText} />
                     </Pressable>
                 );
             })}
@@ -549,7 +548,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                 onPress={() => { setTopDeptId(chip.topDeptId); setDrawerId(null); }}
                                 style={[styles.chip, { backgroundColor: active ? colors.subtle : 'transparent' }]}
                             >
-                                <Text numberOfLines={1} style={[styles.chipText, { color: active ? theme.colors.text : theme.colors.textSecondary }, active && styles.segmentTextActive]}>{chip.label}</Text>
+                                <StableTabLabel label={chip.label} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.chipText} />
                                 <Text style={[styles.chipCount, { color: theme.colors.textSecondary }]}>{chip.count}</Text>
                             </Pressable>
                         );
@@ -712,7 +711,6 @@ const styles = StyleSheet.create(() => ({
     segmentThumb: { top: 2, height: 28, borderRadius: 8 },
     segment: { height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
-    segmentTextActive: { ...Typography.default('semiBold') },
     formulaButton: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chips: { gap: 4, paddingRight: 4 },
     horizontalScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },

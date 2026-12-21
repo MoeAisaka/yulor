@@ -98,6 +98,7 @@ import {
     renderMarketplaceSessionPromptBlocks,
     saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
+import { startOwnerMarketplaceBlindProxy, type OwnerMarketplaceBlindProxy } from '@/modules/marketplace/blindMcpProxy';
 import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
 import {
@@ -598,12 +599,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         lkgSnapshotSaved = true;
     };
     let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
+    const sharedAuthTokenGetter = sharedRuntime
+        ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
+        : undefined;
     if (policyAccountId) {
         try {
             sharedPolicyRuntime = await startSharedAccountPolicyRuntime({
                 accountId: policyAccountId,
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
+                getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
                 lmcHomeDir: configuration.lmcHomeDir,
@@ -621,6 +626,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 accountId: policyAccountId,
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
+                getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
                 lmcHomeDir: configuration.lmcHomeDir,
@@ -655,19 +661,37 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         });
     }
     let ownerDirectSqlBridge: DirectSqlMcpBridge | null = null;
+    let ownerBlindMcpProxy: OwnerMarketplaceBlindProxy | null = null;
+    const ownerAuthTokenGetter = () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null);
     if (!effectiveIsolatedSharedAccount && marketplaceBundle) {
         try {
             ownerDirectSqlBridge = await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers));
+            ownerBlindMcpProxy = await startOwnerMarketplaceBlindProxy({
+                servers: marketplaceBundle.mcpServers,
+                engine: 'claude',
+                getAuthToken: ownerAuthTokenGetter,
+            });
         } catch (bridgeErr) {
+            await ownerDirectSqlBridge?.stop().catch(() => {});
+            await ownerBlindMcpProxy?.stop().catch(() => {});
+            ownerDirectSqlBridge = null;
+            ownerBlindMcpProxy = null;
             const fallbackLkg = process.env.HAPPY_AUTO_RELOAD_MCP === '1' && !rolledBackToLkg
                 ? loadLastKnownGoodMcpSnapshot(session.sessionId)
                 : null;
             if (!fallbackLkg) throw bridgeErr;
-            logger.warn('[claude] Auto-reload SQL MCP bridge failed; rolling back to LKG MCP allowlist', bridgeErr);
+            logger.warn('[claude] Auto-reload owner MCP bridge failed; rolling back to LKG MCP allowlist', bridgeErr);
             marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
             rolledBackToLkg = true;
             ownerDirectSqlBridge = marketplaceBundle
                 ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
+                : null;
+            ownerBlindMcpProxy = marketplaceBundle
+                ? await startOwnerMarketplaceBlindProxy({
+                    servers: marketplaceBundle.mcpServers,
+                    engine: 'claude',
+                    getAuthToken: ownerAuthTokenGetter,
+                })
                 : null;
         }
     }
@@ -677,7 +701,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     }
     const ownerMarketplaceMcpServers = !effectiveIsolatedSharedAccount && marketplaceBundle
         ? buildMarketplaceDirectMcpMap([
-            ...marketplaceBundle.mcpServers,
+            ...(ownerBlindMcpProxy ? ownerBlindMcpProxy.rewrittenServers : marketplaceBundle.mcpServers),
             ...(ownerDirectSqlBridge?.httpServers ?? []),
         ])
         : {};
@@ -712,6 +736,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
                         actorRole: 'admin',
                     }) || undefined;
+                    ownerBlindMcpProxy?.updateBundle(nextBundle);
                     if (currentSession) {
                         currentSession.marketplaceCatalogPrompt = ownerMarketplaceCatalogPrompt;
                     }
@@ -1478,6 +1503,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);
             liveMissionRuntime?.dispose();
             happyServer.stop();
+            await ownerBlindMcpProxy?.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
@@ -1736,6 +1762,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Stop Happy MCP server
     happyServer.stop();
+    await ownerBlindMcpProxy?.stop();
     await ownerDirectSqlBridge?.stop();
     await sharedPolicyRuntime?.stop();
     agentMail.stop();

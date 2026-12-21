@@ -113,6 +113,8 @@ export interface RuntimeMcpServerSpec {
     adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
+    /** Unix timestamp (seconds) when an embedded `${yulor:identityToken}` expires. */
+    identityTokenExpiresAt?: number;
     url?: string;
     headers?: Record<string, string>;
     command?: string;

@@ -71,6 +71,10 @@ import {
   syncOwnerAgyMarketplaceMcpConfig,
 } from '@/modules/marketplace/marketplaceRuntime';
 import {
+  startOwnerMarketplaceBlindProxy,
+  type OwnerMarketplaceBlindProxy,
+} from '@/modules/marketplace/blindMcpProxy';
+import {
   resolveSharedAccountOverrideForSession,
   startSharedAccountPolicyRuntime,
 } from '@/daemon/sharedAccountPolicyProxy';
@@ -563,11 +567,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let marketplaceNeedsRecovery = initialMarketplaceFetch.fetchFailed;
   // Servers Yulor wrote into the owner's agy config. A shared session reads them from its policy runtime.
   let ownerMountedMcpServers: string[] = [];
+  let ownerBlindMcpProxy: OwnerMarketplaceBlindProxy | null = null;
+  const ownerAuthTokenGetter = () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null);
+  const sharedAuthTokenGetter = sharedRuntime
+    ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
+    : undefined;
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
         accountUsername: sharedRuntime?.accountUsername,
         marketplaceBundle,
+        getAuthToken: sharedAuthTokenGetter,
         workspaceDir: sharedRuntime ? process.cwd() : undefined,
         engine: 'agy',
         lmcHomeDir: configuration.lmcHomeDir,
@@ -579,7 +589,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
       workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
     });
-    ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+    ownerBlindMcpProxy = await startOwnerMarketplaceBlindProxy({
+      servers: marketplaceBundle.mcpServers,
+      engine: 'agy',
+      getAuthToken: ownerAuthTokenGetter,
+    });
+    const ownerMcpServers = ownerBlindMcpProxy ? ownerBlindMcpProxy.rewrittenServers : marketplaceBundle.mcpServers;
+    ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(
+      { mcpServers: ownerMcpServers },
+      join(os.homedir(), '.gemini', 'config', 'mcp_config.json'),
+    );
   }
   const ownerDirectSqlServers = !policyAccountId && marketplaceBundle
     ? extractDirectSqlMcpServers(marketplaceBundle.mcpServers)
@@ -649,6 +668,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
               actorRole: 'admin',
             });
+            ownerBlindMcpProxy?.updateBundle(nextBundle);
           } else {
             sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
             agyIsolation?.syncMarketplaceRules(nextBundle);
@@ -1240,7 +1260,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       await backend.closeForHandoff().catch(() => {});
       marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
       if (!policyAccountId && marketplaceBundle) {
-        ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(marketplaceBundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+        const prevOwnerBlind = ownerBlindMcpProxy;
+        const nextOwnerBlind = await startOwnerMarketplaceBlindProxy({
+          servers: marketplaceBundle.mcpServers,
+          engine: 'agy',
+          getAuthToken: ownerAuthTokenGetter,
+        });
+        ownerBlindMcpProxy = nextOwnerBlind;
+        const rolledBackOwnerMcps = nextOwnerBlind ? nextOwnerBlind.rewrittenServers : marketplaceBundle.mcpServers;
+        ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(
+          { mcpServers: rolledBackOwnerMcps },
+          join(os.homedir(), '.gemini', 'config', 'mcp_config.json'),
+        );
+        void prevOwnerBlind?.stop().catch(() => {});
       } else if (agyIsolation && marketplaceBundle) {
         agyIsolation.syncMarketplaceRules(marketplaceBundle);
         agyIsolation.syncWorkspaceMcpConfig();
@@ -1349,7 +1381,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                   skillDirs: [join(hostAgyCliDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
                   workflowDirs: [join(hostAgyCliDir, 'global_workflows')],
                 });
-                ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(recovered.bundle, join(os.homedir(), '.gemini', 'config', 'mcp_config.json'));
+                const prevOwnerBlind = ownerBlindMcpProxy;
+                const nextOwnerBlind = await startOwnerMarketplaceBlindProxy({
+                  servers: recovered.bundle.mcpServers,
+                  engine: 'agy',
+                  getAuthToken: ownerAuthTokenGetter,
+                });
+                ownerBlindMcpProxy = nextOwnerBlind;
+                const recoveredOwnerMcps = nextOwnerBlind ? nextOwnerBlind.rewrittenServers : recovered.bundle.mcpServers;
+                ownerMountedMcpServers = syncOwnerAgyMarketplaceMcpConfig(
+                  { mcpServers: recoveredOwnerMcps },
+                  join(os.homedir(), '.gemini', 'config', 'mcp_config.json'),
+                );
+                void prevOwnerBlind?.stop().catch(() => {});
                 refreshGroupSafeAccess(recovered.bundle);
                 ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(recovered.bundle, {
                   actorRole: 'admin',
@@ -1367,6 +1411,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                     accountId: policyAccountId,
                     accountUsername: sharedRuntime.accountUsername,
                     marketplaceBundle: recovered.bundle,
+                    getAuthToken: sharedAuthTokenGetter,
                     workspaceDir: process.cwd(),
                     engine: 'agy',
                     lmcHomeDir: configuration.lmcHomeDir,
@@ -1501,6 +1546,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         reconnectionHandle?.cancel();
         liveMissionRuntime?.dispose();
         happyServer.stop();
+        void ownerBlindMcpProxy?.stop();
         void sharedPolicyRuntime?.stop();
         if (process.stdin.isTTY) {
           try { process.stdin.setRawMode(false); } catch {}

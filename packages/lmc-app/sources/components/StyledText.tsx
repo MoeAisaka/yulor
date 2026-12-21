@@ -1,7 +1,7 @@
 import React from 'react';
 import { Text as RNText, TextProps as RNTextProps, StyleProp, TextStyle, StyleSheet, Platform } from 'react-native';
 import { Typography } from '@/constants/Typography';
-import { CompactControlTextContext } from './textLayoutContext';
+import { CompactControlTextContext, InteractiveControlTextContext, ModalSelectableTextContext } from './textLayoutContext';
 
 interface StyledTextProps extends RNTextProps {
   /**
@@ -10,12 +10,14 @@ interface StyledTextProps extends RNTextProps {
    */
   useDefaultTypography?: boolean;
   /**
-   * Whether the text should be selectable. Defaults to false.
+   * Whether the text should be selectable. Left out, it is false, except for informational
+   * text in a popup modal, which is selectable; button labels there are not.
    */
   selectable?: boolean;
 }
 
-const TextTypographyContext = React.createContext(false);
+/** Set by an enclosing Text: whether that text is selectable. Null outside any Text. */
+const ParentTextContext = React.createContext<'selectable' | 'fixed' | null>(null);
 
 export const BODY_LINE_HEIGHT_RATIO = 1.75;
 
@@ -29,11 +31,17 @@ function flattenStyle(style: unknown): TextStyle | undefined {
 export const Text = React.forwardRef<RNText, StyledTextProps>(function StyledText({
   style,
   useDefaultTypography = true,
-  selectable = false,
+  selectable,
   ...props
 }, ref) {
-  const nested = React.useContext(TextTypographyContext);
+  const parentText = React.useContext(ParentTextContext);
+  const nested = parentText !== null;
   const inCompactControl = React.useContext(CompactControlTextContext);
+  const inInteractiveControl = React.useContext(InteractiveControlTextContext);
+  const inModalSelectable = React.useContext(ModalSelectableTextContext);
+  // A span follows the text around it; standalone text with its own onPress is a button.
+  const effectiveSelectable = selectable ?? (inModalSelectable && !inCompactControl && !inInteractiveControl
+    && (nested ? parentText === 'selectable' : !props.onPress));
   const flat = flattenStyle(style);
   const weight = flat?.fontWeight;
   const numericWeight = typeof weight === 'number' ? weight : typeof weight === 'string' && /^\d+$/.test(weight) ? Number(weight) : NaN;
@@ -53,14 +61,14 @@ export const Text = React.forwardRef<RNText, StyledTextProps>(function StyledTex
   const defaultStyle = useDefaultTypography && (!nested || Platform.OS !== 'web') ? Typography.default(face) : {};
 
   return (
-    <TextTypographyContext.Provider value={true}>
+    <ParentTextContext.Provider value={effectiveSelectable ? 'selectable' : 'fixed'}>
     <RNText
       ref={ref}
       style={[defaultStyle, bodyLineHeightStyle, style]}
-      selectable={selectable}
+      selectable={effectiveSelectable}
       {...props}
     />
-    </TextTypographyContext.Provider>
+    </ParentTextContext.Provider>
   );
 });
 

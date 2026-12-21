@@ -1972,4 +1972,216 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(bundleOver.summary.contextCharsTotal).toBeLessThanOrEqual(65_536);
         expect(ctx1.id).toBeTruthy();
     });
+
+    it('supports per-gateway LMC_MCP_IDENTITY_SECRETS_JSON, extended directory org claims, requireDirectoryBinding, and short TTL without mcpRevision churn', async () => {
+        const prevSecret = process.env.LMC_MCP_IDENTITY_SECRET;
+        const prevSecretsJson = process.env.LMC_MCP_IDENTITY_SECRETS_JSON;
+        const defaultSecret = 'default-shared-mcp-secret-0123456789abcdef0123';
+        const dedicatedSecret = 'dedicated-gateway-secret-fedcba9876543210fedc';
+        process.env.LMC_MCP_IDENTITY_SECRET = defaultSecret;
+        process.env.LMC_MCP_IDENTITY_SECRETS_JSON = JSON.stringify({
+            'gateway-dedicated': dedicatedSecret,
+            'gateway-broken': 'too-short',
+        });
+
+        let boundMode: 'bound' | 'unbound' = 'bound';
+        const { createHmac } = await import('node:crypto');
+        const app = Fastify();
+        registerMarketplaceRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            loadAccountIdentity: async (userId) => ({
+                accountId: userId,
+                username: 'alice',
+                displayName: 'Alice Lin',
+                role: ACCOUNTS[userId]?.role ?? 'member',
+                corpId: boundMode === 'bound' ? 'corp_example_001' : null,
+                unionId: boundMode === 'bound' ? 'union_example_alice' : null,
+                dingtalkUserId: boundMode === 'bound' ? 'emp_1001' : null,
+                dingtalkOffboarded: false,
+                dingtalkCheckedAt: 1797800000,
+                deptIds: ['110', 120, 'invalid', 110],
+                primaryDeptId: '110',
+                topDeptId: '100',
+                topDeptName: 'Engineering',
+                deptPath: 'Engineering / Platform',
+                deptAncestorIds: ['110', '100'],
+                deptOverridden: true,
+            }),
+        });
+
+        try {
+            // co_admin cannot set requireDirectoryBinding or identityTokenTtlSeconds
+            const coAdminDenied = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/admin/items',
+                headers: { authorization: 'Bearer coadmin-web-token', origin: ORIGIN },
+                payload: {
+                    id: 'coadmin-ttl-probe',
+                    kind: 'mcp',
+                    name: 'CoAdmin TTL Probe',
+                    description: 'Should fail',
+                    category: 'custom',
+                    policy: 'default_on',
+                    mcp: {
+                        serverName: 'coadmin-ttl-probe',
+                        transport: 'http',
+                        url: 'http://10.10.0.70/api/mcp',
+                        requireDirectoryBinding: true,
+                        identityTokenTtlSeconds: 1800,
+                        fields: [],
+                    },
+                },
+            });
+            expect(coAdminDenied.statusCode).toBe(403);
+
+            // Admin creates three team MCPs: dedicated secret + short TTL, default fallback secret, and misconfigured map entry
+            for (const item of [
+                {
+                    id: 'gateway-dedicated',
+                    serverName: 'gateway-dedicated',
+                    url: 'http://10.10.0.85/api/mcp',
+                    requireDirectoryBinding: true,
+                    identityTokenTtlSeconds: 1800,
+                },
+                {
+                    id: 'gateway-fallback',
+                    serverName: 'gateway-fallback',
+                    url: 'http://10.10.0.86/api/mcp',
+                    requireDirectoryBinding: false,
+                },
+                {
+                    id: 'gateway-broken',
+                    serverName: 'gateway-broken',
+                    url: 'http://10.10.0.87/api/mcp',
+                    requireDirectoryBinding: false,
+                },
+            ]) {
+                const res = await app.inject({
+                    method: 'POST',
+                    url: '/v1/lmc/marketplace/admin/items',
+                    headers: { authorization: 'Bearer admin-web-token', origin: ORIGIN },
+                    payload: {
+                        id: item.id,
+                        kind: 'mcp',
+                        name: item.id,
+                        description: 'Team gateway',
+                        category: 'engineering',
+                        policy: 'default_on',
+                        mcp: {
+                            serverName: item.serverName,
+                            transport: 'http',
+                            url: item.url,
+                            headers: { 'X-Yulor-Identity': '${yulor:identityToken}' },
+                            requireDirectoryBinding: item.requireDirectoryBinding,
+                            ...(item.identityTokenTtlSeconds ? { identityTokenTtlSeconds: item.identityTokenTtlSeconds } : {}),
+                            fields: [],
+                        },
+                    },
+                });
+                expect(res.statusCode).toBe(200);
+            }
+
+            const rtRes1 = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            });
+            expect(rtRes1.statusCode).toBe(200);
+            const bundle1 = rtRes1.json();
+
+            const ded = bundle1.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-dedicated');
+            const fb = bundle1.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-fallback');
+            const broken = bundle1.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-broken');
+            expect(ded).toBeDefined();
+            expect(fb).toBeDefined();
+            // Explicitly mapped short secret in JSON MUST fail closed and NEVER fall back to defaultSecret
+            expect(broken).toBeUndefined();
+
+            // Verify no Authorization header is added and X-Yulor-Identity verifies strictly with dedicatedSecret
+            expect(ded.headers.Authorization).toBeUndefined();
+            const verifyToken = (raw: string, expectedSecret: string) => {
+                const parts = raw.split('.');
+                expect(parts).toHaveLength(3);
+                expect(parts[0]).toBe('yulor_id_v1');
+                const expectedSig = createHmac('sha256', expectedSecret)
+                    .update(`${parts[0]}.${parts[1]}`, 'ascii')
+                    .digest('base64')
+                    .replace(/\+/g, '-')
+                    .replace(/\//g, '_')
+                    .replace(/=+$/, '');
+                expect(parts[2]).toBe(expectedSig);
+                return JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
+            };
+
+            const dedPayload = verifyToken(ded.headers['X-Yulor-Identity'], dedicatedSecret);
+            expect(dedPayload).toMatchObject({
+                v: 1,
+                aud: 'http://10.10.0.85#gateway-dedicated',
+                sub: 'acct_member',
+                username: 'alice',
+                displayName: 'Alice Lin',
+                role: 'member',
+                corpId: 'corp_example_001',
+                unionId: 'union_example_alice',
+                dingtalkUserId: 'emp_1001',
+                dingtalkOffboarded: false,
+                dingtalkCheckedAt: 1797800000,
+                deptIds: [110, 120],
+                primaryDeptId: 110,
+                topDeptId: 100,
+                topDeptName: 'Engineering',
+                deptPath: 'Engineering / Platform',
+                deptAncestorIds: [110, 100],
+                deptOverridden: true,
+            });
+            expect(dedPayload.exp - dedPayload.iat).toBe(1800);
+            expect(ded.identityTokenExpiresAt).toBe(dedPayload.exp);
+
+            const fbPayload = verifyToken(fb.headers['X-Yulor-Identity'], defaultSecret);
+            expect(fbPayload.aud).toBe('http://10.10.0.86#gateway-fallback');
+            expect(fbPayload.exp - fbPayload.iat).toBe(24 * 60 * 60);
+
+            // mcpRevision remains deterministic across repeated calls
+            const rev1 = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer member-session-token' },
+            })).json();
+            const rev2 = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/revisions',
+                headers: { authorization: 'Bearer member-session-token' },
+            })).json();
+            expect(rev1.mcpRevision).toBe(rev2.mcpRevision);
+
+            // Unbound account is rejected for requireDirectoryBinding=true, allowed for requireDirectoryBinding=false
+            boundMode = 'unbound';
+            const unboundRt = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            })).json();
+            expect(unboundRt.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-dedicated')).toBeUndefined();
+            expect(unboundRt.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-fallback')).toBeDefined();
+
+            // Malformed LMC_MCP_IDENTITY_SECRETS_JSON fails closed for ALL gateways
+            boundMode = 'bound';
+            process.env.LMC_MCP_IDENTITY_SECRETS_JSON = '{not-valid-json';
+            const malformedRt = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/runtime',
+                headers: { authorization: 'Bearer member-session-token' },
+            })).json();
+            expect(malformedRt.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-dedicated')).toBeUndefined();
+            expect(malformedRt.mcpServers.find((s: { serverName: string }) => s.serverName === 'gateway-fallback')).toBeUndefined();
+        } finally {
+            if (prevSecret === undefined) delete process.env.LMC_MCP_IDENTITY_SECRET;
+            else process.env.LMC_MCP_IDENTITY_SECRET = prevSecret;
+            if (prevSecretsJson === undefined) delete process.env.LMC_MCP_IDENTITY_SECRETS_JSON;
+            else process.env.LMC_MCP_IDENTITY_SECRETS_JSON = prevSecretsJson;
+            await app.close();
+        }
+    });
 });

@@ -27,10 +27,12 @@ const mocks = vi.hoisted(() => ({
     emitEphemeral: vi.fn(),
     emitUpdate: vi.fn(),
     allocateUserSeq: vi.fn(),
+    queryRaw: vi.fn(),
 }));
 
 vi.mock('@/storage/db', () => ({
     db: {
+        $queryRaw: mocks.queryRaw,
         $transaction: async (fn: any) => fn({
             lmcDeviceRun: { update: mocks.deviceRunUpdate },
             lmcAccessAudit: { create: mocks.auditCreate },
@@ -98,13 +100,14 @@ vi.mock('@/utils/log', () => ({ log: vi.fn() }));
 
 import { registerAdminOpsRoutes, resolveAdminSessionTitle } from './adminOpsRoutes';
 
-function buildApp(auth: { userId: string; runtimeScope?: { sessionId: string; machineId: string } }) {
+function buildApp(auth: { userId: string; runtimeScope?: { sessionId: string; machineId: string }; authKind?: string }) {
     const app = Fastify();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     app.decorate('authenticate', async (request: any) => {
         request.userId = auth.userId;
         if (auth.runtimeScope) request.runtimeScope = auth.runtimeScope;
+        if (auth.authKind) request.authKind = auth.authKind;
     });
     registerAdminOpsRoutes(app as any);
     return app;
@@ -129,9 +132,36 @@ describe('Admin Ops Control Plane Routes', () => {
         expect((await memberApp.inject({ method: 'POST', url: '/v1/lmc/admin/machines/m1/refresh-stale-sessions', payload: {} })).statusCode).toBe(403);
         expect((await memberApp.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s1/refresh', payload: {} })).statusCode).toBe(403);
         expect((await memberApp.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s1/archive' })).statusCode).toBe(403);
+        expect((await memberApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);
 
         const scopedApp = buildApp({ userId: 'admin-1', runtimeScope: { sessionId: 's1', machineId: 'm1' } });
         expect((await scopedApp.inject({ method: 'GET', url: '/v1/lmc/admin/machines/m1/sessions' })).statusCode).toBe(403);
+        expect((await scopedApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);
+
+        const sessionKindApp = buildApp({ userId: 'admin-1', authKind: 'session' });
+        expect((await sessionKindApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);
+        const { parseCgroupInactiveFileBytes } = await import('./serverHealth');
+        expect(parseCgroupInactiveFileBytes('anon 1024\ninactive_file 536870912\nactive_file 4096\n')).toBe(536870912);
+        expect(parseCgroupInactiveFileBytes('anon 1024\n')).toBe(0);
+    });
+
+    it('returns control-plane server health metrics for admin and co_admin without leaking filesystem paths', async () => {
+        mocks.queryRaw.mockResolvedValue([{ '1': 1 }]);
+        for (const role of ['admin', 'co_admin'] as const) {
+            mocks.accountFindUnique.mockResolvedValue({ id: `${role}-1`, role, enabled: true });
+            const app = buildApp({ userId: `${role}-1` });
+            const res = await app.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' });
+            expect(res.statusCode).toBe(200);
+            expect(res.headers['cache-control']).toBe('no-store');
+            const body = res.json();
+            expect(['ok', 'busy', 'tight']).toContain(body.status);
+            expect(body.cpu.cores).toBeGreaterThanOrEqual(1);
+            expect(body.memory.totalGb).toBeGreaterThan(0);
+            expect(body.memory.processRssMb).toBeGreaterThan(0);
+            expect(body.database.ok).toBe(true);
+            expect(typeof body.database.latencyMs).toBe('number');
+            expect(body).not.toHaveProperty('dataDir');
+        }
     });
 
     it('lists machine sessions with stale/busy detection and batch-refreshes only idle stale sessions', async () => {

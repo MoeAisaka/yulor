@@ -47,6 +47,49 @@ export interface AdminBatchRefreshResult {
     results: Array<{ sessionId: string; username: string | null; status: string; error?: string }>;
 }
 
+export type ServerHealthStatus = 'ok' | 'busy' | 'tight';
+
+/** `GET /v1/lmc/admin/server-health`: the machine or container the control plane itself runs on. */
+export interface ControlPlaneServerHealth {
+    status: ServerHealthStatus;
+    capturedAt: number;
+    hostname: string;
+    platform: string;
+    arch: string;
+    nodeVersion: string;
+    processUptimeSeconds: number;
+    hostUptimeSeconds: number;
+    cpu: {
+        cores: number;
+        load1m: number;
+        load5m: number;
+        load15m: number;
+        /** One-minute load per core; above 100 when work is queueing. */
+        loadPct: number;
+    };
+    memory: {
+        totalGb: number;
+        availableGb: number;
+        usedGb: number;
+        availablePct: number;
+        processRssMb: number;
+        swapTotalGb: number;
+        swapUsedGb: number;
+        /** `cgroup` when a container limit is smaller than the host's memory. */
+        source: 'cgroup' | 'proc_meminfo' | 'os';
+    };
+    disk: {
+        totalGb: number;
+        availableGb: number;
+        usedGb: number;
+        usedPct: number;
+    } | null;
+    database: {
+        ok: boolean;
+        latencyMs: number | null;
+    };
+}
+
 function authHeaders(withJsonBody = false): Record<string, string> | null {
     const creds = sync.getCredentials();
     if (!creds?.token) return null;
@@ -58,6 +101,23 @@ function authHeaders(withJsonBody = false): Record<string, string> | null {
         : {
             Authorization: `Bearer ${creds.token}`,
         };
+}
+
+/** Null where there is nothing to show: signed out, not an administrator (403), or an older server (404). */
+export async function fetchAdminServerHealth(): Promise<ControlPlaneServerHealth | null> {
+    const headers = authHeaders(false);
+    if (!headers) return null;
+    const base = getServerUrl().replace(/\/$/, '');
+    const res = await fetch(`${base}/v1/lmc/admin/server-health`, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+    });
+    if (res.status === 403 || res.status === 404) return null;
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+    // A proxy or a single-page fallback may answer 200 with something else.
+    return body?.cpu && body.memory && body.database ? body as ControlPlaneServerHealth : null;
 }
 
 export async function fetchAdminMachineSessions(machineId: string): Promise<AdminMachineSessionsSnapshot> {

@@ -190,20 +190,50 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         loadAccountIdentity: async (userId: string) => {
             const [acct, dtBinding] = await Promise.all([
-                db.account.findUnique({ where: { id: userId }, select: { id: true, username: true } }),
+                db.account.findUnique({ where: { id: userId }, select: { id: true, username: true, role: true } }),
                 db.lmcDingtalkBinding.findUnique({
                     where: { accountId: userId },
-                    select: { userId: true, offboardedAt: true },
+                    select: {
+                        corpId: true,
+                        unionId: true,
+                        userId: true,
+                        lastCheckedAt: true,
+                        offboardedAt: true,
+                        deptIds: true,
+                        primaryDeptId: true,
+                        topDeptId: true,
+                        topDeptName: true,
+                        deptPath: true,
+                        deptAncestorIds: true,
+                    },
                 }),
             ]);
             if (!acct) return null;
             const adminNote = memberPolicyStore.getAdminNote(userId);
+            const deptOverridden = Boolean(memberPolicyStore.listDepartmentOverrideIds([userId])[userId]);
+            const rawDeptIds = Array.isArray(dtBinding?.deptIds)
+                ? (dtBinding.deptIds as Array<string | number>)
+                : [];
+            const rawAncestorIds = Array.isArray(dtBinding?.deptAncestorIds)
+                ? (dtBinding.deptAncestorIds as Array<string | number>)
+                : [];
             return {
                 accountId: acct.id,
                 username: acct.username ?? null,
                 displayName: adminNote?.trim() || acct.username?.trim() || null,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                corpId: dtBinding?.corpId ?? null,
+                unionId: dtBinding?.unionId ?? null,
                 dingtalkUserId: dtBinding?.userId ?? null,
                 dingtalkOffboarded: dtBinding ? dtBinding.offboardedAt !== null : false,
+                dingtalkCheckedAt: dtBinding?.lastCheckedAt ? Math.floor(dtBinding.lastCheckedAt.getTime() / 1000) : null,
+                deptIds: rawDeptIds,
+                primaryDeptId: dtBinding?.primaryDeptId ?? null,
+                topDeptId: dtBinding?.topDeptId ?? null,
+                topDeptName: dtBinding?.topDeptName ?? null,
+                deptPath: dtBinding?.deptPath ?? null,
+                deptAncestorIds: rawAncestorIds,
+                deptOverridden,
             };
         },
         loadAuthorProfile: async (userId: string) => {

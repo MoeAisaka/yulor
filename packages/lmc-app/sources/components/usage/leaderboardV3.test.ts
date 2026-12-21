@@ -84,7 +84,8 @@ import { AxisMedal } from './leaderboard/AxisMedal';
 import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
 import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
 import { ProfileCard } from './leaderboard/ProfileCard';
-import { formatCountdown, leaderboardZoneOf, TierGallery } from './leaderboard/ArenaParts';
+import { PurityGauge } from './leaderboard/AchievementBadge';
+import { BoardTabRail, formatCountdown, leaderboardZoneOf, TierGallery } from './leaderboard/ArenaParts';
 import { buildFlexCardSvg, escapeXml, FLEX_CARD_HEIGHT, FLEX_CARD_WIDTH } from '@/utils/lmc/flexCardExport';
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 
@@ -165,6 +166,35 @@ describe('leaderboard v3 craft components', () => {
         expect(safeAvatarUrl('file:///etc/passwd')).toBeNull();
     });
 
+    it('reserves the width of both weights in every board tab, selected or not', async () => {
+        const tabs = (['focus', 'purity'] as const).map((board) => ({ board, leader: null, count: 1 })) as any;
+        const shapes: string[][] = [];
+        for (const value of ['focus', 'purity'] as const) {
+            const tree = await mount(React.createElement(BoardTabRail, { tabs, value, onChange: () => {}, showHints: false }));
+            const ghosts = tree.root.findAll((n: any) => n.type === 'Text' && n.props['aria-hidden']);
+            expect(ghosts).toHaveLength(4);
+            for (const ghost of ghosts) expect(Object.assign({}, ...[ghost.props.style].flat(3).filter(Boolean))).toMatchObject({ height: 0, opacity: 0 });
+            shapes.push(ghosts.map((n: any) => JSON.stringify(n.props.style)));
+        }
+        expect(shapes[0]).toEqual(shapes[1]);
+    });
+
+    it('draws the purity arc flat-ended, without a centre dot, and only once there is purity', async () => {
+        const gauge = async (purity: number) => {
+            const tree = await mount(React.createElement(PurityGauge, { purity, breakdown: null }));
+            expect(tree.root.findAll((n: any) => n.type === 'Circle')).toHaveLength(0);
+            const paths = tree.root.findAll((n: any) => n.type === 'Path');
+            expect(new Set(paths.map((n: any) => `${n.props.d}|${n.props.strokeWidth}|${n.props.strokeLinecap}`)).size).toBe(1);
+            expect(paths[0].props.strokeLinecap).toBe('butt');
+            return paths.slice(1).map((n: any) => n.props.strokeDashoffset);
+        };
+        const length = Math.PI * 42;
+        expect(await gauge(0)).toEqual([]);
+        expect(await gauge(Number.NaN)).toEqual([]);
+        expect((await gauge(0.96))[0]).toBeCloseTo(length * 0.04, 1);
+        expect(await gauge(1)).toEqual([0]);
+    });
+
     it('builds a self-contained, escaped 720x1120 flex card SVG', () => {
         const input = flexCardInputFor(member({ displayName: 'A<b>&"c' }), null, 'This week');
         const svg = buildFlexCardSvg(input);
@@ -173,11 +203,13 @@ describe('leaderboard v3 craft components', () => {
         expect(svg).toContain('A&lt;b&gt;&amp;&quot;c');
         expect(svg).not.toContain('A<b>');
         expect(svg).toContain('#2');
-        expect(svg).toContain('lmc.leaderboard.streakDays:6');
+        // The mocked translator returns a long key, which the card shortens; the wiring and a real label are checked apart.
+        expect(input.streakLabel).toBe('lmc.leaderboard.streakDays:6');
+        expect(buildFlexCardSvg({ ...input, streakLabel: '🔥 6d' })).toContain('🔥 6d');
         expect(svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
         expect((svg.match(/<circle[^>]*url\(#m[123]\)/g) ?? []).length).toBe(3);
         expect(escapeXml(`'`)).toBe('&apos;');
-        expect(buildFlexCardSvg({ ...input, streakLabel: null })).not.toContain('lmc.leaderboard.streakDays');
+        expect(buildFlexCardSvg({ ...input, streakLabel: null })).not.toContain('lmc.leaderboard.s');
     });
 
     it('copies the flex card image on web and reports the outcome', async () => {

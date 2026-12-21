@@ -15,7 +15,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { DeviceEngineSessionList } from './DeviceEngineSessionList';
-import { openScheduledRoutines } from './ScheduledRoutinesDialog';
+import { openMissionsHub, openScheduledRoutines } from './ScheduledRoutinesDialog';
+import { MissionsHubButton } from './MissionsHubButton';
 import { openReviewQueueDialog } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting } from '@/sync/storage';
@@ -28,6 +29,8 @@ import { t } from '@/text';
 const DRAWER_MARGIN = 12;
 const DRAWER_MAX_WIDTH = 326;
 const OPEN_MS = 260;
+const HEADER_ACTION_SIZE = 30;
+const HEADER_ACTION_GAP = 2;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2000 },
@@ -68,9 +71,16 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
+    // Packed like the desktop sidebar's, so the fourth button does not squeeze the brand.
+    headerActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: HEADER_ACTION_GAP,
+        flexShrink: 0,
+    },
     headerAction: {
-        width: 30,
-        height: 30,
+        width: HEADER_ACTION_SIZE,
+        height: HEADER_ACTION_SIZE,
         borderRadius: 8,
         alignItems: 'center',
         justifyContent: 'center',
@@ -172,25 +182,34 @@ export const FloatingSessionDrawer = React.memo(() => {
                                 onPress={() => { close(); openYulorTierDialog(); }}
                             />
                         </View>
-                        <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
-                        <Pressable
-                            testID="drawer-routines-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.routinesTitle')}
-                            onPress={() => { close(); openScheduledRoutines(); }}
-                            style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <Pressable
-                            testID="drawer-reflect-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.reflectTitle')}
-                            onPress={() => { close(); openReflectDialog(); }}
-                            style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
-                        </Pressable>
+                        <View style={styles.headerActions}>
+                            <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
+                            <Pressable
+                                testID="drawer-routines-button"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.routinesTitle')}
+                                onPress={() => { close(); openScheduledRoutines(); }}
+                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
+                            >
+                                <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <MissionsHubButton
+                                testID="drawer-missions-button"
+                                onOpen={() => { close(); openMissionsHub(); }}
+                                size={HEADER_ACTION_SIZE}
+                                rowGap={HEADER_ACTION_GAP}
+                                style={styles.headerAction}
+                            />
+                            <Pressable
+                                testID="drawer-reflect-button"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.reflectTitle')}
+                                onPress={() => { close(); openReflectDialog(); }}
+                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
+                            >
+                                <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </View>
                     </View>
                     <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} searchPlacement="bottom" />
                 </Animated.View>

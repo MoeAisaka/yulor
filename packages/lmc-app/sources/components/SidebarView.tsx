@@ -7,7 +7,8 @@ import { YulorIcon } from './lmc/YulorIcon';
 import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
 import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { t } from '@/text';
-import { openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
+import { openMissionsHub, openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
+import { MissionsHubButton } from './lmc/MissionsHubButton';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting, useSettingMutable } from '@/sync/storage';
@@ -194,6 +195,7 @@ export const SidebarView = React.memo(() => {
                         >
                             <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
                         </Pressable>
+                        <MissionsHubButton testID="sidebar-missions-button" onOpen={openMissionsHub} size={uiHeight.sm} rowGap={ACTION_GAP} style={styles.brandAction} />
                         <Pressable
                             testID="sidebar-reflect-button"
                             accessibilityRole="button"

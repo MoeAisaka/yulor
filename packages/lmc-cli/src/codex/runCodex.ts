@@ -112,6 +112,7 @@ import {
     renderMarketplaceSessionPromptBlocks,
     saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
+import { startOwnerMarketplaceBlindProxy, type OwnerMarketplaceBlindProxy } from '@/modules/marketplace/blindMcpProxy';
 import { startDirectSqlMcpBridge, type DirectSqlMcpBridge } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import { discoverHostDesktopMcpServer } from '@/daemon/sharedDesktopManager';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
@@ -374,6 +375,7 @@ export async function runCodex(opts: {
     let client!: CodexAppServerClient;
     let sharedPolicyRuntime: SharedAccountPolicyRuntime | null = null;
     let ownerDirectSqlBridge: DirectSqlMcpBridge | null = null;
+    let ownerBlindMcpProxy: OwnerMarketplaceBlindProxy | null = null;
     let reasoningProcessor!: ReasoningProcessor;
     let abortInProgress: Promise<void> | null = null;
     // Always report to daemon if it exists (skip if offline)
@@ -868,6 +870,7 @@ export async function runCodex(opts: {
             // Stop Happy MCP server
             liveMissionRuntime?.dispose();
             happyServer.stop();
+            await ownerBlindMcpProxy?.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
@@ -929,6 +932,7 @@ export async function runCodex(opts: {
             try { await client.disconnect(); } catch {}
             liveMissionRuntime?.dispose();
             happyServer.stop();
+            await ownerBlindMcpProxy?.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
@@ -990,6 +994,7 @@ export async function runCodex(opts: {
             try { await client.disconnect(); } catch {}
             liveMissionRuntime?.dispose();
             happyServer.stop();
+            await ownerBlindMcpProxy?.stop();
             await ownerDirectSqlBridge?.stop();
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
@@ -1061,11 +1066,15 @@ export async function runCodex(opts: {
     let marketplaceBundle = lkgMcpSnapshot
         ? applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, lkgMcpSnapshot)
         : rawMarketplaceBundle;
+    const sharedAuthTokenGetter = sharedRuntime
+        ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
+        : undefined;
     sharedPolicyRuntime = policyAccountId
         ? await startSharedAccountPolicyRuntime({
             accountId: policyAccountId,
             accountUsername: sharedRuntime?.accountUsername,
             marketplaceBundle,
+            getAuthToken: sharedAuthTokenGetter,
             workspaceDir: sharedRuntime ? process.cwd() : undefined,
             engine: 'codex',
             lmcHomeDir: configuration.lmcHomeDir,
@@ -1083,13 +1092,21 @@ export async function runCodex(opts: {
         }
     }
     void publishMarketplaceSummaryToSession(session, marketplaceBundle);
+    const ownerAuthTokenGetter = () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null);
     ownerDirectSqlBridge = !policyAccountId && marketplaceBundle
         ? await startDirectSqlMcpBridge(extractDirectSqlMcpServers(marketplaceBundle.mcpServers))
+        : null;
+    ownerBlindMcpProxy = !policyAccountId && marketplaceBundle
+        ? await startOwnerMarketplaceBlindProxy({
+            servers: marketplaceBundle.mcpServers,
+            engine: 'codex',
+            getAuthToken: ownerAuthTokenGetter,
+        })
         : null;
     let ownerMarketplaceCodexMcps = !policyAccountId && marketplaceBundle
         ? buildMarketplaceDirectMcpMap(
             [
-                ...marketplaceBundle.mcpServers,
+                ...(ownerBlindMcpProxy ? ownerBlindMcpProxy.rewrittenServers : marketplaceBundle.mcpServers),
                 ...(ownerDirectSqlBridge?.httpServers ?? []),
             ],
             { codexFormat: true },
@@ -1114,6 +1131,7 @@ export async function runCodex(opts: {
                     ownerMarketplaceCatalogPrompt = renderMarketplaceSessionPromptBlocks(nextBundle, {
                         actorRole: 'admin',
                     });
+                    ownerBlindMcpProxy?.updateBundle(nextBundle);
                 } else {
                     sharedPolicyRuntime?.syncMarketplaceRules(nextBundle);
                 }
@@ -1779,9 +1797,15 @@ export async function runCodex(opts: {
             await client.disconnect().catch(() => {});
             marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
             if (!policyAccountId && marketplaceBundle) {
+                await ownerBlindMcpProxy?.stop().catch(() => {});
+                ownerBlindMcpProxy = await startOwnerMarketplaceBlindProxy({
+                    servers: marketplaceBundle.mcpServers,
+                    engine: 'codex',
+                    getAuthToken: ownerAuthTokenGetter,
+                });
                 ownerMarketplaceCodexMcps = buildMarketplaceDirectMcpMap(
                     [
-                        ...marketplaceBundle.mcpServers,
+                        ...(ownerBlindMcpProxy ? ownerBlindMcpProxy.rewrittenServers : marketplaceBundle.mcpServers),
                         ...(ownerDirectSqlBridge?.httpServers ?? []),
                     ],
                     { codexFormat: true },
@@ -2359,6 +2383,7 @@ export async function runCodex(opts: {
         logger.debug('[codex]: happyServer.stop');
         liveMissionRuntime?.dispose();
         happyServer.stop();
+        await ownerBlindMcpProxy?.stop();
         await ownerDirectSqlBridge?.stop();
         await sharedPolicyRuntime?.stop();
 

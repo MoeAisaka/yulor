@@ -405,6 +405,7 @@ describe('design-token guard', () => {
         'components/lmc/settings/DevicesUpgradePane.tsx',
         'components/lmc/settings/LmcSettingsDialog.tsx',
         'components/lmc/settings/MarketplacePane.tsx',
+        'components/lmc/settings/ServerHealthCard.tsx',
     ];
 
     it.each(WHOLE_PIXEL_SCREENS)('%s stays on whole-pixel type of 11px or larger', (file) => {
