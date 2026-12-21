@@ -52,6 +52,11 @@ describe('suggestionCommands', () => {
         ]));
     });
 
+    it('offers /autopilot, and finds it from its first letters', async () => {
+        expect(getAllCommands('missing-session').filter((item) => item.command === 'autopilot')).toHaveLength(1);
+        expect((await searchCommands('missing-session', 'auto'))[0]).toMatchObject({ command: 'autopilot', description: expect.any(String) });
+    });
+
     it('includes skills from session metadata in slash command suggestions', () => {
         mockSessions['codex-session'] = {
             metadata: {

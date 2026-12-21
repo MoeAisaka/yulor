@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { lmcElevation } from './lmc/elevation';
+import { lmcElevation, lmcPopoverSurface } from './lmc/elevation';
 import { MobileGlassSurface } from './MobileGlass';
 import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
 
@@ -10,15 +10,16 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         borderRadius: Platform.select({ web: 18, default: 24 }),
         overflow: 'hidden',
-        backgroundColor: Platform.select({
-            web: theme.colors.surface,
-            ios: theme.colors.glass.overlay,
-            android: theme.colors.glass.backgroundStrong,
-            default: theme.colors.surface,
+        ...(Platform.OS === 'web' ? lmcPopoverSurface(theme) : {
+            backgroundColor: Platform.select({
+                ios: theme.colors.glass.overlay,
+                android: theme.colors.glass.backgroundStrong,
+                default: theme.colors.surface,
+            }),
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.glass.border,
+            ...lmcElevation(theme, 3),
         }),
-        borderWidth: Platform.OS === 'web' ? 0 : StyleSheet.hairlineWidth,
-        borderColor: Platform.select({ web: theme.colors.modal.border, default: theme.colors.glass.border }),
-        ...lmcElevation(theme, 3),
     },
 }));
 

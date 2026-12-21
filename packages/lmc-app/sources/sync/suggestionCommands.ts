@@ -60,6 +60,7 @@ const DEFAULT_COMMANDS: CommandItem[] = [
     { command: 'compact', description: 'Compact the conversation history' },
     { command: 'clear', description: 'Clear the conversation' },
     { command: 'goal', description: 'Set a session goal' },
+    { command: 'autopilot', description: 'Let the agent keep working toward a goal on its own' },
     { command: 'mcp', description: 'Show connected MCP servers' },
     { command: 'skills', description: 'Show available skills' },
 ];

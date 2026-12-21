@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.83 / Agent 1.2.314 — 会话内原生持续推进（In-Chat Autopilot）、对话内一键启停与红灯审批及共享宿主机全员实接",
+  "latestTitle": "Yulor 2.10.84 — 输入框斜杠命令浮层与 Web 悬浮面板边缘清晰度升级及 `/autopilot` 命令补全",
   "entries": [
+    {
+      "title": "Yulor 2.10.84 — 输入框斜杠命令浮层与 Web 悬浮面板边缘清晰度升级及 `/autopilot` 命令补全",
+      "summary": "2026-12-21 · 纯前端体验热修（零后端与数据库变更）：针对深色与浅色模式下输入框斜杠/`@` 补全浮层及 Web 通用悬浮菜单因 `borderWidth: 0`、与聊天区同色底面和弱阴影导致边缘模糊与视觉误导的问题，新增统一的 `lmcPopoverSurface` 与 `lmcPopoverRowSelected` 浮层表面样式（深色模式自动抬升一级底色、亮暗双主题全量补齐 `1px` 清晰描边与 3 级层次阴影并兼容标准与终端预设），拉齐浮层与输入框 12px 间距、修复键盘上下切换滚动贴边问题，同时将 `/autopilot` 纳入默认 `/` 斜杠命令补全。",
+      "markdown": "- **Web 浮层边缘清晰度与层级对比度升级（`components/lmc/elevation.ts` + `components/AgentInputAutocomplete.tsx` + `components/FloatingOverlay.tsx` + `components/AgentInput.tsx` + `components/popoverSurface.test.ts`）**：\n  - 新增 `lmcPopoverSurface(theme)` 与 `lmcPopoverRowSelected(theme)`：Web 端统一补齐 `1px` 清晰描边（`var(--lmc-surface-border)` 兼容终端主题）与 `lmcElevation(theme, 3)` 双层阴影；深色主题通过 `color-mix` 将浮层底面抬升 8% 脱离聊天区背景，避免浮层文字与背后正文视觉混融。\n  - 选中行改为半透明高对比底色以区别抬升后的浮层面，键盘上下滚动保留上下 6px 内边距防止高亮贴边，并将 Web 端补全浮层与输入框底部间距统一为 `12px`；原生 iOS/Android 玻璃样式保持不变。\n- **默认 `/` 斜杠补全加入 `/autopilot`（`sync/suggestionCommands.ts` + `sync/suggestionCommands.test.ts`）**：\n  - 将 `autopilot` 加入默认内置斜杠命令清单，输入 `/` 或 `/auto` 即可直接发现并补全会话内持续推进命令。\n- **验证**：`lmc-app` `tsc --noEmit`、全量 501 组 4,520 条单测（含新增 `popoverSurface.test.ts`）及无头 Chrome 标准/终端 × 亮/暗四象限实测对比度全绿，经 `Gemini` 独立跨模型复审清零（`ACCEPTED · 0 P0 / 0 P1`）。"
+    },
     {
       "title": "Yulor 2.10.83 / Agent 1.2.314 — 会话内原生持续推进（In-Chat Autopilot）、对话内一键启停与红灯审批及共享宿主机全员实接",
       "summary": "2026-12-21 · 将自主持续推进全面对齐正常中枢对话体验（Native In-Chat Autopilot，`workspaceMode: 'current_session'`，零数据库变更、完全兼容独立 Worktree 模式）：（1）对话内原生命名启停与提议卡片：任意普通会话输入框新增火箭开关并支持 `/autopilot [目标]`，也支持口头要求中枢调用 `propose_autopilot` 在输入框上方弹出内联提议卡片（严格仅建 `draft` 草稿，须由登录 Web 人工点击确认启动）；运行中状态条、暂停/恢复/停止、红灯审批卡与远程结果未知恢复确认全部内联展示在当前对话上方，侧边栏自主任务弹窗同步升级为全局总览抽屉并提供「打开会话」一键直达与新建隔离 Worktree 任务入口；（2）三引擎按轮动态门禁与原生 Claude PTY 纵深防绕过：普通人工聊天零额外请求、零定时器；守护进程投递自主推进轮次时（三引擎统一独立入队不与人工消息拼批）按需懒挂接 `DynamicSessionMissionController`，强制锚定当前会话真实工作目录、启用确定性红灯闸门与生命周期钩子；原生 Claude PTY `PreToolUse` 钩子同步接入动态门禁，遇非 `default` 权限进程自动平滑切换至受控无头 SDK 并在 `verifySelfCheck` 实检真实权限模式；（3）共享宿主机成员全员可用与稳定性守护：新增面向共享宿主机成员的会话级自主驱动循环（`startSessionMissionLoop`），严格复用成员自身会话令牌读取本会话任务、锚定隔离工作区且禁触宿主机凭据，彻底打通共享集群全员会话内持续推进；同步补齐长轮次任务与人工活动精准区分、连续 4 轮无进展阻塞看门狗、会话恢复 3 连失败阻塞保护及 `session-draft` 会话归属校验。",

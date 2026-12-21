@@ -4,8 +4,10 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MobileGlassSurface } from './MobileGlass';
 import { AnimatedPopup, LocalBlurHalo } from './AnimatedOverlay';
+import { lmcPopoverRowSelected, lmcPopoverSurface } from './lmc/elevation';
 
 const MAX_HEIGHT = 320;
+const LIST_PADDING = 6;
 
 interface AgentInputAutocompleteProps {
     suggestions: React.ReactElement[];
@@ -28,7 +30,7 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
     // pitch).
     React.useEffect(() => {
         if (selectedIndex < 0 || !scrollRef.current) return;
-        const itemTop = 6 + selectedIndex * itemHeight;
+        const itemTop = LIST_PADDING + selectedIndex * itemHeight;
         const itemBottom = itemTop + itemHeight;
         const view = scrollRef.current as unknown as {
             scrollTo?: (opts: { y: number; animated?: boolean }) => void;
@@ -40,10 +42,11 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
         if (node) {
             const visibleTop = node.scrollTop;
             const visibleBottom = visibleTop + node.clientHeight;
-            if (itemTop < visibleTop) {
-                node.scrollTop = itemTop;
-            } else if (itemBottom > visibleBottom) {
-                node.scrollTop = itemBottom - node.clientHeight;
+            // Keep the padding too, so the highlight never touches the menu's border.
+            if (itemTop - LIST_PADDING < visibleTop) {
+                node.scrollTop = itemTop - LIST_PADDING;
+            } else if (itemBottom + LIST_PADDING > visibleBottom) {
+                node.scrollTop = itemBottom + LIST_PADDING - node.clientHeight;
             }
             return;
         }
@@ -58,7 +61,7 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
         <ScrollView
             ref={scrollRef}
             style={{ maxHeight: MAX_HEIGHT }}
-            contentContainerStyle={{ padding: 6 }}
+            contentContainerStyle={{ padding: LIST_PADDING }}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={true}
         >
@@ -72,7 +75,7 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
                         backgroundColor: Platform.OS !== 'web' && pressed
                             ? theme.colors.surfacePressed
                             : selectedIndex === index
-                                ? theme.colors.surfaceSelected
+                                ? (Platform.OS === 'web' ? lmcPopoverRowSelected(theme) : theme.colors.surfaceSelected)
                                 : 'transparent',
                     })}
                 >
@@ -85,7 +88,7 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
     // The desktop dropdown uses the unified elevated popover surface.
     if (Platform.OS === 'web') {
         return (
-            <View style={[styles.container, { maxHeight: MAX_HEIGHT, borderRadius: 16 }]}>
+            <View style={[styles.container, { maxHeight: MAX_HEIGHT }]}>
                 {suggestionsList}
             </View>
         );
@@ -110,20 +113,21 @@ export const AgentInputAutocomplete = React.memo((props: AgentInputAutocompleteP
 
 const styles = StyleSheet.create((theme) => ({
     container: {
-        borderRadius: Platform.select({ web: 12, default: 24 }),
+        borderRadius: Platform.select({ web: 16, default: 24 }),
         overflow: 'hidden',
-        backgroundColor: Platform.select({
-            web: theme.colors.surface,
-            ios: theme.colors.glass.overlay,
-            android: theme.colors.glass.backgroundStrong,
-            default: theme.colors.surface,
+        ...(Platform.OS === 'web' ? lmcPopoverSurface(theme) : {
+            backgroundColor: Platform.select({
+                ios: theme.colors.glass.overlay,
+                android: theme.colors.glass.backgroundStrong,
+                default: theme.colors.surface,
+            }),
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.glass.border,
+            shadowColor: theme.colors.glass.shadow,
+            shadowOffset: { width: 0, height: 16 },
+            shadowRadius: 36,
+            shadowOpacity: 1,
+            elevation: 14,
         }),
-        borderWidth: Platform.OS === 'web' ? 0 : StyleSheet.hairlineWidth,
-        borderColor: Platform.select({ web: theme.colors.modal.border, default: theme.colors.glass.border }),
-        shadowColor: Platform.select({ web: theme.colors.shadow.color, default: theme.colors.glass.shadow }),
-        shadowOffset: { width: 0, height: Platform.select({ web: 2, default: 16 }) },
-        shadowRadius: Platform.select({ web: 3.84, default: 36 }),
-        shadowOpacity: Platform.select({ web: theme.colors.shadow.opacity, default: 1 }),
-        elevation: 14,
     },
 }));

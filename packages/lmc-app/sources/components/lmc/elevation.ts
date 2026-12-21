@@ -54,3 +54,25 @@ export function lmcSurfaceBorder(theme: Theme) {
     const color = theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(16,24,40,0.08)';
     return { borderWidth: 1, borderColor: Platform.OS === 'web' ? `var(--lmc-surface-border, ${color})` : color };
 }
+
+/**
+ * Web surface for menus that open over the chat, whose background is the same `surface` colour a
+ * plain menu would have. Dark themes lift the menu a step above it; a light one cannot get any
+ * lighter, so there the border and shadow carry the edge. Mixing from `surface` keeps this true for
+ * every palette, and the `var()` wrapper lets a preset override it, like the border and elevation.
+ */
+export function lmcPopoverSurface(theme: Theme) {
+    const surface = theme.dark ? `color-mix(in srgb, ${theme.colors.surface} 92%, #ffffff)` : theme.colors.surface;
+    const border = theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(16,24,40,0.16)';
+    return {
+        backgroundColor: `var(--lmc-popover-surface, ${surface})`,
+        borderWidth: 1,
+        borderColor: `var(--lmc-surface-border, ${border})`,
+        ...lmcElevation(theme, 3),
+    };
+}
+
+/** Selected row on that surface. Translucent, because an opaque token can match the lifted colour. */
+export function lmcPopoverRowSelected(theme: Theme): string {
+    return theme.dark ? 'rgba(255,255,255,0.12)' : 'rgba(16,24,40,0.08)';
+}

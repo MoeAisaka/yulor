@@ -395,7 +395,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         bottom: '100%',
         left: 0,
         right: 0,
-        marginBottom: 8,
+        // Same gap as the settings panel, so the composer's edge stays its own.
+        marginBottom: Platform.select({ web: 12, default: 8 }),
         zIndex: 1000,
     },
     settingsOverlay: {
