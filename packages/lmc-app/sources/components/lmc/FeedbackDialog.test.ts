@@ -33,6 +33,7 @@ vi.mock('react-native', () => ({
     ScrollView: 'ScrollView',
     TextInput: 'TextInput',
     Image: 'Image',
+    Modal: 'Modal',
     ActivityIndicator: 'ActivityIndicator',
     Platform: { OS: 'web' },
     useWindowDimensions: () => mocks.dims,
@@ -54,7 +55,15 @@ vi.mock('@/text', () => ({
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
 vi.mock('./lmcColors', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./lmcColors')>()),
-    lmcColors: () => ({ rowSelected: 'selected', border: 'border', subtle: 'subtle', brand: '#0060F0', onBrand: '#FFFFFF' }),
+    lmcColors: () => ({
+        rowSelected: 'selected',
+        border: 'border',
+        subtle: 'subtle',
+        brand: '#0060F0',
+        onBrand: '#FFFFFF',
+        brandInk: '#0060F0',
+        brandSoft: 'rgba(0, 96, 240, 0.11)',
+    }),
 }));
 vi.mock('@/components/ui/tokens', () => {
     const tone = { fg: 'fg', bg: 'bg', border: 'border' };
@@ -206,9 +215,23 @@ describe('FeedbackDialog', () => {
         expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ status: 'planned', category: null, sort: 'newest', q: '' });
 
         await act(async () => byTestId(tree, 'feedback-category-ux')[0].props.onPress());
-        await act(async () => byTestId(tree, 'feedback-sort')[0].props.onPress());
+        const sortBtn = () => byTestId(tree, 'feedback-sort')[0];
+        expect(sortBtn().props.accessibilityState).toEqual({ expanded: false });
+        expect(byTestId(tree, 'feedback-sort-menu')).toHaveLength(0);
+
+        await act(async () => sortBtn().props.onPress());
+        expect(sortBtn().props.accessibilityState).toEqual({ expanded: true });
+        expect(byTestId(tree, 'feedback-sort-menu')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-sort-option-newest')[0].props.accessibilityState).toEqual({ selected: true });
+        expect(byTestId(tree, 'feedback-sort-option-votes')[0].props.accessibilityState).toEqual({ selected: false });
+
+        await act(async () => byTestId(tree, 'feedback-sort-option-votes')[0].props.onPress());
         await flush();
         expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ status: 'planned', category: 'ux', sort: 'votes', q: '' });
+        expect(sortBtn().props.accessibilityState).toEqual({ expanded: false });
+        const sortIcon = sortBtn().findByType('Ionicons');
+        expect(sortIcon.props.name).toBe('swap-vertical');
+        expect(sortIcon.props.color).toBe('#0060F0');
 
         // Active filter chips use an explicit transparent fallback (Unistyles web active states).
         const allChip = byTestId(tree, 'feedback-filter-all')[0];
@@ -419,6 +442,32 @@ describe('FeedbackDialog', () => {
         await flush();
         expect(pills()).toEqual([enter, enter]);
         expect(byTestId(tree, 'feedback-official-callout')[0].props.dataSet).toEqual(enter);
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps the sort trigger fixed-size like the session list and switches back via its popover menu', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a')]));
+        const tree = await mountPanel();
+        const trigger = () => byTestId(tree, 'feedback-sort')[0];
+        const resolvedStyle = () => Object.assign({}, ...(trigger().props.style({ pressed: false }).filter(Boolean)));
+
+        expect(resolvedStyle()).toMatchObject({ width: 28, height: 28, borderRadius: 8 });
+        expect(trigger().findByType('Ionicons').props.name).toBe('swap-vertical-outline');
+        expect(trigger().props.accessibilityLabel).toBe('Sort: lmc.feedback.sortNewest');
+
+        await act(async () => trigger().props.onPress());
+        expect(byTestId(tree, 'feedback-sort-menu')).toHaveLength(1);
+        await act(async () => byTestId(tree, 'feedback-sort-option-votes')[0].props.onPress());
+        await flush();
+        expect(resolvedStyle()).toMatchObject({ width: 28, height: 28, borderRadius: 8, backgroundColor: 'rgba(0, 96, 240, 0.11)' });
+        expect(trigger().findByType('Ionicons').props.name).toBe('swap-vertical');
+        expect(trigger().props.accessibilityLabel).toBe('Sort: lmc.feedback.sortVotes');
+
+        await act(async () => trigger().props.onPress());
+        await act(async () => byTestId(tree, 'feedback-sort-option-newest')[0].props.onPress());
+        await flush();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ category: null, sort: 'newest', q: '' });
+        expect(trigger().findByType('Ionicons').props.name).toBe('swap-vertical-outline');
         await act(async () => tree.unmount());
     });
 });

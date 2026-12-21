@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { ActivityIndicator, Image, Modal as RNModal, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,7 +12,10 @@ import { lmcElevation, uiTones } from '@/components/ui/tokens';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { useTactilePop } from '@/hooks/useTactilePop';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
+import { getSessionListSortCopy } from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
+import { lmcPopoverRowSelected, lmcPopoverSurface, lmcSurfaceBorder } from './elevation';
+import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 import {
     FEEDBACK_CATEGORIES,
     FEEDBACK_IMAGE_TYPES,
@@ -54,6 +57,12 @@ export const FEEDBACK_WIDE_BREAKPOINT = 820;
 
 export const FEEDBACK_FILTERS = ['all', 'open', 'planned', 'resolved', 'mine'] as const;
 export type FeedbackFilter = (typeof FEEDBACK_FILTERS)[number];
+
+export const FEEDBACK_SORTS = ['newest', 'votes'] as const;
+export type FeedbackSort = (typeof FEEDBACK_SORTS)[number];
+
+const SORT_MENU_WIDTH = 196;
+const SORT_MENU_EXIT_MS = 135;
 
 export function feedbackFilterQuery(filter: FeedbackFilter): { status?: FeedbackStatus; mine?: boolean } {
     if (filter === 'mine') return { mine: true };
@@ -379,13 +388,222 @@ function FeedbackCta({ testID, label, accessibilityLabel = label, icon, disabled
     );
 }
 
+const SORT_OPTION_LABEL: Record<FeedbackSort, string> = {
+    newest: 'lmc.feedback.sortNewest',
+    votes: 'lmc.feedback.sortVotes',
+};
+const SORT_OPTION_ICON: Record<FeedbackSort, keyof typeof Ionicons.glyphMap> = {
+    newest: 'time-outline',
+    votes: 'caret-up-outline',
+};
+
+/**
+ * Fixed-size sort icon button + popover menu aligned 1:1 with `SessionStatusFilterBar`:
+ * prevents button width jumps between short/long sort labels while revealing all choices cleanly.
+ */
+function FeedbackSortControl({ sort, onSort }: {
+    sort: FeedbackSort;
+    onSort: (sort: FeedbackSort) => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const windowSize = useWindowDimensions();
+    const sortCopy = getSessionListSortCopy(getCurrentLanguage());
+    const [open, setOpen] = React.useState(false);
+    const [focusedIdx, setFocusedIdx] = React.useState(0);
+    const [nativePos, setNativePos] = React.useState({ left: 16, top: 120 });
+    const triggerRef = React.useRef<View>(null);
+    const menuRef = React.useRef<View>(null);
+    const mountedRef = React.useRef(true);
+    const presence = usePopoverPresence(open, SORT_MENU_EXIT_MS);
+
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
+
+    React.useEffect(() => {
+        if (open) setFocusedIdx(Math.max(0, FEEDBACK_SORTS.indexOf(sort)));
+    }, [open, sort]);
+
+    const close = React.useCallback(() => setOpen(false), []);
+
+    const toggle = React.useCallback(() => {
+        if (open) {
+            setOpen(false);
+            return;
+        }
+        if (Platform.OS !== 'web') {
+            const node = triggerRef.current as any;
+            if (node && typeof node.measureInWindow === 'function') {
+                node.measureInWindow((x: number, y: number, width: number, height: number) => {
+                    if (!mountedRef.current) return;
+                    const maxLeft = Math.max(10, windowSize.width - SORT_MENU_WIDTH - 10);
+                    const left = Math.round(Math.min(Math.max(x + width - SORT_MENU_WIDTH, 10), maxLeft));
+                    const top = Math.round(Math.min(Math.max(y + height + 6, 10), Math.max(10, windowSize.height - 110)));
+                    setNativePos({ left, top });
+                    setOpen(true);
+                });
+                return;
+            }
+        }
+        setOpen(true);
+    }, [open, windowSize.height, windowSize.width]);
+
+    const select = React.useCallback((next: FeedbackSort) => {
+        onSort(next);
+        setOpen(false);
+    }, [onSort]);
+
+    React.useEffect(() => {
+        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation?.();
+                setOpen(false);
+                return;
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                setFocusedIdx((idx) => (idx + delta + FEEDBACK_SORTS.length) % FEEDBACK_SORTS.length);
+                return;
+            }
+            if (e.key === 'Enter' || e.key === ' ') {
+                const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+                const menuEl = menuRef.current as unknown as HTMLElement | null;
+                if (activeEl && menuEl && menuEl.contains(activeEl) && activeEl.getAttribute('role') === 'menuitem') {
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                const picked = FEEDBACK_SORTS[focusedIdx];
+                if (picked) select(picked);
+            }
+        };
+        const onPointerDown = (e: PointerEvent) => {
+            const target = e.target as Node | null;
+            const menuEl = menuRef.current as unknown as HTMLElement | null;
+            const triggerEl = triggerRef.current as unknown as HTMLElement | null;
+            if (menuEl && target && menuEl.contains(target)) return;
+            if (triggerEl && target && triggerEl.contains(target)) return;
+            setOpen(false);
+        };
+        const onResize = () => setOpen(false);
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('resize', onResize);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('resize', onResize);
+        };
+    }, [open, focusedIdx, select]);
+
+    const isCustomSort = sort !== 'newest';
+    const currentLabel = tk(SORT_OPTION_LABEL[sort]);
+    const tooltipText = sortCopy.sortActiveTooltip(currentLabel);
+    const menuMotion = popoverMotionDataSet(presence.phase, 'top-right', 'down');
+    const rowHighlight = Platform.OS === 'web' ? lmcPopoverRowSelected(theme) : colors.subtle;
+
+    const menuCard = (
+        <View
+            ref={menuRef}
+            testID="feedback-sort-menu"
+            {...menuMotion}
+            accessibilityRole="menu"
+            style={[
+                styles.sortMenuCard,
+                Platform.OS === 'web'
+                    ? lmcPopoverSurface(theme)
+                    : [{ backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)],
+                Platform.OS === 'web'
+                    ? styles.sortMenuWeb
+                    : { position: 'absolute', left: nativePos.left, top: nativePos.top, zIndex: 12000 },
+            ]}
+        >
+            {FEEDBACK_SORTS.map((option, idx) => {
+                const selected = option === sort;
+                const focused = Platform.OS === 'web' && idx === focusedIdx;
+                const label = tk(SORT_OPTION_LABEL[option]);
+                return (
+                    <Pressable
+                        key={option}
+                        testID={`feedback-sort-option-${option}`}
+                        accessibilityRole="menuitem"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={label}
+                        onPress={() => select(option)}
+                        onFocus={Platform.OS === 'web' ? () => setFocusedIdx(idx) : undefined}
+                        style={({ pressed }) => [
+                            styles.sortMenuRow,
+                            (selected || focused) && { backgroundColor: rowHighlight },
+                            Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed },
+                        ]}
+                    >
+                        <View style={styles.sortMenuIconSlot}>
+                            <Ionicons name={SORT_OPTION_ICON[option]} size={15} color={theme.colors.text} />
+                        </View>
+                        <Text numberOfLines={1} style={[styles.sortMenuLabel, selected && styles.sortMenuLabelSelected]}>
+                            {label}
+                        </Text>
+                        <View style={styles.sortMenuCheckSlot}>
+                            {selected ? <Ionicons name="checkmark" size={16} color={theme.colors.text} /> : null}
+                        </View>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+
+    return (
+        <View ref={triggerRef} collapsable={false} style={styles.sortAnchor}>
+            <Pressable
+                testID="feedback-sort"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: open }}
+                accessibilityLabel={tooltipText}
+                tooltip={tooltipText}
+                onPress={toggle}
+                style={({ pressed }) => [
+                    styles.sortBtn,
+                    (open || isCustomSort) && { backgroundColor: colors.brandSoft },
+                    pressed && { opacity: 0.7 },
+                ]}
+            >
+                <Ionicons
+                    name={isCustomSort ? 'swap-vertical' : 'swap-vertical-outline'}
+                    size={15}
+                    color={isCustomSort || open ? colors.brandInk : theme.colors.textSecondary}
+                />
+            </Pressable>
+            {Platform.OS === 'web' ? (presence.mounted ? menuCard : null) : (
+                <RNModal visible={open} transparent animationType="fade" onRequestClose={close}>
+                    <View style={styles.flex}>
+                        <Pressable
+                            interaction="none"
+                            accessibilityRole="button"
+                            accessibilityLabel={sortCopy.closeMenu}
+                            onPress={close}
+                            style={styles.sortNativeBackdrop}
+                        />
+                        {menuCard}
+                    </View>
+                </RNModal>
+            )}
+        </View>
+    );
+}
+
 function FeedbackHeader(props: {
     filter: FeedbackFilter;
     onFilter: (filter: FeedbackFilter) => void;
     category: FeedbackCategory | null;
     onCategory: (category: FeedbackCategory | null) => void;
-    sort: 'newest' | 'votes';
-    onSort: (sort: 'newest' | 'votes') => void;
+    sort: FeedbackSort;
+    onSort: (sort: FeedbackSort) => void;
     search: string;
     onSearch: (value: string) => void;
     onCompose: () => void;
@@ -419,13 +637,15 @@ function FeedbackHeader(props: {
                         style={[styles.searchInput, { color: theme.colors.text }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : null]}
                     />
                 </View>
-                <Chip testID="feedback-sort" label={props.sort === 'votes' ? t('lmc.feedback.sortVotes') : t('lmc.feedback.sortNewest')} active={props.sort === 'votes'} onPress={() => props.onSort(props.sort === 'votes' ? 'newest' : 'votes')} />
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
-                {FEEDBACK_CATEGORIES.map((key) => (
-                    <Chip key={key} testID={`feedback-category-${key}`} label={tk(CATEGORY_LABEL[key])} active={props.category === key} onPress={() => props.onCategory(props.category === key ? null : key)} />
-                ))}
-            </ScrollView>
+            <View style={styles.headerRow}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabs}>
+                    {FEEDBACK_CATEGORIES.map((key) => (
+                        <Chip key={key} testID={`feedback-category-${key}`} label={tk(CATEGORY_LABEL[key])} active={props.category === key} onPress={() => props.onCategory(props.category === key ? null : key)} />
+                    ))}
+                </ScrollView>
+                <FeedbackSortControl sort={props.sort} onSort={props.onSort} />
+            </View>
         </View>
     );
 }
@@ -968,11 +1188,21 @@ const styles = StyleSheet.create((theme) => ({
     split: { flex: 1, minHeight: 0, flexDirection: 'row' },
     listPane: { width: '42%', minWidth: 320, maxWidth: 460, borderRightWidth: 1, minHeight: 0 },
     detailPane: { flex: 1, minWidth: 0, minHeight: 0 },
-    header: { paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: 1 },
+    header: { position: 'relative', zIndex: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: 1 },
     headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     tabsScroll: { flex: 1, minWidth: 0 },
     tabs: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     tabsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    sortAnchor: { position: 'relative', zIndex: 30, flexShrink: 0 },
+    sortBtn: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+    sortMenuCard: { width: SORT_MENU_WIDTH, borderRadius: 18, padding: 6, gap: 2 },
+    sortMenuWeb: { position: 'absolute', top: 34, right: 0, zIndex: 30 },
+    sortMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
+    sortMenuIconSlot: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    sortMenuLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, color: theme.colors.text },
+    sortMenuLabelSelected: { fontWeight: '600' },
+    sortMenuCheckSlot: { width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    sortNativeBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
     chipThumb: { top: 0, height: 30, borderRadius: 8, borderWidth: 1 },
     chip: { minWidth: 56, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chipText: { fontSize: 13 },

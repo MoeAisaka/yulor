@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.86 — Align Feedback Primary CTA 1:1 with Sidebar Borderless Full-Pill New Session Style",
+  "latestTitle": "Yulor 2.10.87 — Align Feedback Sort Control with Fixed-Size Session-List Sort Button & Popover Menu",
   "entries": [
+    {
+      "title": "Yulor 2.10.87 — Align Feedback Sort Control with Fixed-Size Session-List Sort Button & Popover Menu",
+      "summary": "2026-12-21 · Frontend layout and interaction polish (zero server or schema changes): eliminates width jumping when toggling Feedback sort between short and long labels by making the search bar full-width and placing a fixed 28×28 session-list-style sort icon button (`swap-vertical`) with a floating popover menu (`Newest` / `Most upvoted`, `lmcPopoverSurface` crisp Web edges, keyboard navigation, and active tooltip) on the right of the category filter row.",
+      "markdown": "- **Session-list-aligned Feedback sort trigger & popover (`components/lmc/FeedbackPanel.tsx`, `FeedbackDialog.test.ts`)**:\n  - Gives the Feedback search box a clean full-width row and moves the sort control to the right edge of the category filter row, matching `SessionStatusFilterBar`'s fixed 28×28 icon button (`swap-vertical-outline` / `swap-vertical`, `brandSoft` active tint, and localized active-sort tooltip).\n  - Opens a right-aligned popover menu (`lmcPopoverSurface` on Web with crisp border and level-3 elevation, kept inside the modal focus scope with scoped `Escape` dismissal) listing Newest and Most upvoted with icons and a checkmark indicator.\n- **Verification**: `lmc-app` `tsc --noEmit`, `FeedbackDialog`, `hoverRadiusGuard`, and `dialogTiers` tests, plus headless Chrome checks pass cleanly."
+    },
     {
       "title": "Yulor 2.10.86 — Align Feedback Primary CTA 1:1 with Sidebar Borderless Full-Pill New Session Style",
       "summary": "2026-12-21 · Frontend micro-polish (zero server or schema changes): removes the outer rim, top inset highlight, and gradient bevel on `FeedbackCta` and aligns it 1:1 with Yulor's flagship sidebar New Session button—clean borderless full pill (`borderRadius: 17`), solid brand fill, `lmcElevation(theme, 2)`, and `lmcAccentAction` terminal-chrome compatibility across New Feedback, Submit, and Save.",

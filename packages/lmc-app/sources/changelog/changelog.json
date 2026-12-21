@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.86 — 产品反馈主按钮 1:1 对齐侧栏「新建会话」无边框纯净胶囊样式",
+  "latestTitle": "Yulor 2.10.87 — 产品反馈排序控件对齐会话列表固定图标按钮与弹出排序菜单",
   "entries": [
+    {
+      "title": "Yulor 2.10.87 — 产品反馈排序控件对齐会话列表固定图标按钮与弹出排序菜单",
+      "summary": "2026-12-21 · 纯前端交互与布局精修（零后端与数据库变更）：针对产品反馈排序按钮在「最新」与「最多顶帖」间切换导致按钮宽度与搜索框尺寸跳动的问题，将搜索栏调整为通栏布局，把排序按钮移至分类筛选项右侧并 1:1 对齐侧边栏会话列表的固定 `28×28` 排序图标按钮与悬浮选择菜单（支持亮/暗 `lmcPopoverSurface` 清晰描边、选中态品牌底色提示、悬停当前排序文案与键盘上下/回车/Esc 交互），切换排序零尺寸抖动。",
+      "markdown": "- **产品反馈排序按钮与弹出菜单对齐会话列表（`components/lmc/FeedbackPanel.tsx` + `FeedbackDialog.test.ts`）**：\n  - 将搜索框改为通栏单行（与侧边栏搜索行一致），把排序按钮置于第三行分类筛选项右侧，采用与 `SessionStatusFilterBar` 一致的固定 `28×28` 图标按钮（`swap-vertical-outline` / `swap-vertical` + `brandSoft` 高亮与悬浮提示 `排序：最新` / `排序：最多顶帖`）。\n  - 点击展开右对齐悬浮排序菜单（Web 端复用 `lmcPopoverSurface` 清晰描边与 3 级投影，直接留在弹窗焦点容器内避免焦点冲突并拦截 `Escape` 仅关闭排序菜单），展示「最新」与「最多顶帖」并带选中勾选标记。\n- **验证**：`lmc-app` `tsc --noEmit`、`FeedbackDialog` / `hoverRadiusGuard` / `dialogTiers` 单测及无头 Chrome 亮/暗与双端口实测全绿。"
+    },
     {
       "title": "Yulor 2.10.86 — 产品反馈主按钮 1:1 对齐侧栏「新建会话」无边框纯净胶囊样式",
       "summary": "2026-12-21 · 纯前端细节微调（零后端与数据库变更）：移除 `FeedbackCta` 的外描边、顶部高光内阴影与渐变叠加，将其 1:1 对齐侧边栏「新建会话」按钮的无边框全圆角胶囊造型（`borderRadius: height / 2`、纯净品牌底色、`lmcElevation(theme, 2)` 柔和投影与 `lmcAccentAction` 终端预设兼容），让产品反馈的「提反馈」「提交」「保存」按钮与整站主按钮视觉语言完全统一。",
