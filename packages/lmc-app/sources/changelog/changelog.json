@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.96 / Agent 1.2.319 — 取数核验规范与可复现物料包、只读 SQL 会话审计流水与脚本导出",
+  "latestTitle": "Yulor 2.10.97 — 默认模型与钉钉机器人偏好切换至 Claude Opus 5.6 / Sonnet 5.6",
   "entries": [
+    {
+      "title": "Yulor 2.10.97 — 默认模型与钉钉机器人偏好切换至 Claude Opus 5.6 / Sonnet 5.6",
+      "summary": "2026-12-21 · 配合 Claude Opus 5.6 与 Sonnet 5.6 发布更新服务端与前端默认模型配置（零 Agent 与数据库变更）：（1）钉钉机器人 Claude 引擎偏好队列（`BOT_PREFERRED_MODELS.claude`）优先选用 `claude-sonnet-5-6`，确保全员权限切换至 5.6 后机器人对话直接命中最新 Sonnet 模型；（2）前端离线兜底模型列表（`modelModeOptions.ts`）与默认兜底配置（`agentDefaults.ts`）前置 `Opus 5.6`、`Fable 5.2`、`Sonnet 5.6` 与 `Haiku 5.5` 并保留旧代回退条目，保证任意设备尚未上报实时目录时仍展示最新型号。",
+      "markdown": "- **钉钉机器人偏好与前端默认兜底更新（`lmc-server/sources/lmc/access/dingtalk/{botBridge,botBridge.spec}.ts` + `lmc-app/sources/components/{modelModeOptions,modelModeOptions.test}.ts` + `lmc-app/sources/sync/{agentDefaults,agentDefaults.test}.ts`）**：\n  - 将 `BOT_PREFERRED_MODELS.claude` 调整为 `['claude-sonnet-5-6', 'claude-fable-5-2', 'claude-haiku-5-5']`。\n  - 将 `getClaudeModelModes()` 离线兜底表前置 `claude-opus-5-6`、`claude-fable-5-2`、`claude-sonnet-5-6`、`claude-haiku-5-5` 并把 `codeAgentDefaults.claude.modelMode` 更新为 `claude-opus-5-6`。\n- **验证**：`lmc-server`（`tsc --noEmit` + `botBridge.spec.ts`）、`lmc-app`（`tsc --noEmit` + `modelModeOptions.test.ts` + `agentDefaults.test.ts`）与隐私扫描（0 命中）全绿。"
+    },
     {
       "title": "Yulor 2.10.96 / Agent 1.2.319 — 取数核验规范与可复现物料包、只读 SQL 会话审计流水与脚本导出",
       "summary": "2026-12-21 · 面向日常数据分析与取数场景推出「核验报告 + 可复现 SQL」双层保障（零数据库迁移）：（1）内置索引外置固定上下文（`ctx-data-verification-pack`，默认启用 `default_on` + `skill_index`）：采用约 200 tokens 的常驻路由索引（非取数会话零上下文膨胀），命中数据库、数仓或日志取数时自动按需加载完整规范，要求答复末尾附带克制的「数据查询说明」（实际查询源与层级、时间窗口、跨层对账差异及缺失权限/未完成对账的客观披露），并在会话支持文件交付时通过 `publish_file` 一并保存完整数据核验报告（`<topic>-data-verification-report.md`）与可直接重复执行的核验脚本（`<topic>-verification.sql`），同时对齐内置 `skill-ops-analytics` 交付口径并在只读群聊会话中保持无写盘降级；（2）内置只读 SQL 机械级会话审计流水（`sql_get_audit_trail`）：在主账号三引擎与共享成员隔离代理的只读 SQL MCP 桥中增加会话级内存审计环形缓冲区（上限 50 条、零凭据脱敏、防跨数据库泄露且兼容群聊安全白名单），完整记录每条实际执行的 `sql_query` / `sql_explain`（含耗时、行数、截断标记与失败/拒权原因），一键导出带元信息头与注释化失败记录的可执行 `.sql` 脚本（防裸回车/Unicode 换行符逃逸注释、防尾行注释吞分号）。",

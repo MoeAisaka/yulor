@@ -523,7 +523,7 @@ describe('rule 4: source framing and model routing', () => {
     it('prefers fast models per engine, defaults to medium effort and stays inside the member policy', () => {
         const open = { role: 'member' as const, policy: policyOf(), allowedEngines: ['agy', 'claude', 'codex'] as DingtalkBotEngine[], defaultModel: null, defaultEffort: null };
         expect(selectBotRouting({ ...open, defaultEngine: 'agy' })).toEqual({ engine: 'agy', model: 'gemini-4-neon', effort: 'medium', fastMode: true });
-        expect(selectBotRouting({ ...open, defaultEngine: 'claude' })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', fastMode: true });
+        expect(selectBotRouting({ ...open, defaultEngine: 'claude' })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', fastMode: true });
         expect(selectBotRouting({ ...open, defaultEngine: 'codex' })).toEqual({ engine: 'codex', model: 'gpt-6-luna', effort: 'medium', fastMode: true });
         expect(selectBotRouting({ ...open, defaultEngine: null })?.engine).toBe('agy');
         expect(selectBotRouting({ ...open, defaultEngine: 'claude', defaultModel: 'claude-haiku-5-5', defaultEffort: 'medium' })).toEqual({ engine: 'claude', model: 'claude-haiku-5-5', effort: 'medium', fastMode: true });
@@ -537,7 +537,7 @@ describe('rule 4: source framing and model routing', () => {
         // The admin's fixed model is ignored when the member may not use it.
         expect(selectBotRouting({ ...open, defaultEngine: 'claude', defaultModel: 'claude-opus-5-5', policy: restricted({ allowedModels: { claude: ['claude-sonnet-5-5'] } }) })?.model).toBe('claude-sonnet-5-5');
         // Worker-only models and engines are never used for a chat turn.
-        expect(selectBotRouting({ ...open, defaultEngine: 'claude', policy: restricted({ workerOnlyModels: { claude: ['claude-sonnet-5-5'] } }) })?.model).toBe('claude-fable-5-2');
+        expect(selectBotRouting({ ...open, defaultEngine: 'claude', policy: restricted({ workerOnlyModels: { claude: ['claude-sonnet-5-6'] } }) })?.model).toBe('claude-fable-5-2');
         expect(selectBotRouting({ ...open, defaultEngine: 'claude', policy: restricted({ workerOnlyEngines: ['claude'] }) })?.engine).toBe('agy');
         expect(selectBotRouting({ ...open, defaultEngine: 'claude', policy: restricted({ workerOnlyEngines: ['claude', 'agy', 'codex'] }) })).toBeNull();
         // Engines the member cannot start on the cluster are skipped.
@@ -551,8 +551,8 @@ describe('rule 4: source framing and model routing', () => {
         // Admins are not clamped.
         expect(selectBotRouting({ ...open, role: 'admin', defaultEngine: 'claude', defaultModel: 'claude-opus-5-5', policy: restricted({ allowFastMode: false, workerOnlyEngines: ['claude'] }) })).toEqual({ engine: 'claude', model: 'claude-opus-5-5', effort: 'medium', fastMode: true });
         // Auto defaultEngine (null) must NEVER apply defaultModel onto another engine.
-        expect(selectBotRouting({ ...open, defaultEngine: null, defaultModel: 'gemini-4-neon', allowedEngines: ['claude'] })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', fastMode: true });
-        expect(selectBotRouting({ ...open, role: 'admin', defaultEngine: null, defaultModel: 'gemini-4-neon', allowedEngines: ['claude', 'codex'] })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', fastMode: true });
+        expect(selectBotRouting({ ...open, defaultEngine: null, defaultModel: 'gemini-4-neon', allowedEngines: ['claude'] })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', fastMode: true });
+        expect(selectBotRouting({ ...open, role: 'admin', defaultEngine: null, defaultModel: 'gemini-4-neon', allowedEngines: ['claude', 'codex'] })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', fastMode: true });
         // Explicit defaultEngine still applies defaultModel strictly on that matching engine.
         expect(selectBotRouting({ ...open, defaultEngine: 'agy', defaultModel: 'gemini-4-carbon', allowedEngines: ['agy', 'claude'] })).toEqual({ engine: 'agy', model: 'gemini-4-carbon', effort: 'medium', fastMode: true });
     });
@@ -2154,7 +2154,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         expect(routing).toEqual({ engine: 'claude', model: null, effort: null, fastMode: false, clear: { model: true, effort: true } });
         expect(buildBotUserRecord({ isGroup: false, text: 'x', routing, localKey: 'k' }).meta).toMatchObject({ model: null, effort: null });
         // Nor is a worker-only model ever restored.
-        expect(selectAttachedBotRouting({ ...base, policy: policyOf({ modelPolicy: { workerOnlyModels: { claude: ['claude-opus-5-5'] } } }), native: { model: 'claude-opus-5-5', effort: null }, restore: { model: true } })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-5', effort: null, fastMode: false });
+        expect(selectAttachedBotRouting({ ...base, policy: policyOf({ modelPolicy: { workerOnlyModels: { claude: ['claude-opus-5-5'] } } }), native: { model: 'claude-opus-5-5', effort: null }, restore: { model: true } })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-6', effort: null, fastMode: false });
         // An effort withdrawn by the policy is taken back too.
         expect(selectAttachedBotRouting({ ...base, dm: { effort: 'high' }, policy: policyOf({ modelPolicy: { allowedEffortLevels: ['low'] } }), native: { model: null, effort: 'low' } })).toMatchObject({ model: null, effort: 'low' });
     });

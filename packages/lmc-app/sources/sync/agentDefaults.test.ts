@@ -46,7 +46,7 @@ describe('agent defaults', () => {
 
     it('falls back to the current models when a device publishes no catalog', () => {
         expect(getCodeAgentDefaults('codex').modelMode).toBe('gpt-6.1-sol');
-        expect(resolveAgentDefaultConfig({}, 'claude').modelMode).toBe('claude-opus-5-5');
+        expect(resolveAgentDefaultConfig({}, 'claude').modelMode).toBe('claude-opus-5-6');
         expect(resolveAgentDefaultConfig(undefined, 'codex', '1.3.0')).toMatchObject({ modelMode: 'gpt-6.1-sol', effortLevel: 'medium' });
     });
 

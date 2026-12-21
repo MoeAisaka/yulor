@@ -144,10 +144,13 @@ export function getGeminiPermissionModes(translate: Translate): PermissionMode[]
 export function getClaudeModelModes(): ModelMode[] {
     return [
         // Fallback only: a device that publishes its catalog replaces this list.
+        { key: 'claude-opus-5-6', name: 'Opus 5.6', description: null, supportsFastMode: false },
+        { key: 'claude-fable-5-2', name: 'Fable 5.2', description: null, supportsFastMode: true },
+        { key: 'claude-sonnet-5-6', name: 'Sonnet 5.6', description: null, supportsFastMode: false },
+        { key: 'claude-haiku-5-5', name: 'Haiku 5.5', description: null, supportsFastMode: false },
         { key: 'claude-opus-5-5', name: 'Opus 5.5', description: null, supportsFastMode: true },
         { key: 'claude-fable-5-1', name: 'Fable 5.1', description: null, supportsFastMode: false },
         { key: 'claude-sonnet-5-5', name: 'Sonnet 5.5', description: null, supportsFastMode: false },
-        { key: 'claude-haiku-5-5', name: 'Haiku 5.5', description: null, supportsFastMode: false },
         { key: 'claude-fable-5', name: 'Fable 5', description: null, supportsFastMode: false },
         { key: 'claude-opus-5', name: 'Opus 5', description: null, supportsFastMode: true },
         { key: 'claude-opus-5[1m]', name: 'Opus 5 [1M]', description: '1M context', supportsFastMode: true },

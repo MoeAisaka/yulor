@@ -36,7 +36,7 @@ const codeAgentDefaults: Record<AgentKey, AgentDefaultConfig> = {
     // The model named here is only the fallback for a device that publishes no
     // catalog. A device that does publish one decides its own default below, so
     // a new engine release moves the default without an app release.
-    claude: { permissionMode: 'auto', modelMode: 'claude-opus-5-5', effortLevel: 'medium' },
+    claude: { permissionMode: 'auto', modelMode: 'claude-opus-5-6', effortLevel: 'medium' },
     codex: { permissionMode: 'auto', modelMode: 'gpt-6.1-sol', effortLevel: 'medium' },
     gemini: { permissionMode: 'default', modelMode: 'gemini-2.5-pro', effortLevel: null },
     openclaw: { permissionMode: 'default', modelMode: 'default', effortLevel: null },
