@@ -115,6 +115,7 @@ import {
 import { createPoeBalanceReader } from './poeBalance';
 import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
 import { startDaemonMissionLoop } from './missionLoop';
+import { deriveMissionDaemonInstanceId } from '@/modules/missions/liveMissionRuntime';
 import {
   buildMachineConcurrencySnapshot,
   computeMachineConcurrencySnapshot,
@@ -452,7 +453,7 @@ export async function startDaemon(): Promise<void> {
     // Per-engine sessions on this machine (owner and shared alike): live runners and those mid-turn.
     // Stable per-host/profile daemon identity shared between missionLoop and mission session relaunches/refreshes,
     // surviving daemon restarts/upgrades while remaining strictly distinct across different machines or daemon profiles.
-    const missionDaemonInstanceId = `dmn_${createHash('sha256').update(`${machineId}:${configuration.lmcHomeDir}`).digest('hex').slice(0, 20)}`;
+    const missionDaemonInstanceId = deriveMissionDaemonInstanceId(machineId, configuration.lmcHomeDir);
     const engineConcurrency = createEngineConcurrencyTracker();
     const getLocalEngineConcurrency = (): EngineConcurrency => {
       pruneAndCountLiveSessions();
@@ -2267,7 +2268,30 @@ export async function startDaemon(): Promise<void> {
         const live = findLiveSession(sid);
         return Boolean(live?.pid && engineConcurrency.isBusy(live.pid));
       },
+      hasBusyChildWorkers: (hubSid) => {
+        for (const tracked of pidToTrackedSession.values()) {
+          const orch = tracked.happySessionMetadataFromLocalWebhook?.orchestration;
+          if (
+            orch?.role === 'worker'
+            && orch.hub?.sessionId === hubSid
+            && engineConcurrency.isBusy(tracked.pid)
+          ) {
+            return true;
+          }
+        }
+        return false;
+      },
       getLocalEngineConcurrency,
+      resumeMissionSession: async (sessionId) => {
+        const res = await resumeSession(sessionId, { allowFreshWhenUnstarted: true });
+        if (res.type === 'success' && res.sessionId) {
+          return { ok: true, sessionId: res.sessionId };
+        }
+        return {
+          ok: false,
+          error: res.type === 'error' ? res.errorMessage : `Unexpected resume result: ${res.type}`,
+        };
+      },
       spawnMissionSession: async (req) => {
         const res = await spawnSession({
           directory: req.directory,

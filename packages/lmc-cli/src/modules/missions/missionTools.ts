@@ -16,7 +16,29 @@ export interface MissionToolPort {
         summary: string;
         verificationEvidence: string;
     }) => Promise<{ ok: boolean; code?: string; completed?: boolean; message?: string; error?: string }>;
+    proposeAutopilot?: (input: {
+        title: string;
+        goal: string;
+        autonomyLevel?: 'conservative' | 'balanced';
+        maxTurns?: number;
+        maxActiveWallMinutes?: number;
+        requireCrossModelReview?: boolean;
+    }) => Promise<{ ok: boolean; missionId?: string; status?: string; code?: string; message?: string; error?: string }>;
 }
+
+export const PROPOSE_AUTOPILOT_TOOL = {
+    description:
+        'Propose starting In-Chat Autopilot (unattended continuous background advancement) on THIS conversation. Creates a draft confirmation card inline in the user\'s chat; never auto-starts until the user taps Start in Web.',
+    title: 'Propose In-Chat Autopilot',
+    inputSchema: {
+        title: z.string().min(1).max(160).describe('Short concise mission title (e.g. "Finish regression suite & fix failures").'),
+        goal: z.string().min(1).max(4000).describe('Concrete goal and verifiable acceptance criteria for continuous advancement.'),
+        autonomy_level: z.enum(['conservative', 'balanced']).optional().describe('Autonomy level (default "balanced"; high-risk actions always park for Web Red-Gate approval).'),
+        max_turns: z.number().int().min(1).max(500).optional().describe('Optional maximum turn budget (default 40).'),
+        max_active_wall_minutes: z.number().int().min(5).max(1440).optional().describe('Optional maximum active minutes budget (default 180).'),
+        require_cross_model_review: z.boolean().optional().describe('Whether to require independent cross-model review before completion.'),
+    },
+};
 
 export const UPDATE_MISSION_PROGRESS_TOOL = {
     description:
@@ -87,6 +109,41 @@ export async function handleRequestMissionCompletion(
         missionId,
         summary: scrubMissionDisplayText(args.summary, 2000),
         verificationEvidence: scrubMissionDisplayText(args.verification_evidence, 2000),
+    });
+    return {
+        isError: !res.ok,
+        text: JSON.stringify(res),
+    };
+}
+
+export async function handleProposeAutopilot(
+    port: MissionToolPort | null,
+    args: {
+        title: string;
+        goal: string;
+        autonomy_level?: 'conservative' | 'balanced';
+        max_turns?: number;
+        max_active_wall_minutes?: number;
+        require_cross_model_review?: boolean;
+    },
+): Promise<{ isError: boolean; text: string }> {
+    if (!port?.proposeAutopilot) {
+        return {
+            isError: true,
+            text: JSON.stringify({
+                ok: false,
+                code: 'autopilot_proposal_unavailable',
+                error: 'In-chat Autopilot proposal is not available in this session.',
+            }),
+        };
+    }
+    const res = await port.proposeAutopilot({
+        title: scrubMissionDisplayText(args.title, 160),
+        goal: scrubMissionDisplayText(args.goal, 4000),
+        autonomyLevel: args.autonomy_level,
+        maxTurns: args.max_turns,
+        maxActiveWallMinutes: args.max_active_wall_minutes,
+        requireCrossModelReview: args.require_cross_model_review,
     });
     return {
         isError: !res.ok,

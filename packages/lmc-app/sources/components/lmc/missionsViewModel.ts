@@ -168,9 +168,12 @@ export function countPendingApprovals(missions: readonly AutopilotMission[]): nu
     return missions.filter((mission) => pendingRedGate(mission)).length;
 }
 
-/** The mission the composer's goal bar speaks for: bound to this session and still open. */
+/**
+ * The mission a chat speaks for: bound to it and still open. That includes a draft, which is how a
+ * proposal from the agent shows up; anything already under way comes before a draft.
+ */
 export function selectSessionMission(missions: readonly AutopilotMission[], sessionId: string): AutopilotMission | null {
-    return sortMissions(missions.filter((m) => m.sessionId === sessionId && !isTerminalMission(m) && m.status !== 'draft'))[0] ?? null;
+    return sortMissions(missions.filter((m) => m.sessionId === sessionId && !isTerminalMission(m)))[0] ?? null;
 }
 
 export const MISSION_BUDGET_LIMITS = {
@@ -206,6 +209,8 @@ export function parseBudgetForm(form: MissionBudgetForm): Required<MissionBudget
     return out;
 }
 
+export const MAX_GOAL_LENGTH = 4000;
+
 export interface MissionDraftForm extends MissionBudgetForm {
     title: string;
     goal: string;
@@ -233,7 +238,7 @@ export function toDraftBody(form: MissionDraftForm): CreateMissionDraftBody | nu
     const title = form.title.trim();
     const goal = form.goal.trim();
     const budget = parseBudgetForm(form);
-    if (!title || title.length > 160 || !goal || goal.length > 4000 || !budget) return null;
+    if (!title || title.length > 160 || !goal || goal.length > MAX_GOAL_LENGTH || !budget) return null;
     return {
         title,
         goal,
@@ -243,6 +248,68 @@ export function toDraftBody(form: MissionDraftForm): CreateMissionDraftBody | nu
         requireCrossModelReview: form.requireCrossModelReview,
         ...(form.repoPath.trim() ? { repoPath: form.repoPath.trim().slice(0, 512) } : {}),
         ...(form.branch.trim() ? { branch: form.branch.trim().slice(0, 128) } : {}),
+    };
+}
+
+export const IN_CHAT_BUDGETS = {
+    short: { maxTurns: 15, maxActiveWallMinutes: 60 },
+    standard: { maxTurns: 30, maxActiveWallMinutes: 120 },
+    overnight: { maxTurns: 60, maxActiveWallMinutes: 360 },
+} as const;
+
+export type InChatBudget = keyof typeof IN_CHAT_BUDGETS;
+/** The most an in-chat mission can ask for; `high_autonomy` needs an attested host. */
+export type InChatAutonomy = Exclude<MissionAutonomyLevel, 'high_autonomy'>;
+
+export interface InChatLaunch {
+    goal: string;
+    autonomyLevel?: InChatAutonomy;
+    budget?: InChatBudget;
+}
+
+/** What a mission needs to know about the chat it runs in. */
+export interface InChatSession {
+    sessionId: string;
+    flavor?: string | null;
+    machineId?: string | null;
+    path?: string | null;
+    model?: string | null;
+}
+
+/** `null` when the text is not the command; `goal` is empty for a bare `/autopilot`. */
+export function parseAutopilotCommand(text: string): { goal: string } | null {
+    const match = /^\/autopilot(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    return match ? { goal: (match[1] ?? '').trim() } : null;
+}
+
+const TITLE_LENGTH = 80;
+
+export function missionTitleFromGoal(goal: string): string {
+    const line = Array.from(goal.trim().split(/\r?\n/, 1)[0].trim());
+    return line.length > TITLE_LENGTH ? `${line.slice(0, TITLE_LENGTH - 1).join('').trimEnd()}…` : line.join('');
+}
+
+function missionEngine(flavor: string | null | undefined): MissionEngine {
+    return flavor === 'claude' || flavor === 'agy' ? flavor : 'codex';
+}
+
+/** `null` when the goal is empty or longer than the server takes. */
+export function toInChatDraftBody(launch: InChatLaunch, session: InChatSession): CreateMissionDraftBody | null {
+    const goal = launch.goal.trim();
+    if (!goal || goal.length > MAX_GOAL_LENGTH) return null;
+    // A path cut short would name another folder, so an overlong one is left out.
+    const path = session.path && session.path.length <= 512 ? session.path : undefined;
+    return {
+        title: missionTitleFromGoal(goal),
+        goal,
+        workspaceMode: 'current_session',
+        sessionId: session.sessionId,
+        engine: missionEngine(session.flavor),
+        autonomyLevel: launch.autonomyLevel ?? 'balanced',
+        budget: { ...IN_CHAT_BUDGETS[launch.budget ?? 'standard'] },
+        ...(session.machineId ? { machineId: session.machineId } : {}),
+        ...(session.model && session.model !== 'default' ? { model: session.model } : {}),
+        ...(path ? { repoPath: path, worktreePath: path } : {}),
     };
 }
 
@@ -258,6 +325,7 @@ const ERROR_KEYS = {
     mission_not_resumable: 'lmc.missions.errorNotResumable',
     acknowledge_unknown_outcome_required: 'lmc.missions.errorAckRequired',
     unknown_remote_outcome: 'lmc.missions.errorAckRequired',
+    session_already_has_mission: 'lmc.missions.errorSessionBusy',
     isolation_tier_restricted: 'lmc.missions.errorIsolation',
     invalid_input: 'lmc.missions.errorInvalid',
 } as const;
@@ -268,3 +336,5 @@ export function missionErrorKey(error: unknown): (typeof ERROR_KEYS)[keyof typeo
         ? ERROR_KEYS[code as keyof typeof ERROR_KEYS]
         : 'lmc.missions.errorGeneric';
 }
+
+export type MissionErrorKey = ReturnType<typeof missionErrorKey>;

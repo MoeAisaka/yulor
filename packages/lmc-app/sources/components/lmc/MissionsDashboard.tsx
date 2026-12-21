@@ -230,6 +230,7 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
         <View testID={`mission-card-${mission.id}`} style={{ gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: approval ? uiTones(theme).warning.border : colors.border, backgroundColor: theme.colors.surfaceHigh }}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{mission.title}</Text>
+                <MissionBadge testID="mission-workspace-mode" tone="neutral" label={t(mission.workspaceMode === 'current_session' ? 'lmc.missions.modeCurrentChat' : 'lmc.missions.modeWorktree')} />
                 <MissionBadge tone={missionStatusTone(mission.status)} label={t(MISSION_STATUS_KEYS[mission.status])} />
             </View>
             <Text numberOfLines={expanded ? undefined : 2} style={secondary}>{mission.goal}</Text>
@@ -300,8 +301,8 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
                         onPress={() => void run('takeover', () => pauseMission(mission.id, 'user_takeover'), () => onOpenSession(mission.sessionId!))}
                     />
                 ) : null}
-                {mission.sessionId && !(canControl && controls.canTakeover) ? (
-                    <MissionButton icon="chatbubble-outline" label={t('lmc.missions.openSession')} onPress={() => onOpenSession(mission.sessionId!)} />
+                {mission.sessionId ? (
+                    <MissionButton testID="mission-open-session" icon="chatbubble-outline" label={t('lmc.missions.openSession')} onPress={() => onOpenSession(mission.sessionId!)} />
                 ) : null}
                 {canControl && controls.canEditBudget ? (
                     <MissionButton testID={`mission-budget-${mission.id}`} icon="speedometer-outline" label={t('lmc.missions.editBudget')} onPress={() => setBudget((current) => (current ? null : budgetForm(mission.budget)))} />
@@ -437,12 +438,14 @@ export function MissionsDashboard({ focusMissionId, onOpenSession }: {
                 </View>
             ) : null}
             <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, gap: 14 }} keyboardShouldPersistTaps="handled">
-                {!canControl ? <MissionNotice>{t('lmc.missions.webOnlyNotice')}</MissionNotice> : null}
+                {canControl
+                    ? <MissionNotice testID="mission-inchat-hint" icon="rocket-outline">{t('lmc.missions.inChatHint')}</MissionNotice>
+                    : <MissionNotice>{t('lmc.missions.webOnlyNotice')}</MissionNotice>}
                 {creating ? (
                     <CreateMissionForm onDone={() => setCreating(false)} onError={onError} />
                 ) : (
                     <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                        <MissionButton testID="mission-new" kind="primary" icon="add" label={t('lmc.missions.newMission')} onPress={() => setCreating(true)} />
+                        <MissionButton testID="mission-new" kind="primary" icon="add" label={t('lmc.missions.createIsolatedDraft')} onPress={() => setCreating(true)} />
                     </View>
                 )}
                 <MorningBriefSection />

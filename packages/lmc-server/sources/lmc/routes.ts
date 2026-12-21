@@ -162,6 +162,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 enabled: acct.enabled,
             };
         },
+        verifySessionOwnership: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
+            return Boolean(row);
+        },
     });
     registerVoiceRoutes(app, {
         origin,

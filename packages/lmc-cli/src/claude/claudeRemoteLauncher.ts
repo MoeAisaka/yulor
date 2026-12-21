@@ -143,6 +143,12 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     if (session.missionRuntime) {
         permissionHandler.setMissionGateController(session.missionRuntime.gateController);
         permissionHandler.setMissionAuthorizer(session.missionRuntime.authorizeToolCall);
+    } else if (session.dynamicMission) {
+        const dyn = session.dynamicMission;
+        permissionHandler.setDynamicMissionGate({
+            isActive: () => dyn.isMissionGateActiveForCurrentTurn(),
+            authorize: (action) => dyn.authorizeToolCall(action),
+        });
     }
 
     // Drop any permission requests left over in agent state from a
@@ -617,10 +623,15 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         // Check if mode has changed
                         if (msg) {
                             safeIdle = false;
+                            // Claude SDK enforces `default` permissionMode below before executing any mission turn.
+                            await session.dynamicMission?.onTurnStart(msg.message, { permissionMode: 'default' });
                             session.onTurnStarted?.(msg.message);
                             const latest = session.getRefreshSettings();
                             if (Object.prototype.hasOwnProperty.call(latest, 'permissionMode')) msg.mode = { ...msg.mode, permissionMode: normalizeRemotePermissionMode(latest.permissionMode) };
                             msg.mode = { ...msg.mode, fastMode: session.getNativeMode().fastMode };
+                            const effectiveTurnPermissionMode = session.dynamicMission?.isMissionGateActiveForCurrentTurn()
+                                ? 'default'
+                                : msg.mode.permissionMode;
                             const boundary = decideQueryBoundary({ runningModeHash: modeHash, batchHash: msg.hash, isolate: !!msg.isolate, carried: !!carried, backgroundTasks: backgroundTasks.size });
                             if (boundary === 'restart') {
                                 logger.debug('[remote]: mode has changed, pending message');
@@ -633,11 +644,11 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 // batch in the new mode restarts once the tasks are done. The
                                 // permission mode still applies at once, it needs no restart.
                                 logger.debug(`[remote]: mode change deferred while ${backgroundTasks.size} background task(s) run`);
-                                await permissionHandler.handleModeChange(msg.mode.permissionMode);
+                                await permissionHandler.handleModeChange(effectiveTurnPermissionMode);
                             } else {
                                 modeHash = msg.hash;
                                 mode = msg.mode;
-                                await permissionHandler.handleModeChange(mode.permissionMode);
+                                await permissionHandler.handleModeChange(effectiveTurnPermissionMode);
                             }
 
                             // Per-message attachments are already claimed by the message

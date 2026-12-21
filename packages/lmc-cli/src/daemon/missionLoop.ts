@@ -13,6 +13,7 @@ import { dispatchPromptToLocalSession } from '@/modules/yulor/routines';
 import { createWorkspaceCheckpoint } from '@/modules/workspace/checkpointTools';
 import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
 import { AutopilotRunner } from '@/modules/missions/autopilotRunner';
+import { deriveMissionDaemonInstanceId, MISSION_PROMPT_PREFIX } from '@/modules/missions/liveMissionRuntime';
 import { MissionApiClient, MissionApiError } from '@/modules/missions/missionApiClient';
 import { evaluateMissionQuotaGate } from '@/modules/missions/quotaGate';
 import { resolveCanonicalRepoRoot } from '@/modules/missions/trustLedger';
@@ -24,6 +25,10 @@ export const DEFAULT_MISSION_LOOP_INTERVAL_MS = 15_000;
 export const MAX_IDLE_MISSION_LOOP_INTERVAL_MS = 60_000;
 export const DEFAULT_MISSION_LEASE_RENEW_THRESHOLD_MS = 45_000;
 export const MIN_MISSION_DISPATCH_COOLDOWN_MS = 12_000;
+export const HUMAN_INTERACTION_GRACE_MS = 45_000;
+export const MAX_CONSECUTIVE_ZERO_PROGRESS_DISPATCHES = 4;
+export const MAX_CONSECUTIVE_RESUME_FAILURES = 3;
+const DISPATCH_BUSY_GRACE_WINDOW_MS = 90_000;
 
 export interface MissionSpawnRequest {
     directory: string;
@@ -45,6 +50,15 @@ export interface MissionLoopState {
     consecutiveTurns: Map<string, number>;
     consecutiveNoResetChecks: Map<string, number>;
     leaseRenewedAtMs: Map<string, number>;
+    baselineAttempted: Set<string>;
+    dispatchedAwaitingBusy: Map<string, number>;
+    missionOwnedBusy: Set<string>;
+    wasBusyOutsideMission: Set<string>;
+    lastHumanActivityEndedAtMs: Map<string, number>;
+    lastObservedUsedTurns: Map<string, number>;
+    lastProgressCheckedDispatchAtMs: Map<string, number>;
+    consecutiveZeroProgressDispatches: Map<string, number>;
+    consecutiveResumeFailures: Map<string, number>;
 }
 
 export function createMissionLoopState(): MissionLoopState {
@@ -56,6 +70,15 @@ export function createMissionLoopState(): MissionLoopState {
         consecutiveTurns: new Map(),
         consecutiveNoResetChecks: new Map(),
         leaseRenewedAtMs: new Map(),
+        baselineAttempted: new Set(),
+        dispatchedAwaitingBusy: new Map(),
+        missionOwnedBusy: new Set(),
+        wasBusyOutsideMission: new Set(),
+        lastHumanActivityEndedAtMs: new Map(),
+        lastObservedUsedTurns: new Map(),
+        lastProgressCheckedDispatchAtMs: new Map(),
+        consecutiveZeroProgressDispatches: new Map(),
+        consecutiveResumeFailures: new Map(),
     };
 }
 
@@ -64,11 +87,15 @@ export interface MissionLoopDeps {
     machineId: string;
     daemonInstanceId: string;
     storageRoot?: string;
+    /** True when executing inside a shared-host member session (disables host-credential control_plane_git). */
+    sharedRestricted?: boolean;
     now?: () => number;
     rng?: () => number;
     isEngineAvailable?: (engine: AutopilotMission['engine']) => boolean;
     hasLiveSession: (sessionId: string) => boolean;
     isSessionBusy: (sessionId: string) => boolean;
+    /** Optional Hub-awareness check: returns true if this Hub session currently has busy child Workers on this host. */
+    hasBusyChildWorkers?: (sessionId: string) => boolean;
     getLocalEngineConcurrency: () => EngineConcurrency;
     getQuotaSnapshot?: () => Promise<AccountQuotaSnapshot | null>;
     probeIsolationTier?: (worktreeRoot?: string) => MissionIsolationTier;
@@ -78,6 +105,8 @@ export interface MissionLoopDeps {
         canonicalRepoRoot: string;
     }>;
     ensureBaselineCheckpoint?: (mission: AutopilotMission, worktreePath: string) => Promise<string | undefined>;
+    /** Optional in-place session resume for `workspaceMode === 'current_session'` after host/daemon restarts. */
+    resumeMissionSession?: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
     spawnMissionSession: (req: MissionSpawnRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
     dispatchToSession: (sessionId: string, prompt: string, title: string) => Promise<{ delivered: boolean; error?: string }>;
     state?: MissionLoopState;
@@ -127,8 +156,9 @@ function isActionableMission(mission: AutopilotMission, machineId: string): bool
 
 /** Builds a concise, secret-scrubbed autonomous execution prompt for the bound session. */
 export function buildMissionPrompt(mission: AutopilotMission, isInitialTurn: boolean): string {
+    const isCurrentSession = mission.workspaceMode === 'current_session';
     const lines: string[] = [];
-    lines.push(`[Yulor Autopilot Mission · ${mission.id}]`);
+    lines.push(`${MISSION_PROMPT_PREFIX}${mission.id}]`);
     lines.push(`Title: ${scrubMissionDisplayText(mission.title, 160)}`);
     if (isInitialTurn) {
         lines.push(`Goal: ${scrubMissionDisplayText(mission.goal, 2000)}`);
@@ -136,7 +166,11 @@ export function buildMissionPrompt(mission: AutopilotMission, isInitialTurn: boo
         lines.push(`Continue advancing the mission goal: ${scrubMissionDisplayText(mission.goal, 800)}`);
     }
     if (mission.worktreePath) {
-        lines.push(`Isolated worktree: ${mission.worktreePath}${mission.branch ? ` (branch: ${mission.branch})` : ''}`);
+        lines.push(
+            isCurrentSession
+                ? `Workspace: ${mission.worktreePath}${mission.branch ? ` (branch: ${mission.branch})` : ''}`
+                : `Isolated worktree: ${mission.worktreePath}${mission.branch ? ` (branch: ${mission.branch})` : ''}`,
+        );
     }
     const latestHandoff = mission.handoffSnapshots.length > 0
         ? mission.handoffSnapshots[mission.handoffSnapshots.length - 1]
@@ -161,7 +195,9 @@ export function buildMissionPrompt(mission: AutopilotMission, isInitialTurn: boo
         );
     }
     lines.push(
-        'Operating rules: Stay strictly inside this worktree. Use `update_mission_progress` after milestones. When all acceptance criteria are verified with fresh evidence, call `request_mission_completion`. If a Red-Gate action is parked for Web approval, stop cleanly and wait.',
+        isCurrentSession
+            ? 'Operating rules: You are running in In-Chat Autopilot mode inside the user\'s live Hub conversation. Advance the goal using your normal tools and Workers (`spawn_worker` / `assign_task`) when helpful. Use `update_mission_progress` after milestones and call `request_mission_completion` once all acceptance criteria are verified with fresh evidence. If a Red-Gate action parks for Web approval, stop cleanly and wait for inline confirmation.'
+            : 'Operating rules: Stay strictly inside this worktree. Use `update_mission_progress` after milestones. When all acceptance criteria are verified with fresh evidence, call `request_mission_completion`. If a Red-Gate action is parked for Web approval, stop cleanly and wait.',
     );
     return lines.join('\n');
 }
@@ -171,6 +207,18 @@ async function defaultEnsureWorktree(mission: AutopilotMission): Promise<{
     branch?: string;
     canonicalRepoRoot: string;
 }> {
+    if (mission.workspaceMode === 'current_session') {
+        const currentDir = mission.worktreePath || mission.repoPath;
+        if (currentDir && existsSync(currentDir)) {
+            const resolvedDir = resolve(currentDir);
+            return {
+                worktreePath: resolvedDir,
+                branch: mission.branch,
+                canonicalRepoRoot: resolveCanonicalRepoRoot(resolvedDir),
+            };
+        }
+        throw new Error('In-chat Autopilot mission requires an existing session workspace directory on this host');
+    }
     if (mission.worktreePath && existsSync(mission.worktreePath)) {
         const canonical = mission.repoPath && existsSync(mission.repoPath)
             ? resolveCanonicalRepoRoot(mission.repoPath)
@@ -247,7 +295,20 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
 
     // Clean stale state entries for missions no longer actionable.
     const activeIds = new Set(candidates.map((m) => m.id));
-    for (const id of new Set([...state.nextEligibleLocalMs.keys(), ...state.consecutiveTurns.keys(), ...state.pacingWaitUntilMs.keys()])) {
+    for (const id of new Set([
+        ...state.nextEligibleLocalMs.keys(),
+        ...state.consecutiveTurns.keys(),
+        ...state.pacingWaitUntilMs.keys(),
+        ...state.baselineAttempted,
+        ...state.dispatchedAwaitingBusy.keys(),
+        ...state.missionOwnedBusy,
+        ...state.wasBusyOutsideMission,
+        ...state.lastHumanActivityEndedAtMs.keys(),
+        ...state.lastObservedUsedTurns.keys(),
+        ...state.lastProgressCheckedDispatchAtMs.keys(),
+        ...state.consecutiveZeroProgressDispatches.keys(),
+        ...state.consecutiveResumeFailures.keys(),
+    ])) {
         if (!activeIds.has(id)) {
             state.nextEligibleLocalMs.delete(id);
             state.lastDispatchedAtMs.delete(id);
@@ -256,6 +317,15 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
             state.consecutiveTurns.delete(id);
             state.consecutiveNoResetChecks.delete(id);
             state.leaseRenewedAtMs.delete(id);
+            state.baselineAttempted.delete(id);
+            state.dispatchedAwaitingBusy.delete(id);
+            state.missionOwnedBusy.delete(id);
+            state.wasBusyOutsideMission.delete(id);
+            state.lastHumanActivityEndedAtMs.delete(id);
+            state.lastObservedUsedTurns.delete(id);
+            state.lastProgressCheckedDispatchAtMs.delete(id);
+            state.consecutiveZeroProgressDispatches.delete(id);
+            state.consecutiveResumeFailures.delete(id);
         }
     }
 
@@ -397,24 +467,35 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 rng: deps.rng,
             });
 
-            // 4. Sync worktree path, branch, and pinned baseline checkpoint on first run.
+            // 4. Sync worktree path, branch, and pinned baseline checkpoint on first run (non-git dirs attempt once).
+            const shouldAttemptBaseline = !mission.baselineCheckpointId && !state.baselineAttempted.has(mission.id);
             const needsWorktreeSync = mission.worktreePath !== worktreeInfo.worktreePath
                 || (worktreeInfo.branch && mission.branch !== worktreeInfo.branch)
-                || !mission.baselineCheckpointId;
+                || shouldAttemptBaseline;
             if (needsWorktreeSync && mission.lease) {
-                const baselineId = mission.baselineCheckpointId ?? await (
-                    deps.ensureBaselineCheckpoint
-                        ? deps.ensureBaselineCheckpoint(mission, worktreeInfo.worktreePath)
-                        : defaultEnsureBaselineCheckpoint(mission, worktreeInfo.worktreePath, storageRoot)
-                ).catch(() => undefined);
-                mission = await controlPlane.syncProgress({
-                    daemonInstanceId: deps.daemonInstanceId,
-                    expectedEpoch: mission.lease.leaseEpoch,
-                    worktreePath: worktreeInfo.worktreePath,
-                    ...(worktreeInfo.branch ? { branch: worktreeInfo.branch } : {}),
-                    ...(baselineId ? { baselineCheckpointId: baselineId } : {}),
-                });
-                runner.adoptLiveMission(mission, nowMs);
+                let baselineId = mission.baselineCheckpointId;
+                if (shouldAttemptBaseline) {
+                    state.baselineAttempted.add(mission.id);
+                    baselineId = await (
+                        deps.ensureBaselineCheckpoint
+                            ? deps.ensureBaselineCheckpoint(mission, worktreeInfo.worktreePath)
+                            : defaultEnsureBaselineCheckpoint(mission, worktreeInfo.worktreePath, storageRoot)
+                    ).catch(() => undefined);
+                }
+                if (
+                    mission.worktreePath !== worktreeInfo.worktreePath
+                    || (worktreeInfo.branch && mission.branch !== worktreeInfo.branch)
+                    || baselineId
+                ) {
+                    mission = await controlPlane.syncProgress({
+                        daemonInstanceId: deps.daemonInstanceId,
+                        expectedEpoch: mission.lease.leaseEpoch,
+                        worktreePath: worktreeInfo.worktreePath,
+                        ...(worktreeInfo.branch ? { branch: worktreeInfo.branch } : {}),
+                        ...(baselineId ? { baselineCheckpointId: baselineId } : {}),
+                    });
+                    runner.adoptLiveMission(mission, nowMs);
+                }
             }
 
             // 5. Execute any approved `control_plane_git` action directly on the host control plane.
@@ -424,7 +505,7 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 && mission.pendingApproval.grantState === 'approved'
             ) {
                 const gitRes = await runner.executeApprovedControlPlaneGit(
-                    { cwd: worktreeInfo.worktreePath, sharedRestricted: false, untrustedRepo: true },
+                    { cwd: worktreeInfo.worktreePath, sharedRestricted: deps.sharedRestricted === true, untrustedRepo: true },
                     mission.pendingApproval,
                 );
                 mission = runner.getMission();
@@ -436,13 +517,84 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 if (mission.status !== 'running') continue;
             }
 
-            // 6. If the mission's bound session is already mid-turn, only keep its lease alive.
+            // 6. If the mission's bound session is already mid-turn (or its Hub has active child Workers), keep lease alive & wait cleanly.
             const liveSessionId = mission.sessionId && deps.hasLiveSession(mission.sessionId)
                 ? mission.sessionId
                 : null;
+            if (liveSessionId) {
+                state.consecutiveResumeFailures.delete(mission.id);
+            }
+            const lastDispatched = state.lastDispatchedAtMs.get(mission.id) ?? 0;
+            const hasPendingApprovedToolGrant = mission.pendingApproval?.grantState === 'approved'
+                && mission.pendingApproval.executionMode === 'tool_grant';
             if (liveSessionId && deps.isSessionBusy(liveSessionId)) {
+                const awaitingAt = state.dispatchedAwaitingBusy.get(mission.id);
+                if (state.missionOwnedBusy.has(mission.id)) {
+                    // Long autonomous mission turn still running — never misclassify as human activity.
+                } else if (awaitingAt !== undefined && nowMs - awaitingAt <= DISPATCH_BUSY_GRACE_WINDOW_MS) {
+                    state.missionOwnedBusy.add(mission.id);
+                    state.dispatchedAwaitingBusy.delete(mission.id);
+                } else if (mission.workspaceMode === 'current_session') {
+                    state.wasBusyOutsideMission.add(mission.id);
+                }
                 summary.deferred += 1;
                 continue;
+            }
+            if (liveSessionId) {
+                if (state.missionOwnedBusy.delete(mission.id)) {
+                    // Our own autonomous mission turn finished cleanly; no spurious human grace wait.
+                } else if (state.wasBusyOutsideMission.delete(mission.id)) {
+                    state.lastHumanActivityEndedAtMs.set(mission.id, nowMs);
+                }
+                const awaitingAt = state.dispatchedAwaitingBusy.get(mission.id);
+                if (awaitingAt !== undefined && nowMs - awaitingAt >= MIN_MISSION_DISPATCH_COOLDOWN_MS) {
+                    state.dispatchedAwaitingBusy.delete(mission.id);
+                }
+            }
+
+            // Stall watchdog: if repeated dispatches complete while idle with zero `usedTurns` progress
+            // (e.g. attach failure / denied turns / broken runtime), block cleanly instead of looping forever.
+            if (
+                liveSessionId
+                && lastDispatched > 0
+                && nowMs - lastDispatched >= MIN_MISSION_DISPATCH_COOLDOWN_MS
+                && state.lastProgressCheckedDispatchAtMs.get(mission.id) !== lastDispatched
+            ) {
+                state.lastProgressCheckedDispatchAtMs.set(mission.id, lastDispatched);
+                const prevUsed = state.lastObservedUsedTurns.get(mission.id) ?? 0;
+                const currUsed = mission.budget.usedTurns;
+                if (currUsed > prevUsed) {
+                    state.lastObservedUsedTurns.set(mission.id, currUsed);
+                    state.consecutiveZeroProgressDispatches.set(mission.id, 0);
+                } else {
+                    const zeroCount = (state.consecutiveZeroProgressDispatches.get(mission.id) ?? 0) + 1;
+                    state.consecutiveZeroProgressDispatches.set(mission.id, zeroCount);
+                    if (zeroCount >= MAX_CONSECUTIVE_ZERO_PROGRESS_DISPATCHES && mission.lease) {
+                        await controlPlane.transitionStatus({
+                            daemonInstanceId: deps.daemonInstanceId,
+                            expectedEpoch: mission.lease.leaseEpoch,
+                            nextStatus: 'blocked',
+                            blockedReason: `Session failed to record progress after ${zeroCount} consecutive autonomous dispatches`,
+                            summary: 'Blocked by stall watchdog after repeated zero-progress dispatches',
+                        }).catch(() => {});
+                        summary.deferred += 1;
+                        continue;
+                    }
+                }
+            } else if (!state.lastObservedUsedTurns.has(mission.id)) {
+                state.lastObservedUsedTurns.set(mission.id, mission.budget.usedTurns);
+            }
+
+            if (liveSessionId && deps.hasBusyChildWorkers?.(liveSessionId)) {
+                summary.deferred += 1;
+                continue;
+            }
+            if (mission.workspaceMode === 'current_session' && liveSessionId && !hasPendingApprovedToolGrant) {
+                const humanEndedAt = state.lastHumanActivityEndedAtMs.get(mission.id) ?? 0;
+                if (humanEndedAt > 0 && nowMs - humanEndedAt < HUMAN_INTERACTION_GRACE_MS) {
+                    summary.deferred += 1;
+                    continue;
+                }
             }
 
             // Respect local inter-turn jitter window and minimum dispatch cooldown.
@@ -451,7 +603,6 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 summary.deferred += 1;
                 continue;
             }
-            const lastDispatched = state.lastDispatchedAtMs.get(mission.id) ?? 0;
             if (liveSessionId && nowMs - lastDispatched < MIN_MISSION_DISPATCH_COOLDOWN_MS) {
                 summary.deferred += 1;
                 continue;
@@ -490,40 +641,64 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 }
             }
 
-            // 8. Spawn a fresh mission-gated session if none is live (first launch, restart, or >=75% handoff).
+            // 8. Reuse live session, resume the bound `current_session` after restart, or spawn a fresh mission-gated session.
             let targetSessionId = liveSessionId;
-            let isInitialTurn = false;
+            let isInitialTurn = mission.budget.usedTurns === 0 && lastDispatched === 0;
             if (!targetSessionId) {
-                const spawned = await deps.spawnMissionSession({
-                    directory: worktreeInfo.worktreePath,
-                    agent: mission.engine,
-                    ...(mission.model ? { model: mission.model } : {}),
-                    title: `[Mission] ${scrubMissionDisplayText(mission.title, 80)}`,
-                    missionContext: {
-                        missionId: mission.id,
-                        daemonInstanceId: deps.daemonInstanceId,
-                        canonicalRepoRoot: worktreeInfo.canonicalRepoRoot,
-                    },
-                });
-                if (!spawned.ok) {
-                    summary.errors += 1;
-                    logger.debug(`[DAEMON MISSIONS] Failed to spawn session for ${mission.id}: ${spawned.error}`);
-                    continue;
-                }
-                targetSessionId = spawned.sessionId;
-                isInitialTurn = mission.budget.usedTurns === 0;
-                summary.sessionsSpawned += 1;
-                if (mission.lease) {
-                    mission = await controlPlane.syncProgress({
-                        daemonInstanceId: deps.daemonInstanceId,
-                        expectedEpoch: mission.lease.leaseEpoch,
-                        sessionId: targetSessionId,
-                        journalEntry: {
-                            kind: 'session_bound',
-                            summary: `Mission bound to ${mission.engine} session ${targetSessionId}`,
-                            sessionId: targetSessionId,
+                if (mission.workspaceMode === 'current_session' && mission.sessionId && deps.resumeMissionSession) {
+                    const resumed = await deps.resumeMissionSession(mission.sessionId);
+                    if (resumed.ok) {
+                        targetSessionId = resumed.sessionId;
+                        state.consecutiveResumeFailures.delete(mission.id);
+                        summary.sessionsSpawned += 1;
+                    } else {
+                        const failCount = (state.consecutiveResumeFailures.get(mission.id) ?? 0) + 1;
+                        state.consecutiveResumeFailures.set(mission.id, failCount);
+                        summary.errors += 1;
+                        logger.debug(`[DAEMON MISSIONS] Failed to resume current_session ${mission.sessionId} for ${mission.id} (${failCount}/${MAX_CONSECUTIVE_RESUME_FAILURES}): ${resumed.error}`);
+                        if (failCount >= MAX_CONSECUTIVE_RESUME_FAILURES && mission.lease) {
+                            await controlPlane.transitionStatus({
+                                daemonInstanceId: deps.daemonInstanceId,
+                                expectedEpoch: mission.lease.leaseEpoch,
+                                nextStatus: 'blocked',
+                                blockedReason: scrubMissionDisplayText(`Failed to resume bound conversation after ${failCount} attempts: ${resumed.error}`, 480),
+                                summary: 'Blocked after repeated session resume failures',
+                            }).catch(() => {});
+                        }
+                        continue;
+                    }
+                } else {
+                    const spawned = await deps.spawnMissionSession({
+                        directory: worktreeInfo.worktreePath,
+                        agent: mission.engine,
+                        ...(mission.model ? { model: mission.model } : {}),
+                        title: `[Mission] ${scrubMissionDisplayText(mission.title, 80)}`,
+                        missionContext: {
+                            missionId: mission.id,
+                            daemonInstanceId: deps.daemonInstanceId,
+                            canonicalRepoRoot: worktreeInfo.canonicalRepoRoot,
                         },
                     });
+                    if (!spawned.ok) {
+                        summary.errors += 1;
+                        logger.debug(`[DAEMON MISSIONS] Failed to spawn session for ${mission.id}: ${spawned.error}`);
+                        continue;
+                    }
+                    targetSessionId = spawned.sessionId;
+                    isInitialTurn = mission.budget.usedTurns === 0;
+                    summary.sessionsSpawned += 1;
+                    if (mission.lease) {
+                        mission = await controlPlane.syncProgress({
+                            daemonInstanceId: deps.daemonInstanceId,
+                            expectedEpoch: mission.lease.leaseEpoch,
+                            sessionId: targetSessionId,
+                            journalEntry: {
+                                kind: 'session_bound',
+                                summary: `Mission bound to ${mission.engine} session ${targetSessionId}`,
+                                sessionId: targetSessionId,
+                            },
+                        });
+                    }
                 }
             }
 
@@ -533,6 +708,7 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
             if (dispatched.delivered) {
                 state.lastDispatchedAtMs.set(mission.id, nowMs);
                 state.lastDispatchedSessionId.set(mission.id, targetSessionId);
+                state.dispatchedAwaitingBusy.set(mission.id, nowMs);
                 state.pacingWaitUntilMs.delete(mission.id);
                 state.consecutiveTurns.set(mission.id, (state.consecutiveTurns.get(mission.id) ?? 0) + 1);
                 state.nextEligibleLocalMs.delete(mission.id);
@@ -563,7 +739,9 @@ export function startDaemonMissionLoop(opts: {
     isEngineAvailable?: (engine: AutopilotMission['engine']) => boolean;
     hasLiveSession: (sessionId: string) => boolean;
     isSessionBusy: (sessionId: string) => boolean;
+    hasBusyChildWorkers?: (sessionId: string) => boolean;
     getLocalEngineConcurrency: () => EngineConcurrency;
+    resumeMissionSession?: MissionLoopDeps['resumeMissionSession'];
     spawnMissionSession: MissionLoopDeps['spawnMissionSession'];
     intervalMs?: number;
 }): () => void {
@@ -597,11 +775,13 @@ export function startDaemonMissionLoop(opts: {
                 isEngineAvailable: opts.isEngineAvailable,
                 hasLiveSession: opts.hasLiveSession,
                 isSessionBusy: opts.isSessionBusy,
+                hasBusyChildWorkers: opts.hasBusyChildWorkers,
                 getLocalEngineConcurrency: opts.getLocalEngineConcurrency,
                 getQuotaSnapshot: hasAccountQuotaSource() ? () => readDashboardQuota(false) : undefined,
+                resumeMissionSession: opts.resumeMissionSession,
                 spawnMissionSession: opts.spawnMissionSession,
                 dispatchToSession: (sessionId, prompt, title) =>
-                    dispatchPromptToLocalSession(opts.token, sessionId, prompt, `Mission: ${title}`, base),
+                    dispatchPromptToLocalSession(opts.token, sessionId, prompt, title, base, { missionDispatch: true }),
                 state,
             });
             if (summary.scanned > 0) {
@@ -629,5 +809,131 @@ export function startDaemonMissionLoop(opts: {
     return () => {
         stopped = true;
         if (nextTimer) clearTimeout(nextTimer);
+    };
+}
+
+/**
+ * Lightweight session-scoped Autopilot Mission driver for shared-host member sessions
+ * (`workspaceMode === 'current_session'`). Mirrors `startSessionRoutineRunner`:
+ * - Uses strictly the member's own session-scoped token (`GET /v1/lmc/missions/by-session/:sessionId`).
+ * - Shares the exact deterministic `daemonInstanceId` with `DynamicSessionMissionController`.
+ * - Dispatches directly into its own live session via `deliverSelf`, with `sharedRestricted: true`
+ *   so host credentials are never touched and workspace is strictly pinned to the member's sandboxed `cwd`.
+ */
+export function startSessionMissionLoop(opts: {
+    token: string;
+    machineId: string;
+    sessionId: string;
+    cwd: string;
+    daemonInstanceId?: string;
+    serverUrl?: string;
+    isSelfBusy: () => boolean;
+    hasBusyChildWorkers?: () => boolean;
+    deliverSelf: (prompt: string, title: string) => Promise<boolean> | boolean;
+    intervalMs?: number;
+}): { stop: () => void; nudge: () => void } {
+    const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    const api = new MissionApiClient({ token: opts.token, serverUrl: base });
+    const daemonInstanceId = opts.daemonInstanceId ?? deriveMissionDaemonInstanceId(opts.machineId);
+    const state = createMissionLoopState();
+    const baseIntervalMs = opts.intervalMs ?? DEFAULT_MISSION_LOOP_INTERVAL_MS;
+    let currentIntervalMs = baseIntervalMs;
+    let stopped = false;
+    let ticking = false;
+    let nextTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = (delayMs: number) => {
+        if (stopped) return;
+        if (nextTimer) clearTimeout(nextTimer);
+        nextTimer = setTimeout(() => {
+            nextTimer = null;
+            void tick();
+        }, delayMs);
+        nextTimer.unref?.();
+    };
+
+    const sessionScopedApi: MissionLoopDeps['api'] = {
+        listMissions: async () => {
+            const mission = await api.getSessionMission(opts.sessionId);
+            if (!mission || mission.workspaceMode !== 'current_session' || mission.sessionId !== opts.sessionId) {
+                return [];
+            }
+            return [mission];
+        },
+        wakeMission: (missionId) => api.wakeMission(missionId),
+        createForMission: (missionId) => api.createForMission(missionId),
+    };
+
+    const tick = async () => {
+        if (stopped || ticking) return;
+        ticking = true;
+        try {
+            const selfBusy = opts.isSelfBusy();
+            const summary = await runMissionLoopTick({
+                api: sessionScopedApi,
+                machineId: opts.machineId,
+                daemonInstanceId,
+                sharedRestricted: true,
+                hasLiveSession: (sid) => sid === opts.sessionId,
+                isSessionBusy: (sid) => sid === opts.sessionId && selfBusy,
+                hasBusyChildWorkers: opts.hasBusyChildWorkers
+                    ? (sid) => sid === opts.sessionId && opts.hasBusyChildWorkers!()
+                    : undefined,
+                getLocalEngineConcurrency: () => ({
+                    claude: { live: 0, busy: 0 },
+                    codex: { live: 0, busy: 0 },
+                    agy: { live: 0, busy: 0 },
+                }),
+                ensureWorktree: async (mission) => {
+                    const resolvedDir = resolve(opts.cwd);
+                    return {
+                        worktreePath: resolvedDir,
+                        branch: mission.branch,
+                        canonicalRepoRoot: resolveCanonicalRepoRoot(resolvedDir),
+                    };
+                },
+                spawnMissionSession: async () => ({
+                    ok: false as const,
+                    error: 'Shared-session Autopilot loop only drives its own live conversation',
+                }),
+                dispatchToSession: async (_sid, prompt, title) => {
+                    const delivered = Boolean(await opts.deliverSelf(prompt, title));
+                    return delivered
+                        ? { delivered: true }
+                        : { delivered: false, error: 'Failed to deliver mission prompt to shared session' };
+                },
+                state,
+            });
+            if (summary.scanned > 0) {
+                currentIntervalMs = baseIntervalMs;
+            } else {
+                currentIntervalMs = Math.min(MAX_IDLE_MISSION_LOOP_INTERVAL_MS, currentIntervalMs * 2);
+            }
+            if (summary.woken > 0 || summary.promptsDispatched > 0) {
+                logger.debug(
+                    `[SESSION MISSIONS] sessionId=${opts.sessionId} scanned=${summary.scanned} woken=${summary.woken} dispatched=${summary.promptsDispatched} deferred=${summary.deferred}`,
+                );
+            }
+        } catch (err) {
+            logger.debug('[SESSION MISSIONS] tick failed', err);
+            currentIntervalMs = Math.min(MAX_IDLE_MISSION_LOOP_INTERVAL_MS, currentIntervalMs * 2);
+        } finally {
+            ticking = false;
+            scheduleNext(currentIntervalMs);
+        }
+    };
+
+    scheduleNext(15_000);
+
+    return {
+        stop: () => {
+            stopped = true;
+            if (nextTimer) clearTimeout(nextTimer);
+        },
+        nudge: () => {
+            if (stopped) return;
+            currentIntervalMs = baseIntervalMs;
+            if (!ticking) scheduleNext(5_000);
+        },
     };
 }

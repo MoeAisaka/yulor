@@ -17,6 +17,10 @@ type AgentGoalBarProps = {
     goal?: VisibleAgentGoalStatus;
     mission?: AutopilotMission | null;
     onOpenMission?: (missionId: string) => void;
+    /** The approval is already on screen next to the bar, so the bar does not point to it again. */
+    approvalInline?: boolean;
+    /** Pause, resume and stop, drawn under the mission's progress. */
+    missionControls?: React.ReactNode;
     onAction?: (action: AgentGoalAction) => void;
     inFlightAction?: AgentGoalAction | null;
     onPressDetails?: () => void;
@@ -111,7 +115,7 @@ export function AgentGoalBar(props: AgentGoalBarProps) {
                                 {t('lmc.missions.turnsValue', { value: progress.turns })} · {t('lmc.missions.tokensValue', { value: progress.tokens })}
                             </Text>
                         </Pressable>
-                        {approval && openMission ? (
+                        {approval && openMission && !props.approvalInline ? (
                             <Pressable
                                 testID="goal-bar-approval"
                                 accessibilityRole="button"
@@ -133,6 +137,7 @@ export function AgentGoalBar(props: AgentGoalBarProps) {
                         ) : null}
                     </View>
                 ) : null}
+                {mission ? props.missionControls : null}
             </View>
             {actions.length > 0 && (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

@@ -13,6 +13,7 @@ import {
     MissionPacingPolicySchema,
     MissionPauseReasonSchema,
     MissionScheduleConfigSchema,
+    MissionWorkspaceModeSchema,
 } from 'lmc-wire';
 import { AccessError, isFullAdmin } from '../access/policy';
 import { isPendingApprovalBlocked } from '../access/pendingApproval';
@@ -24,6 +25,7 @@ export interface MissionRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: any } | null>;
     loadAccount: (userId: string) => Promise<{ id: string; role: string; enabled: boolean } | null>;
+    verifySessionOwnership?: (accountId: string, sessionId: string) => Promise<boolean>;
 }
 
 const createDraftBodySchema = z.object({
@@ -32,16 +34,38 @@ const createDraftBodySchema = z.object({
     autonomyLevel: MissionAutonomyLevelSchema.optional(),
     isolationTier: MissionIsolationTierSchema.optional(),
     engine: MissionEngineSchema.optional(),
+    workspaceMode: MissionWorkspaceModeSchema.optional(),
     model: z.string().max(128).optional(),
     machineId: z.string().max(128).optional(),
+    sessionId: z.string().min(1).max(128).optional(),
     projectKey: z.string().max(64).optional(),
     repoPath: z.string().max(512).optional(),
+    worktreePath: z.string().max(512).optional(),
     branch: z.string().max(128).optional(),
     budget: MissionBudgetSchema.partial().optional(),
     pacing: MissionPacingPolicySchema.partial().optional(),
     schedule: MissionScheduleConfigSchema.partial().optional(),
     requireCrossModelReview: z.boolean().optional(),
-    createdByChannel: z.enum(['web', 'dingtalk_dm', 'api']).optional(),
+    createdByChannel: z.enum(['web', 'dingtalk_dm', 'session', 'api']).optional(),
+}).strict();
+
+const sessionDraftBodySchema = z.object({
+    title: z.string().min(1).max(160),
+    goal: z.string().min(1).max(4000),
+    autonomyLevel: z.enum(['conservative', 'balanced']).optional(),
+    engine: MissionEngineSchema.optional(),
+    model: z.string().max(128).optional(),
+    machineId: z.string().max(128).optional(),
+    sessionId: z.string().min(1).max(128).optional(),
+    worktreePath: z.string().max(512).optional(),
+    repoPath: z.string().max(512).optional(),
+    branch: z.string().max(128).optional(),
+    budget: z.object({
+        maxTurns: z.number().int().min(1).max(500).optional(),
+        maxTotalTokens: z.number().int().min(10_000).max(50_000_000).optional(),
+        maxActiveWallMinutes: z.number().int().min(5).max(1_440).optional(),
+    }).strict().optional(),
+    requireCrossModelReview: z.boolean().optional(),
 }).strict();
 
 const approveRejectBodySchema = z.object({
@@ -352,6 +376,77 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const rawHours = Number((req.query as Record<string, unknown> | undefined)?.windowHours ?? 24);
             const windowHours = Number.isFinite(rawHours) ? rawHours : 24;
             return { ok: true, brief: missionStore.buildMorningBrief(account.id, windowHours) };
+        });
+
+        // --- In-Chat Session-Scoped Read & Draft Proposal (registered BEFORE `/v1/lmc/missions/:id`) ---
+        scope.get('/v1/lmc/missions/by-session/:sessionId', async (req) => {
+            const { sessionId } = req.params as { sessionId: string };
+            const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
+            if (!cleanSid || cleanSid.length > 128) {
+                throw new AccessError(400, 'invalid_session_id', '会话 ID 无效');
+            }
+            const rawToken = bearerToken(req);
+            const verified = rawToken ? await deps.verifyToken(rawToken) : null;
+            if (verified && isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止访问自主任务接口');
+            }
+            if (verified?.kind === 'session') {
+                const { account, extras } = await requireRuntimeAuth(req);
+                const callerSessionId = typeof extras?.sessionId === 'string' ? extras.sessionId : undefined;
+                if (!callerSessionId || callerSessionId !== cleanSid) {
+                    throw new AccessError(403, 'mission_session_mismatch', '当前会话无权读取其他会话的自主任务');
+                }
+                return { ok: true, mission: missionStore.getLatestForSession(account.id, cleanSid) };
+            }
+            const { account } = await requireOwnerOrWebAuth(req);
+            return { ok: true, mission: missionStore.getLatestForSession(account.id, cleanSid) };
+        });
+
+        scope.post('/v1/lmc/missions/session-draft', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+            const body = sessionDraftBodySchema.parse(req.body ?? {});
+            const rawToken = bearerToken(req);
+            const verified = rawToken ? await deps.verifyToken(rawToken) : null;
+            if (verified && isGroupBotToken(verified)) {
+                throw new AccessError(403, 'group_bot_forbidden', '群聊机器人禁止提议自主任务');
+            }
+            if (verified?.kind === 'session') {
+                const { account, extras } = await requireRuntimeAuth(req);
+                const callerSessionId = typeof extras?.sessionId === 'string' ? extras.sessionId.trim() : '';
+                if (!callerSessionId) {
+                    throw new AccessError(403, 'session_binding_required', '会话令牌缺少有效会话绑定');
+                }
+                if (body.sessionId && body.sessionId !== callerSessionId) {
+                    throw new AccessError(403, 'mission_session_mismatch', '会话令牌仅可为当前会话创建持续推进草稿');
+                }
+                const callerMachineId = typeof extras?.machineId === 'string' && extras.machineId.trim()
+                    ? extras.machineId.trim()
+                    : body.machineId;
+                const mission = missionStore.upsertSessionDraft(account.id, {
+                    ...body,
+                    sessionId: callerSessionId,
+                    machineId: callerMachineId,
+                    workspaceMode: 'current_session',
+                    createdByChannel: 'session',
+                });
+                return reply.code(201).send({ ok: true, mission });
+            }
+            const { account, tokenKind } = await requireOwnerOrWebAuth(req, true);
+            if (!body.sessionId) {
+                throw new AccessError(400, 'invalid_input', '必须提供有效会话 ID');
+            }
+            if (deps.verifySessionOwnership) {
+                const owned = await deps.verifySessionOwnership(account.id, body.sessionId);
+                if (!owned) {
+                    throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
+                }
+            }
+            const mission = missionStore.upsertSessionDraft(account.id, {
+                ...body,
+                sessionId: body.sessionId,
+                workspaceMode: 'current_session',
+                createdByChannel: tokenKind === 'web' ? 'web' : 'session',
+            });
+            return reply.code(201).send({ ok: true, mission });
         });
 
         // --- Read & Draft creation ---

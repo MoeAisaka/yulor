@@ -481,6 +481,8 @@ export interface AgyAcpSessionOptions {
   confirmReadOnlyNmemRoute?: () => boolean;
   /** True when running under Autopilot Mission deterministic gating: never passes --dangerously-skip-permissions and never auto-approves via skip/safe-yolo. */
   missionGated?: boolean;
+  /** Optional dynamic per-turn mission gate predicate (used for In-Chat Autopilot on normal Hub sessions). */
+  isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true (fail-closed if omitted). */
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
 }
@@ -950,7 +952,12 @@ export class AgyAcpSession {
   private groupSafeReadOnlyNmem = false;
   private readonly confirmReadOnlyNmemRoute?: () => boolean;
   private readonly missionGated: boolean;
+  private readonly isMissionGatedFn?: () => boolean;
   private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
+
+  private isMissionGatedNow(): boolean {
+    return this.missionGated || this.isMissionGatedFn?.() === true;
+  }
   private pendingTurnCancel = false;
   private activeTurn: ActiveTurnState | null = null;
   private lastSettledAttemptTurn: ActiveTurnState | null = null;
@@ -1008,6 +1015,7 @@ export class AgyAcpSession {
     this.captureBinaryFingerprintFn = opts.captureBinaryFingerprint ?? captureAgyBinaryFingerprint;
     this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
     this.missionGated = opts.missionGated === true;
+    this.isMissionGatedFn = opts.isMissionGated;
     this.onMissionPermissionRequest = opts.onMissionPermissionRequest;
     this.setGroupSafeMcpServers(
       opts.groupSafeMcpServers ?? [],
@@ -1251,7 +1259,7 @@ export class AgyAcpSession {
     let postPromptSnap: AgyConversationStateSnapshot | null = null;
 
     try {
-      const wantBypass = isSkipPermissionsMode(opts.permissionMode);
+      const wantBypass = isSkipPermissionsMode(opts.permissionMode) && !this.isMissionGatedNow();
       if (this.proc && !this.proc.dead && this.proc.bypassPermissions !== wantBypass) {
         this.log(
           `agy ACP permission boundary changed (bypass=${this.proc.bypassPermissions} -> ${wantBypass}); cycling ACP server and resuming session`,
@@ -2330,12 +2338,13 @@ export class AgyAcpSession {
     this.resetSessionState();
     this.lastExitCode = null;
 
+    const gatedNow = this.isMissionGatedNow();
     const args = buildAgyAcpArgs({
       permissionMode,
       addDirs: [this.cwd],
-      missionGated: this.missionGated,
+      missionGated: gatedNow,
     });
-    const wantBypass = isSkipPermissionsMode(permissionMode) && !this.missionGated;
+    const wantBypass = isSkipPermissionsMode(permissionMode) && !gatedNow;
     const agyBin = resolveAgyBin();
     // Snapshot the binary (and any wrapper target) BEFORE spawn so a concurrent update
     // fails safe toward one harmless recycle on the next turn rather than staying stale.
@@ -2815,7 +2824,7 @@ export class AgyAcpSession {
       turn.sawAnyTurnStreamEvent = true;
       turn.sawToolActivity = true;
 
-      if (this.missionGated) {
+      if (this.isMissionGatedNow()) {
         const permToolCall = asPlainObject(params.toolCall);
         const toolCallId = typeof permToolCall.toolCallId === 'string' ? permToolCall.toolCallId : '';
         const finalize = (allowed: boolean) => {

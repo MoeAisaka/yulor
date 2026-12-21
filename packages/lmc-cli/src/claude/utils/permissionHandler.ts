@@ -53,6 +53,10 @@ export class PermissionHandler {
     private onPermissionRequestCallback?: (toolCallId: string) => void;
     private missionGateController: MissionGateController | null = null;
     private missionAuthorizer: ((action: MissionGateAction) => Promise<MissionGateResult>) | null = null;
+    private dynamicMissionGate: {
+        isActive: () => boolean;
+        authorize: (action: MissionGateAction) => Promise<MissionGateResult>;
+    } | null = null;
 
     setMissionGateController(controller: MissionGateController | null): void {
         this.missionGateController = controller;
@@ -60,6 +64,16 @@ export class PermissionHandler {
 
     setMissionAuthorizer(authorizer: ((action: MissionGateAction) => Promise<MissionGateResult>) | null): void {
         this.missionAuthorizer = authorizer;
+    }
+
+    setDynamicMissionGate(
+        gate: { isActive: () => boolean; authorize: (action: MissionGateAction) => Promise<MissionGateResult> } | null,
+    ): void {
+        this.dynamicMissionGate = gate;
+    }
+
+    isDynamicMissionActive(): boolean {
+        return this.dynamicMissionGate?.isActive() === true;
     }
     /** Callback to change permission mode on the active query (set by claudeRemote) */
     private setPermissionModeCallback?: (mode: PermissionMode) => Promise<void>;
@@ -232,8 +246,10 @@ export class PermissionHandler {
 
         // Autopilot Mission deterministic gate runs FIRST — before allowedTools, bypassPermissions, or human cards.
         const meta = this.session.client.getMetadata();
-        if (meta?.missionGated === true && Boolean(meta?.missionId)) {
-            if (!this.missionAuthorizer && !this.missionGateController) {
+        const staticMissionGated = meta?.missionGated === true && Boolean(meta?.missionId);
+        const dynamicMissionActive = !staticMissionGated && this.dynamicMissionGate?.isActive() === true;
+        if (staticMissionGated || dynamicMissionActive) {
+            if (staticMissionGated && !this.missionAuthorizer && !this.missionGateController) {
                 return {
                     behavior: 'deny',
                     message: 'Autopilot Mission gate controller is not attached; refusing tool execution fail-closed.',
@@ -242,12 +258,14 @@ export class PermissionHandler {
             const action: MissionGateAction = {
                 toolName,
                 args: input,
-                cwd: meta.path,
-                worktreeRoot: meta.path,
+                cwd: meta?.path ?? this.session.path,
+                worktreeRoot: meta?.path ?? this.session.path,
             };
-            const decision = this.missionAuthorizer
-                ? await this.missionAuthorizer(action)
-                : await this.missionGateController!.authorize(action);
+            const decision = dynamicMissionActive
+                ? await this.dynamicMissionGate!.authorize(action)
+                : this.missionAuthorizer
+                    ? await this.missionAuthorizer(action)
+                    : await this.missionGateController!.authorize(action);
             if (decision.allowed) {
                 return { behavior: 'allow', updatedInput: (input && typeof input === 'object' ? input : {}) as Record<string, unknown> };
             }

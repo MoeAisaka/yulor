@@ -1444,7 +1444,7 @@ export class ApiSessionClient extends EventEmitter {
      * message comes back over the socket like any other, so the transcript,
      * the web app and `onUserMessage` all see one message, not two paths.
      */
-    sendUserTextMessage(text: string, meta?: { displayText?: string; model?: string; effort?: string; permissionMode?: string }, delivery?: SessionMessageDelivery) {
+    sendUserTextMessage(text: string, meta?: { displayText?: string; model?: string; effort?: string; permissionMode?: string; missionDispatch?: boolean }, delivery?: SessionMessageDelivery) {
         // `meta.displayText` lets the engine receive the full text while the
         // transcript shows a line about it — used by a handoff, where the whole
         // briefing is for the engine and a paragraph of it in the user's own
@@ -1647,6 +1647,11 @@ export class ApiSessionClient extends EventEmitter {
             }
         };
         return this.enqueueMessage(content, true, delivery);
+    }
+
+    /** Returns the latest turn-activity state reported via `keepAlive`. */
+    isThinking(): boolean {
+        return this.lastKeepAliveThinking;
     }
 
     /**

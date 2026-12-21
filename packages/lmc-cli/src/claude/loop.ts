@@ -8,7 +8,7 @@ import { claudeNativeLauncher } from './native/launcher';
 import { ApiClient } from "@/lib"
 import type { JsRuntime } from "./runClaude"
 import type { SandboxConfig } from "@/persistence"
-import type { LiveMissionRuntime } from "@/modules/missions/liveMissionRuntime"
+import type { DynamicSessionMissionController, LiveMissionRuntime } from "@/modules/missions/liveMissionRuntime"
 
 // Re-export permission mode type from api/types
 // Single unified type with 7 modes - Codex modes mapped at SDK boundary
@@ -60,6 +60,8 @@ interface LoopOptions {
     isSharedAccount?: boolean
     /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
     missionRuntime?: LiveMissionRuntime | null
+    /** Optional dormant-by-default dynamic mission controller for in-chat Autopilot on normal Hub sessions. */
+    dynamicMission?: DynamicSessionMissionController | null
     /** Invoked when exiting specifically for a refresh or engine-switch handoff. */
     onRefreshHandoff?: () => void
 }
@@ -88,6 +90,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         checkMarketplaceDelta: opts.checkMarketplaceDelta,
         isSharedAccount: opts.isSharedAccount,
         missionRuntime: opts.missionRuntime,
+        dynamicMission: opts.dynamicMission,
     });
 
     opts.onSessionReady?.(session)

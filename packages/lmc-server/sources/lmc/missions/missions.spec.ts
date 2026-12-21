@@ -1008,4 +1008,169 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
             await app.close();
         }
     });
+
+    it('supports In-Chat Native Autopilot session-draft proposals (strictly draft-only, session-pinned, no group bot) & by-session reads', async () => {
+        const origin = 'https://yulor.example.com';
+        const webTok = 'W'.repeat(43);
+        const sessTok = 'S'.repeat(43);
+        const botTok = 'G'.repeat(43);
+        const app = Fastify();
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => (
+                tok === webTok ? { userId: 'acct_a', kind: 'web' }
+                    : tok === sessTok ? { userId: 'acct_a', kind: 'session', extras: { sessionId: 'sess_hub_1', machineId: 'host_1' } }
+                        : tok === botTok ? { userId: 'acct_a', kind: 'session', extras: { sessionId: 'sess_bot_1', machineId: 'host_1', botMode: 'group' } }
+                            : null
+            ),
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+        });
+
+        try {
+            // Group bot is strictly denied from session-draft and by-session reads
+            const botDraft = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${botTok}` },
+                payload: { title: 'Bot try', goal: 'Nope' },
+            });
+            expect(botDraft.statusCode).toBe(403);
+
+            // Session token cannot target another sessionId
+            const crossSess = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: { title: 'Cross', goal: 'Nope', sessionId: 'sess_other' },
+            });
+            expect(crossSess.statusCode).toBe(403);
+
+            // Session token creates a strictly `draft`-only proposal pinned to its own sessionId
+            const draft1 = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: {
+                    title: 'Overnight regression fix',
+                    goal: 'Run full tests and fix failures',
+                    autonomyLevel: 'balanced',
+                    engine: 'claude',
+                    worktreePath: '/tmp/project-a',
+                },
+            });
+            expect(draft1.statusCode).toBe(201);
+            const m1 = draft1.json().mission;
+            expect(m1.status).toBe('draft');
+            expect(m1.workspaceMode).toBe('current_session');
+            expect(m1.sessionId).toBe('sess_hub_1');
+            expect(m1.machineId).toBe('host_1');
+            expect(m1.createdByChannel).toBe('session');
+            expect(m1.startedViaWebAt).toBeUndefined();
+
+            // Re-proposing on the same session updates the existing draft (no duplicate spam)
+            const draft2 = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: {
+                    title: 'Overnight regression fix v2',
+                    goal: 'Run full tests and fix all failures cleanly',
+                    autonomyLevel: 'conservative',
+                },
+            });
+            expect(draft2.statusCode).toBe(201);
+            expect(draft2.json().mission.id).toBe(m1.id);
+            expect(draft2.json().mission.autonomyLevel).toBe('conservative');
+
+            // Session token STILL cannot start the draft (Web-only start invariant holds!)
+            const sessStart = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${m1.id}/start`,
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: {},
+            });
+            expect(sessStart.statusCode).toBe(403);
+
+            // Own session can read via by-session/:sessionId, other sessionId is 403
+            const ownRead = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/missions/by-session/sess_hub_1',
+                headers: { authorization: `Bearer ${sessTok}` },
+            });
+            expect(ownRead.statusCode).toBe(200);
+            expect(ownRead.json().mission.id).toBe(m1.id);
+
+            const otherRead = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/missions/by-session/sess_other',
+                headers: { authorization: `Bearer ${sessTok}` },
+            });
+            expect(otherRead.statusCode).toBe(403);
+
+            // Web starts the in-chat proposal cleanly; duplicate proposal while running is 409
+            const webStart = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${m1.id}/start`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: {},
+            });
+            expect(webStart.statusCode).toBe(200);
+            expect(webStart.json().mission.status).toBe('running');
+
+            const dupWhileRunning = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: { title: 'Dup', goal: 'Should 409' },
+            });
+            expect(dupWhileRunning.statusCode).toBe(409);
+
+            // runtimeScope allows own by-session & session-draft and blocks cross-session & group bots
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'GET', '/v1/lmc/missions/by-session/s1')).toBe(true);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'GET', '/v1/lmc/missions/by-session/s2')).toBe(false);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', '/v1/lmc/missions/session-draft', { sessionId: 's1' })).toBe(true);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1' }, 'POST', '/v1/lmc/missions/session-draft', { sessionId: 's2' })).toBe(false);
+            expect(await allowsRuntimeHttp({ sessionId: 's1', machineId: 'm1', botMode: 'group' }, 'POST', '/v1/lmc/missions/session-draft', { sessionId: 's1' })).toBe(false);
+
+            // Shared-host session token can drive its OWN started current_session mission (acquire -> pacing -> checkpoint-sync)
+            const acq = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${m1.id}/lease/acquire`,
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: { daemonInstanceId: 'dmn_shared_1', machineId: 'host_1', sessionId: 'sess_hub_1' },
+            });
+            expect(acq.statusCode).toBe(200);
+            const epoch = acq.json().mission.lease.leaseEpoch;
+            const pace = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${m1.id}/pacing-check`,
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: { daemonInstanceId: 'dmn_shared_1', expectedEpoch: epoch, activeHumanSessionsOnSlot: 0, consecutiveTurns: 0 },
+            });
+            expect(pace.statusCode).toBe(200);
+        } finally {
+            await app.close();
+        }
+
+        // Device/Web session-draft validates session ownership when verifySessionOwnership is wired (P2-7)
+        const app2 = Fastify();
+        registerMissionRoutes(app2, {
+            origin,
+            verifyToken: async (tok) => (tok === webTok ? { userId: 'acct_a', kind: 'web' } : null),
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+            verifySessionOwnership: async (_acct, sid) => sid === 'sess_real_1',
+        });
+        await app2.ready();
+        try {
+            const missingSess = await app2.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'Ghost', goal: 'Should 404', sessionId: 'sess_nonexistent' },
+            });
+            expect(missingSess.statusCode).toBe(404);
+        } finally {
+            await app2.close();
+        }
+    });
 });

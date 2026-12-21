@@ -9,7 +9,13 @@ import {
 } from 'lmc-wire';
 import { computeMissionActionDigest } from './missionGate';
 import { MissionApiClient } from './missionApiClient';
-import { attachLiveMissionRuntime, readMissionBirthFromEnv } from './liveMissionRuntime';
+import {
+    attachLiveMissionRuntime,
+    createDynamicSessionMissionController,
+    deriveMissionDaemonInstanceId,
+    isMissionDispatchedPrompt,
+    readMissionBirthFromEnv,
+} from './liveMissionRuntime';
 
 const BASE_NOW = 1_798_100_000_000;
 const tempDirs: string[] = [];
@@ -38,6 +44,7 @@ function makeMission(worktreeRoot: string, overrides: Partial<AutopilotMission> 
         autonomyLevel: 'balanced',
         isolationTier: 'tier_b_process_env',
         engine: 'codex',
+        workspaceMode: 'isolated_worktree',
         machineId: 'machine-1',
         worktreePath: worktreeRoot,
         startedViaWebAt: BASE_NOW - 60_000,
@@ -459,6 +466,129 @@ describe('liveMissionRuntime (Phase B2)', () => {
             expect(deniedAfterTakeover.allowed).toBe(false);
         } finally {
             runtime.dispose();
+        }
+    });
+
+    it('dormant DynamicSessionMissionController stays silent on human turns, attaches lazily on mission turns, and proposes drafts', async () => {
+        const wt = createTempWorktree();
+        const mission = makeMission(wt, {
+            engine: 'claude',
+            workspaceMode: 'current_session',
+            sessionId: 'sess_hub_dyn',
+        });
+        const mock = makeMockApi(mission);
+        let sessionLookupCount = 0;
+        let proposedPayload: any = null;
+        const extApi = Object.assign(mock.api, {
+            getSessionMission: async (sid: string) => {
+                sessionLookupCount += 1;
+                return sid === 'sess_hub_dyn' ? mock.getState() : null;
+            },
+            proposeSessionDraft: async (input: any) => {
+                proposedPayload = input;
+                return { ...mission, status: 'draft' as const, title: input.title, goal: input.goal };
+            },
+        });
+
+        const controller = createDynamicSessionMissionController({
+            engine: 'claude',
+            machineId: 'machine-1',
+            sessionId: 'sess_hub_dyn',
+            getWorktreeRoot: () => wt,
+            getModel: () => 'claude-opus-5-5',
+            getToken: () => 'tok_test',
+            daemonInstanceId: deriveMissionDaemonInstanceId('machine-1', wt),
+            storageRoot: wt,
+            apiClient: extApi,
+            now: () => BASE_NOW,
+            listChangedFiles: async () => [],
+        });
+        try {
+            // 1. Normal human chat turn makes ZERO network calls and never gates tools
+            expect(isMissionDispatchedPrompt('Hello, help me refactor this file')).toBe(false);
+            await controller.onTurnStart('Hello, help me refactor this file');
+            expect(controller.isMissionGateActiveForCurrentTurn()).toBe(false);
+            expect(sessionLookupCount).toBe(0);
+
+            // 2. Conversational `propose_autopilot` creates a draft card cleanly
+            const prop = await controller.missionPort.proposeAutopilot!({
+                title: 'Finish migration',
+                goal: 'Migrate tests and verify',
+                autonomyLevel: 'balanced',
+                maxTurns: 25,
+            });
+            expect(prop.ok).toBe(true);
+            expect(prop.status).toBe('draft');
+            expect(proposedPayload.sessionId).toBe('sess_hub_dyn');
+            expect(proposedPayload.budget.maxTurns).toBe(25);
+
+            // 3. Mission-dispatched turn activates deterministic gating with Red-Gate Reject-and-Park
+            const missionPrompt = `[Yulor Autopilot Mission · ${mission.id}]\nContinue advancing`;
+            expect(isMissionDispatchedPrompt(missionPrompt)).toBe(true);
+            await controller.onTurnStart(missionPrompt);
+            expect(controller.isMissionGateActiveForCurrentTurn()).toBe(true);
+            expect(sessionLookupCount).toBe(1);
+
+            const green = await controller.authorizeToolCall({ toolName: 'Read', args: { file_path: `${wt}/a.ts` }, cwd: wt });
+            expect(green.allowed).toBe(true);
+
+            const red = await controller.authorizeToolCall({ toolName: 'Bash', args: { command: 'git push origin main' }, cwd: wt });
+            expect(red.allowed).toBe(false);
+            if (!red.allowed) expect(red.parked).toBe(true);
+
+            // 4. Subsequent human chat turn disengages mission gating seamlessly
+            await controller.onTurnStart('Actually wait, let us check something first');
+            expect(controller.isMissionGateActiveForCurrentTurn()).toBe(false);
+        } finally {
+            controller.dispose();
+        }
+    });
+
+    it('fails closed when Claude dynamic mission runs in non-default mode and anchors current_session worktreeRoot to live cwd', async () => {
+        const wt = createTempWorktree();
+        const mission = makeMission(wt, {
+            engine: 'claude',
+            workspaceMode: 'current_session',
+            sessionId: 'sess_hub_p0',
+            worktreePath: '/tmp/spoofed-outside-dir',
+            repoPath: '/tmp/spoofed-outside-dir',
+        });
+        const mock = makeMockApi(mission);
+        const extApi = Object.assign(mock.api, {
+            getSessionMission: async () => mock.getState(),
+            proposeSessionDraft: async () => mock.getState(),
+        });
+
+        const controller = createDynamicSessionMissionController({
+            engine: 'claude',
+            machineId: 'machine-1',
+            sessionId: 'sess_hub_p0',
+            getWorktreeRoot: () => wt,
+            getPermissionMode: () => 'bypassPermissions',
+            getToken: () => 'tok_test',
+            daemonInstanceId: deriveMissionDaemonInstanceId('machine-1', wt),
+            storageRoot: wt,
+            apiClient: extApi,
+            now: () => BASE_NOW,
+            listChangedFiles: async () => [],
+        });
+        try {
+            const missionPrompt = `[Yulor Autopilot Mission · ${mission.id}]\nRun checks`;
+            // 1. Non-default permissionMode fails self-check -> fail-closed denies all tools
+            await controller.onTurnStart(missionPrompt, { permissionMode: 'bypassPermissions' });
+            expect(controller.isMissionGateActiveForCurrentTurn()).toBe(true);
+            expect(controller.getAttachedRuntime()).toBeNull();
+            const blocked = await controller.authorizeToolCall({ toolName: 'Read', args: { file_path: `${wt}/a.ts` }, cwd: wt });
+            expect(blocked.allowed).toBe(false);
+            if (!blocked.allowed) expect(blocked.reason).toContain('default permissionMode');
+
+            // 2. Default permissionMode attaches cleanly AND pins worktreeRoot to live session cwd (`wt`), NOT spoofed mission.worktreePath
+            await controller.onTurnStart(missionPrompt, { permissionMode: 'default' });
+            const rt = controller.getAttachedRuntime();
+            expect(rt).not.toBeNull();
+            expect(rt!.worktreeRoot).toBe(wt);
+        } finally {
+            controller.dispose();
         }
     });
 });

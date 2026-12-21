@@ -79,6 +79,7 @@ import { shouldUseExpoNativeSettingsMenu } from './glassInteractionPolicy';
 import { ComposerModelPanel } from './lmc/ComposerModelPanel';
 import type { SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePopover';
 import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
+import { ComposerAutopilotButton } from './lmc/ComposerAutopilotButton';
 import { ComposerPlusSheet } from './lmc/ComposerPlusSheet';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
@@ -208,6 +209,10 @@ interface AgentInputProps {
     /** Optional Marketplace runtime summary reported by the live session metadata. */
     marketplaceSummary?: SessionMarketplaceSummaryProp | null;
     queue?: QueueStripProps;
+    /** Given only where a mission can be started, which is a web session. */
+    onToggleAutopilot?: () => void;
+    autopilotActive?: boolean;
+    autopilotPendingApproval?: boolean;
 }
 
 function permissionKindIcon(kind: string | null | undefined): React.ComponentProps<typeof Ionicons>['name'] {
@@ -1870,6 +1875,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     </View>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                        {props.onToggleAutopilot && (
+                            <ComposerAutopilotButton
+                                active={props.autopilotActive}
+                                pendingApproval={props.autopilotPendingApproval}
+                                onPress={props.onToggleAutopilot}
+                                style={styles.lmcIconButton}
+                            />
+                        )}
                         <ComposerPromptAssistant
                             hasText={hasText}
                             getDraftText={getLiveComposerText}
@@ -2390,6 +2403,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             </BubblePressable>
                         )}
 
+                        {props.onToggleAutopilot && (
+                            <ComposerAutopilotButton
+                                active={props.autopilotActive}
+                                pendingApproval={props.autopilotPendingApproval}
+                                onPress={props.onToggleAutopilot}
+                                style={styles.mobileIconButton}
+                            />
+                        )}
                         <ComposerPromptAssistant
                             hasText={hasText}
                             getDraftText={getLiveComposerText}

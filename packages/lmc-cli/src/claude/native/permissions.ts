@@ -30,8 +30,9 @@ export function nativePreToolUseAttention(
 
 export async function nativePermissionHook(session: Session, handler: PermissionHandler, hook: NativeHook, signal: AbortSignal): Promise<object | undefined> {
     if (hook.event !== 'PreToolUse' && hook.event !== 'PermissionRequest') return;
-    // Mission sessions never let Claude's local allowlist bypass the host gate.
-    const missionGated = session.client.getMetadata()?.missionGated === true && Boolean(session.client.getMetadata()?.missionId);
+    // Mission sessions (static or dynamic in-chat Autopilot) never let Claude's local allowlist bypass the host gate.
+    const missionGated = (session.client.getMetadata()?.missionGated === true && Boolean(session.client.getMetadata()?.missionId))
+        || handler.isDynamicMissionActive?.() === true;
     const worker = session.client.getMetadata()?.orchestration;
     // Independent sessions keep Claude's own question/plan UI. Workers retain
     // the existing live hub policy instead of opening a second human approval.

@@ -39,6 +39,10 @@ export const MISSION_ENGINES = ['claude', 'codex', 'agy'] as const;
 export const MissionEngineSchema = z.enum(MISSION_ENGINES);
 export type MissionEngine = z.infer<typeof MissionEngineSchema>;
 
+export const MISSION_WORKSPACE_MODES = ['isolated_worktree', 'current_session'] as const;
+export const MissionWorkspaceModeSchema = z.enum(MISSION_WORKSPACE_MODES);
+export type MissionWorkspaceMode = z.infer<typeof MissionWorkspaceModeSchema>;
+
 export const GATE_TIERS = ['green', 'yellow', 'red'] as const;
 export const GateTierSchema = z.enum(GATE_TIERS);
 export type GateTier = z.infer<typeof GateTierSchema>;
@@ -186,6 +190,7 @@ export const AutopilotMissionSchema = z.object({
     isolationTier: MissionIsolationTierSchema.default('tier_b_process_env'),
     hostAttestedIsolationTier: MissionIsolationTierSchema.optional(),
     engine: MissionEngineSchema.default('codex'),
+    workspaceMode: MissionWorkspaceModeSchema.default('isolated_worktree'),
     model: z.string().max(128).optional(),
     machineId: z.string().max(128).optional(),
     projectKey: z.string().max(64).optional(),
@@ -208,7 +213,7 @@ export const AutopilotMissionSchema = z.object({
     lastOutput: z.string().max(2048).optional(),
     modifiedTestFiles: z.array(z.string().max(300)).max(200).default([]),
     requireCrossModelReview: z.boolean().default(false),
-    createdByChannel: z.enum(['web', 'dingtalk_dm', 'api']).default('web'),
+    createdByChannel: z.enum(['web', 'dingtalk_dm', 'session', 'api']).default('web'),
     createdAt: z.number().int().nonnegative(),
     updatedAt: z.number().int().nonnegative(),
 });

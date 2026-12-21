@@ -12,6 +12,7 @@ import type {
     MissionMorningBrief,
     MissionPacingPolicy,
     MissionScheduleConfig,
+    MissionWorkspaceMode,
 } from 'lmc-wire';
 import { accountRequest } from './apiAccounts';
 
@@ -20,10 +21,15 @@ export interface CreateMissionDraftBody {
     goal: string;
     autonomyLevel?: MissionAutonomyLevel;
     engine?: MissionEngine;
+    /** `current_session` works inside the bound chat; the server's default is a separate worktree. */
+    workspaceMode?: MissionWorkspaceMode;
+    /** Required with `current_session`. A chat carries at most one open mission. */
+    sessionId?: string;
     model?: string;
     machineId?: string;
     projectKey?: string;
     repoPath?: string;
+    worktreePath?: string;
     branch?: string;
     budget?: Partial<Pick<MissionBudget, 'maxTurns' | 'maxTotalTokens' | 'maxActiveWallMinutes'>>;
     pacing?: Partial<MissionPacingPolicy>;
@@ -60,6 +66,12 @@ export async function listMissions(): Promise<AutopilotMission[]> {
 
 export async function getMission(id: string): Promise<AutopilotMission> {
     const result = await accountRequest<MissionEnvelope>(missionPath(id));
+    return result.mission;
+}
+
+/** The open mission bound to a chat, drafts included, or null. */
+export async function getSessionMission(sessionId: string): Promise<AutopilotMission | null> {
+    const result = await accountRequest<{ ok: true; mission: AutopilotMission | null }>(`${BASE}/by-session/${encodeURIComponent(sessionId)}`);
     return result.mission;
 }
 

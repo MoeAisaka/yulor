@@ -90,6 +90,7 @@ function mission(patch: Partial<AutopilotMission> = {}): AutopilotMission {
         autonomyLevel: 'balanced',
         isolationTier: 'tier_b_process_env',
         engine: 'codex',
+        workspaceMode: 'isolated_worktree',
         sessionId: 'session-1',
         lease: null,
         lastLeaseEpoch: 0,

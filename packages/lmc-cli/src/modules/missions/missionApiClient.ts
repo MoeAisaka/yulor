@@ -3,6 +3,7 @@ import {
     MissionHookRuleSchema,
     MissionPacingDecisionSchema,
     type AutopilotMission,
+    type MissionEngine,
     type MissionHookRule,
     type MissionPacingDecision,
 } from 'lmc-wire';
@@ -110,6 +111,36 @@ export class MissionApiClient {
 
     async getMission(missionId: string): Promise<AutopilotMission> {
         const data = await this.request<{ mission: unknown }>('GET', `/v1/lmc/missions/${encodeURIComponent(missionId)}`);
+        return AutopilotMissionSchema.parse(data.mission);
+    }
+
+    async getSessionMission(sessionId: string): Promise<AutopilotMission | null> {
+        const data = await this.request<{ mission: unknown }>(
+            'GET',
+            `/v1/lmc/missions/by-session/${encodeURIComponent(sessionId)}`,
+        );
+        return data.mission ? AutopilotMissionSchema.parse(data.mission) : null;
+    }
+
+    async proposeSessionDraft(input: {
+        title: string;
+        goal: string;
+        autonomyLevel?: 'conservative' | 'balanced';
+        engine?: MissionEngine;
+        model?: string;
+        machineId?: string;
+        sessionId?: string;
+        worktreePath?: string;
+        repoPath?: string;
+        branch?: string;
+        budget?: {
+            maxTurns?: number;
+            maxTotalTokens?: number;
+            maxActiveWallMinutes?: number;
+        };
+        requireCrossModelReview?: boolean;
+    }): Promise<AutopilotMission> {
+        const data = await this.request<{ mission: unknown }>('POST', '/v1/lmc/missions/session-draft', input);
         return AutopilotMissionSchema.parse(data.mission);
     }
 

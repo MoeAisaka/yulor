@@ -161,6 +161,14 @@ export async function allowsRuntimeHttp(
     if (method === 'GET' && /^\/v1\/lmc\/missions\/[A-Za-z0-9][A-Za-z0-9._-]{3,63}$/.test(pathname)) {
         return true;
     }
+    if (method === 'GET' && pathname === `/v1/lmc/missions/by-session/${scope.sessionId}`) {
+        return true;
+    }
+    // Bound non-bot Hub session may propose a strictly `draft`-only in-chat Autopilot card for its OWN session (Web click still required to start).
+    if (method === 'POST' && pathname === '/v1/lmc/missions/session-draft') {
+        if (body?.sessionId !== undefined && body.sessionId !== scope.sessionId) return false;
+        return true;
+    }
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;

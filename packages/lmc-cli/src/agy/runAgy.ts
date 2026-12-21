@@ -94,7 +94,10 @@ import { agyTurnUsage, createTaskMeter } from '@/modules/orchestration/meter';
 import { translateAgyAcpPermissionToMissionAction, type MissionGateController } from '@/modules/missions/missionGate';
 import {
   attachLiveMissionRuntime,
+  createDynamicSessionMissionController,
+  isMissionDispatchedPrompt,
   readMissionBirthFromEnv,
+  type DynamicSessionMissionController,
   type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
 import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
@@ -739,6 +742,20 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       isSharedAccount: Boolean(policyAccountId),
     })
     : null;
+  let nudgeSessionMissionLoop: (() => void) | undefined;
+  const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true
+    ? createDynamicSessionMissionController({
+      engine: 'agy',
+      machineId: settings.machineId,
+      sessionId: session.sessionId,
+      getWorktreeRoot: () => session.getMetadata()?.path || process.cwd(),
+      getModel: () => (displayedModel && displayedModel !== 'default' ? displayedModel : undefined),
+      getPermissionMode: () => permissionMode,
+      getToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token),
+      onDraftProposed: () => nudgeSessionMissionLoop?.(),
+      isSharedAccount: Boolean(policyAccountId),
+    })
+    : null;
   const backend = new AgyBackend({
     conversationId: activeConversationId,
     cwd: process.cwd(),
@@ -761,10 +778,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     // A private chat of the same account shares this profile; its memory route must never be approved here.
     confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
     missionGated: session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId),
+    isMissionGated: () => Boolean(liveMissionRuntime) || dynamicMission?.isMissionGateActiveForCurrentTurn() === true,
     onMissionPermissionRequest: async (params) => {
       const action = translateAgyAcpPermissionToMissionAction(params, process.cwd());
       if (liveMissionRuntime) {
         const verdict = await liveMissionRuntime.authorizeToolCall(action);
+        return verdict.allowed;
+      }
+      if (dynamicMission?.isMissionGateActiveForCurrentTurn()) {
+        const verdict = await dynamicMission.authorizeToolCall(action);
         return verdict.allowed;
       }
       const gate = (opts as { missionGateController?: MissionGateController }).missionGateController;
@@ -1129,8 +1151,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       missionPort: liveMissionRuntime.missionPort,
       missionHookRunner: liveMissionRuntime.hookRunner,
       missionId: liveMissionRuntime.missionId,
+    } : dynamicMission ? {
+      missionPort: dynamicMission.missionPort,
     } : {}),
   });
+  nudgeSessionMissionLoop = happyServer.nudgeMissionLoop;
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
@@ -1179,9 +1204,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     permissionMode = mode.permissionMode;
     messageBuffer.addMessage(message.content.text, 'user');
     const intent = readMessageIntent(message.meta);
+    const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(prompt);
     if (intent === 'interrupt') {
       messageQueue.unshift(prompt, mode, undefined, { key: message.localKey });
       if (turnActive || autonomousTurnActive) await handleAbort();
+    } else if (isMissionMsg) {
+      messageQueue.pushIsolated(prompt, mode, undefined, { key: message.localKey });
     } else {
       messageQueue.push(prompt, mode, undefined, { key: message.localKey });
       if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
@@ -1467,6 +1495,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
         const missionTurnStartedAt = Date.now();
+        await dynamicMission?.onTurnStart(batch.message);
         await backend.sendPrompt(process.cwd(), promptToSend);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
@@ -1474,6 +1503,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
+            lastAssistantText: lastTurnAssistantText,
+            deltaActiveWallMs: Math.max(0, Date.now() - missionTurnStartedAt),
+          });
+        } else if (dynamicMission?.isMissionGateActiveForCurrentTurn()) {
+          await dynamicMission.onTurnCompleted({
             lastAssistantText: lastTurnAssistantText,
             deltaActiveWallMs: Math.max(0, Date.now() - missionTurnStartedAt),
           });
@@ -1490,6 +1524,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           log(`Turn ended: ${msg}`);
           await workerFailures?.onFailure(msg);
           await liveMissionRuntime?.onTurnError(msg);
+          await dynamicMission?.onTurnError(msg);
           sendEnvelopes(sessionManager.endTurn('failed'));
         }
       }
@@ -1545,6 +1580,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         afterSettledCleaned = true;
         reconnectionHandle?.cancel();
         liveMissionRuntime?.dispose();
+        dynamicMission?.dispose();
         happyServer.stop();
         void ownerBlindMcpProxy?.stop();
         void sharedPolicyRuntime?.stop();

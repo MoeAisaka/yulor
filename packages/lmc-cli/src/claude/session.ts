@@ -6,7 +6,7 @@ import type { JsRuntime } from "./runClaude";
 import type { SandboxConfig } from "@/persistence";
 import type { ArmedHandoffPort } from '@/utils/handoffPort';
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
-import type { LiveMissionRuntime } from '@/modules/missions/liveMissionRuntime';
+import type { DynamicSessionMissionController, LiveMissionRuntime } from '@/modules/missions/liveMissionRuntime';
 
 export class Session {
     onMcpStartupReady?: (mcpServers: { name: string; status: string }[]) => void;
@@ -34,6 +34,8 @@ export class Session {
     readonly isSharedAccount: boolean;
     /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
     readonly missionRuntime?: LiveMissionRuntime | null;
+    /** Optional dormant-by-default dynamic mission controller for in-chat Autopilot on normal Hub sessions. */
+    readonly dynamicMission?: DynamicSessionMissionController | null;
 
     getRefreshSettings: () => { model?: string; effort?: string; permissionMode?: string; fastMode?: boolean } = () => ({});
     getNativeMode: () => EnhancedMode = () => ({});
@@ -97,6 +99,8 @@ export class Session {
         isSharedAccount?: boolean,
         /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
         missionRuntime?: LiveMissionRuntime | null,
+        /** Optional dormant-by-default dynamic mission controller for in-chat Autopilot on normal Hub sessions. */
+        dynamicMission?: DynamicSessionMissionController | null,
     }) {
         this.path = opts.path;
         this.api = opts.api;
@@ -117,6 +121,7 @@ export class Session {
         this.checkMarketplaceDelta = opts.checkMarketplaceDelta;
         this.isSharedAccount = Boolean(opts.isSharedAccount);
         this.missionRuntime = opts.missionRuntime ?? null;
+        this.dynamicMission = opts.dynamicMission ?? null;
 
         // Start keep alive
         this.client.keepAlive(this.thinking, this.mode);

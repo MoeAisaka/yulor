@@ -16,7 +16,9 @@ import {
     MissionIsolationTierSchema,
     MissionLeaseSchema,
     MissionPacingPolicySchema,
+    MissionPauseReasonSchema,
     MissionScheduleConfigSchema,
+    MissionWorkspaceModeSchema,
     scrubMissionDisplayArgsDetailed,
     scrubMissionDisplayText,
     type AutopilotMission,
@@ -31,6 +33,7 @@ import {
     type MissionPacingPolicy,
     type MissionPauseReason,
     type MissionScheduleConfig,
+    type MissionWorkspaceMode,
     type PendingApproval,
 } from 'lmc-wire';
 import { AccessError } from '../access/policy';
@@ -283,16 +286,19 @@ export interface CreateMissionDraftInput {
     autonomyLevel?: MissionAutonomyLevel;
     isolationTier?: MissionIsolationTier;
     engine?: MissionEngine;
+    workspaceMode?: MissionWorkspaceMode;
     model?: string;
     machineId?: string;
+    sessionId?: string;
     projectKey?: string;
     repoPath?: string;
+    worktreePath?: string;
     branch?: string;
     budget?: Partial<MissionBudget>;
     pacing?: Partial<MissionPacingPolicy>;
     schedule?: Partial<MissionScheduleConfig>;
     requireCrossModelReview?: boolean;
-    createdByChannel?: 'web' | 'dingtalk_dm' | 'api';
+    createdByChannel?: 'web' | 'dingtalk_dm' | 'session' | 'api';
 }
 
 export interface ParkApprovalInput {
@@ -324,6 +330,22 @@ export const missionStore = {
         return mission && mission.accountId === accountId ? mission : null;
     },
 
+    /** Returns the latest non-terminal mission bound to a specific conversation session, or null. */
+    getLatestForSession(accountId: string, sessionId: string): AutopilotMission | null {
+        const cleanSid = sessionId.trim();
+        if (!cleanSid) return null;
+        const state = readState();
+        const matches = Object.values(state.missions)
+            .filter(
+                (m) => m.accountId === accountId
+                    && m.sessionId === cleanSid
+                    && m.status !== 'completed'
+                    && m.status !== 'cancelled',
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+        return matches[0] ?? null;
+    },
+
     /** Always creates a `draft` mission; never trusts self-declared Tier A for high_autonomy/webhooks. */
     createDraft(accountId: string, input: CreateMissionDraftInput, now = Date.now()): AutopilotMission {
         const state = readStateForMutation();
@@ -334,6 +356,7 @@ export const missionStore = {
             : 'tier_b_process_env';
         const autonomyLevel = MissionAutonomyLevelSchema.parse(input.autonomyLevel ?? 'balanced');
         const engine = MissionEngineSchema.parse(input.engine ?? 'codex');
+        const workspaceMode = MissionWorkspaceModeSchema.parse(input.workspaceMode ?? 'isolated_worktree');
         const schedule = MissionScheduleConfigSchema.parse(input.schedule ?? {});
         enforceIsolationTierPolicy(initialTier, autonomyLevel, schedule);
 
@@ -342,6 +365,29 @@ export const missionStore = {
         if (!cleanTitle || !cleanGoal) {
             throw new AccessError(400, 'invalid_input', '任务标题与目标不能为空');
         }
+
+        const cleanSessionId = input.sessionId?.trim().slice(0, 128) || undefined;
+        if (workspaceMode === 'current_session' && !cleanSessionId) {
+            throw new AccessError(400, 'invalid_input', '会话内持续推进模式必须绑定有效会话 ID');
+        }
+        if (cleanSessionId) {
+            const existingOnSession = Object.values(state.missions).find(
+                (m) => m.accountId === accountId
+                    && m.sessionId === cleanSessionId
+                    && m.status !== 'completed'
+                    && m.status !== 'cancelled',
+            );
+            if (existingOnSession) {
+                throw new AccessError(
+                    409,
+                    'session_already_has_mission',
+                    '当前会话已绑定进行中或待启动的持续推进任务，请先处理现有任务',
+                );
+            }
+        }
+
+        const cleanWorktreePath = input.worktreePath?.trim().slice(0, 512) || undefined;
+        const cleanRepoPath = input.repoPath?.trim().slice(0, 512) || (workspaceMode === 'current_session' ? cleanWorktreePath : undefined);
 
         const id = `mis_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
         const mission = AutopilotMissionSchema.parse({
@@ -353,10 +399,13 @@ export const missionStore = {
             autonomyLevel,
             isolationTier: initialTier,
             engine,
+            workspaceMode,
             ...(input.model ? { model: input.model.trim().slice(0, 128) } : {}),
             ...(input.machineId ? { machineId: input.machineId.trim().slice(0, 128) } : {}),
+            ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
             ...(input.projectKey ? { projectKey: input.projectKey.trim().slice(0, 64) } : {}),
-            ...(input.repoPath ? { repoPath: input.repoPath.trim().slice(0, 512) } : {}),
+            ...(cleanRepoPath ? { repoPath: cleanRepoPath } : {}),
+            ...(cleanWorktreePath ? { worktreePath: cleanWorktreePath } : {}),
             ...(input.branch ? { branch: input.branch.trim().slice(0, 128) } : {}),
             lease: null,
             lastLeaseEpoch: 0,
@@ -372,9 +421,98 @@ export const missionStore = {
             createdAt: now,
             updatedAt: now,
         });
-        appendJournal(mission, { at: now, kind: 'draft_created', summary: `Mission draft created via ${mission.createdByChannel}` });
+        appendJournal(mission, {
+            at: now,
+            kind: 'draft_created',
+            summary: `Mission draft created via ${mission.createdByChannel} (${workspaceMode})`,
+            ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+        });
         state.missions[id] = mission;
         return commitMissionState(state, id);
+    },
+
+    /**
+     * Conversational in-chat Autopilot proposal: creates or updates the single `draft` mission
+     * bound to a live conversation session (`workspaceMode: 'current_session'`).
+     * Strictly NEVER starts the mission or acquires a lease (human Web click is always required).
+     */
+    upsertSessionDraft(
+        accountId: string,
+        input: CreateMissionDraftInput & { sessionId: string },
+        now = Date.now(),
+    ): AutopilotMission {
+        const cleanSessionId = input.sessionId.trim().slice(0, 128);
+        if (!cleanSessionId) {
+            throw new AccessError(400, 'invalid_input', '必须提供有效会话 ID');
+        }
+        const safeAutonomy: MissionAutonomyLevel = input.autonomyLevel === 'conservative' ? 'conservative' : 'balanced';
+        const state = readStateForMutation();
+        const existing = Object.values(state.missions).find(
+            (m) => m.accountId === accountId
+                && m.sessionId === cleanSessionId
+                && m.status !== 'completed'
+                && m.status !== 'cancelled',
+        );
+        if (existing) {
+            if (existing.status !== 'draft') {
+                throw new AccessError(
+                    409,
+                    'session_already_has_mission',
+                    '当前会话已有运行中或暂停的持续推进任务，无需重复提议',
+                );
+            }
+            const cleanTitle = scrubMissionDisplayText(input.title, 160);
+            const cleanGoal = scrubMissionDisplayText(input.goal, 4000);
+            if (!cleanTitle || !cleanGoal) {
+                throw new AccessError(400, 'invalid_input', '任务标题与目标不能为空');
+            }
+            existing.title = cleanTitle;
+            existing.goal = cleanGoal;
+            existing.autonomyLevel = safeAutonomy;
+            existing.workspaceMode = 'current_session';
+            if (input.engine) existing.engine = MissionEngineSchema.parse(input.engine);
+            if (input.model) existing.model = input.model.trim().slice(0, 128);
+            if (input.machineId) existing.machineId = input.machineId.trim().slice(0, 128);
+            if (input.worktreePath) {
+                existing.worktreePath = input.worktreePath.trim().slice(0, 512);
+                existing.repoPath = input.repoPath?.trim().slice(0, 512) || existing.worktreePath;
+            } else if (input.repoPath) {
+                existing.repoPath = input.repoPath.trim().slice(0, 512);
+            }
+            if (input.branch) existing.branch = input.branch.trim().slice(0, 128);
+            if (input.budget) {
+                existing.budget = MissionBudgetSchema.parse({
+                    ...existing.budget,
+                    ...input.budget,
+                    usedTurns: existing.budget.usedTurns,
+                    usedTotalTokens: existing.budget.usedTotalTokens,
+                    usedActiveWallMs: existing.budget.usedActiveWallMs,
+                });
+            }
+            if (typeof input.requireCrossModelReview === 'boolean') {
+                existing.requireCrossModelReview = input.requireCrossModelReview;
+            }
+            existing.updatedAt = now;
+            appendJournal(existing, {
+                at: now,
+                kind: 'draft_updated',
+                summary: `In-chat Autopilot proposal updated via ${input.createdByChannel ?? 'session'}`,
+                sessionId: cleanSessionId,
+            });
+            return commitMissionState(state, existing.id);
+        }
+        return this.createDraft(
+            accountId,
+            {
+                ...input,
+                sessionId: cleanSessionId,
+                autonomyLevel: safeAutonomy,
+                workspaceMode: 'current_session',
+                schedule: { kind: 'none', webhookEnabled: false },
+                createdByChannel: input.createdByChannel ?? 'session',
+            },
+            now,
+        );
     },
 
     /** Web-only: starts a draft/paused/blocked mission, enforcing per-account concurrency = 1. */

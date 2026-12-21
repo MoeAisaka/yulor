@@ -33,4 +33,29 @@ describe('native worker permission transport', () => {
         expect(nativePreToolUseAttention(worker, { event: 'PreToolUse', sessionId: 'p', toolName: 'AskUserQuestion', toolUseId: 'q-2' })).toBeNull();
         expect(nativePreToolUseAttention(independent, { event: 'PreToolUse', sessionId: 'p', toolName: 'Bash', toolUseId: 'b-1' })).toBeNull();
     });
+    it('routes PreToolUse through PermissionHandler during dynamic in-chat Autopilot turns (closes P0)', async () => {
+        const session = { client: { getMetadata: () => ({}) }, getNativeMode: () => ({ permissionMode: 'default' }) } as any;
+        let dynamicActive = false;
+        const handler = {
+            isDynamicMissionActive: () => dynamicActive,
+            handleToolCall: vi.fn(async () => ({ behavior: 'deny', message: 'Action parked for Web Red-Gate approval' })),
+        } as any;
+        const signal = new AbortController().signal;
+        const bashHook = { event: 'PreToolUse', sessionId: 'p', toolName: 'Bash', toolInput: { command: 'git push origin main' }, requestId: 'req-1', toolUseId: 'tu-1' };
+
+        // Inactive dynamic mission: ordinary PreToolUse passes through untouched
+        expect(await nativePermissionHook(session, handler, bashHook, signal)).toBeUndefined();
+        expect(handler.handleToolCall).not.toHaveBeenCalled();
+
+        // Active dynamic in-chat mission turn: PreToolUse is deterministically gated before execution
+        dynamicActive = true;
+        expect(await nativePermissionHook(session, handler, bashHook, signal)).toEqual({
+            hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'deny',
+                permissionDecisionReason: 'Action parked for Web Red-Gate approval',
+            },
+        });
+        expect(handler.handleToolCall).toHaveBeenCalledWith('Bash', { command: 'git push origin main' }, { permissionMode: 'default' }, { signal, toolUseID: 'tu-1' });
+    });
 });

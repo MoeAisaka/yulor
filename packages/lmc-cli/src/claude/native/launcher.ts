@@ -36,6 +36,7 @@ import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskT
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { detectSystemPrompt, systemPromptHint } from '@/modules/diagnostics/systemDiagnostics';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import { isMissionDispatchedPrompt } from '@/modules/missions/liveMissionRuntime';
 
 // The native enqueue receipt and ordinary Enter path were verified on 2.1.286.
 // Unknown/older runtimes must not advertise a transport they cannot acknowledge.
@@ -151,6 +152,12 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     if (session.missionRuntime) {
         permissions.setMissionGateController(session.missionRuntime.gateController);
         permissions.setMissionAuthorizer(session.missionRuntime.authorizeToolCall);
+    } else if (session.dynamicMission) {
+        const dyn = session.dynamicMission;
+        permissions.setDynamicMissionGate({
+            isActive: () => dyn.isMissionGateActiveForCurrentTurn(),
+            authorize: (action) => dyn.authorizeToolCall(action),
+        });
     }
     permissions.reset('Previous Claude transport exited');
     await permissions.handleModeChange(normalizeRemotePermissionMode(settings.permissionMode));
@@ -665,18 +672,35 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             }
         }
         if (!head || head.editing) return;
+        const headIsMission = isMissionDispatchedPrompt(head.message);
+        const activeNativePermission = mapToClaudeMode(settings.permissionMode as EnhancedMode['permissionMode']) ?? 'default';
+        if (headIsMission && activeNativePermission !== 'default') {
+            // Native PTY cannot downgrade --permission-mode in place without restart; switch cleanly to
+            // headless SDK where dynamic mission turns enforce per-turn `default` permission gating.
+            if (!boundaryBlocker()) {
+                session.nativeFallback = true;
+                session.client.sendSessionEvent({
+                    type: 'message',
+                    message: '会话内持续推进需要受控权限门禁，正在自动切换到后台受控模式继续执行本轮任务。',
+                });
+                try { await leave('switch'); }
+                catch (error) { if (!stopped) { warn(error instanceof Error ? error.message : String(error)); schedule(); } }
+            }
+            return;
+        }
         if (!(await session.queue.authorizeItem(head.key)) || session.queue.queue[0] !== head || phase !== 'idle') { schedule(); return; }
         phase = 'sending';
         const batch = [head];
         // Never turn an adjacent chat message into part of a shell command (or
-        // turn a queued shell command into ordinary chat through batching).
+        // turn a queued shell command into ordinary chat through batching), and
+        // never merge an autonomous mission prompt with adjacent user messages.
         // Bound the combined paste, not just each message. A backlog of valid
         // mails otherwise exceeds the encoder limit and locks the entire queue.
         // Attachment notes are accounted for after saving, below.
         let batchChars = sanitizeNativeText(head.message).length;
-        if (session.queue.getQueueMode() === 'batch' && !head.isolate && !/^\s*!/.test(head.message)) {
+        if (session.queue.getQueueMode() === 'batch' && !head.isolate && !headIsMission && !/^\s*!/.test(head.message)) {
             for (const item of session.queue.queue.slice(1)) {
-                if (item.editing || item.isolate || /^\s*!/.test(item.message) || runtimeHash(item.mode) !== runtimeHash(head.mode)) break;
+                if (item.editing || item.isolate || isMissionDispatchedPrompt(item.message) || /^\s*!/.test(item.message) || runtimeHash(item.mode) !== runtimeHash(head.mode)) break;
                 const nextChars = batchChars + 2 + sanitizeNativeText(item.message).length;
                 if (nextChars > NATIVE_TEXT_LIMIT) break;
                 batch.push(item);
@@ -718,6 +742,8 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             if (pendingText.startsWith('/goal ') || /^\s*!/.test(pendingText)) void scanner.onNewSession(id);
             pendingText = prepareNativePasteText(pendingText);
             const bytes = encodeNativeInput({ type: 'text', text: pendingText });
+            const effectiveNativePermMode = normalizeRemotePermissionMode(activeNativePermission) ?? 'default';
+            await session.dynamicMission?.onTurnStart(text, { permissionMode: effectiveNativePermMode });
             session.onTurnStarted?.(text);
             deliveryStartedAt = Date.now();
             deliveryOutputRevision = process.relay.outputRevision;

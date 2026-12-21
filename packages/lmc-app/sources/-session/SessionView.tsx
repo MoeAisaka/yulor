@@ -36,7 +36,10 @@ import { AgentContentView } from '@/components/AgentContentView';
 import { MobileGlassBackdrop } from '@/components/MobileGlass';
 import { AgentGoalBar, type AgentGoalAction } from '@/components/AgentGoalBar';
 import { openMissionsDashboard } from '@/components/lmc/ScheduledRoutinesDialog';
-import { useSessionMission } from '@/sync/missionsStore';
+import { useRefreshMissionAfterTurn, useSessionMission } from '@/sync/missionsStore';
+import { InChatAutopilotStrip, InChatMissionPrompts, MissionInlineControls, useInChatAutopilot } from '@/components/lmc/InChatAutopilotBar';
+import { MissionNotice } from '@/components/lmc/missionUi';
+import { parseAutopilotCommand, pendingRedGate, type InChatLaunch } from '@/components/lmc/missionsViewModel';
 import { useVoiceDictation } from '@/components/lmc/useVoiceDictation';
 import { VoiceDictationStatus } from '@/components/lmc/VoiceInputButton';
 import { AgentQuestionBanner } from '@/components/AgentQuestionBanner';
@@ -2099,6 +2102,47 @@ export function SessionViewLoaded({
         });
     }, [continueWhereAllowed]);
 
+    // Every session, including a member's on a shared or cluster host: the server only ever
+    // answers with the signed-in account's own missions.
+    const sessionMission = useSessionMission(sessionId, true);
+    useRefreshMissionAfterTurn(sessionId, isSessionTurnRunning(session));
+    const autopilot = useInChatAutopilot({
+        sessionId,
+        flavor,
+        machineId,
+        path: session.metadata?.path,
+        model: modelMode?.key,
+    });
+    const canUseAutopilot = Platform.OS === 'web' && sharedCanSend && sharedCanConfigure;
+    const toggleAutopilot = React.useCallback(() => {
+        if (sessionMission) openMissionsDashboard(sessionMission.id);
+        else if (autopilot.draft) autopilot.close();
+        else autopilot.open((composerHandleRef.current?.getMessage() ?? '').trim());
+    }, [sessionMission, autopilot.draft, autopilot.open, autopilot.close]);
+    const startFromStrip = React.useCallback(async (launch: InChatLaunch) => {
+        const typed = composerHandleRef.current?.getMessage() ?? '';
+        const started = await autopilot.launch(launch);
+        // The goal came from the message box; leaving it there would invite sending it twice.
+        if (started && typed.trim() && typed.trim() === autopilot.draft?.goal
+            && composerHandleRef.current?.getMessage() === typed) composerHandleRef.current.clearMessage();
+    }, [autopilot.launch, autopilot.draft]);
+    /** True when the message was the `/autopilot` command and must not reach the agent. */
+    const runAutopilotCommand = React.useCallback((text: string): boolean => {
+        const command = canUseAutopilot ? parseAutopilotCommand(text) : null;
+        if (!command) return false;
+        if (sessionMission) {
+            // The words stay in the message box; the chat already shows the mission in the way.
+            if (command.goal) autopilot.setErrorKey('lmc.missions.errorSessionBusy');
+            else openMissionsDashboard(sessionMission.id);
+            return true;
+        }
+        if (autopilot.busy) return true;
+        composerHandleRef.current?.clearMessage();
+        if (command.goal) void autopilot.launch({ goal: command.goal });
+        else autopilot.open();
+        return true;
+    }, [canUseAutopilot, sessionMission, autopilot.busy, autopilot.launch, autopilot.open, autopilot.setErrorKey]);
+
     // sendComposer reads the live message via the composer ref, so it doesn't
     // need to re-create on every keystroke. `intent` says what a busy engine
     // should do with the message; see sync/turnQueue.ts.
@@ -2108,6 +2152,7 @@ export function SessionViewLoaded({
         // Nowhere to run it: the notice above the composer says so and the draft stays put.
         if (access.kind === 'blocked_no_device' || access.kind === 'blocked_no_engine' || movingSessionRef.current) return;
         const liveMessage = composerHandleRef.current?.getMessage() ?? '';
+        if (runAutopilotCommand(liveMessage)) return;
         const pendingQuotes = useWorkspaceBus.getState().quotesBySessionId[sessionId] ?? [];
         const finalMessage = composeMessageWithQuotes(liveMessage, pendingQuotes);
         if (finalMessage.trim() || selectedImages.length > 0) {
@@ -2322,7 +2367,7 @@ export function SessionViewLoaded({
                 }
             })();
         }
-    }, [session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer, addImages, policySelection, continueWhereAllowed, memberPolicy, accountRole, isWorkerSession, modelMode?.name, effortLevel?.name]);
+    }, [runAutopilotCommand, session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer, addImages, policySelection, continueWhereAllowed, memberPolicy, accountRole, isWorkerSession, modelMode?.name, effortLevel?.name]);
 
     // Plain Send while the engine works is an explicit 'queue' so a CLI that
     // knows intents never steers it on its own; idle sends carry none.
@@ -2557,9 +2602,6 @@ export function SessionViewLoaded({
         });
     }, [sessionId, sharedCanConfigure, visibleAgentGoal?.text]);
 
-    // Note: `session.shared` is only true when viewing another account's shared session;
-    // a member's own session running on a shared cloud node has `session.shared === false`.
-    const sessionMission = useSessionMission(sessionId, !session.shared);
     // Recognized speech is appended to the composer for review; it is never sent on its own.
     const voiceDictation = useVoiceDictation({
         scopeKey: sessionId,
@@ -2667,6 +2709,9 @@ export function SessionViewLoaded({
                 onMicPress={voiceDictation.available ? voiceDictation.toggle : undefined}
                 isMicActive={voiceDictation.phase !== 'idle'}
                 queue={sharedCanSend ? queueProps : undefined}
+                onToggleAutopilot={canUseAutopilot ? toggleAutopilot : undefined}
+                autopilotActive={sessionMission !== null && sessionMission.status !== 'draft'}
+                autopilotPendingApproval={pendingRedGate(sessionMission) !== null}
                 onAbort={isDisconnected || !sharedCanStop || !rigCanAbort(session.metadata) ? undefined : handleAbort}
                 showAbortButton={sharedCanStop && rigCanAbort(session.metadata) && (
                     sessionStatus.state === 'thinking'
@@ -2741,6 +2786,8 @@ export function SessionViewLoaded({
         </AnimatedFade>
     ) : null;
 
+    // A draft is only a proposal: it gets its own card, not the live bar.
+    const liveMission = sessionMission?.status === 'draft' ? null : sessionMission;
     const input = (
         <>
             {policySelection.access.kind !== 'ok' && sharedCanSend && !relaunching ? (
@@ -2748,19 +2795,46 @@ export function SessionViewLoaded({
                     <SessionAccessNotice access={policySelection.access} moving={movingSession} onContinue={handleContinueWhereAllowed} />
                 </CenteredInputWidth>
             ) : inactiveHint}
-            {(visibleAgentGoal || sessionMission) && sharedCanConfigure && (
+            {((visibleAgentGoal && sharedCanConfigure) || liveMission) && (
                 <AnimatedFade visible={showBottomDockDetails}>
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
                         <AgentGoalBar
-                            goal={visibleAgentGoal ?? undefined}
+                            goal={sharedCanConfigure ? visibleAgentGoal ?? undefined : undefined}
                             onAction={handleGoalAction}
                             inFlightAction={goalActionInFlight}
-                            mission={sessionMission}
+                            mission={liveMission}
                             onOpenMission={openMissionsDashboard}
+                            approvalInline
+                            missionControls={liveMission && <MissionInlineControls key={liveMission.id} mission={liveMission} onOpenDetails={() => openMissionsDashboard(liveMission.id)} />}
                         />
                     </CenteredInputWidth>
                 </AnimatedFade>
             )}
+            {sessionMission && (
+                <AnimatedFade visible={showBottomDockDetails}>
+                    <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                        <InChatMissionPrompts mission={sessionMission} />
+                    </CenteredInputWidth>
+                </AnimatedFade>
+            )}
+            {!sessionMission && autopilot.draft ? (
+                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                    <InChatAutopilotStrip
+                        key={autopilot.draft.key}
+                        initialGoal={autopilot.draft.goal}
+                        busy={autopilot.busy}
+                        errorKey={autopilot.errorKey}
+                        onStart={startFromStrip}
+                        onClose={autopilot.close}
+                    />
+                </CenteredInputWidth>
+            ) : autopilot.errorKey && (!liveMission || autopilot.errorKey === 'lmc.missions.errorSessionBusy') ? (
+                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                    <View style={{ marginBottom: 8 }}>
+                        <MissionNotice testID="inchat-autopilot-error" tone="danger" icon="alert-circle-outline">{t(autopilot.errorKey)}</MissionNotice>
+                    </View>
+                </CenteredInputWidth>
+            ) : null}
             <AnimatedFade visible={showBottomDockDetails}>
                 <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
                     <AgentQuestionBanner sessionId={sessionId} />

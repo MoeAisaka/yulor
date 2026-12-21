@@ -468,6 +468,7 @@ export async function dispatchPromptToLocalSession(
     prompt: string,
     routineTitle: string,
     serverUrl = configuration.serverUrl,
+    options?: { missionDispatch?: boolean },
 ): Promise<{ delivered: true; channel: 'local-session' } | { delivered: false; reason: string }> {
     const persisted = readPersistedSessions()[sessionId];
     if (!persisted?.encryptionKey) {
@@ -481,7 +482,10 @@ export async function dispatchPromptToLocalSession(
         content: { type: 'text', text: prompt },
         meta: {
             sentFrom: 'web',
-            displayText: `[定时巡检 · ${routineTitle}] ${prompt}`,
+            displayText: options?.missionDispatch
+                ? `[Autopilot · ${routineTitle}]`
+                : `[定时巡检 · ${routineTitle}] ${prompt}`,
+            ...(options?.missionDispatch ? { missionDispatch: true } : {}),
         },
     };
     const encrypted = encodeBase64(encrypt(key, persisted.encryptionVariant, record));

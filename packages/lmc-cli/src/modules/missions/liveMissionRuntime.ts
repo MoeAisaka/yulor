@@ -35,6 +35,24 @@ const execFileAsync = promisify(execFile);
 const MAX_YULOR_YAML_BYTES = 64 * 1024;
 const LEASE_RENEW_INTERVAL_MS = 30_000;
 
+export const MISSION_PROMPT_PREFIX = '[Yulor Autopilot Mission · ';
+
+export function isMissionDispatchedPrompt(promptText: string | null | undefined): boolean {
+    return typeof promptText === 'string' && promptText.trimStart().startsWith(MISSION_PROMPT_PREFIX);
+}
+
+/**
+ * Deterministic daemon instance identity shared between `daemon/run.ts` (`missionLoop`)
+ * and dynamic in-chat mission attachment so both share the exact same fencing lease without
+ * epoch fights across restarts or mid-conversation Autopilot activation.
+ */
+export function deriveMissionDaemonInstanceId(
+    machineId: string,
+    lmcHomeDir: string = configuration.lmcHomeDir,
+): string {
+    return `dmn_${createHash('sha256').update(`${machineId}:${lmcHomeDir}`).digest('hex').slice(0, 20)}`;
+}
+
 export interface MissionBirthContext {
     missionId: string;
     daemonInstanceId: string;
@@ -643,6 +661,274 @@ export async function attachLiveMissionRuntime(
         onTurnError,
         dispose: () => {
             clearInterval(renewTimer);
+        },
+    };
+}
+
+export interface DynamicSessionMissionController {
+    /** Unified MCP tool port supporting `propose_autopilot`, `update_mission_progress`, and `request_mission_completion`. */
+    readonly missionPort: MissionToolPort;
+    /** Called before each turn begins. Lazily attaches deterministic mission runtime ONLY for mission-dispatched turns. */
+    onTurnStart: (promptText: string, turnOpts?: { permissionMode?: PermissionMode; missionDispatch?: boolean }) => Promise<void>;
+    /** True strictly while the currently executing turn is an autonomous mission turn. */
+    isMissionGateActiveForCurrentTurn: () => boolean;
+    /** Deterministic gate evaluator for active mission turns (awaits any in-flight attachment, fails closed on error). */
+    authorizeToolCall: (action: MissionGateAction) => Promise<MissionGateResult>;
+    /** Forwards turn completion metrics/hooks strictly when the completed turn was an autonomous mission turn. */
+    onTurnCompleted: LiveMissionRuntime['onTurnCompleted'];
+    /** Forwards turn errors strictly when the failed turn was an autonomous mission turn. */
+    onTurnError: LiveMissionRuntime['onTurnError'];
+    /** Returns the currently attached live mission runtime if active, else null. */
+    getAttachedRuntime: () => LiveMissionRuntime | null;
+    /** Disposes any attached runtime timers cleanly on session exit. */
+    dispose: () => void;
+}
+
+export interface DynamicSessionMissionOptions {
+    engine: MissionEngine;
+    machineId: string;
+    sessionId: string;
+    getWorktreeRoot: () => string;
+    getModel?: () => string | undefined;
+    /** Returns the actual engine permissionMode enforced on the active turn (used by fail-closed self-check). */
+    getPermissionMode?: () => PermissionMode;
+    getToken: () => string;
+    /** Optional callback invoked when `propose_autopilot` creates/updates a draft (e.g. nudges shared session loop). */
+    onDraftProposed?: () => void;
+    serverUrl?: string;
+    isSharedAccount?: boolean;
+    sandboxManagedByLmc?: boolean;
+    daemonInstanceId?: string;
+    storageRoot?: string;
+    apiClient?: MissionApiClient;
+    now?: () => number;
+    listChangedFiles?: (worktreeRoot: string) => Promise<string[]>;
+}
+
+/**
+ * Dormant-by-default controller for ordinary live Hub conversations (`workspaceMode: 'current_session'`).
+ * - Zero network requests or background timers on normal chats that never use Autopilot.
+ * - Enables in-chat `propose_autopilot` (strictly `draft`-only) from any non-bot Hub conversation.
+ * - When the user enables Autopilot and the daemon dispatches an autonomous turn into this live session,
+ *   lazily attaches `LiveMissionRuntime` with the matching `daemonInstanceId`, enforcing full deterministic
+ *   Red-Gate + lifecycle hooks for the mission turn and cleanly returning to interactive mode on human turns or pause/stop.
+ */
+export function createDynamicSessionMissionController(
+    opts: DynamicSessionMissionOptions,
+): DynamicSessionMissionController {
+    const storageRoot = opts.storageRoot ?? configuration.lmcHomeDir;
+    const daemonInstanceId = opts.daemonInstanceId ?? deriveMissionDaemonInstanceId(opts.machineId, storageRoot);
+    const getApi = (): MissionApiClient => opts.apiClient ?? new MissionApiClient({
+        token: opts.getToken(),
+        serverUrl: opts.serverUrl,
+    });
+
+    let attached: LiveMissionRuntime | null = null;
+    let attachInFlight: Promise<LiveMissionRuntime | null> | null = null;
+    let currentTurnIsMission = false;
+    let lastAttachError: string | null = null;
+
+    const detach = () => {
+        if (attached) {
+            attached.dispose();
+            attached = null;
+        }
+    };
+
+    const ensureAttached = async (turnPermissionMode?: PermissionMode): Promise<LiveMissionRuntime | null> => {
+        if (attachInFlight) return attachInFlight;
+        const effectivePermissionMode: PermissionMode = turnPermissionMode ?? opts.getPermissionMode?.() ?? 'default';
+        const work = (async (): Promise<LiveMissionRuntime | null> => {
+            lastAttachError = null;
+            const api = getApi();
+            const mission = await api.getSessionMission(opts.sessionId);
+            if (!mission || !mission.startedViaWebAt || mission.status !== 'running') {
+                detach();
+                return null;
+            }
+            if (attached && attached.missionId === mission.id) {
+                // Re-verify interception self-check if engine permission mode drifted (e.g. Claude native non-default).
+                const recheck = attached.runner.verifySelfCheck();
+                if (opts.engine === 'claude' && effectivePermissionMode !== 'default') {
+                    detach();
+                    throw new Error(`Claude mission must run in default permissionMode (got ${effectivePermissionMode})`);
+                }
+                if (!recheck.ok) {
+                    detach();
+                    throw new Error(`Live mission self-check failed (${opts.engine}): ${recheck.reason}`);
+                }
+                return attached;
+            }
+            detach();
+            // For `current_session` missions, ALWAYS anchor to the live session's real workspace directory
+            // rather than trusting client-supplied `mission.worktreePath` / `repoPath`.
+            const isCurrentSession = mission.workspaceMode === 'current_session';
+            const worktreeRoot = isCurrentSession
+                ? resolve(opts.getWorktreeRoot())
+                : resolve(mission.worktreePath || opts.getWorktreeRoot());
+            const canonicalRepoRoot = isCurrentSession
+                ? resolveCanonicalRepoRoot(worktreeRoot)
+                : (mission.repoPath ? resolveCanonicalRepoRoot(mission.repoPath) : undefined);
+            attached = await attachLiveMissionRuntime({
+                missionId: mission.id,
+                daemonInstanceId,
+                engine: opts.engine,
+                permissionMode: effectivePermissionMode,
+                machineId: opts.machineId,
+                sessionId: opts.sessionId,
+                worktreeRoot,
+                canonicalRepoRoot,
+                token: opts.getToken(),
+                serverUrl: opts.serverUrl,
+                isSharedAccount: opts.isSharedAccount,
+                sandboxManagedByLmc: opts.sandboxManagedByLmc,
+                apiClient: api,
+                storageRoot,
+                now: opts.now,
+                listChangedFiles: opts.listChangedFiles,
+            });
+            return attached;
+        })().catch((err) => {
+            lastAttachError = err instanceof Error ? err.message : String(err);
+            logger.debug(`[MissionRuntime] Dynamic session attachment failed for ${opts.sessionId}: ${lastAttachError}`);
+            return null;
+        }).finally(() => {
+            if (attachInFlight === work) attachInFlight = null;
+        });
+        attachInFlight = work;
+        return work;
+    };
+
+    const onTurnStart = async (
+        promptText: string,
+        turnOpts?: { permissionMode?: PermissionMode; missionDispatch?: boolean },
+    ): Promise<void> => {
+        if (turnOpts?.missionDispatch === true || isMissionDispatchedPrompt(promptText)) {
+            currentTurnIsMission = true;
+            await ensureAttached(turnOpts?.permissionMode);
+            return;
+        }
+        currentTurnIsMission = false;
+        lastAttachError = null;
+        // If previously attached to a mission, check asynchronously whether it ended/paused so no timer lingers.
+        if (attached) {
+            void getApi().getSessionMission(opts.sessionId).then((m) => {
+                if (!m || m.status !== 'running') {
+                    if (!currentTurnIsMission) detach();
+                }
+            }).catch(() => {});
+        }
+    };
+
+    const authorizeToolCall = async (action: MissionGateAction): Promise<MissionGateResult> => {
+        if (attachInFlight) {
+            await attachInFlight;
+        }
+        if (!attached) {
+            return {
+                allowed: false,
+                tier: 'red',
+                parked: false,
+                reason: lastAttachError
+                    ? `In-chat Autopilot runtime failed to attach (${lastAttachError}); refusing action fail-closed.`
+                    : 'In-chat Autopilot runtime is not attached for this mission turn; refusing action fail-closed.',
+            };
+        }
+        return attached.authorizeToolCall(action);
+    };
+
+    const missionPort: MissionToolPort = {
+        getMissionId: () => attached?.missionId ?? null,
+        updateProgress: async (input) => {
+            const rt = attached ?? await ensureAttached();
+            if (!rt) {
+                return {
+                    ok: false,
+                    code: 'not_mission_session',
+                    error: 'No active running Autopilot Mission is bound to this conversation.',
+                };
+            }
+            return rt.missionPort.updateProgress({ ...input, missionId: rt.missionId });
+        },
+        requestCompletion: async (input) => {
+            const rt = attached ?? await ensureAttached();
+            if (!rt) {
+                return {
+                    ok: false,
+                    completed: false,
+                    code: 'not_mission_session',
+                    error: 'No active running Autopilot Mission is bound to this conversation.',
+                };
+            }
+            const res = await rt.missionPort.requestCompletion({ ...input, missionId: rt.missionId });
+            if (res.completed) {
+                currentTurnIsMission = false;
+                detach();
+            }
+            return res;
+        },
+        proposeAutopilot: async (input) => {
+            try {
+                const worktreePath = resolve(opts.getWorktreeRoot());
+                const model = opts.getModel?.();
+                const mission = await getApi().proposeSessionDraft({
+                    title: input.title,
+                    goal: input.goal,
+                    autonomyLevel: input.autonomyLevel ?? 'balanced',
+                    engine: opts.engine,
+                    ...(model ? { model } : {}),
+                    machineId: opts.machineId,
+                    sessionId: opts.sessionId,
+                    worktreePath,
+                    repoPath: worktreePath,
+                    ...(input.maxTurns || input.maxActiveWallMinutes ? {
+                        budget: {
+                            ...(input.maxTurns ? { maxTurns: input.maxTurns } : {}),
+                            ...(input.maxActiveWallMinutes ? { maxActiveWallMinutes: input.maxActiveWallMinutes } : {}),
+                        },
+                    } : {}),
+                    ...(typeof input.requireCrossModelReview === 'boolean'
+                        ? { requireCrossModelReview: input.requireCrossModelReview }
+                        : {}),
+                });
+                opts.onDraftProposed?.();
+                return {
+                    ok: true,
+                    missionId: mission.id,
+                    status: mission.status,
+                    message: 'In-chat Autopilot proposal card created (draft). Briefly summarize the plan and wait for the user to click "Start Autopilot" in Web.',
+                };
+            } catch (err) {
+                return {
+                    ok: false,
+                    code: err instanceof MissionApiError ? err.code : 'proposal_failed',
+                    error: err instanceof Error ? err.message : String(err),
+                };
+            }
+        },
+    };
+
+    return {
+        missionPort,
+        onTurnStart,
+        isMissionGateActiveForCurrentTurn: () => currentTurnIsMission,
+        authorizeToolCall,
+        onTurnCompleted: async (input) => {
+            if (!currentTurnIsMission) return { handoffCreated: false };
+            if (attachInFlight) await attachInFlight;
+            if (!attached) return { handoffCreated: false };
+            return attached.onTurnCompleted(input);
+        },
+        onTurnError: async (errorText) => {
+            if (!currentTurnIsMission) return { circuitBroken: false };
+            if (attachInFlight) await attachInFlight;
+            if (!attached) return { circuitBroken: false };
+            return attached.onTurnError(errorText);
+        },
+        getAttachedRuntime: () => attached,
+        dispose: () => {
+            currentTurnIsMission = false;
+            detach();
         },
     };
 }

@@ -20,6 +20,7 @@ import { relative, resolve, sep } from 'node:path';
 import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
+import { startSessionMissionLoop } from '@/daemon/missionLoop';
 import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
 import type { TaskMeter } from '@/modules/orchestration/meter';
 import { createServer } from "node:http";
@@ -49,8 +50,10 @@ import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/w
 import { registerDirectSqlToolsOnMcpServer } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import type { DirectSqlServerSpec } from '@/modules/sqlReadonly/sqlGuard';
 import {
+    handleProposeAutopilot,
     handleRequestMissionCompletion,
     handleUpdateMissionProgress,
+    PROPOSE_AUTOPILOT_TOOL,
     REQUEST_MISSION_COMPLETION_TOOL,
     UPDATE_MISSION_PROGRESS_TOOL,
     type MissionToolPort,
@@ -91,7 +94,7 @@ export interface HandoffPort {
 /** Full capability set; the registration test keeps this aligned with the actual server. */
 export const HAPPY_MCP_TOOL_NAMES = [
     'change_title', 'list_sessions', 'send_to_session', 'submit_handoff', 'read_session_transcript', 'recall_interactive_block', 'publish_file', 'share_file',
-    'update_mission_progress', 'request_mission_completion',
+    'propose_autopilot', 'update_mission_progress', 'request_mission_completion',
     ...ORCHESTRATION_TOOL_NAMES,
     ...YULOR_PLATFORM_TOOL_NAMES,
     ...WORKSPACE_TOOL_NAMES,
@@ -140,6 +143,7 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'preview_status',
     'preview_inspect',
     'run_workflow',
+    'propose_autopilot',
     'update_mission_progress',
     'request_mission_completion',
 ]);
@@ -450,6 +454,16 @@ export function createMcpServer(
     }
 
     const missionPort = actorOptions?.missionPort ?? null;
+    if (offered('propose_autopilot') && actorOptions?.excludeAccountTools !== true) {
+        mcp.registerTool('propose_autopilot', PROPOSE_AUTOPILOT_TOOL, async (args) => {
+            try {
+                const res = await handleProposeAutopilot(missionPort, args as any);
+                return { content: [{ type: 'text' as const, text: res.text }], isError: res.isError };
+            } catch (error) {
+                return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
+            }
+        });
+    }
     if (offered('update_mission_progress')) {
         mcp.registerTool('update_mission_progress', UPDATE_MISSION_PROGRESS_TOOL, async (args) => {
             try {
@@ -762,12 +776,28 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return true;
         }
         : undefined;
+    const deliverSelfMission = typeof (client as Partial<ApiSessionClient>).sendUserTextMessage === 'function'
+        ? (prompt: string, title: string) => {
+            client.sendUserTextMessage(prompt, { displayText: `[Autopilot · ${title}]`, missionDispatch: true });
+            return true;
+        }
+        : undefined;
     const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && process.env.VITEST !== 'true'
         ? startSessionRoutineRunner({
             token: sessionAuthToken,
             sessionId: client.sessionId,
             deliverSelf: deliverSelfRoutine,
             mail,
+        })
+        : null;
+    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
+        ? startSessionMissionLoop({
+            token: sessionAuthToken,
+            machineId: host.machineId,
+            sessionId: client.sessionId,
+            cwd: host.cwd,
+            isSelfBusy: () => typeof (client as Partial<ApiSessionClient>).isThinking === 'function' && client.isThinking(),
+            deliverSelf: deliverSelfMission,
         })
         : null;
     const yulor: YulorToolPort = createHttpYulorPort({
@@ -890,6 +920,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         excludeAccountTools: isLegacyOverrideMember,
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
+            if (name === 'propose_autopilot' && isLegacyOverrideMember) return false;
             if (name === 'submit_handoff') return !!handoff;
             if (name === 'list_sessions' || name === 'send_to_session') return !!mail;
             if ((ORCHESTRATION_TOOL_NAMES as readonly string[]).includes(name)) return !!orchestration;
@@ -901,9 +932,13 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             }
             return true;
         }),
+        nudgeMissionLoop: () => {
+            sessionMissionLoop?.nudge();
+        },
         stop: () => {
             logger.debug(`[happyMCP] server:stop sessionId=${client.sessionId}`);
             stopSessionRoutines?.();
+            sessionMissionLoop?.stop();
             workspace.dispose();
             server.close();
             server.closeAllConnections?.();

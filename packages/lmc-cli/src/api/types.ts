@@ -320,6 +320,7 @@ export const MessageMetaSchema = z.object({
   // from older apps, which keep the pre-intent behaviour.
   intent: z.enum(['queue', 'steer', 'interrupt']).optional(),
   queueKey: z.string().optional(),
+  missionDispatch: z.boolean().optional(),
 })
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>

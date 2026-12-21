@@ -158,6 +158,8 @@ export interface AgyBackendOptions {
   groupSafeOnly?: boolean;
   /** True when running under Autopilot Mission deterministic gating. */
   missionGated?: boolean;
+  /** Optional dynamic per-turn mission gate predicate (for In-Chat Autopilot on normal Hub sessions). */
+  isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true. */
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
@@ -302,11 +304,17 @@ export class AgyBackend implements AgentBackend {
   private cancelRetryWait: (() => void) | null = null;
   private promptChain: Promise<void> = Promise.resolve();
   private readonly missionGated: boolean;
+  private readonly isMissionGatedFn?: () => boolean;
+
+  private isMissionGatedNow(): boolean {
+    return this.missionGated || this.isMissionGatedFn?.() === true;
+  }
 
   constructor(opts: AgyBackendOptions) {
     this.cwd = opts.cwd;
     this.permissionMode = opts.permissionMode;
     this.missionGated = opts.missionGated === true;
+    this.isMissionGatedFn = opts.isMissionGated;
     this.model = opts.model;
     this.transport = resolveAgyTransport(opts.transport);
     this.hasExplicitPrintTimeout =
@@ -363,6 +371,7 @@ export class AgyBackend implements AgentBackend {
             groupSafeReadOnlyNmem: opts.groupSafeReadOnlyNmem,
             confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
             missionGated: opts.missionGated,
+            isMissionGated: opts.isMissionGated,
             onMissionPermissionRequest: opts.onMissionPermissionRequest,
           })
         : null;
@@ -904,7 +913,7 @@ export class AgyBackend implements AgentBackend {
       permissionMode: this.permissionMode,
       addDirs: [this.cwd],
       printTimeout: this.printTimeout,
-      missionGated: this.missionGated,
+      missionGated: this.isMissionGatedNow(),
     });
 
     return new Promise<AttemptOutcome>((resolve) => {

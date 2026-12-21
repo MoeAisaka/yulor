@@ -60,7 +60,10 @@ import { startAgentMail } from '@/modules/agentMail/agentMailLoop';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
 import {
     attachLiveMissionRuntime,
+    createDynamicSessionMissionController,
+    isMissionDispatchedPrompt,
     readMissionBirthFromEnv,
+    type DynamicSessionMissionController,
     type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
 import { workerBirthFromEnv } from '@/modules/orchestration/workerBirth';
@@ -901,6 +904,20 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             isSharedAccount: effectiveIsolatedSharedAccount,
         })
         : null;
+    let nudgeSessionMissionLoop: (() => void) | undefined;
+    const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true
+        ? createDynamicSessionMissionController({
+            engine: 'claude',
+            machineId,
+            sessionId: session.sessionId,
+            getWorktreeRoot: () => session.getMetadata()?.path || workingDirectory,
+            getModel: () => currentModel ?? undefined,
+            getPermissionMode: () => currentPermissionMode ?? 'default',
+            getToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : credentials.token),
+            onDraftProposed: () => nudgeSessionMissionLoop?.(),
+            isSharedAccount: effectiveIsolatedSharedAccount,
+        })
+        : null;
     const happyServer = await startHappyServer(session, agentMail.mail, handoffPort, {
         cwd: workingDirectory,
         machineId,
@@ -920,8 +937,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             missionPort: liveMissionRuntime.missionPort,
             missionHookRunner: liveMissionRuntime.hookRunner,
             missionId: liveMissionRuntime.missionId,
+        } : dynamicMission ? {
+            missionPort: dynamicMission.missionPort,
         } : {}),
     });
+    nudgeSessionMissionLoop = happyServer.nudgeMissionLoop;
     let hadUserInteraction = Boolean(
         reconnectSessionId
         || hasClaudeResumeArg(options.claudeArgs)
@@ -1419,7 +1439,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 ? '这条已排队，可点击「引导」补充给正在运行的 Claude，或等待本轮结束后处理。'
                 : '当前 Claude 会话尚未提供引导能力；这条已排队，本轮结束后处理。' });
         }
-        messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: queueKey });
+        const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
+        if (isMissionMsg) {
+            messageQueue.pushIsolated(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: queueKey });
+        } else {
+            messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: queueKey });
+        }
         logger.debugLargeJson('User message pushed to queue:', message)
     });
 
@@ -1502,6 +1527,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // Stop Happy MCP server
             await Promise.race([syncSessionClaudeCredentials(), new Promise((r) => setTimeout(r, 800))]);
             liveMissionRuntime?.dispose();
+            dynamicMission?.dispose();
             happyServer.stop();
             await ownerBlindMcpProxy?.stop();
             await ownerDirectSqlBridge?.stop();
@@ -1640,13 +1666,20 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             sessionInstance.onTurnFailure = (detail) => {
                 void failures?.onFailure(detail);
                 void liveMissionRuntime?.onTurnError(detail);
+                void dynamicMission?.onTurnError(detail);
             };
             sessionInstance.onTurnCompleted = (lastAssistantText) => {
                 void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);
                 void syncSessionClaudeCredentials().catch(() => {});
+                const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
                 if (liveMissionRuntime) {
-                    const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
                     void liveMissionRuntime.onTurnCompleted({
+                        lastAssistantText,
+                        deltaTokens: missionTurnTokens,
+                        deltaActiveWallMs: wallMs,
+                    });
+                } else if (dynamicMission?.isMissionGateActiveForCurrentTurn()) {
+                    void dynamicMission.onTurnCompleted({
                         lastAssistantText,
                         deltaTokens: missionTurnTokens,
                         deltaActiveWallMs: wallMs,
@@ -1696,6 +1729,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         },
         isSharedAccount: effectiveIsolatedSharedAccount,
         missionRuntime: liveMissionRuntime,
+        dynamicMission,
         onRefreshHandoff: () => { refreshHandoff = true; },
     });
 
