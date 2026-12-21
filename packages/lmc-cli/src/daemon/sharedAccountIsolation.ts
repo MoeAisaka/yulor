@@ -29,6 +29,8 @@ import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 import {
+    AGY_MAX_RULE_FILE_BYTES,
+    materializeAgyPinnedContextPlugin,
     materializeMarketplaceSkillsAndWorkflows,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
@@ -37,6 +39,7 @@ import {
 } from '@/modules/marketplace/marketplaceRuntime';
 import {
     syncSharedUserRulesFiles,
+    YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
     type SharedAccountPortRange,
     type SharedLanDeviceEntry,
 } from './sharedUserEnv';
@@ -1696,6 +1699,33 @@ export function prepareAgySharedAccountIsolation(
         const agyMemoryEnabled = !(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
         const groupMemoryOffered = bundle?.groupSafeOnly === true
             && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId;
+        const aiPersonalizationBlock = bundle
+            ? renderAiPersonalizationPromptBlock(bundle)
+            : undefined;
+        const pinnedContextsBlock = bundle
+            ? renderPinnedContextsPromptBlock(bundle)
+            : undefined;
+        const marketplaceCatalogBlock = bundle
+            ? renderMarketplaceCatalogPromptBlock(bundle, {
+                actorRole: 'member',
+                actorUsername: opts.accountUsername,
+            })
+            : undefined;
+
+        // Materialize the multi-file plugin FIRST (<=20KB per rule file + on-demand playbook skills).
+        // Only omit pinned contexts and catalog from agy-home/.gemini/AGENTS.md once the plugin
+        // materialized cleanly so a transient failure never silently drops required contexts.
+        let pluginMaterialized = false;
+        try {
+            materializeAgyPinnedContextPlugin(bundle, geminiConfigDir, {
+                extraCatalogBlock: marketplaceCatalogBlock,
+                playbooks: YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
+            });
+            pluginMaterialized = true;
+        } catch (pluginErr) {
+            logger.debug('[sharedAccountIsolation] Failed materializing Agy pinned-context plugin; falling back to inline AGENTS.md:', pluginErr);
+        }
+
         syncSharedUserRulesFiles({
             userRoot: opts.userRoot ?? profileRoot,
             spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
@@ -1704,18 +1734,11 @@ export function prepareAgySharedAccountIsolation(
             devices: opts.lanDevices,
             sshConfigPath: opts.sshConfigPath,
             portRange: opts.portRange,
-            aiPersonalizationBlock: bundle
-                ? renderAiPersonalizationPromptBlock(bundle)
-                : undefined,
-            pinnedContextsBlock: bundle
-                ? renderPinnedContextsPromptBlock(bundle)
-                : undefined,
-            marketplaceCatalogBlock: bundle
-                ? renderMarketplaceCatalogPromptBlock(bundle, {
-                    actorRole: 'member',
-                    actorUsername: opts.accountUsername,
-                })
-                : undefined,
+            aiPersonalizationBlock,
+            pinnedContextsBlock,
+            marketplaceCatalogBlock,
+            omitExtraTargetPinnedContexts: pluginMaterialized,
+            omitExtraTargetCatalog: pluginMaterialized,
             extraManagedTargets: [rulesTargetPath],
         });
     };

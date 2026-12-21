@@ -41,8 +41,9 @@ import type { UsageSessionRole } from '@/sync/usageSessionGroups';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
 import { ProjectUsageSection, type ProjectUsagePinnedItem } from './ProjectUsageSection';
 import type { ProjectUsageSessionLike } from '@/utils/lmc/projectKeyClient';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 
-export type UsageDashboardTab = 'overview' | 'leaderboard' | 'members' | 'pools' | 'details' | 'resources' | 'devices';
+export type UsageDashboardTab = 'overview' | 'members' | 'pools' | 'details' | 'resources' | 'devices';
 
 const palette = { input: '#0060F0', output: '#DE7358', cacheWrite: '#9981CF', cacheRead: '#4D9C78' };
 const ENGINE_COLORS: Record<string, string> = {
@@ -112,7 +113,8 @@ const styles = StyleSheet.create(theme => ({
         borderRadius: 11,
         backgroundColor: lmcColors(theme).subtle,
     },
-    scopeTab: { minHeight: 28, borderRadius: uiSegmented.thumbRadius, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
+    scopeTab: { minHeight: 28, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
+    periodTab: { minHeight: 28, borderRadius: uiSegmented.thumbRadius, paddingHorizontal: 11, paddingVertical: 4, justifyContent: 'center' },
     scopeTabActive: { backgroundColor: lmcColors(theme).brand },
     periodTrack: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: 3, borderRadius: uiSegmented.trackRadius, backgroundColor: lmcColors(theme).subtle },
     scopeBadge: {
@@ -435,8 +437,6 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     teamBreakdown?: React.ReactNode;
     /** Live compute-pool dashboard (admin / co-admin of a multi-account team); omitted hides the tab. */
     computePools?: React.ReactNode;
-    /** Team contribution leaderboard, open to every member of a multi-account team; omitted hides the tab. */
-    leaderboard?: React.ReactNode;
     /** Range and refresh tick for the machine-dispatch section of the Devices tab (admin / co-admin only). */
     dispatchRange?: { start: number; end: number };
     dispatchState?: MachineDispatchState;
@@ -468,14 +468,12 @@ export function UsageDashboard(props: UsageDashboardProps) {
 
     const hasMembersTab = Boolean(props.teamBreakdown);
     const hasPoolsTab = Boolean(props.computePools);
-    const hasLeaderboardTab = Boolean(props.leaderboard);
     const hasResourcesTab = props.aiTraffic !== undefined;
     const hasDevicesTab = props.aiTraffic !== undefined;
     const rawTab = props.activeTab ?? internalTab;
     const activeTab: UsageDashboardTab = (
         (rawTab === 'members' && !hasMembersTab)
         || (rawTab === 'pools' && !hasPoolsTab)
-        || (rawTab === 'leaderboard' && !hasLeaderboardTab)
         || (rawTab === 'resources' && !hasResourcesTab)
         || (rawTab === 'devices' && !hasDevicesTab)
             ? 'overview'
@@ -588,7 +586,6 @@ export function UsageDashboard(props: UsageDashboardProps) {
 
     const tabs: Array<{ id: UsageDashboardTab; label: string }> = [
         { id: 'overview', label: t('lmc.usage.tabOverview') },
-        ...(hasLeaderboardTab ? [{ id: 'leaderboard' as const, label: t('lmc.leaderboard.tab') }] : []),
         ...(hasMembersTab ? [{ id: 'members' as const, label: t('lmc.usage.tabMembers') }] : []),
         ...(hasPoolsTab ? [{ id: 'pools' as const, label: t('orgAccess.poolLive.tab') }] : []),
         { id: 'details', label: t('lmc.usage.tabDetails') },
@@ -599,9 +596,9 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const selectedDeviceLabel = machineId
         ? (props.machineNames[machineId] ?? t('lmc.usage.deviceFallback', { id: machineId.slice(-6) }))
         : t('lmc.usage.allDevices');
-    const scopePill = useSlidingPill(props.viewScope ?? null, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: colors.brand });
+    const scopePill = useSlidingPill(props.viewScope ?? null, pillDuration, { borderRadius: 8, backgroundColor: colors.brand });
     const periodPill = useSlidingPill(props.period, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: colors.brand });
-    const tabPill = useSlidingPill(activeTab, pillDuration, { borderRadius: uiSegmented.thumbRadius, backgroundColor: theme.colors.surface, ...lmcElevation(theme, 1) } as ViewStyle);
+    const tabPill = useSlidingPill(activeTab, pillDuration, { borderRadius: 9, backgroundColor: theme.colors.surface, ...lmcElevation(theme, 1) } as ViewStyle);
     // The pane enters from the side its tab sits on; the first one shown simply appears.
     const tabIndex = tabs.findIndex(tab => tab.id === activeTab);
     const tabHistory = React.useRef<{ id: UsageDashboardTab; index: number; direction: 'left' | 'right' | null }>({ id: activeTab, index: tabIndex, direction: null });
@@ -637,6 +634,8 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                             key={value}
                                             ref={scopePill.itemRef(value)}
                                             testID={`usage-scope-${value}`}
+                                            interaction="none"
+                                            dataSet={{ yulorTab: 'true' }}
                                             accessibilityRole="button"
                                             accessibilityState={{ selected: active }}
                                             accessibilityLabel={label}
@@ -706,11 +705,13 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                         key={value}
                                         ref={periodPill.itemRef(value)}
                                         testID={`usage-period-${value}`}
+                                        interaction="none"
+                                        dataSet={{ yulorTab: 'true' }}
                                         accessibilityRole="button"
                                         accessibilityState={{ selected: active }}
                                         accessibilityLabel={label}
                                         onPress={() => props.onPeriod(value)}
-                                        style={({ pressed }) => [styles.scopeTab, active && !periodPill.measured && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
+                                        style={({ pressed }) => [styles.periodTab, active && !periodPill.measured && styles.scopeTabActive, pressed && { opacity: 0.75 }]}
                                     >
                                         <Text style={[styles.chipText, active && styles.chipTextActive, pillTextMotion]}>{label}</Text>
                                     </Pressable>
@@ -993,15 +994,22 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 key={tab.id}
                                 ref={tabPill.itemRef(tab.id)}
                                 testID={`usage-tab-${tab.id}`}
+                                interaction="none"
+                                dataSet={{ yulorTab: 'true' }}
                                 accessibilityRole="tab"
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={tab.label}
                                 onPress={() => setActiveTab(tab.id)}
                                 style={({ pressed }) => [styles.subTab, active && !tabPill.measured && styles.subTabActive, pressed && { opacity: 0.8 }]}
                             >
-                                <Text numberOfLines={1} style={[styles.subTabText, active && styles.subTabTextActive]}>
-                                    {tab.label}
-                                </Text>
+                                <StableTabLabel
+                                    label={tab.label}
+                                    active={active}
+                                    inactiveWeight="medium"
+                                    activeWeight="semiBold"
+                                    color={active ? theme.colors.text : theme.colors.textSecondary}
+                                    style={{ fontSize: 13 }}
+                                />
                             </Pressable>
                         );
                     })}
@@ -1178,10 +1186,6 @@ export function UsageDashboard(props: UsageDashboardProps) {
                     )}
 
                     {/* Tab 2: Members (Admin-only, flat card — no double-border accordion) */}
-                    {activeTab === 'leaderboard' && hasLeaderboardTab && (
-                        <View testID="usage-leaderboard-tab">{props.leaderboard}</View>
-                    )}
-
                     {activeTab === 'members' && props.teamBreakdown && (
                         <View testID="usage-team-breakdown-section">
                             {props.teamBreakdown}

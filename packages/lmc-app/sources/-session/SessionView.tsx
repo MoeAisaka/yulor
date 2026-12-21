@@ -2501,16 +2501,28 @@ export function SessionViewLoaded({
         const hubBusy = sessionStatus.state === 'thinking'
             || sessionStatus.state === 'permission_required'
             || sessionStatus.state === 'input_required';
-        if (hubBusy || workingHubWorkers.length === 0) {
-            sessionAbort(sessionId);
-        }
-        for (const worker of workingHubWorkers) {
-            // A shared hub can show workers this viewer has no session for.
-            if (storage.getState().sessions[worker.sessionId]) {
-                void sessionAbort(worker.sessionId);
+        const stateSessions = storage.getState().sessions;
+        const workerIds = new Set<string>(workingHubWorkers.map((w) => w.sessionId));
+        // Also catch any bound worker currently marked thinking even if the board lagged.
+        const boundWorkers = session.metadata?.orchestration?.role === 'hub'
+            ? session.metadata.orchestration.workers
+            : [];
+        for (const binding of boundWorkers) {
+            const ws = stateSessions[binding.sessionId];
+            if (ws && ws.active && ws.thinking) {
+                workerIds.add(binding.sessionId);
             }
         }
-    }, [sessionId, sessionStatus.state, workingHubWorkers]);
+        if (hubBusy || workerIds.size === 0) {
+            void sessionAbort(sessionId);
+        }
+        for (const workerId of workerIds) {
+            // A shared hub can show workers this viewer has no session for.
+            if (stateSessions[workerId]) {
+                void sessionAbort(workerId);
+            }
+        }
+    }, [session.metadata?.orchestration, sessionId, sessionStatus.state, workingHubWorkers]);
 
     const handleFileViewerPress = React.useCallback(() => {
         openSessionFiles(sessionId);

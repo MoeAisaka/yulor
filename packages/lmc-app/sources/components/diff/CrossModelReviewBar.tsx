@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { showToast } from '@/components/lmc/Toast';
@@ -249,9 +250,12 @@ export function CrossModelReviewBar({
                                         opacity: isSameAsCoding ? 0.65 : 1,
                                     }}
                                 >
-                                    <Text style={{ fontSize: 12, fontWeight: active ? '600' : '400', color: active ? colors.brand : theme.colors.text }}>
-                                        {engine}
-                                    </Text>
+                                    <StableTabLabel
+                                        label={engine}
+                                        active={active}
+                                        color={active ? colors.brand : theme.colors.text}
+                                        style={{ fontSize: 12 }}
+                                    />
                                 </Pressable>
                             );
                         })}
@@ -375,9 +379,12 @@ export function CrossModelReviewBar({
                                                 backgroundColor: active ? `${colors.brand}16` : 'transparent',
                                             }}
                                         >
-                                            <Text style={{ fontSize: 11, fontWeight: active ? '600' : '400', color: active ? colors.brand : theme.colors.textSecondary }}>
-                                                {sev === 'ALL' ? t('lmc.workspace.crossReviewFilterAll') : sev}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={sev === 'ALL' ? t('lmc.workspace.crossReviewFilterAll') : sev}
+                                                active={active}
+                                                color={active ? colors.brand : theme.colors.textSecondary}
+                                                style={{ fontSize: 11 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}

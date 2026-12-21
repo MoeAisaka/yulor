@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { useAllMachines, useSettingMutable } from '@/sync/storage';
@@ -281,9 +282,12 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                             backgroundColor: active ? accentBg : subtleBg,
                                         }}
                                     >
-                                        <Text style={{ fontSize: 12, color: active ? colors.brandInk : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
-                                            {getLanguageNativeName(code)}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={getLanguageNativeName(code)}
+                                            active={active}
+                                            color={active ? colors.brandInk : theme.colors.text}
+                                            style={{ fontSize: 12 }}
+                                        />
                                     </Pressable>
                                 );
                             })}
@@ -372,9 +376,12 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                                             backgroundColor: active ? (theme.dark ? 'rgba(255,255,255,0.14)' : '#FFFFFF') : 'transparent',
                                         }}
                                     >
-                                        <Text numberOfLines={1} style={{ fontSize: 12, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(active ? 'semiBold' : 'regular'), ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
-                                            {tab.label}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={tab.label}
+                                            active={active}
+                                            color={active ? theme.colors.text : theme.colors.textSecondary}
+                                            style={{ fontSize: 12, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}
+                                        />
                                     </Pressable>
                                 );
                             })}

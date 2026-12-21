@@ -317,6 +317,7 @@ export function resolveWorkerDeskIdentity(
 export interface WorkerLiveVoiceInput {
     activity: WorkerTaskActivitySlice;
     isWorking: boolean;
+    isStopped?: boolean;
     isArchived: boolean;
     boardState?: string | null;
     goalPreview?: string | null;
@@ -403,6 +404,7 @@ function latestCleanReply(activity: WorkerTaskActivitySlice): string | null {
 export function formatWorkerLiveVoice({
     activity,
     isWorking,
+    isStopped = false,
     isArchived,
     boardState,
     goalPreview,
@@ -465,6 +467,9 @@ export function formatWorkerLiveVoice({
     }
     if (isArchived) {
         return isZh ? '工位已归档' : 'Desk archived';
+    }
+    if (isStopped) {
+        return isZh ? '已停止，未提交汇报' : 'Stopped before reporting';
     }
 
     return isZh ? '已接收任务，等待工位响应…' : 'Task dispatched — waiting for worker…';

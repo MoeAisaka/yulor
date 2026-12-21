@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
     ActivityIndicator,
+    Linking,
     Platform,
     ScrollView,
     StyleSheet,
@@ -9,11 +10,13 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { YulorIcon } from '../YulorIcon';
 import { SmoothCollapsible } from '../SmoothCollapsible';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
@@ -26,15 +29,19 @@ import {
     deletePersonalMarketplaceItem,
     estimateContextTokens,
     probeMarketplaceMcp,
+    setAdminMarketplaceAudience,
     setAdminMarketplacePolicy,
     updateMarketplaceSubscription,
     useMarketplaceStore,
+    type MarketplaceAudience,
     type MarketplaceItemView,
     type MarketplaceKind,
     type MarketplaceMcpProbeResult,
     type MarketplacePolicy,
 } from '@/sync/apiMarketplace';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
+import { MarketplaceAudienceModal, useMarketplaceAudienceOptions } from './MarketplaceAudienceModal';
+import { formatAudienceBadge, isOutsideAudience, normalizeMarketplaceAudience } from './marketplaceAudience';
 import { CommunityCardMeta, CommunityReviewQueue, CommunitySortRow, CommunityTitleBadge } from './MarketplaceCommunity';
 import { canSubscribeCommunityItem, pendingCommunityItems, sortCommunityItems, type CommunitySort } from '@/sync/marketplaceCommunity';
 import {
@@ -147,6 +154,37 @@ function useActiveAccountScope(): string {
     return readActiveAccountScope();
 }
 
+function safeExternalDocsUrl(raw: string | null | undefined): string | null {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+        const parsed = new URL(raw.trim());
+        return parsed.protocol === 'https:' ? parsed.toString() : null;
+    } catch {
+        return null;
+    }
+}
+
+function externalDocsLabel(url: string, zh: boolean): string {
+    try {
+        const host = new URL(url).hostname.toLowerCase();
+        if (host.endsWith('dingtalk.com')) return zh ? '钉钉开放平台' : 'DingTalk Open';
+        if (host.endsWith('aliyun.com')) return zh ? '云效控制台' : 'Yunxiao';
+        if (host.endsWith('github.com')) return 'GitHub';
+        if (host.endsWith('figma.com')) return 'Figma';
+    } catch {
+        // fall through
+    }
+    return zh ? '开放平台' : 'Docs';
+}
+
+function openExternalDocsUrl(url: string): void {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return;
+    }
+    void Linking.openURL(url).catch(() => {});
+}
+
 export const MarketplacePane = React.memo(function MarketplacePane({
     onCloseSettings,
 }: {
@@ -173,6 +211,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [previewItem, setPreviewItem] = React.useState<MarketplaceItemView | null>(null);
     const [runWorkflowItem, setRunWorkflowItem] = React.useState<MarketplaceItemView | null>(null);
     const [showCustomCreator, setShowCustomCreator] = React.useState(false);
+    const [audienceItemId, setAudienceItemId] = React.useState<string | null>(null);
     const [showSecretsModal, setShowSecretsModal] = React.useState(false);
     const [showInstalledModal, setShowInstalledModal] = React.useState(false);
     const [localChange, setLocalChange] = React.useState<ConfigChange | null>(null);
@@ -189,6 +228,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     // Subscribe reactively to profile.id and scope-gate render reads so switching
     // accounts never flashes or leaks another account's probe badges.
     const accountScope = useActiveAccountScope();
+    const audienceOptions = useMarketplaceAudienceOptions(accountScope);
     const probeTokensRef = React.useRef<Record<string, number>>({});
     const probeInflightRef = React.useRef<Record<string, Promise<void>>>({});
     const probeAllRunRef = React.useRef(0);
@@ -297,6 +337,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         () => (detailItemId ? items.find((i) => i.id === detailItemId) ?? null : null),
         [detailItemId, items],
     );
+    const audienceItem = audienceItemId ? items.find((item) => item.id === audienceItemId) ?? null : null;
 
     const visibleItemsAllKinds = React.useMemo(
         () => items.filter((item) => adminMode || (item.policy !== 'disabled' && item.id !== 'nowledge-mem')),
@@ -483,6 +524,20 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         }
     }, [clearProbe, refresh, zh]);
 
+    /** Throws on failure: the open dialog shows the reason and keeps the choice. */
+    const handleAudienceSave = React.useCallback(async (item: MarketplaceItemView, audience: MarketplaceAudience) => {
+        setBusyItemId(item.id);
+        try {
+            await setAdminMarketplaceAudience(item.id, audience);
+            clearProbe(item.id);
+            noteChange(item.kind);
+            setAudienceItemId(null);
+            await refresh(true);
+        } finally {
+            setBusyItemId(null);
+        }
+    }, [clearProbe, noteChange, refresh]);
+
     const handleDeleteCustom = React.useCallback(async (item: MarketplaceItemView) => {
         const confirmed = await Modal.confirm(
             zh ? '删除自定义能力' : 'Delete Custom Capability',
@@ -562,12 +617,15 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             );
         }
 
-        if (item.lockReason === 'admin_grant_required') {
+        const outsideAudience = isOutsideAudience(item);
+        if (item.lockReason === 'admin_grant_required' || outsideAudience) {
             return (
                 <Pressable
                     testID={`marketplace-lock-${item.id}`}
                     accessibilityRole="button"
-                    accessibilityLabel={zh ? '需管理员授权' : 'Requires admin grant'}
+                    accessibilityLabel={outsideAudience
+                        ? (zh ? '当前账号不在生效人群中' : 'Outside your audience scope')
+                        : (zh ? '需管理员授权' : 'Requires admin grant')}
                     hitSlop={6}
                     onPress={(e: any) => {
                         e?.stopPropagation?.();
@@ -727,49 +785,54 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     /** Live-probe controls for a server-probable enabled MCP: Test button, result pill, and a fix-it hint. */
     const renderProbeRow = (item: MarketplaceItemView) => {
-        if (!canProbeMcp(item)) return null;
-        const state = probes[item.id] ?? { loading: false };
-        const described = describeProbe(state, zh);
-        const hint = probeHintText(state);
+        const canProbe = canProbeMcp(item);
+        const docsUrl = safeExternalDocsUrl(item.docsUrl);
+        if (!canProbe && !docsUrl) return null;
+        const state = canProbe ? (probes[item.id] ?? { loading: false }) : { loading: false };
+        const described = canProbe ? describeProbe(state, zh) : null;
+        const hint = canProbe ? probeHintText(state) : null;
         const tone = described ? probeToneStyle(described.tone) : null;
         const indent = isCompact ? 59 : 65;
         return (
             <View testID={`marketplace-probe-row-${item.id}`} style={{ paddingLeft: indent, paddingRight: 4, paddingBottom: 6, gap: 4 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                    <Pressable
-                        testID={`marketplace-probe-${item.id}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={zh ? `检测连接：${zh ? item.name : item.nameEn}` : `Test connection: ${item.nameEn}`}
-                        disabled={state.loading}
-                        {...touchTarget(22, 6)}
-                        onPress={(e: any) => {
-                            e?.stopPropagation?.();
-                            void runProbe(item.id);
-                        }}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 4,
-                            height: 22,
-                            paddingHorizontal: 8,
-                            borderRadius: 11,
-                            flexShrink: 0,
-                            backgroundColor: subtlePillBg,
-                            opacity: pressed ? 0.65 : 1,
-                        })}
-                    >
-                        {state.loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
-                        <Text
-                            numberOfLines={1}
-                            style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}
+                    {canProbe ? (
+                        <Pressable
+                            testID={`marketplace-probe-${item.id}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={zh ? `检测连接：${zh ? item.name : item.nameEn}` : `Test connection: ${item.nameEn}`}
+                            disabled={state.loading}
+                            {...touchTarget(22, 6)}
+                            onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                void runProbe(item.id);
+                            }}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                height: 22,
+                                paddingHorizontal: 8,
+                                borderRadius: 11,
+                                flexShrink: 0,
+                                backgroundColor: subtlePillBg,
+                                opacity: pressed ? 0.65 : 1,
+                            })}
                         >
-                            {zh ? '检测连接' : 'Test'}
-                        </Text>
-                    </Pressable>
+                            {state.loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
+                            <Text
+                                numberOfLines={1}
+                                style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}
+                            >
+                                {zh ? '检测连接' : 'Test'}
+                            </Text>
+                        </Pressable>
+                    ) : null}
                     {described && tone ? (
                         <View
                             testID={`marketplace-probe-pill-${item.id}`}
-                            accessibilityLabel={described.label}
+                            accessibilityLabel={hint ? `${described.label}: ${hint}` : described.label}
+                            {...(Platform.OS === 'web' && hint ? ({ title: hint } as any) : {})}
                             style={{ height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', flexShrink: 1, backgroundColor: tone.bg }}
                         >
                             <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: tone.fg, ...Typography.default('semiBold') }}>
@@ -777,12 +840,46 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text>
                         </View>
                     ) : null}
+                    {docsUrl ? (
+                        <Pressable
+                            testID={`marketplace-docs-${item.id}`}
+                            accessibilityRole="link"
+                            accessibilityLabel={`${externalDocsLabel(docsUrl, zh)} (${docsUrl})`}
+                            tooltip={docsUrl}
+                            {...touchTarget(22, 6)}
+                            onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                openExternalDocsUrl(docsUrl);
+                            }}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 3,
+                                height: 22,
+                                paddingHorizontal: 6,
+                                borderRadius: 11,
+                                flexShrink: 0,
+                                opacity: pressed ? 0.55 : 0.78,
+                            })}
+                        >
+                            <Ionicons name="open-outline" size={11.5} color={theme.colors.textSecondary} />
+                            <Text
+                                numberOfLines={1}
+                                style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}
+                            >
+                                {externalDocsLabel(docsUrl, zh)}
+                            </Text>
+                        </Pressable>
+                    ) : null}
                 </View>
                 {hint ? (
                     <Text
                         testID={`marketplace-probe-hint-${item.id}`}
+                        numberOfLines={1}
+                        ellipsizeMode="tail"
+                        {...(Platform.OS === 'web' ? ({ title: hint } as any) : {})}
                         style={{
-                            fontSize: 12,
+                            fontSize: 11.5,
                             lineHeight: 16,
                             color: described?.tone === 'danger' ? probeToneStyle('danger').fg : theme.colors.textSecondary,
                             ...Typography.default(),
@@ -808,12 +905,17 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 : null;
         const showAdminFooter = isAdmin && adminMode;
         const canInlinePolicy = showAdminFooter && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
+        // The server keeps audiences for these three only.
+        const canTargetAudience = canInlinePolicy && (item.scope === 'builtin' || item.scope === 'team' || item.scope === 'host');
         const adminReadonlyLabel = item.coreLocked
             ? (zh ? '核心内置 · 不可更改' : 'Core built-in · Locked')
             : item.scope === 'local'
                 ? (zh ? '仅本机发现 · 不参与全员策略' : 'Host local · Not team-scoped')
                 : (zh ? '个人自定义 · 仅本人可见' : 'Personal custom · Private');
         const busy = busyItemId === item.id;
+        const audience = normalizeMarketplaceAudience(item.audience);
+        const targeted = audience.mode === 'targeted';
+        const audienceBadge = formatAudienceBadge(audience, audienceOptions.options.data?.departments ?? [], zh);
 
         return (
             <View
@@ -918,6 +1020,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
                 {renderProbeRow(item)}
                 <CommunityCardMeta item={item} zh={zh} indent={isCompact ? 58 : 64} />
+                {isAdmin && isOutsideAudience(item) ? (
+                    <View testID={`marketplace-audience-missed-${item.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: isCompact ? 58 : 64, paddingRight: 8, paddingBottom: 6 }}>
+                        <Ionicons name="people-outline" size={12} color={colors.tertiary} />
+                        <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            {zh ? '按人群定向 · 当前账号未命中' : 'Targeted · outside your scope'}
+                        </Text>
+                    </View>
+                ) : null}
 
                 {showAdminFooter ? (
                     <View
@@ -926,8 +1036,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: isCompact ? 8 : 4,
-                            // Phones get a two-by-two grid of full-height buttons; desktop keeps one slim row.
-                            ...(isCompact ? { flexWrap: 'wrap' as const } : { flexWrap: 'nowrap' as const, height: 28 }),
+                            // Phones get a two-by-two grid of full-height buttons. Desktop keeps one slim row, and only
+                            // moves the audience to a second one where the labels are too long for the card.
+                            ...(isCompact
+                                ? { flexWrap: 'wrap' as const }
+                                : canInlinePolicy ? { flexWrap: 'wrap' as const, minHeight: 28 } : { flexWrap: 'nowrap' as const, height: 28 }),
                             paddingLeft: isCompact ? 59 : 56,
                             paddingRight: 4,
                             paddingBottom: isCompact ? 12 : 4,
@@ -1001,6 +1114,42 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 </Text>
                             </View>
                         )}
+                        {canTargetAudience ? (
+                            <Pressable
+                                testID={`marketplace-audience-${item.id}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={zh ? `生效人群：${audienceBadge}` : `Audience: ${audienceBadge}`}
+                                accessibilityState={{ disabled: busy }}
+                                disabled={busy}
+                                onPress={() => setAudienceItemId(item.id)}
+                                style={{
+                                    height: isCompact ? uiHeight.md : uiHeight.xs,
+                                    paddingHorizontal: isCompact ? uiSpace.sm : 6,
+                                    borderRadius: isCompact ? uiRadius.control : uiRadius.tag,
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 4,
+                                    // Phones: a full row under the grid.
+                                    ...(isCompact ? { flexGrow: 1, flexBasis: '100%' as const, minWidth: 0 } : { flexShrink: 0, maxWidth: '100%' as const }),
+                                    backgroundColor: targeted ? colors.brandSoft : subtlePillBg,
+                                }}
+                            >
+                                <Ionicons name={targeted ? 'people' : 'people-outline'} size={isCompact ? 14 : 12} color={targeted ? colors.brandInk : theme.colors.textSecondary} />
+                                <Text
+                                    numberOfLines={1}
+                                    style={{
+                                        flexShrink: 1,
+                                        minWidth: 0,
+                                        ...(isCompact ? uiSettingsFont.meta : uiFont.micro),
+                                        color: targeted ? colors.brandInk : theme.colors.textSecondary,
+                                        ...Typography.default('semiBold'),
+                                    }}
+                                >
+                                    {audienceBadge}
+                                </Text>
+                            </Pressable>
+                        ) : null}
                     </View>
                 ) : null}
 
@@ -1292,15 +1441,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         onPress={() => setFilterPill(pill.key)}
                         style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
                     >
-                        <Text
-                            style={{
-                                fontSize: 12, lineHeight: 16,
-                                color: active ? theme.colors.text : colors.tertiary,
-                                ...Typography.default(active ? 'semiBold' : 'regular'),
-                            }}
-                        >
-                            {pill.label}
-                        </Text>
+                        <StableTabLabel
+                            label={pill.label}
+                            active={active}
+                            color={active ? theme.colors.text : colors.tertiary}
+                            style={{ fontSize: 12, lineHeight: 16 }}
+                        />
                     </Pressable>
                 );
             })}
@@ -1864,12 +2010,23 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 visible={showCustomCreator}
                 isAdmin={isAdmin}
                 defaultKind={kindTab}
+                audienceOptions={audienceOptions.options}
+                onLoadAudienceOptions={audienceOptions.load}
                 onClose={() => setShowCustomCreator(false)}
                 onCreated={() => {
                     invalidateAllProbes();
                     noteChange(kindTab);
                     return refresh(true);
                 }}
+            />
+            <MarketplaceAudienceModal
+                visible={audienceItem !== null}
+                itemName={audienceItem ? (zh ? audienceItem.name : audienceItem.nameEn) : undefined}
+                audience={audienceItem?.audience}
+                options={audienceOptions.options}
+                onLoadOptions={audienceOptions.load}
+                onClose={() => setAudienceItemId(null)}
+                onSave={(next) => (audienceItem ? handleAudienceSave(audienceItem, next) : undefined)}
             />
             <WorkflowRunOverlay
                 item={runWorkflowItem}

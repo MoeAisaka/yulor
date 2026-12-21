@@ -28,6 +28,30 @@ export const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 export const SAFE_FIELD_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+export const SAFE_DEPT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export const MARKETPLACE_AUDIENCE_MODES = ['all', 'targeted'] as const;
+export type MarketplaceAudienceMode = (typeof MARKETPLACE_AUDIENCE_MODES)[number];
+
+/**
+ * Optional department/member targeting scope for team, built-in, and host-shared items.
+ * - `mode: 'all'` applies to everyone (default).
+ * - `mode: 'targeted'` applies only to accounts not in `excludeAccountIds` that either
+ *   appear in `accountIds` or belong to any department (or sub-department) listed in `deptIds`.
+ *   An empty targeted audience matches 0 members (fail-closed).
+ */
+export const MarketplaceAudienceSchema = z.object({
+    mode: z.enum(MARKETPLACE_AUDIENCE_MODES).default('all'),
+    deptIds: z.array(z.string().trim().regex(SAFE_DEPT_ID_RE)).max(64).default([]),
+    accountIds: z.array(z.string().regex(SAFE_ACCOUNT_ID_RE)).max(200).default([]),
+    excludeAccountIds: z.array(z.string().regex(SAFE_ACCOUNT_ID_RE)).max(200).default([]),
+}).strict();
+export type MarketplaceAudience = z.infer<typeof MarketplaceAudienceSchema>;
+
+export interface AccountAudienceContext {
+    /** Normalized directory department IDs (including ancestors so parent-dept targeting matches sub-depts). */
+    deptIds: readonly string[];
+}
 
 export const ConfigFieldTargetSchema = z.enum(['url', 'header', 'env', 'arg_template', 'command']);
 export type ConfigFieldTarget = z.infer<typeof ConfigFieldTargetSchema>;
@@ -140,6 +164,7 @@ export const CustomItemInputSchema = z.object({
     icon: z.string().trim().max(64).optional(),
     docsUrl: z.string().trim().max(512).optional(),
     policy: z.enum(MARKETPLACE_POLICIES).optional(),
+    audience: MarketplaceAudienceSchema.optional(),
     enabled: z.boolean().optional(),
     mcp: McpSpecSchema.optional(),
     skill: SkillSpecSchema.optional(),
@@ -163,6 +188,11 @@ export type SubscriptionPatch = z.infer<typeof SubscriptionPatchSchema>;
 
 export const AdminPolicyPatchSchema = z.object({
     policy: z.enum(MARKETPLACE_POLICIES),
+    audience: MarketplaceAudienceSchema.optional(),
+}).strict();
+
+export const AdminAudiencePatchSchema = z.object({
+    audience: MarketplaceAudienceSchema,
 }).strict();
 
 export const ManagedItemOverridePatchSchema = z.object({
@@ -230,6 +260,7 @@ export interface StoredCatalogItem {
     icon?: string;
     docsUrl?: string;
     policy: MarketplacePolicy;
+    audience?: MarketplaceAudience;
     mcp?: McpSpec;
     skill?: SkillSpec;
     workflow?: WorkflowSpec;
@@ -510,6 +541,8 @@ export interface StoredMarketplaceFile {
     schemaVersion: 1;
     revision: number;
     catalogPolicies: Record<string, MarketplacePolicy>;
+    /** Optional per-item audience targeting for built-in and host-shared catalog items. */
+    catalogAudiences?: Record<string, MarketplaceAudience>;
     adminItems: Record<string, StoredCatalogItem>;
     /** Non-secret host-discovered Skills, Workflows, and stateless MCPs published from admin hosts for all members to opt into. */
     sharedHostCatalog?: Record<string, StoredHostSharedItem>;
@@ -541,6 +574,9 @@ export interface ResolvedMarketplaceItemView {
     icon: string;
     docsUrl?: string;
     policy: MarketplacePolicy;
+    audience?: MarketplaceAudience;
+    /** Whether the current viewer matches this item's audience (or holds an explicit admin grant). */
+    audienceMatched?: boolean;
     coreLocked: boolean;
     requiresAdminGrant?: boolean;
     enabled: boolean;

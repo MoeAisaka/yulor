@@ -1,7 +1,7 @@
 import React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
     mockMarketplaceState,
@@ -19,10 +19,14 @@ const {
     subscribeProfileListeners,
     refreshSessionCliMock,
     probeMock,
+    fetchAudienceOptionsMock,
+    setAudienceMock,
 } = vi.hoisted(() => {
     const listeners = new Set<() => void>();
     return {
         probeMock: vi.fn(),
+        fetchAudienceOptionsMock: vi.fn(),
+        setAudienceMock: vi.fn(),
         mockWindowWidth: { current: 1024 },
         mockSessionsState: { current: {} as Record<string, any> },
         mockProfileState: { current: { id: 'acct-a' } as { id?: string } | null },
@@ -352,6 +356,8 @@ vi.mock('@/sync/apiMarketplace', () => ({
     createAdminMarketplaceItem: vi.fn(),
     renderMarketplaceWorkflow: vi.fn(),
     probeMarketplaceMcp: probeMock,
+    fetchAdminMarketplaceAudienceOptions: fetchAudienceOptionsMock,
+    setAdminMarketplaceAudience: setAudienceMock,
 }));
 
 import { MarketplacePane } from './MarketplacePane';
@@ -504,8 +510,9 @@ describe('MarketplacePane', () => {
         expect(tree.root.findByProps({ testID: 'marketplace-detail-policy-default_on' })).toBeTruthy();
 
         const fetchPolicyBar = tree.root.findByProps({ testID: 'marketplace-policy-bar-fetch' });
-        expect(fetchPolicyBar.props.style.flexWrap).toBe('nowrap');
-        expect(fetchPolicyBar.props.style.height).toBe(28);
+        // One slim row; the audience button may wrap below it instead of being cut off.
+        expect(fetchPolicyBar.props.style.flexWrap).toBe('wrap');
+        expect(fetchPolicyBar.props.style.minHeight).toBe(28);
         const localReadonlyBar = tree.root.findByProps({ testID: 'marketplace-policy-readonly-local-mcp-chrome-bridge' });
         expect(localReadonlyBar.props.style.height).toBe(28);
         const fetchDefaultOnPill = tree.root.findByProps({ testID: 'marketplace-policy-fetch-default_on' });
@@ -856,6 +863,144 @@ describe('MarketplacePane', () => {
             errors.mockRestore();
             vi.unstubAllGlobals();
         });
+    });
+});
+
+describe('MarketplacePane audience targeting', () => {
+    const originalItems = mockMarketplaceState.data.items;
+    const OPTIONS = {
+        departments: [
+            { corpId: 'c', deptId: 'root', name: 'Product', parentId: null, memberCount: 2 },
+            { corpId: 'c', deptId: 'web', name: 'Web', parentId: 'root', memberCount: 1 },
+        ],
+        members: [
+            { id: 'ann', username: 'ann', displayName: 'Ann', role: 'member', enabled: true, deptIds: ['root', 'web'], deptPath: 'Product / Web', topDeptName: 'Product' },
+            { id: 'ben', username: 'ben', displayName: 'Ben', role: 'member', enabled: true, deptIds: ['root'], deptPath: 'Product', topDeptName: 'Product' },
+            { id: 'cat', username: 'cat', displayName: 'Cat', role: 'member', enabled: true, deptIds: [], deptPath: null, topDeptName: null },
+        ],
+    };
+    let tree: any;
+    const one = (testID: string) => byTestId(tree, testID)[0];
+    const press = (testID: string) => act(async () => { await one(testID).props.onPress(); });
+    const open = async (patch: Record<string, unknown> = {}) => {
+        mockMarketplaceState.data.items = originalItems.map((item: any) => (item.id === 'fetch' ? { ...item, ...patch } : item)) as any;
+        await act(async () => { tree = create(React.createElement(MarketplacePane, {})); });
+        await press('marketplace-admin-mode-toggle');
+    };
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockWindowWidth.current = 1024;
+        mockProfileState.current = { id: 'acct-a' };
+        for (const mock of [fetchAudienceOptionsMock, setAudienceMock, refreshMock]) mock.mockReset();
+        fetchAudienceOptionsMock.mockResolvedValue(OPTIONS);
+        setAudienceMock.mockResolvedValue({ revision: 5 });
+        refreshMock.mockResolvedValue(undefined);
+    });
+    afterEach(async () => {
+        await act(async () => tree.unmount());
+        mockMarketplaceState.data.items = originalItems;
+        vi.unstubAllGlobals();
+    });
+
+    it('labels the button from the stored audience, only where policy can be set', async () => {
+        await open();
+        // Servers without audiences send none: that is everyone.
+        expect(textOf(one('marketplace-audience-fetch'))).toBe('全员');
+        expect(one('marketplace-audience-local-mcp-chrome-bridge')).toBeUndefined();
+        expect(fetchAudienceOptionsMock).not.toHaveBeenCalled();
+        await act(async () => tree.unmount());
+        await open({ audience: { mode: 'targeted', deptIds: ['web'], accountIds: ['ann', 'ben'], excludeAccountIds: [] } });
+        expect(textOf(one('marketplace-audience-fetch'))).toBe('1 部门 · 2 人');
+        await act(async () => tree.unmount());
+        for (const patch of [{ coreLocked: true }, { scope: 'community' }]) {
+            await open(patch);
+            expect(one('marketplace-audience-fetch')).toBeUndefined();
+            if (patch.coreLocked) await act(async () => tree.unmount());
+        }
+    });
+
+    it('counts live, saves the chosen audience and asks for the options once', async () => {
+        await open();
+        await press('marketplace-audience-fetch');
+        await press('marketplace-audience-mode-targeted');
+        expect(textOf(one('marketplace-audience-preview'))).toBe('未选择任何部门或成员，当前不会对任何人自动生效');
+        await press('marketplace-audience-dept-root');
+        expect(textOf(one('marketplace-audience-preview'))).toBe('预计命中 2 位成员');
+        // The department below is covered and cannot be switched off on its own.
+        expect(one('marketplace-audience-dept-web').props).toMatchObject({ disabled: true, accessibilityState: { checked: true, disabled: true } });
+        await press('marketplace-audience-include-cat');
+        await press('marketplace-audience-exclude-ben');
+        expect(textOf(one('marketplace-audience-preview'))).toBe('预计命中 2 位成员');
+        await press('marketplace-audience-exclude-cat');
+        expect(one('marketplace-audience-chips-accountIds')).toBeUndefined();
+        expect(textOf(one('marketplace-audience-preview'))).toBe('预计命中 1 位成员');
+        await press('marketplace-audience-save');
+        expect(setAudienceMock).toHaveBeenCalledWith('fetch', { mode: 'targeted', deptIds: ['root'], accountIds: [], excludeAccountIds: ['ben', 'cat'] });
+        expect(refreshMock).toHaveBeenLastCalledWith(true);
+        expect(one('marketplace-audience-modal')).toBeUndefined();
+        await press('marketplace-audience-fetch');
+        expect(fetchAudienceOptionsMock).toHaveBeenCalledTimes(1);
+        // The abandoned draft is not carried into the next opening.
+        expect(one('marketplace-audience-mode-all').props.accessibilityState.checked).toBe(true);
+    });
+
+    it('filters departments and members together', async () => {
+        await open({ audience: { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] } });
+        await press('marketplace-audience-fetch');
+        await act(async () => one('marketplace-audience-search').props.onChangeText('web'));
+        expect([one('marketplace-audience-dept-root'), one('marketplace-audience-dept-web'), one('marketplace-audience-member-ann')].every(Boolean)).toBe(true);
+        expect(one('marketplace-audience-member-cat')).toBeUndefined();
+    });
+
+    it('keeps the dialog and the choice when saving fails', async () => {
+        setAudienceMock.mockRejectedValue(new Error('revision conflict'));
+        await open();
+        await press('marketplace-audience-fetch');
+        await press('marketplace-audience-mode-targeted');
+        await press('marketplace-audience-include-ann');
+        await press('marketplace-audience-save');
+        expect(textOf(one('marketplace-audience-error'))).toBe('revision conflict');
+        expect(one('marketplace-audience-chip-ann')).toBeDefined();
+    });
+
+    it('explains a server without audiences, and offers a retry for other failures', async () => {
+        fetchAudienceOptionsMock.mockRejectedValue(Object.assign(new Error('x'), { status: 404 }));
+        await open();
+        await press('marketplace-audience-fetch');
+        expect(one('marketplace-audience-unsupported')).toBeDefined();
+        expect(one('marketplace-audience-save').props.disabled).toBe(true);
+        await press('marketplace-audience-cancel');
+        fetchAudienceOptionsMock.mockRejectedValue(new Error('offline'));
+        await press('marketplace-audience-fetch');
+        await press('marketplace-audience-mode-targeted');
+        expect(one('marketplace-audience-save').props.disabled).toBe(true);
+        fetchAudienceOptionsMock.mockResolvedValue({ departments: [], members: [] });
+        await press('marketplace-audience-retry');
+        expect(one('marketplace-audience-no-departments')).toBeDefined();
+    });
+
+    it('does not show one account the directory another one loaded', async () => {
+        await open({ audience: { mode: 'targeted', deptIds: [], accountIds: ['ann'], excludeAccountIds: [] } });
+        await press('marketplace-audience-fetch');
+        expect(textOf(one('marketplace-audience-chip-ann'))).toBe('Ann');
+        await act(async () => { mockProfileState.current = { id: 'acct-b' }; notifyProfileListeners(); });
+        expect(one('marketplace-audience-chip-ann')).toBeUndefined();
+    });
+
+    it('tells an admin why a targeted item is not active for them', async () => {
+        const audience = { mode: 'targeted', deptIds: ['web'], accountIds: [], excludeAccountIds: [] };
+        // As the server sends it: locked, because this account cannot switch it on.
+        await open({ audience, audienceMatched: false, policy: 'required', locked: true, lockReason: null });
+        expect(textOf(one('marketplace-audience-missed-fetch'))).toBe('按人群定向 · 当前账号未命中');
+        // Never the tick or the wording of something that is locked on.
+        expect(one('marketplace-locked-fetch')).toBeUndefined();
+        await press('marketplace-lock-fetch');
+        const detail = textOf(one('marketplace-detail-overlay'));
+        expect(detail).toContain('对你未生效');
+        expect(detail).not.toMatch(/已锁定开启|管理员统一启用/);
+        await act(async () => tree.unmount());
+        await open({ audience, audienceMatched: true });
+        expect(one('marketplace-audience-missed-fetch')).toBeUndefined();
     });
 });
 

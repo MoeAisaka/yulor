@@ -5,6 +5,7 @@ import { clusterStore, DEFAULT_CLUSTER_POOL_ID, type ClusterMultiPoolMode } from
 import { clusterBreakers, selectClusterHost, selectMultiPoolClusterHost, type ClusterEngine } from './clusterScheduler';
 import { readVaultMeta } from './clusterSessionSync';
 import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
+import { loadAccountAudienceContext } from '../marketplace/audienceContext';
 import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess, type AccountClusterPoolAccess } from './clusterPools';
 import { createAndDispatchSharedWorkerRun, type SharedRunBotContext } from './deviceRuns';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
@@ -139,7 +140,8 @@ export async function createClusterRun(input: {
     const authorizedNodes = (await loadClusterNodes(clusterPoolLoadOpts(poolAccess)))
         .filter((n) => n.ownerId !== actor.userId || actor.role === 'admin');
     const authorizedCandidates = await buildClusterCandidates(authorizedNodes, body.engine, actor.userId);
-    const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role);
+    const actorAudienceCtx = await loadAccountAudienceContext(actor.userId).catch(() => null);
+    const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role, actorAudienceCtx);
     const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
     const activeBreakers = clusterBreakers.activeKeys();
     const baseSelectionArgs = {

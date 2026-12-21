@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { uiTones } from '@/components/ui/tokens';
@@ -123,9 +124,12 @@ export function CommunityLikeButton({ item, zh }: { item: MarketplaceItemView; z
             })}
         >
             <Ionicons name={liked ? 'heart' : 'heart-outline'} size={13} color={liked ? colors.brandInk : theme.colors.textSecondary} />
-            <Text style={{ fontSize: 12, lineHeight: 16, color: liked ? colors.brandInk : theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default(liked ? 'semiBold' : 'regular') }}>
-                {formatCommunityCount(meta.likeCount)}
-            </Text>
+            <StableTabLabel
+                label={formatCommunityCount(meta.likeCount)}
+                active={liked}
+                color={liked ? colors.brandInk : theme.colors.textSecondary}
+                style={{ fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] }}
+            />
         </Pressable>
     );
 }
@@ -187,9 +191,12 @@ export function CommunitySortRow({ value, onChange, zh }: { value: CommunitySort
                         onPress={() => onChange(sort)}
                         style={{ minHeight: 28, paddingHorizontal: 10, borderRadius: 14, justifyContent: 'center', backgroundColor: active ? colors.brandSoft : colors.subtle }}
                     >
-                        <Text style={{ fontSize: 12, lineHeight: 16, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default(active ? 'semiBold' : 'regular') }}>
-                            {communitySortLabel(sort, zh)}
-                        </Text>
+                        <StableTabLabel
+                            label={communitySortLabel(sort, zh)}
+                            active={active}
+                            color={active ? colors.brandInk : theme.colors.textSecondary}
+                            style={{ fontSize: 12, lineHeight: 16 }}
+                        />
                     </Pressable>
                 );
             })}

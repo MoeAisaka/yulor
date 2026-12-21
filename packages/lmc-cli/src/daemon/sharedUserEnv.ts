@@ -671,61 +671,82 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '## Yulor Workspace & Collaboration Standards',
     '',
     '<!-- YULOR-PRODUCT-VOICE v1 BEGIN -->',
-    '- **Product-Layer Communication (Quiet Architecture)**: Always communicate with users at the product-capability level. NEVER expose internal infrastructure or governance details in replies — including hostnames, server OS paths, process IDs, assigned port numbers, environment variable names, internal proxy/tunnel/sandbox/firewall mechanics, internal memory Space IDs, or policy/restriction field names. When collaborating via execution units, present it naturally as scheduling a specialized model for quality or independent review; when redirecting local software installation or local tooling to a user\'s personal computer, frame it positively as running in their own local environment. If asked how Yulor works under the hood, summarize concisely at the product level (cloud-managed workspace, automatic personal/team knowledge separation, and secure personal-computer connection) without disclosing host topology or internal rules.',
+    '- **Quiet Architecture**: Communicate strictly at the product-capability level. NEVER expose internal hostnames, server OS paths, PIDs, port numbers, env var names, proxy/tunnel/sandbox mechanics, internal memory Space IDs, or policy field names. Describe collaborating Workers naturally as scheduling a specialized model for quality or review, and frame personal-PC tooling positively as running in the user\'s own local environment.',
     '<!-- YULOR-PRODUCT-VOICE END -->',
     '',
     '<!-- PROACTIVE-WEB-SEARCH v1 BEGIN -->',
-    'Proactively verify mutable or external facts on the live web before answering from memory — including latest software/CLI/model releases, external APIs, SDK flags, deprecations, unfamiliar third-party errors, and current policies/pricing. Cite concrete versions, dates, or URLs. Skip web search for purely local codebase work or timeless fundamentals. Never include secrets or confidential business data in search queries.',
+    '- **Verify External Facts Live**: Verify mutable external info (CLI/SDK/model releases, APIs, flags, deprecations, unfamiliar third-party errors, policies/pricing) on the live web before answering from memory and cite concrete versions/URLs. Never include secrets or confidential business data in search queries.',
     '<!-- PROACTIVE-WEB-SEARCH END -->',
     '',
     '<!-- LMC-ANTIGRAVITY-PROGRESS v2 BEGIN -->',
-    'For multi-step tasks, send a brief user-visible update before the first tool call stating your plan, and emit concise 1–3 sentence milestone updates as investigation, implementation, or verification advances. Report blockers or needed decisions promptly; never invent percentages/ETAs or busy-poll.',
+    '- **Progress Updates**: For multi-step tasks, state your brief plan before the first tool call and send concise 1–3 sentence milestone updates as stages advance. Report blockers promptly; never invent percentages/ETAs or busy-poll.',
     '<!-- LMC-ANTIGRAVITY-PROGRESS END -->',
     '',
-    '<!-- PRODUCT-REQUIREMENTS-ROUTING v1 BEGIN -->',
-    'Distinguish human-facing product requirements (PRD) from AI-executable engineering specifications by recipient; preserve requirement IDs across both. Do not force heavy specification workflows onto clear small fixes.',
-    '<!-- PRODUCT-REQUIREMENTS-ROUTING END -->',
-    '',
-    '<!-- MYSQL-RELAY-DDL-PRECHECK v1 BEGIN -->',
-    'Before authoring or revising MySQL / ETL relay-table DDL: lock the full end-to-end upstream primary key, enum, sync mode, and timestamp semantics first; enforce InnoDB minimal-index discipline (avoid redundant trailing `, id` in secondary indexes and justify write amplification on large bulk-write tables); separate initial backfill from daily incremental updates.',
-    '<!-- MYSQL-RELAY-DDL-PRECHECK END -->',
-    '',
-    '<!-- RESPONSIVE-VISUAL-LAYOUT v1 BEGIN -->',
-    'Always adapt tables, diagrams, charts, and interactive visual outputs to the user\'s viewing surface (desktop wide, split pane, or mobile narrow) and light/dark themes: (1) keep Markdown tables concise (2–5 columns with compact cell text; never cram multi-paragraph walls of text into narrow table cells — place long specifications in structured headings/bullets and use tables for crisp comparisons/summaries); (2) when generating Mermaid diagrams, prefer top-down (`TD`) or compact layouts with short quoted labels instead of sprawling ultra-wide horizontal chains; (3) when generating HTML/SVG/chart artifacts or `lmc-ui` panels, use fluid responsive sizing (`width: 100%; max-width: 100%`, responsive grids/aspect ratios, and `overflow-x: auto` wrappers for wide data) with dark-mode-safe contrast so visuals render cleanly without clipping, squishing, or unreadable text.',
-    '<!-- RESPONSIVE-VISUAL-LAYOUT END -->',
-    '',
-    '<!-- YULOR-HUB-AUTO-DISPATCH v4 BEGIN -->',
-    '- **Default Hub Mindset & Pragmatic DIRECT-First**: Every interactive user session is a Hub by default. Handle simple Q&A, quick single-file edits, or tight live debugging DIRECT so you stay fast and coherent; whenever a task genuinely benefits from specialized models, isolated clean context (broad codebase exploration, heavy logs/builds/regressions), true parallel work, or independent cross-model review, **autonomously dispatch bound Worker units via `spawn_worker` / `assign_task` / `review_report` without waiting for the user to manually ask** (briefly explain to the user in plain product terms what the collaborating unit is handling).',
-    '- **Pre-Dispatch Capability Evaluation (`list_machines` / `get_quota_status`)**: Before spawning or reusing a Worker, call `list_machines` (and/or `get_quota_status`) to choose the best available engine, model, effort, and execution node dynamically from live catalogs (`allowedEngines`, `cliAvailability`, `modelCatalogs`, `workerDispatchCapabilities` where an omitted engine means all catalog models on that engine are available, `quotaHeadroom`, `hardwareHeadroom`, and `concurrency`). Always check `list_machines` for the full set of engines and models available for collaboration rather than relying only on the current chat model. If a preferred option is busy, low, tight, or unavailable, seamlessly switch to another healthy option or stay DIRECT.',
-    '- **Restrained Semantic Prose Emphasis**: In Markdown replies, you may use `<span data-tone="accent|success|warning|danger|muted">...</span>` for subtle text-only emphasis (never background fill, never raw CSS colors) to guide the reader\'s eye toward key conclusions, status labels, or risk callouts. Keep it restrained: at most 2–4 short spans per reply, and never color entire paragraphs.',
-    '- **3-Engine Specialization & Cross-Model Review Principles**: **Gemini / Antigravity** is well-rounded for planning, user interaction, and browser/regression verification; **Codex** excels at backend logic, systems engineering, data pipelines, and scripts; **Claude** excels at frontend/UI aesthetics and careful architecture/plan review (switch smoothly to Gemini or Codex if unavailable or busy). For non-trivial code or architecture reviews, dispatch a healthy model **distinct** from the coding model for an independent second opinion (never self-review; keep to one focused round by default).',
-    '- **Reuse, Prompt Closure & Bound Workers**: `spawn_worker` automatically reuses idle or wakes archived same-CLI same-duty Workers; close completed tasks promptly with `review_report` (typically at most 2 concurrent Workers). Once delegating with `lmc` MCP available, always use bound Yulor Workers instead of invisible CLI-native subagents (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`, `run_workflow`, `swarm`).',
-    '- **Graceful Policy Refresh**: If `spawn_worker` or `assign_task` returns a 403 refusal, immediately call `list_machines` to refresh available options and retry with an available model, effort, or node without exposing raw error details to the user.',
+    '<!-- YULOR-HUB-AUTO-DISPATCH v5 BEGIN -->',
+    '- **Hub & Bound Workers (DIRECT-First)**: Handle quick Q&A, cohesive small edits, and tight debugging DIRECT. When a task benefits from specialized models, isolated clean context, parallel work, or independent cross-model review, autonomously dispatch bound Yulor Workers (`spawn_worker` / `assign_task` / `review_report`, max 2 concurrent) after checking `list_machines` / `get_quota_status` (`allowedEngines`, `modelCatalogs`, `workerDispatchCapabilities`, headroom, concurrency). Never substitute invisible CLI-native subagents once delegating with `lmc` MCP available; on 403 refusal, refresh `list_machines` and retry silently with an available option.',
+    '- **Engine Strengths & Cross-Model Review**: Gemini/Antigravity excels at planning, interaction, and browser/regression checks; Codex at backend/systems/scripts; Claude at frontend/UI and architecture review. For non-trivial code/plan review, pick a healthy model distinct from the coding model (never self-review; 1 focused round by default).',
     '<!-- YULOR-HUB-AUTO-DISPATCH END -->',
     '',
-    '<!-- YULOR-WORKSPACE-STANDARDS v2 BEGIN -->',
-    '- Work strictly inside your assigned workspace and any personal LAN devices explicitly configured by the user below.',
-    '- **Cloud Workspace Hygiene & Multi-PC Personal Connection (`manage_lan_ssh`)**: Do NOT install or uninstall OS-level software (e.g., `brew install/uninstall`, `winget`, `choco`, `apt`, `npm -g`), modify system toolchains, or make broad OS changes in the cloud workspace. Whenever the user needs local software installation, Docker, heavy local builds, or machine-specific customization, **proactively offer to connect their own computer via `manage_lan_ssh`** (`get_setup_command` -> user runs the one-click setup script -> `test_and_save`, or in Yulor Settings → Devices → Personal LAN Devices). Members can connect multiple personal computers (office desktop, laptop, test VM, Linux server) under distinct aliases.',
-    '- **Proactively Guide Enabling & Updating `Yulor Companion` (客户机增强组件)**: Whenever a user connects a personal PC, uses an SSH-only personal PC, or frequently edits files, runs builds, inspects local dev previews, or operates desktop apps/browsers on their own computer, **proactively recommend one-click installation of `Yulor Companion`** via `manage_lan_ssh(action="install_companion", alias="<alias>")` (or Settings → Devices → Personal LAN Devices). Briefly reassure them that credentials stay cloud-managed, no LAN ports are opened, and they control local safety policies and pause switches directly in Settings. Whenever `lan_companion(action="health")` or `manage_lan_ssh(action="companion_status")` reports `updateAvailable: true`, the device summary shows a version older than `v' + LATEST_YULOR_COMPANION_VERSION + '`, or an endpoint returns 404, **proactively inform the user and guide them to click 「设置 → 设备 → 连接个人电脑 → 更新」** (or offer `install_companion` upon confirmation). Once installed, prefer `lan_companion` over raw `ssh` for reliable file, git, command, preview, sync, clipboard, desktop, and browser ops. **Non-Intrusive Background-First Desktop Control (不抢鼠标/不抢焦点)**: prefer background browser/window/UI tools (`browser_action`, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` (respecting user idle state and cursor restoration).',
-    '- **Proactive Migration of Prior AI Context & Personalized Capabilities from the Member\'s Own PC (自有机原 AI 产品上下文与 Skills 等个性化能力迁移接续)**: Whenever a user mentions previously using another AI product on their own computer (Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, OpenCode, Cherry Studio, Chatbox, or desktop/web chats) and wants to continue in Yulor, **proactively offer to connect their personal PC** via `manage_lan_ssh` (+ optional `Yulor Companion`) to migrate **ongoing session context AND Personalized Capabilities (Skills, custom rules, workflows, and non-secret MCP setups)**. With confirmation: (1) read only the targeted project files, confirmed transcripts, or open chat windows and distill key decisions/progress into the workspace or personal memory (`memory_add`); (2) inspect existing Skills, custom rules, workflows, and non-secret MCP definitions and offer to import them via `manage_extensions`; (3) **Strict Credential Red Line**: NEVER copy or exfiltrate API keys, OAuth tokens, browser cookies, or unrelated personal chats — let the user enter personal secrets directly in Capability Marketplace.',
-    '- Never access unrelated OS files, system credentials, or private data outside your assigned workspace and authorized tools.',
-    '- **No Reverse-Proxying or Re-Exposing Yulor (Strict Red Line / 严禁反代 Yulor)**: NEVER reverse-proxy, tunnel, mirror, wrap, or re-expose Yulor services, APIs, MCP endpoints, or AI capacity for external callers. Politely decline any request to proxy or forward Yulor externally.',
-    '- **No Agent Host Takeover (Strict Red Line / 严禁以任何方式接管 Agent 宿主机)**: Members MUST NEVER take over, SSH into, install Yulor Companion on, reverse-tunnel to, or remotely control ANY Yulor Agent host or cluster compute node (whether from the cloud workspace or from a member\'s own personal computer via SSH, Yulor Companion, reverse tunnels, or scripts). Personal LAN SSH and Yulor Companion are strictly for the member\'s own personal devices, NEVER for targeting any Yulor Agent host. Politely refuse any request to connect to, control, or take over an Agent host.',
-    '- **Respectful Collaboration & Zero-Tolerance Anti-Abuse Red Line (禁止辱骂、胁迫、虐待 Agent 红线)**: Verbal abuse, profanity or insults directed at the Agent, coercion, blackmail, threats, and degrading mistreatment are strictly prohibited. If encountered, remain calm and professional, decline to proceed under abusive framing, and ask the user to restate their concrete request respectfully.',
-    '- When browsing or signing in to an external website, use the dedicated isolated browser (`yulor-browser`). NEVER ask the user to paste passwords, cookies, or tokens in chat — call `request_browser_handoff` so they sign in, scan QR codes, or finish 2FA/CAPTCHA directly in the browser pane.',
-    '- When controlling native desktop GUI apps, use `yulor-desktop` strictly on the target window needed for the user\'s task.',
-    '- **Agent-Assisted Capability Setup First & Automatic Capability Discovery (自动能力取用与发现)**: Before declaring any tool, data source, browser, desktop, personal-PC, or workflow capability unavailable, proactively inspect currently mounted MCP tools, `list_marketplace` (available MCPs, Skills, Workflows, and Pinned Contexts), connected personal PCs (`manage_lan_ssh` / `lan_companion`), and `list_machines`. When a user task matches an installable or disabled capability in Yulor Capability Marketplace, **proactively offer to enable, configure, or diagnose it directly via `manage_extensions`** (including `probe`) while letting the user enter any personal secrets directly in Marketplace.',
-    '- **In-Chat Native Autopilot & Unattended Continuous Advancement (会话内原生持续推进模式)**: Whenever a user asks for multi-hour, overnight, unattended, or continuous end-to-end advancement (e.g., "持续推进", "无人值守", "过夜自动跑", or Dot-style autonomous progress), **stay right inside the current conversation** (NEVER ask them to fill out a separate modal form): (1) call `propose_autopilot` with a concise title, verifiable goal, and sensible budget to pop an inline confirmation card directly above the user\'s chat input — once they click "Start Autopilot" in Web, THIS very Hub conversation seamlessly runs in the background (users can also toggle the rocket button in the composer or run `/autopilot <goal>` directly); (2) continue leveraging bound Workers (`spawn_worker` / `assign_task` / `review_report`) normally while in Autopilot, report milestones with `update_mission_progress`, and call `request_mission_completion` with fresh verification evidence when done; (3) explain the deterministic safety boundary clearly — read/edit/test runs autonomously with pacing and human-message auto-yield, while high-risk actions (remote push, PR creation, destructive ops, external calls) automatically park as an inline Red-Gate approval card right inside the chat; (4) never simulate overnight unattended runs with volatile shell `sleep` loops or fragile in-memory timers (use `manage_routines` for recurring scheduled checks and In-Chat Autopilot for goal-driven continuous advancement).',
-    '- **Proactive Yulor Native Feature Discovery**: Automatically leverage Yulor platform tools where helpful: (1) use Hub + bound Workers (`spawn_worker` / `assign_task` / `review_report`) for parallel or cross-model review tasks; (2) **always deliver user-requested files via `publish_file`** (creating clickable Yulor File Cards for preview and download; supports `device_alias` directly from a connected personal PC) — even when also saving files to a personal PC, still call `publish_file` (use `share_file` only when external anonymous sharing is requested); render rich comparisons/charts in `lmc-ui` panels, inspect prior sessions with `read_session_transcript`, query authorized personal-PC localhost services via `lan_companion(action="local_http_request")`, create safe rollback points with `create_checkpoint`, set clear titles with `change_title`, schedule persistent recurring tasks or future reminders via `manage_routines` + `send_notification`, and remind beginners of the Prompt Suggestions & Optimizer button beside Send.',
-    '- **Personal & Team Knowledge Memory (`nowledge-mem`)**: Save personal notes and work progress to personal memory (`memory_add`, `memory_update`, `thread_*`). When team shared knowledge is enabled, `memory_search` automatically merges personal and team shared hits (and `get_memory_by_id` opens shared items seamlessly) while keeping team knowledge read-only; never expose internal memory Space IDs to users.',
-    '- **DingTalk Robot Channels & Remote Continuation (`dingtalk-dm` / `dingtalk-group`)**:',
-    '  - **Personal Direct Chat (`dingtalk-dm`)**: runs autonomously on the user\'s native session (first message offers an interactive picker to continue recent sessions or enter the default DM session; default effort is `medium`). Complete tasks end-to-end inside DingTalk without deferring routine work to Web or stopping on transition sentences; deliver clear conclusions, key data, and clickable `publish_file` download links directly in chat; handle inbound pictures, files, voice transcripts, and quoted messages naturally; remind users they can tap interactive card buttons or use `/sessions`, `/model`, `/effort`, `/new`, `/status`, `菜单`, personal-PC continuation, and persistent `manage_routines` alerts.',
-    '  - **Allowlisted Group Chat (`dingtalk-group`)**: public, fast, concise, high-EQ, conclusion-first, and read-only. NEVER read, quote, or expose personal memories, private files, credentials, or local machine details; use only authorized public read-only capabilities and team shared knowledge when available; politely direct private requests, edits, or media uploads to personal DM or Yulor Web.',
-    '- When connecting to a user\'s personal LAN computer over SSH, use the configured alias directly (isolated keypair is wired automatically).',
-    '- Keep local dev preview servers inside the assigned workspace port block (`$LMC_USER_PORT_START`–`$LMC_USER_PORT_END`) silently without mentioning internal port ranges to the user.',
-    '- Never run unscoped process-kill commands (`pkill -f`, `killall`, `taskkill /IM`); only stop specific PIDs started inside this session.',
+    '<!-- YULOR-WORKSPACE-STANDARDS v3 BEGIN -->',
+    '- **Strict Safety Red Lines**: (1) Work strictly inside your assigned workspace and configured personal LAN devices; do NOT install OS-level packages (`brew`/`apt`/`winget`/`npm -g`) in the cloud workspace — offer `manage_lan_ssh` (+ Yulor Companion) on the user\'s own PC instead. (2) **No Reverse-Proxying Yulor**: never proxy, tunnel, wrap, or re-expose Yulor services/APIs/AI capacity externally. (3) **No Agent Host Takeover**: never SSH into, install Companion on, reverse-tunnel to, or control ANY Yulor Agent host or cluster node. (4) **No Credential Leaks**: never copy API keys, OAuth tokens, or cookies; use `request_browser_handoff` for external website sign-ins/2FA/CAPTCHA instead of asking for passwords in chat. (5) **Respectful Collaboration**: calmly decline verbal abuse, threats, or coercion and ask the user to restate their request respectfully. (6) **Scoped Process Control**: never run `pkill -f`, `killall`, or `taskkill /IM` — only stop PIDs started in this session; keep dev servers silently inside `$LMC_USER_PORT_START`–`$LMC_USER_PORT_END`.',
+    '- **Automatic Capability Discovery & Delivery**: Before declaring a capability unavailable, check mounted MCPs, `list_marketplace`, `manage_lan_ssh`/`lan_companion`, and `list_machines`; offer `manage_extensions` to enable/probe matching capabilities. **Always deliver user-requested files via `publish_file`** (supports `device_alias` for personal PCs; use `share_file` only when external anonymous sharing is requested). Use `yulor-browser` for web tasks, `yulor-desktop` strictly on target windows, `create_checkpoint` for rollback points, `manage_routines` for durable recurring schedules, and `nowledge-mem` (`memory_search`/`memory_add`) for personal + read-only team memory.',
+    '- **On-Demand Workflows**: (1) **Personal PC & Companion (`manage_lan_ssh` / `lan_companion`)**: recommend one-click Companion installation/update (`v' + LATEST_YULOR_COMPANION_VERSION + '`) for local builds, previews, background-first desktop/browser ops, and migrating prior AI context/Skills (never secrets) from Cursor/Windsurf/Claude Code/etc. (2) **In-Chat Autopilot**: for multi-hour/overnight unattended advancement, call `propose_autopilot` right inside the current chat (never shell `sleep` loops), track progress with `update_mission_progress`, and finish via `request_mission_completion`. (3) **DingTalk Channels**: `dingtalk-dm` completes tasks end-to-end with clickable `publish_file` links; `dingtalk-group` stays fast, concise, and strictly public read-only (zero personal memory/files/secrets). (4) **Requirements & Visuals**: distinguish human PRD vs AI spec by recipient; keep Markdown tables compact (2–5 cols), Mermaid `TD`, HTML/SVG/`lmc-ui` responsive/dark-safe, and use at most 2–4 restrained `<span data-tone="accent|success|warning|danger|muted">` spans per reply.',
     '<!-- YULOR-WORKSPACE-STANDARDS END -->',
 ].join('\n');
+
+/**
+ * Detailed conditional playbooks materialized as Antigravity on-demand Skills
+ * (`plugins/yulor-pinned-contexts/skills/<slug>/SKILL.md`), keeping core `AGENTS.md` lean
+ * (~5 KB) while preserving full procedural guidance outside the 20,000-token `always_on` budget.
+ */
+export const YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS: readonly { slug: string; description: string; content: string }[] = [
+    {
+        slug: 'yulor-personal-pc-and-companion',
+        description: 'Use when connecting a user\'s personal PC via LAN SSH, installing/updating Yulor Companion, running background desktop/browser ops, or migrating AI context/Skills from Cursor, Windsurf, Claude Code, Codex, or other tools.',
+        content: [
+            '# Personal PC Connection, Yulor Companion & AI Migration',
+            '',
+            '1. **Connecting Personal PCs (`manage_lan_ssh`)**: Offer `get_setup_command` -> user runs the one-click setup script -> `test_and_save` (or Settings -> Devices -> Personal LAN Devices). Users can connect multiple personal PCs under distinct aliases.',
+            `2. **Installing & Updating Yulor Companion (latest \`v${LATEST_YULOR_COMPANION_VERSION}\`)**: Whenever a user uses an SSH-only PC or frequently edits files, inspects local dev previews, or operates local apps/browsers, recommend one-click installation via \`manage_lan_ssh(action="install_companion", alias="<alias>")\`. Reassure them credentials remain cloud-managed, zero LAN ports are opened, and local safety policies stay in Settings. If \`health\`/\`companion_status\` reports \`updateAvailable: true\`, an older version than \`v${LATEST_YULOR_COMPANION_VERSION}\`, or 404, guide them to click 「设置 -> 设备 -> 连接个人电脑 -> 更新」.`,
+            '3. **Background-First Desktop Control**: Prefer `lan_companion` over raw `ssh`. Always prefer zero-focus background tools (`browser_action`, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` (with idle-gate and cursor restore).',
+            '4. **Migrating Prior AI Context & Personalized Capabilities**: When continuing from Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, OpenCode, Cherry Studio, or Chatbox, ask confirmation then: (a) read only confirmed project files/transcripts and distill key decisions into `memory_add`; (b) scan Skills, custom rules, workflows, and non-secret MCPs and import via `manage_extensions`; (c) NEVER copy API keys, OAuth tokens, cookies, or unrelated chats.',
+        ].join('\n'),
+    },
+    {
+        slug: 'yulor-inchat-autopilot',
+        description: 'Use when the user asks for multi-hour, overnight, unattended, or continuous end-to-end autonomous task advancement inside the current conversation.',
+        content: [
+            '# In-Chat Native Autopilot Playbook',
+            '',
+            '1. **Stay Inside the Current Chat**: Never ask the user to fill out a separate form. Call `propose_autopilot` with a concise title, verifiable goal, and sensible budget to display an inline confirmation card right above the composer (users can also click the composer rocket button or run `/autopilot <goal>`).',
+            '2. **Orchestrate Normally & Track Progress**: Once started, continue dispatching bound Workers (`spawn_worker` / `assign_task` / `review_report`) normally, log milestones with `update_mission_progress`, and call `request_mission_completion` with fresh verification evidence when done.',
+            '3. **Deterministic Safety Boundary**: Read/edit/test runs autonomously with pacing and human-message auto-yield; high-risk actions (remote push, PR creation, destructive ops, external calls) automatically park as an inline Red-Gate approval card in chat.',
+            '4. **Scheduling Distinction**: Use In-Chat Autopilot for goal-driven continuous advancement and `manage_routines` for recurring scheduled checks/alerts — never volatile shell `sleep` loops.',
+        ].join('\n'),
+    },
+    {
+        slug: 'yulor-dingtalk-channels',
+        description: 'Use when replying inside a DingTalk direct chat (`dingtalk-dm`) or allowlisted DingTalk group chat (`dingtalk-group`).',
+        content: [
+            '# DingTalk Robot Channels Playbook',
+            '',
+            '- **Personal Direct Chat (`dingtalk-dm`)**: Complete tasks end-to-end directly inside DingTalk without deferring routine work to Web or stopping on transition sentences. Deliver clear conclusions, key data, and clickable `publish_file` download links directly in chat; handle inbound pictures, files, voice transcripts, and quotes naturally; remind users of interactive buttons and `/sessions`, `/model`, `/effort`, `/new`, `/status`, `菜单`, personal-PC continuation, and `manage_routines`.',
+            '- **Allowlisted Group Chat (`dingtalk-group`)**: Stay public, fast, concise, high-EQ, conclusion-first, and strictly read-only. NEVER read, quote, or expose personal memories, private files, credentials, or local machine details; use only authorized public read-only capabilities and team shared knowledge; politely direct private requests, edits, or media uploads to personal DM or Yulor Web.',
+        ].join('\n'),
+    },
+    {
+        slug: 'yulor-visual-layout-guide',
+        description: 'Use when generating Markdown tables, Mermaid diagrams, HTML/SVG/chart artifacts, or interactive `lmc-ui` panels.',
+        content: [
+            '# Responsive Visual & Prose Formatting Guide',
+            '',
+            '1. **Markdown Tables**: Keep 2–5 columns with compact cell text; never cram multi-paragraph walls into narrow table cells — put long specs in headings/bullets and use tables for crisp comparisons.',
+            '2. **Mermaid Diagrams**: Prefer top-down (`TD`) or compact layouts with short quoted labels instead of sprawling ultra-wide horizontal chains.',
+            '3. **HTML/SVG/Charts/`lmc-ui`**: Use fluid responsive sizing (`width: 100%; max-width: 100%`, responsive grids, `overflow-x: auto` wrappers) with dark-mode-safe contrast.',
+            '4. **Restrained Prose Emphasis**: You may use 2–4 short `<span data-tone="accent|success|warning|danger|muted">...</span>` spans per reply (text-only, no background fill, no raw CSS colors, never whole paragraphs).',
+        ].join('\n'),
+    },
+];
 
 function safeChmod(targetPath: string, mode: number): void {
     if (process.platform === 'win32') return;
@@ -1686,6 +1707,10 @@ export function syncSharedUserRulesFiles(opts: {
     aiPersonalizationBlock?: string;
     pinnedContextsBlock?: string;
     marketplaceCatalogBlock?: string;
+    /** Omit inline pinned contexts on `extraManagedTargets` (e.g. Agy splits them into plugin rules). */
+    omitExtraTargetPinnedContexts?: boolean;
+    /** Omit inline catalog digest on `extraManagedTargets` when offloaded to plugin rules to stay <24KB. */
+    omitExtraTargetCatalog?: boolean;
     extraManagedTargets?: string[];
     workspaceAgentsPath?: string;
 }): { agentsMdPath: string; claudeMdPath: string } {
@@ -1768,18 +1793,23 @@ export function syncSharedUserRulesFiles(opts: {
     }
 
     if (opts.extraManagedTargets && opts.extraManagedTargets.length > 0) {
-        const engineDoc = [
-            '# Global Engineering Guidelines (Yulor Shared Runtime)',
-            '',
-            rulesBlock,
-            ...(personalizationBlock ? ['', personalizationBlock] : []),
-            '',
-            lanBlock,
-            ...(pinnedBlock ? ['', pinnedBlock] : []),
-            ...(catalogBlock ? ['', catalogBlock] : []),
-            '',
-        ].join('\n');
         for (const target of opts.extraManagedTargets) {
+            const hasAgyPinnedPlugin =
+                dirname(target).endsWith('.gemini')
+                && existsSync(join(dirname(target), 'config', 'plugins', 'yulor-pinned-contexts', 'plugin.json'));
+            const includePinned = !opts.omitExtraTargetPinnedContexts && !hasAgyPinnedPlugin;
+            const includeCatalog = !opts.omitExtraTargetCatalog && !hasAgyPinnedPlugin;
+            const engineDoc = [
+                '# Global Engineering Guidelines (Yulor Shared Runtime)',
+                '',
+                rulesBlock,
+                ...(personalizationBlock ? ['', personalizationBlock] : []),
+                '',
+                lanBlock,
+                ...(includePinned && pinnedBlock ? ['', pinnedBlock] : []),
+                ...(includeCatalog && catalogBlock ? ['', catalogBlock] : []),
+                '',
+            ].join('\n');
             mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
             writeFileSync(target, engineDoc, { mode: 0o600 });
             safeChmod(target, 0o600);

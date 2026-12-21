@@ -267,12 +267,19 @@ export function MachineDispatchSection({
                     const mode = roleLabel(m);
                     return (
                         <View key={m.machineId} style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
-                            <Pressable dataSet={{ yulorHover: 'inset' }}
+                            <Pressable
                                 testID={`dispatch-machine-${m.machineId}`}
                                 accessibilityRole="button"
                                 accessibilityState={{ expanded: open }}
                                 onPress={() => setExpanded((cur) => ({ ...cur, [m.machineId]: !open }))}
-                                style={({ pressed }) => ({ padding: 12, gap: 8, opacity: pressed ? 0.8 : 1 })}
+                                style={({ pressed }) => ({
+                                    padding: 12,
+                                    gap: 8,
+                                    opacity: pressed ? 0.8 : 1,
+                                    ...(open
+                                        ? { borderTopLeftRadius: 13, borderTopRightRadius: 13, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                                        : { borderRadius: 13 }),
+                                })}
                             >
                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                                     <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: m.online ? '#22C55E' : muted, opacity: m.online ? 1 : 0.5 }} />

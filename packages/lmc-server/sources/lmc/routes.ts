@@ -27,6 +27,7 @@ import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
+import { loadAccountAudienceContext } from './marketplace/audienceContext';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
@@ -248,6 +249,108 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 name: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || '',
                 ...(department ? { department: department.topDeptName } : {}),
             };
+        },
+        loadAccountAudienceContext,
+        listAudienceOptions: async () => {
+            const [rows, knownDepts, bindings] = await Promise.all([
+                db.account.findMany({
+                    select: { id: true, username: true, role: true, enabled: true, createdAt: true },
+                    orderBy: { createdAt: 'asc' },
+                }),
+                prismaDepartmentStore().listDepartments().catch(() => []),
+                db.lmcDingtalkBinding.findMany({
+                    select: {
+                        accountId: true,
+                        corpId: true,
+                        deptIds: true,
+                        primaryDeptId: true,
+                        topDeptId: true,
+                        leafDeptId: true,
+                        deptAncestorIds: true,
+                    },
+                    take: 5000,
+                }),
+            ]);
+            const resolvedMap = await resolveAccountDepartments(rows.map((r) => r.id)).catch(() => new Map());
+            const bindingByAccount = new Map(bindings.map((b) => [b.accountId, b]));
+            const parentByKey = new Map<string, string | null>();
+            const parentById = new Map<string, string | null>();
+            for (const d of knownDepts) {
+                parentByKey.set(`${d.corpId}:${d.deptId}`, d.parentId);
+                if (!parentById.has(d.deptId)) parentById.set(d.deptId, d.parentId);
+            }
+            const multi = multiAccountEnabled();
+            const deptMemberCounts = new Map<string, number>();
+            const members = rows.map((acct) => {
+                const resolved = resolvedMap.get(acct.id) ?? null;
+                const dt = bindingByAccount.get(acct.id) ?? null;
+                const deptSet = new Set<string>();
+                const addWithAncestors = (rawId: unknown) => {
+                    const start = typeof rawId === 'number' && Number.isFinite(rawId)
+                        ? String(Math.trunc(rawId))
+                        : typeof rawId === 'string'
+                            ? rawId.trim()
+                            : '';
+                    let cur: string | null = start;
+                    let guard = 0;
+                    while (cur && cur !== '1' && guard < 32) {
+                        if (deptSet.has(cur)) break;
+                        deptSet.add(cur);
+                        const nextParent: string | null = (dt?.corpId ? parentByKey.get(`${dt.corpId}:${cur}`) : undefined)
+                            ?? parentById.get(cur)
+                            ?? null;
+                        cur = nextParent;
+                        guard += 1;
+                    }
+                };
+                if (resolved?.overridden) {
+                    resolved.ancestorIds.forEach(addWithAncestors);
+                    addWithAncestors(resolved.primaryDeptId);
+                    addWithAncestors(resolved.topDeptId);
+                    addWithAncestors(resolved.leafDeptId);
+                } else {
+                    if (resolved) {
+                        resolved.ancestorIds.forEach(addWithAncestors);
+                        addWithAncestors(resolved.primaryDeptId);
+                        addWithAncestors(resolved.topDeptId);
+                        addWithAncestors(resolved.leafDeptId);
+                    }
+                    if (dt) {
+                        if (Array.isArray(dt.deptIds)) dt.deptIds.forEach(addWithAncestors);
+                        if (Array.isArray(dt.deptAncestorIds)) dt.deptAncestorIds.forEach(addWithAncestors);
+                        addWithAncestors(dt.primaryDeptId);
+                        addWithAncestors(dt.topDeptId);
+                        addWithAncestors(dt.leafDeptId);
+                    }
+                }
+                const deptIds = [...deptSet];
+                if (acct.enabled) {
+                    for (const d of deptIds) {
+                        deptMemberCounts.set(d, (deptMemberCounts.get(d) ?? 0) + 1);
+                    }
+                }
+                const adminNote = memberPolicyStore.getAdminNote(acct.id)?.trim();
+                return {
+                    id: acct.id,
+                    username: acct.username ?? null,
+                    displayName: adminNote || acct.username?.trim() || acct.id,
+                    role: (multi ? acct.role : 'admin') as AccountRole,
+                    enabled: acct.enabled,
+                    deptIds,
+                    deptPath: resolved?.deptPath ?? null,
+                    topDeptName: resolved?.topDeptName ?? null,
+                };
+            });
+            const departments = knownDepts
+                .filter((d) => d.deptId !== '1')
+                .map((d) => ({
+                    corpId: d.corpId,
+                    deptId: d.deptId,
+                    name: d.name,
+                    parentId: d.parentId === '1' ? null : d.parentId,
+                    memberCount: deptMemberCounts.get(d.deptId) ?? 0,
+                }));
+            return { departments, members };
         },
         listTeamAccounts: async () => {
             const rows = await db.account.findMany({

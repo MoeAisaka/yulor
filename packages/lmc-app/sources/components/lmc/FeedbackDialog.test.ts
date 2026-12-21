@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     modalAlert: vi.fn(),
     modalConfirm: vi.fn(),
     openImagePreview: vi.fn(),
+    openChangelog: vi.fn(),
     fetchFeedbackList: vi.fn(),
     toggleFeedbackVote: vi.fn(),
     createFeedback: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'en',
 }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('./ChangelogDialog', () => ({ openChangelog: mocks.openChangelog }));
 vi.mock('./lmcColors', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./lmcColors')>()),
     lmcColors: () => ({
@@ -468,6 +470,18 @@ describe('FeedbackDialog', () => {
         await flush();
         expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ category: null, sort: 'newest', q: '' });
         expect(trigger().findByType('Ionicons').props.name).toBe('swap-vertical-outline');
+        await act(async () => tree.unmount());
+    });
+
+    it('provides a one-click Changelog launcher button in the dialog header', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([]));
+        const tree = await mountPanel();
+        const dialog = tree.root.findByType('UtilityDialog');
+        const headerRight = dialog.props.headerRight;
+        expect(headerRight).toBeTruthy();
+        expect(headerRight.props.testID).toBe('feedback-open-changelog');
+        headerRight.props.onPress();
+        expect(mocks.openChangelog).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());
     });
 });

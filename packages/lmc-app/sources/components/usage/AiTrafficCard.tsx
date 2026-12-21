@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import {
     formatTraffic,
@@ -132,9 +133,14 @@ export function AiTrafficCard(props: {
                                     backgroundColor: active ? theme.colors.surface : 'transparent',
                                 }}
                             >
-                                <Text style={{ fontSize: 11, fontWeight: active ? '600' : '500', color: active ? colors.brandInk : theme.colors.textSecondary }}>
-                                    {label}
-                                </Text>
+                                <StableTabLabel
+                                    label={label}
+                                    active={active}
+                                    inactiveWeight="medium"
+                                    activeWeight="semiBold"
+                                    color={active ? colors.brandInk : theme.colors.textSecondary}
+                                    style={{ fontSize: 11 }}
+                                />
                             </Pressable>
                         );
                     })}

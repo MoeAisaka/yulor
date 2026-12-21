@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -542,9 +543,12 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                             backgroundColor: selected ? `${colors.brand}18` : theme.colors.surface,
                                         }}
                                     >
-                                        <Text numberOfLines={1} style={{ fontSize: 12, maxWidth: 180, color: selected ? colors.brand : theme.colors.text, ...Typography.default(selected ? 'semiBold' : undefined) }}>
-                                            {getSessionName(s)}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={getSessionName(s)}
+                                            active={selected}
+                                            color={selected ? colors.brand : theme.colors.text}
+                                            style={{ fontSize: 12, maxWidth: 180 }}
+                                        />
                                     </Pressable>
                                 );
                             })}

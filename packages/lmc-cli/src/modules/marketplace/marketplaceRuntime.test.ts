@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+    AGY_MAX_RULE_FILE_BYTES,
+    AGY_PINNED_CONTEXT_PLUGIN_NAME,
     AI_PERSONALIZATION_BEGIN,
     AI_PERSONALIZATION_END,
     applyManagedMarketplaceEnv,
@@ -11,12 +13,14 @@ import {
     createMarketplaceCatalogFreshnessTracker,
     extractGroupSafeAutoAllowMcpServers,
     formatMarketplaceCatalogDeltaNotice,
+    materializeAgyPinnedContextPlugin,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
     renderPinnedContextsPromptBlock,
     resolveGroupSafeMcpAccess,
+    sortPinnedContextsByPriority,
     syncManagedSshCredentials,
     syncOwnerAgyMarketplaceMcpConfig,
     type MarketplaceRuntimeBundle,
@@ -27,7 +31,7 @@ import {
     startSharedAccountPolicyRuntime,
 } from '@/daemon/sharedAccountPolicyProxy';
 import { prepareAgySharedAccountIsolation } from '@/daemon/sharedAccountIsolation';
-import { ALL_MEMBER_GLOBAL_RULES_MD } from '@/daemon/sharedUserEnv';
+import { ALL_MEMBER_GLOBAL_RULES_MD, YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS } from '@/daemon/sharedUserEnv';
 import { stripLmcSystemBlocks } from '@/codex/codexPrompt';
 import { renderTranscriptEntry } from '@/utils/sessionTranscript';
 
@@ -362,8 +366,13 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             });
             const agyCfg1 = JSON.parse(readFileSync(agyIso.mcpConfigPath, 'utf8'));
             expect(agyCfg1.mcpServers['yulor-desktop']).toBeTruthy();
-            const agyRules = readFileSync(join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8');
-            expect(agyRules).toContain('Figma (`figma`) [needs credentials]');
+            const agyAgentsBytes = Buffer.byteLength(readFileSync(join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8'), 'utf8');
+            expect(agyAgentsBytes).toBeLessThan(24_000);
+            const agyCatalogRule = readFileSync(
+                join(agyIso.profileHomeDir, '.gemini', 'config', 'plugins', AGY_PINNED_CONTEXT_PLUGIN_NAME, 'rules', '99-yulor-marketplace-catalog.md'),
+                'utf8',
+            );
+            expect(agyCatalogRule).toContain('Figma (`figma`) [needs credentials]');
 
             // Simulate admin disabling yulor-desktop -> pruned cleanly from member's Agy mcp_config.json!
             const rtRevoked = await startSharedAccountPolicyRuntime({
@@ -580,21 +589,21 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             content: { type: 'text', text: '<yulor-system>\nHidden\n</yulor-system>\n\n实际问题' },
         })).toBe('[user] 实际问题');
 
-        // Member global rules enforce product-layer voice, cloud workspace hygiene, multi-PC SSH guidance, Hub/Workers, and agent-assisted setup
+        // Member global rules enforce product-layer voice, cloud workspace hygiene, Hub/Workers, red lines, and agent-assisted setup
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Do NOT install or uninstall OS-level software');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('multiple');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v4 BEGIN');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('hardwareHeadroom');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install OS-level packages');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v5 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('quotaHeadroom');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('3-Engine Specialization & Cross-Model Review Principles');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Cross-Model Review');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerDispatchCapabilities');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('workerOnlyEngines');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('accountModelPolicy');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('proactively offer to enable, configure, or diagnose it directly via `manage_extensions`');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Proactive Migration of Prior AI Context & Personalized Capabilities');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Personalized Capabilities');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('manage_extensions');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Reverse-Proxying Yulor');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Agent Host Takeover');
+        const playbooksText = YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS.map((p) => p.content).join('\n');
+        expect(playbooksText).toContain('Migrating Prior AI Context & Personalized Capabilities');
+        expect(playbooksText).toContain('multiple personal PCs');
     });
 
     it('omits nowledge-mem MCP, agyCapture plugin, and NMEM_SPACE when a member disables default_on nowledge-mem in Marketplace', async () => {
@@ -839,8 +848,16 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             marketplaceBundle: bigBundle,
         });
         try {
-            const agyRulesPath = join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md');
-            expect(readFileSync(agyRulesPath, 'utf8')).toContain('(`alice`)');
+            const agyCatalogRulePath = join(
+                agyIso.profileHomeDir,
+                '.gemini',
+                'config',
+                'plugins',
+                AGY_PINNED_CONTEXT_PLUGIN_NAME,
+                'rules',
+                '99-yulor-marketplace-catalog.md',
+            );
+            expect(readFileSync(agyCatalogRulePath, 'utf8')).toContain('(`alice`)');
 
             const tracker = createMarketplaceCatalogFreshnessTracker({
                 initialBundle: bigBundle,
@@ -876,7 +893,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             expect(updates).toHaveLength(1);
             expect(readFileSync(join(rt.userRoot!, 'AGENTS.md'), 'utf8')).toContain('Team Analytics');
             expect(readFileSync(join(rt.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8')).toContain('Team Analytics');
-            expect(readFileSync(agyRulesPath, 'utf8')).toContain('Team Analytics');
+            expect(readFileSync(agyCatalogRulePath, 'utf8')).toContain('Team Analytics');
 
             // Next normal turn within TTL still consumes the deferred one-shot delta notice without re-fetching
             const delivered = await tracker.checkForTurnDelta({ allowPromptNotice: true });
@@ -1166,5 +1183,135 @@ describe('pinned contexts full-budget render and changed-only hot-sync delta', (
         expect(notice).toContain('- Pinned Contexts removed: Removed Rule');
         expect(notice).toContain('exceeded the 65536-character budget');
         expect(notice).not.toContain('…(truncated; full rules synced on disk)');
+    });
+
+    it('prioritizes custom team/personal contexts ahead of built-in ctx-* contexts and splits Agy rules into <=20KB plugin files', () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'lmc-agy-plugin-rules-'));
+        try {
+            const geminiConfigDir = join(tmp, 'agy-home', '.gemini', 'config');
+            const builtin1 = { itemId: 'ctx-mysql-ddl-spec', slug: 'mysql-ddl-spec', name: 'MySQL Spec', description: 'MySQL', locked: false, content: 'M'.repeat(8_000) };
+            const builtin2 = { itemId: 'ctx-qa-release-spec', slug: 'qa-release-spec', name: 'QA Spec', description: 'QA', locked: false, content: 'Q'.repeat(8_000) };
+            const teamCustom = { itemId: 'team-context-dev-workflow', slug: 'dev-workflow', name: 'Team: Dev "Workflow"', description: 'Dev', locked: false, content: `${'Line of team workflow spec\n'.repeat(1_000)}TEAM_TAIL_SENTINEL` };
+
+            const ordered = sortPinnedContextsByPriority([builtin1, builtin2, teamCustom]);
+            expect(ordered.map((c) => c.itemId)).toEqual(['team-context-dev-workflow', 'ctx-mysql-ddl-spec', 'ctx-qa-release-spec']);
+
+            const res = materializeAgyPinnedContextPlugin({ contexts: [builtin1, builtin2, teamCustom] }, geminiConfigDir);
+            expect(res.ruleFiles.length).toBeGreaterThanOrEqual(4);
+            const manifest = JSON.parse(readFileSync(join(res.pluginDir, 'plugin.json'), 'utf8'));
+            expect(manifest).toEqual({ name: AGY_PINNED_CONTEXT_PLUGIN_NAME, version: '1.0.0' });
+
+            let sawSentinel = false;
+            for (const f of res.ruleFiles) {
+                const raw = readFileSync(f, 'utf8');
+                expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(AGY_MAX_RULE_FILE_BYTES);
+                expect(raw.startsWith('---\ntrigger: always_on\ndescription: "')).toBe(true);
+                if (raw.includes('TEAM_TAIL_SENTINEL')) sawSentinel = true;
+            }
+            expect(sawSentinel).toBe(true);
+
+            // Clearing contexts prunes the managed plugin cleanly without leaving stale files.
+            const cleared = materializeAgyPinnedContextPlugin({ contexts: [] }, geminiConfigDir);
+            expect(cleared.ruleFiles).toEqual([]);
+            expect(existsSync(res.pluginDir)).toBe(false);
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps agy-home/.gemini/AGENTS.md under 24KB while keeping all 10 pinned contexts intact in plugin rules', () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'lmc-agy-split-iso-'));
+        try {
+            const lmcHomeDir = join(tmp, 'lmc-home');
+            const hostHomeDir = join(tmp, 'host-home');
+            const wsDir = join(tmp, 'ws');
+            mkdirSync(join(hostHomeDir, '.gemini', 'antigravity-cli'), { recursive: true });
+            mkdirSync(wsDir, { recursive: true });
+
+            const tenContexts = [
+                ...Array.from({ length: 6 }, (_, i) => ({
+                    itemId: `ctx-builtin-${i + 1}`,
+                    slug: `builtin-${i + 1}`,
+                    name: `Built-in Spec ${i + 1}`,
+                    description: `Built-in ${i + 1}`,
+                    locked: false,
+                    content: `Built-in section ${i + 1}\n${'rule line '.repeat(400)}`,
+                })),
+                {
+                    itemId: 'team-context-dev-flow',
+                    slug: 'team-dev-flow',
+                    name: 'Team Dev Workflow',
+                    description: 'Team dev workflow',
+                    locked: false,
+                    content: `${'Team workflow instruction\n'.repeat(150)}FINAL_WORKFLOW_ANCHOR`,
+                },
+            ];
+            const bigBundle = makeBundle(tenContexts);
+            const agyIso = prepareAgySharedAccountIsolation({
+                accountId: 'acct_ten_ctx',
+                accountUsername: 'dev',
+                workspaceDir: wsDir,
+                lmcHomeDir,
+                hostHomeDir,
+                marketplaceBundle: bigBundle,
+            });
+            const agyAgentsBytes = Buffer.byteLength(readFileSync(join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8'), 'utf8');
+            expect(agyAgentsBytes).toBeLessThan(24_000);
+            expect(Buffer.byteLength(ALL_MEMBER_GLOBAL_RULES_MD, 'utf8')).toBeLessThan(7_000);
+
+            const pluginRulesDir = join(agyIso.profileHomeDir, '.gemini', 'config', 'plugins', AGY_PINNED_CONTEXT_PLUGIN_NAME, 'rules');
+            const ruleNames = readdirSync(pluginRulesDir).sort();
+            expect(ruleNames[0]).toMatch(/^01-team-dev-flow/);
+            const teamRule = readFileSync(join(pluginRulesDir, ruleNames[0]), 'utf8');
+            expect(teamRule).toContain('FINAL_WORKFLOW_ANCHOR');
+            for (const name of ruleNames) {
+                expect(Buffer.byteLength(readFileSync(join(pluginRulesDir, name), 'utf8'), 'utf8')).toBeLessThanOrEqual(AGY_MAX_RULE_FILE_BYTES);
+            }
+            const pluginSkillsDir = join(agyIso.profileHomeDir, '.gemini', 'config', 'plugins', AGY_PINNED_CONTEXT_PLUGIN_NAME, 'skills');
+            expect(readdirSync(pluginSkillsDir).sort()).toEqual(YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS.map((p) => p.slug).sort());
+            agyIso.cleanupLinksForTesting?.();
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses symlinked plugin/rules/skill/file targets without touching victim directories or files', () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'lmc-agy-symlink-safe-'));
+        try {
+            const geminiConfigDir = join(tmp, '.gemini', 'config');
+            const victimDir = join(tmp, 'victim-dir');
+            const victimFile = join(victimDir, 'secret.txt');
+            mkdirSync(victimDir, { recursive: true });
+            writeFileSync(victimFile, 'DO_NOT_TOUCH', 'utf8');
+
+            const pluginDir = join(geminiConfigDir, 'plugins', AGY_PINNED_CONTEXT_PLUGIN_NAME);
+            mkdirSync(pluginDir, { recursive: true });
+            symlinkSync(victimDir, join(pluginDir, 'rules'));
+            symlinkSync(victimFile, join(pluginDir, 'plugin.json'));
+
+            const res = materializeAgyPinnedContextPlugin(
+                {
+                    contexts: [{
+                        itemId: 'team-ctx',
+                        slug: 'team-ctx',
+                        name: 'Team Spec',
+                        description: 'Spec',
+                        locked: false,
+                        content: 'Safe content',
+                    }],
+                },
+                geminiConfigDir,
+                { playbooks: YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS.slice(0, 1) },
+            );
+
+            expect(existsSync(victimFile)).toBe(true);
+            expect(readFileSync(victimFile, 'utf8')).toBe('DO_NOT_TOUCH');
+            expect(lstatSync(join(pluginDir, 'rules')).isSymbolicLink()).toBe(false);
+            expect(lstatSync(join(pluginDir, 'plugin.json')).isSymbolicLink()).toBe(false);
+            expect(res.ruleFiles).toHaveLength(1);
+            expect(res.skillFiles).toHaveLength(1);
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
     });
 });

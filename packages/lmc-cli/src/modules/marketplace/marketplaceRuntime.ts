@@ -2,10 +2,12 @@ import axios from 'axios';
 import { createHash } from 'node:crypto';
 import {
     accessSync,
+    closeSync,
     constants as fsConstants,
     existsSync,
     lstatSync,
     mkdirSync,
+    openSync,
     readdirSync,
     readFileSync,
     realpathSync,
@@ -14,6 +16,7 @@ import {
     statSync,
     unlinkSync,
     writeFileSync,
+    writeSync,
 } from 'node:fs';
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
@@ -349,6 +352,286 @@ export type MarketplaceRevisionsFetchResult =
     | { status: 'error' };
 
 const MAX_PINNED_CONTEXTS_CHARS = 72 * 1024;
+/**
+ * Antigravity enforces a strict 24,000-byte per-rule-file cap. Keep each generated
+ * plugin rule file comfortably under that ceiling so zero bytes are ever truncated.
+ */
+export const AGY_PINNED_CONTEXT_PLUGIN_NAME = 'yulor-pinned-contexts';
+export const AGY_MAX_RULE_FILE_BYTES = 20_000;
+
+/**
+ * Prioritize team/personal custom contexts ahead of generic built-in `ctx-*` contexts
+ * so organization-specific specs always appear first even on single-file engines.
+ */
+export function sortPinnedContextsByPriority<T extends { itemId: string; slug: string; name: string; content: string }>(
+    contexts: readonly T[] | null | undefined,
+): T[] {
+    if (!Array.isArray(contexts) || contexts.length === 0) return [];
+    const custom: T[] = [];
+    const builtin: T[] = [];
+    for (const ctx of contexts) {
+        if (typeof ctx.itemId === 'string' && ctx.itemId.startsWith('ctx-')) {
+            builtin.push(ctx);
+        } else {
+            custom.push(ctx);
+        }
+    }
+    return [...custom, ...builtin];
+}
+
+/**
+ * Splits a Markdown body into UTF-8 byte-bounded chunks on line boundaries so no
+ * individual rule file ever exceeds `maxBytes`.
+ */
+function splitUtf8MarkdownChunks(body: string, maxBytes: number): string[] {
+    const budget = Math.max(512, maxBytes);
+    if (Buffer.byteLength(body, 'utf8') <= budget) return [body];
+
+    const lines = body.split('\n');
+    const chunks: string[] = [];
+    let current = '';
+    for (const line of lines) {
+        const candidate = current ? `${current}\n${line}` : line;
+        if (Buffer.byteLength(candidate, 'utf8') <= budget) {
+            current = candidate;
+            continue;
+        }
+        if (current) {
+            chunks.push(current);
+            current = '';
+        }
+        if (Buffer.byteLength(line, 'utf8') <= budget) {
+            current = line;
+            continue;
+        }
+        // Single oversized line: slice cleanly by UTF-8 code points.
+        let piece = '';
+        for (const ch of line) {
+            const next = piece + ch;
+            if (Buffer.byteLength(next, 'utf8') > budget) {
+                if (piece) chunks.push(piece);
+                piece = ch;
+            } else {
+                piece = next;
+            }
+        }
+        if (piece) current = piece;
+    }
+    if (current) chunks.push(current);
+    return chunks.length > 0 ? chunks : [body];
+}
+
+function safePluginRuleFileSegment(raw: string, fallback: string): string {
+    const cleaned = String(raw || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+    return cleaned || fallback;
+}
+
+export interface AgyOnDemandPlaybook {
+    slug: string;
+    description: string;
+    content: string;
+}
+
+function isRealPathWithin(baseReal: string, targetReal: string): boolean {
+    if (targetReal === baseReal) return true;
+    const prefix = baseReal.endsWith('/') || baseReal.endsWith('\\') ? baseReal : `${baseReal}${process.platform === 'win32' ? '\\' : '/'}`;
+    return targetReal.startsWith(prefix);
+}
+
+/**
+ * Ensures `dirPath` exists as a real (non-symlink) directory strictly contained within `baseReal`.
+ * Any symlink or non-directory at `dirPath` is unlinked and replaced with a fresh `0700` directory.
+ */
+function ensureRealDirWithin(baseReal: string, dirPath: string): string {
+    const resolvedPath = resolve(dirPath);
+    try {
+        const st = lstatSync(resolvedPath);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+            unlinkSync(resolvedPath);
+            mkdirSync(resolvedPath, { mode: 0o700 });
+        }
+    } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
+        mkdirSync(resolvedPath, { mode: 0o700 });
+    }
+    const real = realpathSync(resolvedPath);
+    if (!isRealPathWithin(baseReal, real)) {
+        throw new Error(`Refusing to write outside managed config dir: ${resolvedPath}`);
+    }
+    return real;
+}
+
+/**
+ * Writes a file without following symlinks (`O_NOFOLLOW` where supported). If the destination is
+ * a symlink or non-file, it is unlinked first so an attacker cannot redirect writes outside the dir.
+ */
+function writeFileNoFollow(filePath: string, content: string, mode = 0o600): void {
+    try {
+        const st = lstatSync(filePath);
+        if (st.isSymbolicLink()) {
+            unlinkSync(filePath);
+        } else if (st.isDirectory()) {
+            rmSync(filePath, { recursive: true, force: true });
+        }
+    } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
+    }
+    const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+    const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | noFollow, mode);
+    try {
+        const buf = Buffer.from(content, 'utf8');
+        let offset = 0;
+        while (offset < buf.length) {
+            offset += writeSync(fd, buf, offset, buf.length - offset);
+        }
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function removeEntryNoFollow(entryPath: string): void {
+    try {
+        const st = lstatSync(entryPath);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+            unlinkSync(entryPath);
+        } else {
+            rmSync(entryPath, { recursive: true, force: true });
+        }
+    } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
+    }
+}
+
+/**
+ * Materializes enabled Marketplace Pinned Contexts (and an optional offloaded catalog block)
+ * as individual `trigger: always_on` rule files inside `<geminiConfigDir>/plugins/yulor-pinned-contexts/rules/`,
+ * plus optional on-demand platform playbook skills under `skills/<slug>/SKILL.md` (which live in
+ * Antigravity's separate skill budget and only load full text when relevant).
+ *
+ * Each rule file is strictly bounded under `AGY_MAX_RULE_FILE_BYTES` (20,000 bytes, below
+ * Antigravity's 24,000-byte per-file truncation limit) so multi-context teams never lose
+ * downstream specifications to single-file truncation. All directory and file operations refuse
+ * symlinks and verify containment within `geminiConfigDir`.
+ */
+export function materializeAgyPinnedContextPlugin(
+    bundle: Pick<MarketplaceRuntimeBundle, 'contexts'> | null | undefined,
+    geminiConfigDir: string,
+    opts: { extraCatalogBlock?: string; playbooks?: readonly AgyOnDemandPlaybook[] } = {},
+): { pluginDir: string; ruleFiles: string[]; skillFiles: string[] } {
+    const resolvedConfigDir = resolve(geminiConfigDir);
+    mkdirSync(resolvedConfigDir, { recursive: true, mode: 0o700 });
+    const configReal = realpathSync(resolvedConfigDir);
+    const pluginsDir = resolve(join(configReal, 'plugins'));
+    const pluginDir = resolve(join(pluginsDir, AGY_PINNED_CONTEXT_PLUGIN_NAME));
+
+    const orderedContexts = sortPinnedContextsByPriority(bundle?.contexts);
+    const catalogBody = typeof opts.extraCatalogBlock === 'string' ? opts.extraCatalogBlock.trim() : '';
+
+    const desiredFiles = new Map<string, string>();
+    let seq = 0;
+    for (const ctx of orderedContexts) {
+        const body = sanitizePromptText(ctx.content);
+        if (!body) continue;
+        seq += 1;
+        const safeName = sanitizePromptText(ctx.name, { singleLine: true, stripBackticks: true });
+        const safeSlug = sanitizePromptText(ctx.slug, { singleLine: true, stripBackticks: true });
+        const fileSlug = safePluginRuleFileSegment(ctx.slug || ctx.itemId, `ctx-${seq}`);
+        const prefix = String(seq).padStart(2, '0');
+        const heading = `# ${safeName} (\`${safeSlug}\`)\n\n`;
+        const frontmatter = `---\ntrigger: always_on\ndescription: ${JSON.stringify(safeName || fileSlug)}\n---\n`;
+        const headerBytes = Buffer.byteLength(frontmatter + heading, 'utf8') + 64;
+        const bodyChunks = splitUtf8MarkdownChunks(body, Math.max(1024, AGY_MAX_RULE_FILE_BYTES - headerBytes));
+        bodyChunks.forEach((chunk, idx) => {
+            const suffix = bodyChunks.length > 1 ? `-part${idx + 1}` : '';
+            const partNote = bodyChunks.length > 1 ? ` (Part ${idx + 1}/${bodyChunks.length})` : '';
+            const fileName = `${prefix}-${fileSlug}${suffix}.md`;
+            const content = `---\ntrigger: always_on\ndescription: ${JSON.stringify(`${safeName || fileSlug}${partNote}`)}\n---\n# ${safeName}${partNote} (\`${safeSlug}\`)\n\n${chunk}\n`;
+            desiredFiles.set(fileName, content);
+        });
+    }
+
+    if (catalogBody) {
+        const frontmatter = `---\ntrigger: always_on\ndescription: "Yulor Marketplace Capability Catalog"\n---\n`;
+        const bodyChunks = splitUtf8MarkdownChunks(catalogBody, Math.max(1024, AGY_MAX_RULE_FILE_BYTES - Buffer.byteLength(frontmatter, 'utf8') - 32));
+        bodyChunks.forEach((chunk, idx) => {
+            const suffix = bodyChunks.length > 1 ? `-part${idx + 1}` : '';
+            desiredFiles.set(`99-yulor-marketplace-catalog${suffix}.md`, `${frontmatter}${chunk}\n`);
+        });
+    }
+
+    const desiredSkills = new Map<string, string>();
+    for (const pb of opts.playbooks ?? []) {
+        const slug = safePluginRuleFileSegment(pb.slug, '');
+        const body = pb.content.trim();
+        const desc = pb.description.trim();
+        if (!slug || !body || !desc) continue;
+        desiredSkills.set(slug, `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n\n${body}\n`);
+    }
+
+    if (desiredFiles.size === 0 && desiredSkills.size === 0) {
+        try {
+            const pluginsSt = lstatSync(pluginsDir);
+            if (!pluginsSt.isSymbolicLink() && pluginsSt.isDirectory()) {
+                removeEntryNoFollow(pluginDir);
+            }
+        } catch {}
+        return { pluginDir, ruleFiles: [], skillFiles: [] };
+    }
+
+    const pluginsReal = ensureRealDirWithin(configReal, pluginsDir);
+    const pluginReal = ensureRealDirWithin(pluginsReal, join(pluginsReal, AGY_PINNED_CONTEXT_PLUGIN_NAME));
+
+    writeFileNoFollow(
+        join(pluginReal, 'plugin.json'),
+        `${JSON.stringify({ name: AGY_PINNED_CONTEXT_PLUGIN_NAME, version: '1.0.0' }, null, 2)}\n`,
+        0o600,
+    );
+
+    const written: string[] = [];
+    const rulesPath = join(pluginReal, 'rules');
+    if (desiredFiles.size > 0) {
+        const rulesReal = ensureRealDirWithin(pluginReal, rulesPath);
+        for (const existing of readdirSync(rulesReal)) {
+            if (desiredFiles.has(existing)) continue;
+            try {
+                removeEntryNoFollow(join(rulesReal, existing));
+            } catch {}
+        }
+        for (const [fileName, content] of desiredFiles) {
+            const dest = join(rulesReal, fileName);
+            writeFileNoFollow(dest, content, 0o600);
+            written.push(dest);
+        }
+    } else {
+        removeEntryNoFollow(rulesPath);
+    }
+
+    const writtenSkills: string[] = [];
+    const skillsPath = join(pluginReal, 'skills');
+    if (desiredSkills.size > 0) {
+        const skillsReal = ensureRealDirWithin(pluginReal, skillsPath);
+        for (const existing of readdirSync(skillsReal)) {
+            if (desiredSkills.has(existing)) continue;
+            try {
+                removeEntryNoFollow(join(skillsReal, existing));
+            } catch {}
+        }
+        for (const [slug, content] of desiredSkills) {
+            const slugReal = ensureRealDirWithin(skillsReal, join(skillsReal, slug));
+            const dest = join(slugReal, 'SKILL.md');
+            writeFileNoFollow(dest, content, 0o600);
+            writtenSkills.push(dest);
+        }
+    } else {
+        removeEntryNoFollow(skillsPath);
+    }
+
+    return { pluginDir: pluginReal, ruleFiles: written, skillFiles: writtenSkills };
+}
 
 /**
  * Escapes HTML comment openers and system-wrapper tags inside user-authored or catalog-provided
@@ -386,8 +669,8 @@ function sanitizePromptText(
 export function renderPinnedContextsPromptBlock(
     bundle: Pick<MarketplaceRuntimeBundle, 'contexts'> | null | undefined,
 ): string {
-    const contexts = bundle?.contexts;
-    if (!Array.isArray(contexts) || contexts.length === 0) return '';
+    const contexts = sortPinnedContextsByPriority(bundle?.contexts);
+    if (contexts.length === 0) return '';
 
     const sections: string[] = [
         PINNED_CONTEXTS_BEGIN,

@@ -5,6 +5,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Modal } from '@/modal';
 import { fetchSharedMachines, type SharedMachineSummary } from '@/sync/apiAccounts';
 import {
@@ -814,15 +815,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                                     backgroundColor: host.active ? '#22C55E' : theme.colors.textSecondary,
                                                 }}
                                             />
-                                            <Text
-                                                style={{
-                                                    fontSize: 12.5,
-                                                    fontWeight: selected ? '600' : '500',
-                                                    color: selected ? brandInk : theme.colors.text,
-                                                }}
-                                            >
-                                                {host.label}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={host.label}
+                                                active={selected}
+                                                inactiveWeight="medium"
+                                                activeWeight="semiBold"
+                                                color={selected ? brandInk : theme.colors.text}
+                                                style={{ fontSize: 12.5 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}
@@ -842,15 +842,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                     }}
                                 >
                                     <Ionicons name="sparkles-outline" size={13} color={isBootstrapMode ? brandInk : theme.colors.textSecondary} />
-                                    <Text
-                                        style={{
-                                            fontSize: 12.5,
-                                            fontWeight: isBootstrapMode ? '600' : '500',
-                                            color: isBootstrapMode ? brandInk : theme.colors.text,
-                                        }}
-                                    >
-                                        {zh ? '全新未配对宿主机（离线脚本）' : 'New Offline Host (Bootstrap)'}
-                                    </Text>
+                                    <StableTabLabel
+                                        label={zh ? '全新未配对宿主机（离线脚本）' : 'New Offline Host (Bootstrap)'}
+                                        active={isBootstrapMode}
+                                        inactiveWeight="medium"
+                                        activeWeight="semiBold"
+                                        color={isBootstrapMode ? brandInk : theme.colors.text}
+                                        style={{ fontSize: 12.5 }}
+                                    />
                                 </Pressable>
                             </View>
 
@@ -1095,15 +1094,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                                 backgroundColor: active ? `${brandInk}18` : theme.colors.surfaceHigh,
                                             }}
                                         >
-                                            <Text
-                                                style={{
-                                                    fontSize: 12.5,
-                                                    fontWeight: active ? '600' : '500',
-                                                    color: active ? brandInk : theme.colors.text,
-                                                }}
-                                            >
-                                                {zh ? preset.labelZh : preset.labelEn}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={zh ? preset.labelZh : preset.labelEn}
+                                                active={active}
+                                                inactiveWeight="medium"
+                                                activeWeight="semiBold"
+                                                color={active ? brandInk : theme.colors.text}
+                                                style={{ fontSize: 12.5 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}
@@ -1213,9 +1211,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                                 backgroundColor: active ? `${brandInk}18` : theme.colors.surfaceHigh,
                                             }}
                                         >
-                                            <Text style={{ fontSize: 12.5, fontWeight: active ? '600' : '500', color: active ? brandInk : theme.colors.text }}>
-                                                {zh ? opt.zh : opt.en}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={zh ? opt.zh : opt.en}
+                                                active={active}
+                                                inactiveWeight="medium"
+                                                activeWeight="semiBold"
+                                                color={active ? brandInk : theme.colors.text}
+                                                style={{ fontSize: 12.5 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}
@@ -1304,9 +1307,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                                 backgroundColor: active ? `${brandInk}18` : theme.colors.surfaceHigh,
                                             }}
                                         >
-                                            <Text style={{ fontSize: 12.5, fontWeight: active ? '600' : '500', color: active ? brandInk : theme.colors.text }}>
-                                                {zh ? tab.zh : tab.en}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={zh ? tab.zh : tab.en}
+                                                active={active}
+                                                inactiveWeight="medium"
+                                                activeWeight="semiBold"
+                                                color={active ? brandInk : theme.colors.text}
+                                                style={{ fontSize: 12.5 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}
@@ -1710,9 +1718,14 @@ export function HostNetworkEnvDialog({ onClose, initialMachineId }: HostNetworkE
                                                     backgroundColor: active ? `${brandInk}18` : theme.colors.surfaceHigh,
                                                 }}
                                             >
-                                                <Text style={{ fontSize: 12, fontWeight: active ? '600' : '500', color: active ? brandInk : theme.colors.text }}>
-                                                    {plat.label}
-                                                </Text>
+                                                <StableTabLabel
+                                                    label={plat.label}
+                                                    active={active}
+                                                    inactiveWeight="medium"
+                                                    activeWeight="semiBold"
+                                                    color={active ? brandInk : theme.colors.text}
+                                                    style={{ fontSize: 12 }}
+                                                />
                                             </Pressable>
                                         );
                                     })}

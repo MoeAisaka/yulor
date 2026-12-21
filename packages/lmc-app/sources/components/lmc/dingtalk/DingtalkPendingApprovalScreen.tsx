@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { APP_NAME } from '@/brand';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Typography } from '@/constants/Typography';
@@ -213,9 +214,12 @@ export const DingtalkPendingApprovalScreen = React.memo(function DingtalkPending
                                         : (pressed ? theme.colors.surfacePressed : theme.colors.surface),
                                 })}
                             >
-                                <Text style={{ fontSize: 12, color: active ? tokens.accentInk : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
-                                    {getLanguageNativeName(code)}
-                                </Text>
+                                <StableTabLabel
+                                    label={getLanguageNativeName(code)}
+                                    active={active}
+                                    color={active ? tokens.accentInk : theme.colors.text}
+                                    style={{ fontSize: 12 }}
+                                />
                             </Pressable>
                         );
                     })}

@@ -69,7 +69,7 @@ function Pulse({ liveness }: { liveness: TurnLiveness }) {
     );
 }
 
-function StopButton({ sessionId }: { sessionId: string }) {
+function StopButton({ sessionId, workerIds }: { sessionId: string; workerIds: readonly string[] }) {
     const { theme } = useUnistyles();
     const [confirming, setConfirming] = React.useState(false);
     React.useEffect(() => {
@@ -89,9 +89,21 @@ function StopButton({ sessionId }: { sessionId: string }) {
                 // The one action here that can lose work, so it asks once.
                 if (!confirming) { setConfirming(true); return; }
                 setConfirming(false);
-                void sessionAbort(sessionId).catch((error) => {
+                const sessions = storage.getState().sessions ?? {};
+                const reportErr = (error: unknown) => {
                     void import('./Toast').then((m) => m.showToast(error instanceof Error ? error.message : String(error), 'error')).catch(() => {});
-                });
+                };
+                void sessionAbort(sessionId).catch(reportErr);
+                // Also cascade abort to active child workers bound to this Hub so stopping
+                // from the inline status strip never leaves child agents running behind.
+                const seen = new Set<string>([sessionId]);
+                for (const workerId of workerIds) {
+                    if (!workerId || seen.has(workerId)) continue;
+                    seen.add(workerId);
+                    if (sessions[workerId]) {
+                        void sessionAbort(workerId).catch(() => {});
+                    }
+                }
             }}
             style={({ pressed }) => ({ height: 24, justifyContent: 'center', paddingHorizontal: 8, borderRadius: 8, backgroundColor: lmcColors(theme).subtle, opacity: pressed ? 0.7 : 1 })}
         >
@@ -146,7 +158,22 @@ function RunningTurnRow({ sessionId, maxWidth }: { sessionId: string; maxWidth?:
                 <Text testID="turn-liveness-text" numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}>{text}</Text>
             </View>
             {liveness.since !== null && <Elapsed since={liveness.since} color={theme.colors.textSecondary} />}
-            {canStop && <StopButton sessionId={sessionId} />}
+            {canStop && (
+                <StopButton
+                    sessionId={sessionId}
+                    workerIds={[
+                        ...workers.map((w) => w.sessionId),
+                        ...(session.metadata?.orchestration?.role === 'hub'
+                            ? session.metadata.orchestration.workers
+                                .filter((b) => {
+                                    const ws = storage.getState().sessions?.[b.sessionId];
+                                    return Boolean(ws?.active && ws?.thinking);
+                                })
+                                .map((b) => b.sessionId)
+                            : []),
+                    ]}
+                />
+            )}
         </View>
     );
 }

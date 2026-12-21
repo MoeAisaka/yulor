@@ -31,6 +31,7 @@ import {
     type WorkerCardReportRecord,
     type WorkerCardReviewRecord,
 } from './hubWorkerCardIndex';
+import { resolveInlineWorkerExecutionState } from '@/utils/lmc/hubWorkerActivity';
 import { installLmcRainbow } from '@/utils/lmcRainbow';
 import { showToast } from './Toast';
 import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
@@ -153,6 +154,7 @@ export function InlineWorkerRunCard({
     const [showTools, setShowTools] = React.useState(false);
     const [showBrief, setShowBrief] = React.useState(false);
     const [stopping, setStopping] = React.useState(false);
+    const [stoppedLocally, setStoppedLocally] = React.useState(false);
 
     // Resolve cached worker metadata & board status from the Hub.
     const hubOrch = hubSession?.metadata?.orchestration;
@@ -194,14 +196,34 @@ export function InlineWorkerRunCard({
         [effectiveDispatchAt, nextDispatchAt, workerMessages],
     );
 
+    React.useEffect(() => {
+        if (workerSession?.thinking) setStoppedLocally(false);
+    }, [workerSession?.thinking]);
+
+    React.useEffect(() => {
+        setStoppedLocally(false);
+    }, [effectiveDispatchAt]);
+
+    // Tick elapsed duration every second only while actively working (re-evaluates quiet fallback too).
+    const [now, setNow] = React.useState(() => Date.now());
     const isArchived = workerSession ? (isSessionArchived(workerSession) || !workerSession.active) : (effectiveBoardState === 'accepted');
     const isSettledAttempt = Boolean(latestReview)
         || Boolean(latestReport)
         || Boolean(boardEntry && boardEntry.attempt > cardAttempt);
-    const isWorking = !isArchived && !isSettledAttempt && (effectiveBoardState === 'dispatched' || Boolean(workerSession?.thinking));
+    const { isWorking, isStopped, endedAt: stoppedEndedAt } = resolveInlineWorkerExecutionState({
+        workerSession,
+        isArchived,
+        isSettledAttempt,
+        effectiveBoardState,
+        effectiveDispatchAt,
+        firstActivityAt: activity.firstActivityAt,
+        lastActivityAt: activity.lastActivityAt,
+        stoppedLocally,
+        now,
+    });
 
     // One visual state only: the composer-identical perimeter marquee while the
-    // worker is actually running. A finished card is simply still.
+    // worker is actually running. A finished or stopped card is simply still.
     // Hydrate worker messages when expanded (or while running so live summary stays fresh).
     React.useEffect(() => {
         if (!workerId) return;
@@ -210,8 +232,6 @@ export function InlineWorkerRunCard({
         }
     }, [expanded, isWorking, workerId]);
 
-    // Tick elapsed duration every second only while actively working.
-    const [now, setNow] = React.useState(() => Date.now());
     React.useEffect(() => {
         if (!isWorking) return;
         setNow(Date.now());
@@ -234,7 +254,7 @@ export function InlineWorkerRunCard({
     const startMs = activity.firstActivityAt ?? effectiveDispatchAt;
     const endMs = isWorking
         ? now
-        : (activity.lastActivityAt ?? latestReport?.createdAt ?? boardEntry?.updatedAt ?? startMs);
+        : (stoppedEndedAt ?? activity.lastActivityAt ?? latestReport?.createdAt ?? boardEntry?.updatedAt ?? startMs);
     const elapsedMs = startMs > 0 ? Math.max(0, endMs - startMs) : 0;
     const elapsedText = startMs > 0 ? formatWorkerElapsed(elapsedMs, isZh) : '';
 
@@ -252,13 +272,14 @@ export function InlineWorkerRunCard({
         () => formatWorkerLiveVoice({
             activity,
             isWorking,
+            isStopped,
             isArchived,
             boardState: effectiveBoardState,
             goalPreview,
             reportSummary: reportSummaryForVoice,
             isZh,
         }),
-        [activity, effectiveBoardState, goalPreview, isArchived, isWorking, isZh, reportSummaryForVoice],
+        [activity, effectiveBoardState, goalPreview, isArchived, isStopped, isWorking, isZh, reportSummaryForVoice],
     );
 
     const toolSummaryText = formatWorkerToolSummary(activity.toolCounts, isZh);
@@ -266,7 +287,7 @@ export function InlineWorkerRunCard({
     const attemptFootItem = cardAttempt > 1 ? (isZh ? `第 ${cardAttempt} 次` : `Attempt ${cardAttempt}`) : '';
     const footMetaItems = [modelLabel, elapsedText, compactToolCount, attemptFootItem].filter(Boolean);
 
-    type DeskStatusKind = 'working' | 'accepted' | 'archived' | 'done' | 'rework' | 'blocked' | 'failed' | 'dispatched';
+    type DeskStatusKind = 'working' | 'stopped' | 'accepted' | 'archived' | 'done' | 'rework' | 'blocked' | 'failed' | 'dispatched';
     const statusMeta: { kind: DeskStatusKind; label: string; bg: string; fg: string } = (() => {
         if (isWorking) {
             return {
@@ -312,6 +333,14 @@ export function InlineWorkerRunCard({
                 fg: theme.colors.textSecondary,
             };
         }
+        if (isStopped) {
+            return {
+                kind: 'stopped',
+                label: isZh ? '已停止' : 'Stopped',
+                bg: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)',
+                fg: theme.colors.textSecondary,
+            };
+        }
         return {
             kind: 'dispatched',
             label: isZh ? '已派发' : 'Dispatched',
@@ -333,6 +362,7 @@ export function InlineWorkerRunCard({
         setStopping(true);
         try {
             await sessionAbort(workerId);
+            setStoppedLocally(true);
             showToast(isZh ? '已向执行节点发送停止指令' : 'Stop signal sent to worker', 'info');
         } catch {
             showToast(isZh ? '发送停止指令失败' : 'Failed to stop worker', 'error');
@@ -389,7 +419,7 @@ export function InlineWorkerRunCard({
                 ]}
             >
 
-                <Pressable dataSet={{ yulorHover: 'inset' }}
+                <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={isZh ? `${identity.dutyLabel}，${statusMeta.label}` : `${identity.dutyLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
@@ -397,6 +427,9 @@ export function InlineWorkerRunCard({
                     onPress={() => setExpanded((v) => !v)}
                     style={({ pressed }) => [
                         styles.deskHead,
+                        expanded
+                            ? { borderTopLeftRadius: 15, borderTopRightRadius: 15, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                            : { borderRadius: 15 },
                         Platform.OS === 'web' && ({ position: 'relative', zIndex: 2, transform: 'translateZ(0)' } as any),
                         pressed && { opacity: 0.82 },
                     ]}
@@ -927,14 +960,20 @@ export function MailBlock({ text, sessionId }: { text: string; sessionId?: strin
         <View>
             <InterSessionFromLine />
             <View {...{ dataSet: { lmcMail: 'message' } }} testID="inter-session-card" style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-                <Pressable dataSet={{ yulorHover: 'inset' }}
+                <Pressable
                     testID={expanded ? 'mail-card-head' : 'mail-card-collapsed'}
                     accessibilityRole="button"
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     accessibilityLabel={[label, duty, title || mail.who].filter(Boolean).join(' · ')}
                     onPress={() => setExpanded((v) => !v)}
-                    style={({ pressed }) => [expanded ? styles.compactHead : styles.compactCollapsed, pressed && { opacity: 0.78 }]}
+                    style={({ pressed }) => [
+                        expanded ? styles.compactHead : styles.compactCollapsed,
+                        expanded
+                            ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                            : { borderRadius: 11 },
+                        pressed && { opacity: 0.78 },
+                    ]}
                 >
                     <View style={styles.compactHeadRow}>
                         <View style={styles.compactHeadLeft}>
@@ -1031,13 +1070,19 @@ function CompactEnvelopeCard({
     return (
         <View {...{ dataSet: { lmcMail: envelope.kind } }} style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
             {/* One Pressable covers the whole collapsed card, so hover/press lights it uniformly with no seam. */}
-            <Pressable dataSet={{ yulorHover: 'inset' }}
+            <Pressable
                 testID={expanded ? 'compact-envelope-head' : 'compact-envelope-collapsed'}
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
                 aria-expanded={expanded}
                 onPress={() => setExpanded((v) => !v)}
-                style={({ pressed }) => [expanded ? styles.compactHead : styles.compactCollapsed, pressed && { opacity: 0.78 }]}
+                style={({ pressed }) => [
+                    expanded ? styles.compactHead : styles.compactCollapsed,
+                    expanded
+                        ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                        : { borderRadius: 11 },
+                    pressed && { opacity: 0.78 },
+                ]}
             >
                 <View style={styles.compactHeadRow}>
                     <View style={styles.compactHeadLeft}>

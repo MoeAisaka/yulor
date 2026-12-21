@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { uiStableGutter } from '@/components/ui/tokens';
 import { useDialogInset } from './settings/flatSettings';
@@ -374,15 +375,12 @@ export function MemberDetailView({
                                                 opacity: !activeRole && roleDisabled ? 0.45 : pressed ? 0.72 : 1,
                                             })}
                                         >
-                                            <Text
-                                                style={{
-                                                    fontSize: 13, lineHeight: 18,
-                                                    color: activeRole ? theme.colors.text : theme.colors.textSecondary,
-                                                    ...Typography.default(activeRole ? 'semiBold' : 'regular'),
-                                                }}
-                                            >
-                                                {memberRoleLabel(nextRole)}
-                                            </Text>
+                                            <StableTabLabel
+                                                label={memberRoleLabel(nextRole)}
+                                                active={activeRole}
+                                                color={activeRole ? theme.colors.text : theme.colors.textSecondary}
+                                                style={{ fontSize: 13, lineHeight: 18 }}
+                                            />
                                         </Pressable>
                                     );
                                 })}

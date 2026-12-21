@@ -1,4 +1,5 @@
 import { resolveSessionSendIntent } from '@/sync/sessionState';
+import { CLUSTER_MIN_AGENT_VERSION } from '@/utils/lmc/clusterNewSession';
 import { computeOlderPaginationResult, findMinServerSeq, runOlderMessagesScan } from './olderMessagesPagination';
 import { isMatchingQueueReceipt, isMatchingQueuedPromptMessage } from './queueReceiptRecovery';
 import { visibleTranscriptMessages } from './queuedMessageVisibility';
@@ -976,7 +977,7 @@ class Sync {
                         ? state.sharedMachines.find((m) => m.id === session.metadata?.machineId)
                         : undefined;
                     const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
-                        ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
+                        ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion || CLUSTER_MIN_AGENT_VERSION, homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
                         : undefined);
                     const resolved = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta, getSessionPolicyContext(session.metadata));
                     const intent = resolveSessionSendIntent(session, options?.nativeQuestionAnswer ? 'native-answer' : (options?.source ?? 'chat'), options?.intent);
@@ -1023,7 +1024,7 @@ class Sync {
                 ? state.sharedMachines.find((m) => m.id === session.metadata?.machineId)
                 : undefined;
             const effectiveMachineMeta = ownMachineMeta ?? (sharedMachineFallback?.modelCatalogs
-                ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion ?? '', homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
+                ? ({ host: sharedMachineFallback.name, platform: sharedMachineFallback.platform, happyCliVersion: sharedMachineFallback.agentVersion || CLUSTER_MIN_AGENT_VERSION, homeDir: '', happyHomeDir: '', modelDiscovery: true, modelCatalogs: sharedMachineFallback.modelCatalogs } as any)
                 : undefined);
             modeMeta = resolveMessageModeMeta(session, state.settings, effectiveMachineMeta, getSessionPolicyContext(session.metadata));
         } catch (error) {

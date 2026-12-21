@@ -12,6 +12,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { YulorIcon, type YulorIconName } from './YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from './lmcColors';
@@ -498,16 +499,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     size={13.5}
                                     color={active ? colors.brandInk : theme.colors.textSecondary}
                                 />
-                                <Text
-                                    numberOfLines={1}
-                                    style={{
-                                        fontSize: 12.5,
-                                        color: active ? theme.colors.text : theme.colors.textSecondary,
-                                        ...Typography.default(active ? 'semiBold' : 'regular'),
-                                    }}
-                                >
-                                    {tab.label}
-                                </Text>
+                                <StableTabLabel
+                                    label={tab.label}
+                                    active={active}
+                                    color={active ? theme.colors.text : theme.colors.textSecondary}
+                                    style={{ fontSize: 12.5 }}
+                                />
                             </Pressable>
                         );
                     })}
@@ -574,16 +571,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             : {}),
                                     }}
                                 >
-                                    <Text
-                                        style={{
-                                            fontSize: 12,
-                                            lineHeight: 16,
-                                            color: active ? colors.brandInk : theme.colors.textSecondary,
-                                            ...Typography.default(active ? 'semiBold' : 'regular'),
-                                        }}
-                                    >
-                                        {zh ? tab.labelZh : tab.labelEn}
-                                    </Text>
+                                    <StableTabLabel
+                                        label={zh ? tab.labelZh : tab.labelEn}
+                                        active={active}
+                                        color={active ? colors.brandInk : theme.colors.textSecondary}
+                                        style={{ fontSize: 12, lineHeight: 16 }}
+                                    />
                                 </Pressable>
                             );
                         })}
@@ -724,16 +717,12 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                             ...(Platform.OS !== 'web' && active && !theme.dark ? lmcElevation(theme, 1) : {}),
                                         }}
                                     >
-                                        <Text
-                                            numberOfLines={1}
-                                            style={{
-                                                fontSize: 12,
-                                                color: active ? theme.colors.text : theme.colors.textSecondary,
-                                                ...Typography.default(active ? 'semiBold' : 'regular'),
-                                            }}
-                                        >
-                                            {zh ? m.labelZh : m.labelEn}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={zh ? m.labelZh : m.labelEn}
+                                            active={active}
+                                            color={active ? theme.colors.text : theme.colors.textSecondary}
+                                            style={{ fontSize: 12 }}
+                                        />
                                     </Pressable>
                                 );
                             })}

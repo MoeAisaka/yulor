@@ -397,7 +397,7 @@ export function MemberPolicyFields({
     const chipTextStyle = (selected: boolean, compact = false) => ({
         fontSize: compact ? 11.2 : 11.5,
         lineHeight: compact ? 16 : 16,
-        fontWeight: (selected ? '600' : '500') as '600' | '500',
+        fontWeight: '500' as const,
         color: selected ? tokens.accentInk : theme.colors.textSecondary,
     });
 

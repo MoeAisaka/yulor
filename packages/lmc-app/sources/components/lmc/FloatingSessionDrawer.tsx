@@ -21,16 +21,22 @@ import { openReviewQueueDialog } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting } from '@/sync/storage';
 import { openReflectDialog } from './ReflectDialog';
+import { openWiki } from './wiki/WikiDialog';
 import { useSessionDrawer } from './sessionDrawerStore';
 import { refreshAdminSharingOverviewIfStale } from '@/sync/adminSharingOverview';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
-import { t } from '@/text';
+import { touchTarget } from '@/components/ui/tokens';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 const DRAWER_MARGIN = 12;
 const DRAWER_MAX_WIDTH = 326;
 const OPEN_MS = 260;
-const HEADER_ACTION_SIZE = 30;
-const HEADER_ACTION_GAP = 2;
+const HEADER_ACTION_SIZE = 28;
+const HEADER_ACTION_GAP = 0;
+// Five buttons sit edge to edge here, so each one's touch area only grows up and down.
+const HEADER_TOUCH_TARGET = touchTarget(HEADER_ACTION_SIZE, HEADER_ACTION_GAP);
+/** Narrower drawers keep the name and drop the tier badge, which the account menu also has. */
+const BADGE_MIN_PANEL_WIDTH = 288;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2000 },
@@ -50,7 +56,7 @@ const styles = StyleSheet.create((theme) => ({
     brandRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
+        gap: 6,
         paddingLeft: 4,
         paddingRight: 2,
         height: 36,
@@ -71,7 +77,7 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
-    // Packed like the desktop sidebar's, so the fourth button does not squeeze the brand.
+    // Packed like the desktop sidebar's, so the fifth button does not squeeze the brand.
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -177,10 +183,12 @@ export const FloatingSessionDrawer = React.memo(() => {
                         <YulorLogoEasterEgg size={24} borderRadius={7} />
                         <View style={styles.brandIdentity}>
                             <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
-                            <YulorTierBrandBadge
-                                testID="drawer-yulor-tier-badge"
-                                onPress={() => { close(); openYulorTierDialog(); }}
-                            />
+                            {panelWidth >= BADGE_MIN_PANEL_WIDTH ? (
+                                <YulorTierBrandBadge
+                                    testID="drawer-yulor-tier-badge"
+                                    onPress={() => { close(); openYulorTierDialog(); }}
+                                />
+                            ) : null}
                         </View>
                         <View style={styles.headerActions}>
                             <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
@@ -189,6 +197,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.workspace.routinesTitle')}
                                 onPress={() => { close(); openScheduledRoutines(); }}
+                                {...HEADER_TOUCH_TARGET}
                                 style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
                             >
                                 <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
@@ -205,9 +214,20 @@ export const FloatingSessionDrawer = React.memo(() => {
                                 accessibilityRole="button"
                                 accessibilityLabel={t('lmc.workspace.reflectTitle')}
                                 onPress={() => { close(); openReflectDialog(); }}
+                                {...HEADER_TOUCH_TARGET}
                                 style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
                             >
                                 <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <Pressable
+                                testID="drawer-wiki-button"
+                                accessibilityRole="button"
+                                accessibilityLabel={isChineseLanguage(getCurrentLanguage()) ? '使用指南' : 'Yulor Wiki'}
+                                onPress={() => { close(); openWiki(); }}
+                                {...HEADER_TOUCH_TARGET}
+                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
+                            >
+                                <Ionicons name="book-outline" size={16} color={theme.colors.textSecondary} />
                             </Pressable>
                         </View>
                     </View>
@@ -238,6 +258,7 @@ const DrawerReviewQueueButton = React.memo(function DrawerReviewQueueButton({ on
             accessibilityRole="button"
             accessibilityLabel={t('lmc.workspace.reviewQueueTitle')}
             onPress={onOpen}
+            {...HEADER_TOUCH_TARGET}
             style={({ pressed }) => [styles.headerAction, { position: 'relative', opacity: pressed ? 0.6 : 0.85 }]}
         >
             <Ionicons

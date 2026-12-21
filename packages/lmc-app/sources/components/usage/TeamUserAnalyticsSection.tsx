@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
@@ -202,9 +203,12 @@ function UsageSegmented<T extends string>({ value, options, onChange, testIDPref
                             backgroundColor: active ? palette.thumb : 'transparent',
                         }}
                     >
-                        <Text style={{ ...uiSegmented.textSm, fontWeight: active ? '600' : '400', color: active ? theme.colors.text : theme.colors.textSecondary }}>
-                            {option.label}
-                        </Text>
+                        <StableTabLabel
+                            label={option.label}
+                            active={active}
+                            color={active ? theme.colors.text : theme.colors.textSecondary}
+                            style={uiSegmented.textSm}
+                        />
                     </Pressable>
                 );
             })}
@@ -519,11 +523,17 @@ export function TeamUserAnalyticsSection({
                             overflow: 'hidden',
                         }}
                     >
-                        <Pressable dataSet={{ yulorHover: 'inset' }}
+                        <Pressable
                             accessibilityRole="button"
                             accessibilityState={{ expanded }}
                             onPress={() => setExpandedAccountId(expanded ? null : user.accountId)}
-                            style={{ padding: 12, gap: 8 }}
+                            style={{
+                                padding: 12,
+                                gap: 8,
+                                ...(expanded
+                                    ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                                    : { borderRadius: 11 }),
+                            }}
                         >
                             {/* Header row: user identity + core KPI pills */}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 10, columnGap: 12 }}>

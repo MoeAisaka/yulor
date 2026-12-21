@@ -169,12 +169,17 @@ export function TeamDepartmentUsageView({
                         }}
                     >
                         <Pressable
-                            dataSet={{ yulorHover: 'inset' }}
                             accessibilityRole="button"
                             accessibilityLabel={card.path}
                             accessibilityState={{ expanded }}
                             onPress={() => setExpandedKey(expanded ? null : card.key)}
-                            style={{ padding: 12, gap: 8 }}
+                            style={{
+                                padding: 12,
+                                gap: 8,
+                                ...(expanded
+                                    ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                                    : { borderRadius: 11 }),
+                            }}
                         >
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 10, columnGap: 12 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>

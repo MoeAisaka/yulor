@@ -16,6 +16,42 @@ export type MarketplaceCategory =
     | 'productivity'
     | 'custom';
 
+export type MarketplaceAudienceMode = 'all' | 'targeted';
+
+/** `targeted` with nothing chosen applies to nobody. Exclusions win over both lists. */
+export interface MarketplaceAudience {
+    mode: MarketplaceAudienceMode;
+    /** A department covers every department below it. */
+    deptIds: string[];
+    accountIds: string[];
+    excludeAccountIds: string[];
+}
+
+export interface MarketplaceAudienceDepartmentOption {
+    corpId: string;
+    deptId: string;
+    name: string;
+    parentId: string | null;
+    memberCount: number;
+}
+
+export interface MarketplaceAudienceMemberOption {
+    id: string;
+    username: string | null;
+    displayName: string;
+    role: 'admin' | 'co_admin' | 'member';
+    enabled: boolean;
+    /** The member's departments and all departments above them. */
+    deptIds: string[];
+    deptPath: string | null;
+    topDeptName: string | null;
+}
+
+export interface MarketplaceAudienceOptionsResponse {
+    departments: MarketplaceAudienceDepartmentOption[];
+    members: MarketplaceAudienceMemberOption[];
+}
+
 export type McpTransport = 'builtin' | 'http' | 'sse' | 'stdio';
 
 export interface MarketplaceFieldSpec {
@@ -141,6 +177,10 @@ export interface MarketplaceItemView {
     icon: string;
     docsUrl?: string;
     policy: MarketplacePolicy;
+    /** Missing on servers without audiences, and then the item is for everyone. */
+    audience?: MarketplaceAudience;
+    /** Whether the signed-in account is in the audience. */
+    audienceMatched?: boolean;
     coreLocked: boolean;
     requiresAdminGrant?: boolean;
     enabled: boolean;
@@ -287,6 +327,7 @@ export interface CustomItemPayload {
     icon?: string;
     docsUrl?: string;
     policy?: MarketplacePolicy;
+    audience?: MarketplaceAudience;
     enabled?: boolean;
     mcp?: MarketplaceMcpSpec;
     skill?: MarketplaceSkillSpec;
@@ -559,10 +600,20 @@ export const renderMarketplaceWorkflow = (itemIdOrSlug: string, inputs: Record<s
         { method: 'POST', body: JSON.stringify({ inputs }) },
     );
 
-export const setAdminMarketplacePolicy = (itemId: string, policy: MarketplacePolicy) =>
+export const setAdminMarketplacePolicy = (itemId: string, policy: MarketplacePolicy, audience?: MarketplaceAudience) =>
     tracked(accountRequest<{ itemId: string; policy: MarketplacePolicy; revision: number } & MarketplaceRevisions>(
         `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/policy`,
-        { method: 'PUT', body: JSON.stringify({ policy }) },
+        { method: 'PUT', body: JSON.stringify({ policy, ...(audience ? { audience } : {}) }) },
+    ), true);
+
+/** Departments and members an admin can aim an item at. */
+export const fetchAdminMarketplaceAudienceOptions = () =>
+    accountRequest<MarketplaceAudienceOptionsResponse>('/v1/lmc/marketplace/admin/audience-options');
+
+export const setAdminMarketplaceAudience = (itemId: string, audience: MarketplaceAudience) =>
+    tracked(accountRequest<{ itemId: string; audience: MarketplaceAudience; revision: number } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/audience`,
+        { method: 'PUT', body: JSON.stringify({ audience }) },
     ), true);
 
 export const createAdminMarketplaceItem = (payload: CustomItemPayload) =>

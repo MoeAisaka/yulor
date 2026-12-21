@@ -11,6 +11,7 @@ import {
     PromptOptimizeInputSchema,
 } from './promptHelper';
 import {
+    AdminAudiencePatchSchema,
     AdminPolicyPatchSchema,
     AiPersonalizationPatchSchema,
     CommunityLikeInputSchema,
@@ -27,6 +28,7 @@ import {
     SAFE_SECRET_KEY_RE,
     SubscriptionPatchSchema,
     WorkflowRenderInputSchema,
+    type AccountAudienceContext,
 } from './types';
 
 export interface MarketplaceMemberSummary {
@@ -37,11 +39,37 @@ export interface MarketplaceMemberSummary {
     createdAt: number;
 }
 
+export interface MarketplaceAudienceDepartmentOption {
+    corpId: string;
+    deptId: string;
+    name: string;
+    parentId: string | null;
+    memberCount: number;
+}
+
+export interface MarketplaceAudienceMemberOption {
+    id: string;
+    username: string | null;
+    displayName: string;
+    role: AccountRole;
+    enabled: boolean;
+    deptIds: string[];
+    deptPath: string | null;
+    topDeptName: string | null;
+}
+
 export interface MarketplaceRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     loadAccountIdentity?: (userId: string) => Promise<MarketplaceRuntimeIdentity | null>;
+    /** Directory + override department IDs (including ancestors) used for audience matching. */
+    loadAccountAudienceContext?: (userId: string) => Promise<AccountAudienceContext | null>;
+    /** Department tree + members with their department ancestor chains for the admin audience picker. */
+    listAudienceOptions?: () => Promise<{
+        departments: MarketplaceAudienceDepartmentOption[];
+        members: MarketplaceAudienceMemberOption[];
+    }>;
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     /** Display name and top-level department shown next to an item the account shares with the team. */
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
@@ -230,42 +258,60 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             }
         };
 
+        const loadAudienceCtx = async (userId: string): Promise<AccountAudienceContext | null> => {
+            if (!deps.loadAccountAudienceContext) return null;
+            try {
+                return await deps.loadAccountAudienceContext(userId);
+            } catch {
+                return null;
+            }
+        };
+
         // ── Member & Admin Sanitized Marketplace APIs (Zero plaintext secrets) ──
 
         scope.get('/v1/lmc/marketplace', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
-            return marketplaceStore.getView(actor.id, actor.role);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.getView(actor.id, actor.role, audienceCtx);
         });
 
         scope.get('/v1/lmc/marketplace/revisions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
+            const groupSafeOnly = isGroupBotSession(actor);
             let identity: MarketplaceRuntimeIdentity | null = null;
-            if (deps.loadAccountIdentity) {
+            if (!groupSafeOnly && deps.loadAccountIdentity) {
                 try {
                     identity = await deps.loadAccountIdentity(actor.id);
                 } catch {
                     identity = null;
                 }
             }
-            return marketplaceStore.getRevisions(actor.id, actor.role, identity, isGroupBotSession(actor) ? { groupSafeOnly: true } : undefined);
+            const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
+            return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
+                ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+            });
         });
 
         scope.get('/v1/lmc/marketplace/personalization', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
-            return marketplaceStore.getPersonalization(actor.id, actor.role);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.getPersonalization(actor.id, actor.role, audienceCtx);
         });
 
         scope.put('/v1/lmc/marketplace/personalization', { bodyLimit: 16 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const patch = parse(AiPersonalizationPatchSchema, req.body ?? {});
-            return marketplaceStore.updatePersonalization(actor.id, actor.role, patch);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.updatePersonalization(actor.id, actor.role, patch, audienceCtx);
         });
 
         scope.put('/v1/lmc/marketplace/items/:id/subscription', { bodyLimit: 64 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(SubscriptionPatchSchema, req.body ?? {});
-            const item = marketplaceStore.updateSubscription(actor.id, actor.role, id, patch);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const item = marketplaceStore.updateSubscription(actor.id, actor.role, id, patch, audienceCtx);
             return { item };
         });
 
@@ -281,7 +327,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     identity = null;
                 }
             }
-            const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity, audienceCtx);
             return probeMarketplaceMcpItem(target);
         });
 
@@ -361,14 +408,16 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const body = parse(WorkflowRenderInputSchema, req.body ?? {});
-            return marketplaceStore.renderWorkflow(actor.id, actor.role, id, body.inputs);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.renderWorkflow(actor.id, actor.role, id, body.inputs, audienceCtx);
         });
 
         // ── Beginner Prompt Suggestions & Prompt Optimizer ───────────────────
 
         scope.get('/v1/lmc/marketplace/prompt-suggestions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
-            const view = marketplaceStore.getView(actor.id, actor.role);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const view = marketplaceStore.getView(actor.id, actor.role, audienceCtx);
             const enabledMcpNames = view.items
                 .filter((i) => i.kind === 'mcp' && i.enabled && i.mcp?.serverName)
                 .map((i) => i.mcp!.serverName);
@@ -405,20 +454,64 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { members };
         });
 
-        scope.put('/v1/lmc/marketplace/admin/items/:id/policy', { bodyLimit: 4096 }, async (req) => {
+        scope.get('/v1/lmc/marketplace/admin/audience-options', async (req) => {
+            await requireMarketplaceManager(req);
+            if (deps.listAudienceOptions) {
+                return deps.listAudienceOptions();
+            }
+            const allMembers = deps.listTeamAccounts ? await deps.listTeamAccounts() : [];
+            return {
+                departments: [],
+                members: allMembers.map((m) => ({
+                    id: m.id,
+                    username: m.username,
+                    displayName: m.username?.trim() || m.id,
+                    role: m.role,
+                    enabled: m.enabled,
+                    deptIds: [],
+                    deptPath: null,
+                    topDeptName: null,
+                })),
+            };
+        });
+
+        scope.put('/v1/lmc/marketplace/admin/items/:id/policy', { bodyLimit: 16 * 1024 }, async (req) => {
             const actor = await requireMarketplaceManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             if (actor.role !== 'admin' && marketplaceStore.requiresFullAdminGrant(id)) {
                 throw new AccessError(403, 'admin_required', '宿主机桌面控制策略仅限管理员修改');
             }
-            const { policy } = parse(AdminPolicyPatchSchema, req.body);
-            const result = marketplaceStore.setAdminItemPolicy(id, policy);
+            const { policy, audience } = parse(AdminPolicyPatchSchema, req.body);
+            const result = marketplaceStore.setAdminItemPolicy(id, policy, audience, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.policy.update',
-                detail: { itemId: id, policy },
+                detail: { itemId: id, policy, ...(result.audience ? { audience: result.audience } : {}) },
             });
-            return result;
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const revisions = marketplaceStore.getRevisions(actor.id, actor.role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
+            return { ...result, hotRevision: revisions.hotRevision, mcpRevision: revisions.mcpRevision };
+        });
+
+        scope.put('/v1/lmc/marketplace/admin/items/:id/audience', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireMarketplaceManager(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const { audience } = parse(AdminAudiencePatchSchema, req.body);
+            const result = marketplaceStore.setAdminItemAudience(id, audience, actor.role);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.audience.update',
+                detail: {
+                    itemId: id,
+                    mode: result.audience.mode,
+                    deptCount: result.audience.deptIds.length,
+                    accountCount: result.audience.accountIds.length,
+                    excludeCount: result.audience.excludeAccountIds.length,
+                },
+            });
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const revisions = marketplaceStore.getRevisions(actor.id, actor.role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
+            return { ...result, hotRevision: revisions.hotRevision, mcpRevision: revisions.mcpRevision };
         });
 
         scope.post('/v1/lmc/marketplace/admin/items', { bodyLimit: 512 * 1024 }, async (req) => {
@@ -428,9 +521,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 action: 'marketplace.catalog.create',
-                detail: { itemId: created.id, kind: created.kind, policy: created.policy },
+                detail: { itemId: created.id, kind: created.kind, policy: created.policy, audienceMode: created.audience?.mode ?? 'all' },
             });
-            return { item: marketplaceStore.getView(actor.id, actor.role).items.find((i) => i.id === created.id) };
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return { item: marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === created.id) };
         });
 
         scope.patch('/v1/lmc/marketplace/admin/items/:id', { bodyLimit: 512 * 1024 }, async (req) => {
@@ -443,7 +537,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 action: 'marketplace.catalog.update',
                 detail: { itemId: id },
             });
-            return { item: marketplaceStore.getView(actor.id, actor.role).items.find((i) => i.id === id) };
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return { item: marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === id) };
         });
 
         scope.delete('/v1/lmc/marketplace/admin/items/:id', async (req) => {
@@ -466,7 +561,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const target = await deps.loadAccountRole(targetId);
             if (!target) throw new AccessError(404, 'not_found', '成员账号不存在');
             assertCanManageTargetMember(actor, target);
-            return marketplaceStore.getMemberManagedState(target.id);
+            const audienceCtx = await loadAudienceCtx(target.id);
+            return marketplaceStore.getMemberManagedState(target.id, audienceCtx);
         });
 
         scope.put('/v1/lmc/accounts/:id/marketplace-managed/items/:itemId', { bodyLimit: 64 * 1024 }, async (req) => {
@@ -565,7 +661,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     identity = null;
                 }
             }
-            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, groupSafeOnly ? { groupSafeOnly: true } : undefined);
+            const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
+            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
+                ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+            });
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {

@@ -199,14 +199,27 @@ export const lanCompanionSchema = {
 };
 
 export const adminManageMarketplaceSchema = {
-    action: z.enum(['set_policy', 'create_team_item', 'update_team_item', 'delete_team_item'])
-        .describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/default_on/optional/disabled policies or create/update/delete team catalog items.'),
+    action: z.enum([
+        'set_policy',
+        'set_audience',
+        'list_audience_options',
+        'create_team_item',
+        'update_team_item',
+        'delete_team_item',
+    ]).describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/default_on/optional/disabled policies, configure department/member audience targeting, list available audience departments/members, or create/update/delete team catalog items.'),
     item_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()
-        .describe('Marketplace item ID (required for set_policy, update_team_item, delete_team_item).'),
+        .describe('Marketplace item ID (required for set_policy, set_audience, update_team_item, delete_team_item).'),
     policy: z.enum(['required', 'default_on', 'optional', 'disabled']).optional()
-        .describe('Policy level for set_policy: required (forced on & locked for all members), default_on (enabled by default, members can turn off), optional, or disabled.'),
+        .describe('Policy level for set_policy: required (forced on & locked for matched audience), default_on (enabled by default, matched members can turn off), optional, or disabled.'),
+    audience: z.object({
+        mode: z.enum(['all', 'targeted']),
+        deptIds: z.array(z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(64).optional(),
+        accountIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,191}$/)).max(200).optional(),
+        excludeAccountIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,191}$/)).max(200).optional(),
+    }).optional()
+        .describe('Optional audience rule for set_audience (required) or set_policy: mode="all" targets all members; mode="targeted" matches directory departments (deptIds, including sub-departments) plus accountIds minus excludeAccountIds.'),
     payload: z.record(z.string(), z.unknown()).optional()
-        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, and spec).'),
+        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, spec, and optional audience).'),
 };
 
 export const adminManageMembersSchema = {

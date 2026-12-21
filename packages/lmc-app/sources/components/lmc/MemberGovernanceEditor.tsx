@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import {
     getMemberMachineGrants,
@@ -600,9 +601,12 @@ export function MemberGovernanceEditor({
                                                                 size={12}
                                                                 color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                                             />
-                                                            <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                                                {SHARED_ENGINE_LABELS[engine]}
-                                                            </Text>
+                                                            <StableTabLabel
+                                                                label={SHARED_ENGINE_LABELS[engine]}
+                                                                active={selected}
+                                                                color={selected ? tokens.accentInk : theme.colors.textSecondary}
+                                                                style={{ fontSize: 11.5, lineHeight: 16 }}
+                                                            />
                                                         </Pressable>
                                                     );
                                                 })}
@@ -679,9 +683,12 @@ export function MemberGovernanceEditor({
                                                     style={chipStyle(selected)}
                                                 >
                                                     <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: online ? tokens.tones.success.fg : theme.colors.textSecondary }} />
-                                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                                        {machineDisplayName(m, m.id.slice(0, 8))}
-                                                    </Text>
+                                                    <StableTabLabel
+                                                        label={machineDisplayName(m, m.id.slice(0, 8))}
+                                                        active={selected}
+                                                        color={selected ? tokens.accentInk : theme.colors.text}
+                                                        style={{ fontSize: 11.5, lineHeight: 16 }}
+                                                    />
                                                 </Pressable>
                                             );
                                         })}
@@ -706,9 +713,12 @@ export function MemberGovernanceEditor({
                                                     style={chipStyle(selected)}
                                                 >
                                                     <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: online ? tokens.tones.success.fg : theme.colors.textSecondary }} />
-                                                    <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                                        {machineDisplayName(m, m.id.slice(0, 8))}
-                                                    </Text>
+                                                    <StableTabLabel
+                                                        label={machineDisplayName(m, m.id.slice(0, 8))}
+                                                        active={selected}
+                                                        color={selected ? tokens.accentInk : theme.colors.text}
+                                                        style={{ fontSize: 11.5, lineHeight: 16 }}
+                                                    />
                                                 </Pressable>
                                             );
                                         })}
@@ -735,9 +745,12 @@ export function MemberGovernanceEditor({
                                             size={13}
                                             color={val ? tokens.accentInk : theme.colors.textSecondary}
                                         />
-                                        <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: val ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(val ? 'semiBold' : 'regular') }}>
-                                            {label}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={label}
+                                            active={val}
+                                            color={val ? tokens.accentInk : theme.colors.textSecondary}
+                                            style={{ fontSize: 11.5, lineHeight: 16 }}
+                                        />
                                     </Pressable>
                                 ))}
                             </View>

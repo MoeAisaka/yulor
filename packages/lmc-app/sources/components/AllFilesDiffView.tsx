@@ -3,6 +3,7 @@ import { View, ActivityIndicator, Platform, ScrollView, useWindowDimensions } fr
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { DiffFilesList, type DiffFileItem } from '@/components/diff/DiffFilesList';
 import { GitCommitBar } from '@/components/diff/GitCommitBar';
@@ -517,9 +518,12 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                                     backgroundColor: active ? `${colors.brand}1A` : theme.colors.surface,
                                 }}
                             >
-                                <Text style={{ ...Typography.default(active ? 'semiBold' : undefined), fontSize: 12, color: active ? colors.brand : theme.colors.text }}>
-                                    {tab.label}
-                                </Text>
+                                <StableTabLabel
+                                    label={tab.label}
+                                    active={active}
+                                    color={active ? colors.brand : theme.colors.text}
+                                    style={{ fontSize: 12 }}
+                                />
                                 <Text style={{ ...Typography.mono(), fontSize: 11, color: active ? colors.brand : theme.colors.textSecondary }}>
                                     {tab.count}
                                 </Text>
@@ -739,18 +743,13 @@ const DiffStyleToggle = React.memo<{ value: 'unified' | 'split'; onChange: (v: '
         borderRadius: 6,
         backgroundColor: active ? theme.colors.surface : 'transparent',
     });
-    const textStyle = (active: boolean) => ({
-        fontSize: 12,
-        ...Typography.default(active ? 'semiBold' : undefined),
-        color: active ? theme.colors.text : theme.colors.textSecondary,
-    });
     return (
         <View style={[toggleStyles.container, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
             <Pressable onPress={() => onChange('unified')} style={buttonStyle(value === 'unified')}>
-                <Text style={textStyle(value === 'unified')}>Unified</Text>
+                <StableTabLabel label="Unified" active={value === 'unified'} color={value === 'unified' ? theme.colors.text : theme.colors.textSecondary} style={{ fontSize: 12 }} />
             </Pressable>
             <Pressable onPress={() => onChange('split')} style={buttonStyle(value === 'split')}>
-                <Text style={textStyle(value === 'split')}>Split</Text>
+                <StableTabLabel label="Split" active={value === 'split'} color={value === 'split' ? theme.colors.text : theme.colors.textSecondary} style={{ fontSize: 12 }} />
             </Pressable>
         </View>
     );

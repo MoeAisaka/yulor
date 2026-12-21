@@ -1,0 +1,394 @@
+/**
+ * The Yulor guide: what each feature is for and how to use it, plus the rules for who sees which
+ * article. Pure data and functions, so both can be tested without drawing anything.
+ *
+ * Hiding an article only keeps the guide relevant. The server decides what an account may do.
+ */
+import type { MarketplaceItemView, MarketplaceKind } from '@/sync/apiMarketplace';
+
+export interface WikiText { zh: string; en: string }
+interface WikiSteps { zh: string[]; en: string[] }
+
+export type WikiCategory = 'quickstart' | 'autonomy' | 'devices' | 'team' | 'governance';
+export type WikiAudience = 'all' | 'multi_account' | 'co_admin_plus' | 'admin_only';
+export type WikiEngine = 'claude' | 'codex' | 'agy';
+/** Names from the app's icon set, kept as text so the catalog needs no UI code. */
+export type WikiIcon =
+    | 'rocket-outline' | 'folder-open-outline' | 'sparkles-outline' | 'search-outline' | 'document-text-outline' | 'keypad-outline'
+    | 'git-network-outline' | 'paper-plane-outline' | 'time-outline' | 'file-tray-full-outline' | 'stats-chart-outline'
+    | 'laptop-outline' | 'storefront-outline' | 'library-outline' | 'notifications-outline'
+    | 'trophy-outline' | 'chatbox-ellipses-outline' | 'newspaper-outline' | 'share-social-outline'
+    | 'people-outline' | 'analytics-outline' | 'checkmark-done-outline' | 'shield-checkmark-outline' | 'git-branch-outline' | 'server-outline';
+
+export type WikiActionKey =
+    | 'new_session' | 'marketplace' | 'feedback' | 'changelog' | 'leaderboard' | 'routines' | 'missions' | 'review_queue'
+    | 'reflect' | 'connect_pc' | 'usage' | 'members' | 'devices' | 'memory' | 'notifications';
+
+export interface WikiArticle {
+    id: string;
+    category: WikiCategory;
+    audience: WikiAudience;
+    /** Governance that a workbench without member accounts has too. */
+    forSoleOwner?: boolean;
+    requiresEngine?: WikiEngine;
+    icon: WikiIcon;
+    title: WikiText;
+    summary: WikiText;
+    /** Text in backticks is shown as something to type or press. */
+    steps: WikiSteps;
+    tips?: WikiSteps;
+    action?: WikiActionKey;
+}
+
+export const WIKI_CATEGORIES: ReadonlyArray<{ key: WikiCategory; label: WikiText }> = [
+    { key: 'quickstart', label: { zh: '快速上手', en: 'Getting started' } },
+    { key: 'autonomy', label: { zh: '协作与自主运行', en: 'Teamwork & autonomy' } },
+    { key: 'devices', label: { zh: '设备与扩展', en: 'Devices & extensions' } },
+    { key: 'team', label: { zh: '团队互动', en: 'Team' } },
+    { key: 'governance', label: { zh: '治理与管理', en: 'Administration' } },
+];
+
+export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
+    new_session: { zh: '新建会话', en: 'New session' },
+    marketplace: { zh: '打开能力市场', en: 'Open Marketplace' },
+    feedback: { zh: '打开产品反馈', en: 'Open feedback' },
+    changelog: { zh: '查看更新日志', en: "See what's new" },
+    leaderboard: { zh: '打开天梯榜', en: 'Open leaderboard' },
+    routines: { zh: '打开定时任务', en: 'Open routines' },
+    missions: { zh: '打开自主任务', en: 'Open missions' },
+    review_queue: { zh: '打开审查队列', en: 'Open review queue' },
+    reflect: { zh: '打开工作复盘', en: 'Open Reflect' },
+    connect_pc: { zh: '连接个人电脑', en: 'Connect a computer' },
+    usage: { zh: '打开仪表盘', en: 'Open dashboard' },
+    members: { zh: '打开成员管理', en: 'Open members' },
+    devices: { zh: '打开设备设置', en: 'Open device settings' },
+    memory: { zh: '打开个性化与记忆', en: 'Open memory settings' },
+    notifications: { zh: '打开通知设置', en: 'Open notifications' },
+};
+
+export const WIKI_ARTICLES: readonly WikiArticle[] = [
+    // ── Getting started ──────────────────────────────────────────────────────
+    {
+        id: 'new-session', category: 'quickstart', audience: 'all', icon: 'rocket-outline', action: 'new_session',
+        title: { zh: '新建会话与选择引擎', en: 'Start a session and pick an engine' },
+        summary: { zh: '选好设备、目录和引擎，用一句话说明要做的事，Agent 就会在那台设备上开始工作。', en: 'Choose a device, a folder and an engine, describe the work, and the agent starts on that device.' },
+        steps: {
+            zh: ['点侧栏顶部的「新建会话」，选择运行设备和工作目录。', '在输入框下方选择引擎：Claude、Codex 或 Antigravity，再选模型和思考强度。', '选择权限模式，决定 Agent 改文件、跑命令前是否要先问你。', '写清目标和做到什么算完成，然后发送。'],
+            en: ['Press New session at the top of the sidebar, then choose the device and folder.', 'Below the message box, pick Claude, Codex or Antigravity, then a model and how hard it should think.', 'Pick a permission mode: it decides whether the agent asks before editing files or running commands.', 'Say what you want and when it counts as done, then send.'],
+        },
+        tips: {
+            zh: ['列表里只会出现已安装、并且对你开放的引擎和模型。', '会话开始后仍可在输入框下方切换模型、思考强度和权限。', '电脑上可按 `Shift+Tab` 快速切换权限模式。'],
+            en: ['You only see engines and models that are installed and open to you.', 'Model, thinking effort and permissions can be changed later, below the message box.', 'On a computer, `Shift+Tab` cycles through the permission modes.'],
+        },
+    },
+    {
+        id: 'projects', category: 'quickstart', audience: 'all', icon: 'folder-open-outline',
+        title: { zh: '用项目整理会话', en: 'Organize sessions into projects' },
+        summary: { zh: '把常用目录固定为项目，该目录及子目录下的会话会自动归到一起。', en: 'Pin a folder as a project, and sessions in it or below it are grouped automatically.' },
+        steps: {
+            zh: ['在侧栏会话列表顶部切换到「项目」。', '点「添加项目」，选择宿主机目录或个人电脑文件夹，也可以只建一个分类。', '在项目上直接新建会话，会自动使用该目录。', '想手动调整时，打开会话菜单选择「归入项目」。'],
+            en: ['Switch to Projects at the top of the session list.', 'Press Add project and choose a folder on the host or on your own computer, or create a plain group.', 'Start sessions from the project to use its folder right away.', 'To move one by hand, open the session menu and choose Move to project.'],
+        },
+        tips: { zh: ['移除项目不会删除会话，它们会回到常规列表。'], en: ['Removing a project keeps its sessions; they return to the regular list.'] },
+    },
+    {
+        id: 'prompt-assistant', category: 'quickstart', audience: 'all', icon: 'sparkles-outline',
+        title: { zh: '灵感模板与提示词润色', en: 'Prompt templates and polishing' },
+        summary: { zh: '不知道怎么开口就用模板，写得粗略就让 AI 整理成清晰的指令。', en: 'Start from a template, or let AI turn a rough note into a clear instruction.' },
+        steps: {
+            zh: ['输入框为空时，点输入框里的灯泡按钮浏览「灵感模板」。', '已经写了内容时，同一个按钮会变成星星，点它润色。', '看过结果后点「填入输入框」，不满意可以重写或撤回。'],
+            en: ['With an empty message box, press the light bulb to browse templates.', 'Once you have typed something, the same button turns into a sparkle and polishes it.', 'Press Use Prompt to accept the result, or rewrite and undo.'],
+        },
+    },
+    {
+        id: 'search-copy', category: 'quickstart', audience: 'all', icon: 'search-outline',
+        title: { zh: '搜索消息与一键复制', en: 'Search messages and copy content' },
+        summary: { zh: '在会话里查找关键词会直接高亮定位；引用、表格和代码都能一键复制。', en: 'Searching a session highlights and jumps to each match; quotes, tables and code copy in one press.' },
+        steps: {
+            zh: ['打开会话内搜索并输入关键词，用上一处、下一处逐个跳转。', '电脑上把鼠标移到引用或表格上，手机上点一下，就会出现复制工具条。', '引用可复制为纯文本、富文本、Markdown 或图片。', '选中一段文字，可以引用回复或单独复制。'],
+            en: ['Open search in a session, type a word, and step through the matches.', 'Hover over a quote or table, or tap it on a phone, to show the copy bar.', 'Quotes copy as plain text, rich text, Markdown or a picture.', 'Select any text to quote it in a reply or copy it.'],
+        },
+    },
+    {
+        id: 'files-review', category: 'quickstart', audience: 'all', icon: 'document-text-outline',
+        title: { zh: '文件交付、代码阅读与改动审查', en: 'Files, code reading and reviewing changes' },
+        summary: { zh: '生成的文件以卡片交付，改动可以逐个文件查看，不用离开会话。', en: 'Finished files arrive as cards and every change can be read without leaving the session.' },
+        steps: {
+            zh: ['点消息里的文件名，选择预览、下载、分享或保存到 Yulor。', '在会话的文件面板浏览目录，按 `Cmd+P` 快速打开文件。', '打开「改动」查看逐文件对比，确认后再继续。', '需要长期保留的成果，让 Agent 直接交付文件，会得到可下载的卡片。'],
+            en: ['Press a file name in a message to preview, download, share or save it to Yulor.', 'Browse folders in the file panel, or press `Cmd+P` to open a file by name.', 'Open Changes to compare each file before you go on.', 'Ask the agent to deliver a file and you get a card you can download later.'],
+        },
+        tips: { zh: ['保存到 Yulor 的文件，在原电脑关机后仍可打开。'], en: ['Files saved to Yulor stay available when the original computer is off.'] },
+    },
+    {
+        id: 'shortcuts', category: 'quickstart', audience: 'all', icon: 'keypad-outline',
+        title: { zh: '斜杠命令与键盘快捷键', en: 'Slash commands and shortcuts' },
+        summary: { zh: '在输入框里键入 `/` 或 `@`，常用操作不用找菜单。', en: 'Type `/` or `@` in the message box to reach common actions without menus.' },
+        steps: {
+            zh: ['键入 `/` 列出命令、技能和已启用的工作流，例如 `/compact` 压缩上下文、`/goal` 设定会话目标。', '键入 `@` 按名称引用项目里的文件。', '在代码阅读器里按 `Cmd+F` 查找、`Cmd+G` 跳转到行、`Cmd+Shift+F` 搜索整个仓库。', '在「设置 → 常规」启用命令面板后，按 `⌘K` 打开。'],
+            en: ['Type `/` for commands, skills and enabled workflows, such as `/compact` to shorten the context or `/goal` to set a goal.', 'Type `@` to mention a project file by name.', 'In the code reader, `Cmd+F` finds, `Cmd+G` goes to a line and `Cmd+Shift+F` searches the repository.', 'Turn on the command palette in Settings → General, then press `⌘K`.'],
+        },
+        tips: { zh: ['Windows 和 Linux 上用 `Ctrl` 代替 `Cmd`。'], en: ['On Windows and Linux, use `Ctrl` instead of `Cmd`.'] },
+    },
+    // ── Teamwork & autonomy ──────────────────────────────────────────────────
+    {
+        id: 'hub-workers', category: 'autonomy', audience: 'all', icon: 'git-network-outline',
+        title: { zh: '中枢与执行节点', en: 'Hubs and workers' },
+        summary: { zh: '让一个会话负责拆解和验收，把任务分给其他会话并行完成，还能换一个模型来复审。', en: 'One session plans and accepts the work while others do it in parallel, even with a different model reviewing.' },
+        steps: {
+            zh: ['在会话菜单里选择「协作…」，把当前会话设为总控，它就是中枢。', '直接对中枢说「起一个执行单元」，或在协作页绑定已有会话。', '中枢会派发任务、等待回报并逐项验收，你在中枢里看进度即可。', '重要改动可以要求换一个模型独立复审。'],
+            en: ['Open the session menu, choose Collaboration… and make this session the controller. It is now a hub.', 'Ask the hub to start a worker, or link an existing session on the same page.', 'The hub hands out tasks, waits for reports and checks each one. You follow progress there.', 'For important changes, ask for a review by a different model.'],
+        },
+        tips: { zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。'], en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.'] },
+    },
+    {
+        id: 'autopilot', category: 'autonomy', audience: 'all', icon: 'paper-plane-outline', action: 'missions',
+        title: { zh: '自主推进（Autopilot）', en: 'Autopilot' },
+        summary: { zh: '给出目标和预算，Agent 会在当前会话里一轮轮推进，遇到高风险操作会停下来等你批准。', en: 'Give a goal and a budget. The agent keeps going in this session and stops for your approval before risky actions.' },
+        steps: {
+            zh: ['点输入框里的火箭按钮，或输入 `/autopilot`；写成 `/autopilot 目标` 会直接开始。', '选择自主程度和预算，例如 30 轮、2 小时，然后点「开始自主推进」。', '运行时在输入框上方查看进度，随时暂停、恢复或停止。', '遇到推送代码等高风险操作会弹出审批卡，看清命令后再批准或拒绝。'],
+            en: ['Press the rocket in the message box or type `/autopilot`. With a goal, as in `/autopilot fix the tests`, it starts at once.', 'Choose how independent it may be and a budget, such as 30 turns and 2 hours, then press Start Autopilot.', 'Follow progress above the message box, and pause, resume or stop whenever you like.', 'Risky actions such as pushing code show an approval card. Read the command, then approve or reject.'],
+        },
+        tips: {
+            zh: ['Agent 也可以在对话中提议自主推进，只有你点开始才会运行。', '启动、暂停和审批需要在网页端操作。', '想在独立工作区里运行，可以从「自主任务」面板新建。'],
+            en: ['The agent may propose Autopilot itself. Nothing runs until you press start.', 'Starting, pausing and approving happen in the web app.', 'To work in a separate worktree, create the mission in the Missions panel.'],
+        },
+    },
+    {
+        id: 'routines', category: 'autonomy', audience: 'all', icon: 'time-outline', action: 'routines',
+        title: { zh: '定时任务与巡检', en: 'Routines' },
+        summary: { zh: '让固定的指令按时发到指定会话，例如每天早上汇总进展。', en: 'Send a fixed instruction to a session on schedule, such as a summary every morning.' },
+        steps: {
+            zh: ['点侧栏顶部的时钟按钮，再点「新建任务」。', '选择目标会话，写好要执行的指令。', '选择周期：每 N 分钟、每天、工作日或 Cron 表达式，并确认时区。', '保存后可以先点「立即执行」试一次。'],
+            en: ['Press the clock at the top of the sidebar, then New routine.', 'Choose the session and write the instruction to run.', 'Choose every N minutes, daily, weekdays or a cron expression, and check the time zone.', 'After saving, press Run now to try it once.'],
+        },
+        tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.'] },
+    },
+    {
+        id: 'review-queue', category: 'autonomy', audience: 'all', icon: 'file-tray-full-outline', action: 'review_queue',
+        title: { zh: '跨会话审查队列', en: 'Review queue' },
+        summary: { zh: '把各个会话里等你决定的事集中到一处。', en: 'One place for everything that waits for your decision across sessions.' },
+        steps: {
+            zh: ['点侧栏顶部的收件箱按钮，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
+            en: ['Press the tray at the top of the sidebar. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
+        },
+    },
+    {
+        id: 'reflect', category: 'autonomy', audience: 'all', icon: 'stats-chart-outline', action: 'reflect',
+        title: { zh: '工作复盘（Reflect）', en: 'Reflect on your work' },
+        summary: { zh: '按时间范围回看做过的会话，快速整理成周报或复盘。', en: 'Look back over your sessions and turn them into a weekly update.' },
+        steps: {
+            zh: ['点侧栏顶部的星星按钮打开工作复盘。', '选择近 7 天、近 30 天或全部。', '用「AI 润色」整理成文，或复制为 Markdown。'],
+            en: ['Press the sparkle at the top of the sidebar.', 'Choose the last 7 days, 30 days or everything loaded.', 'Let AI refine it, or copy it as Markdown.'],
+        },
+    },
+    // ── Devices & extensions ─────────────────────────────────────────────────
+    {
+        id: 'personal-computer', category: 'devices', audience: 'all', icon: 'laptop-outline', action: 'connect_pc',
+        title: { zh: '连接个人电脑与增强组件', en: 'Connect your computer and Companion' },
+        summary: { zh: '绑定自己的电脑后，会话可以在那里读写文件、装软件、跑命令，不影响共用主机。', en: 'Link your own computer so sessions can work with its files and tools without touching the shared host.' },
+        steps: {
+            zh: ['打开连接向导，给电脑起一个名字，例如 `my-pc`。', '复制向导给出的命令，在那台电脑上运行一次。', '回到向导点测试，通过后就能在会话里按名字使用。', '需要更快的文件访问或桌面操作时，再安装 Yulor Companion 增强组件。'],
+            en: ['Open the guide and name the computer, for example `my-pc`.', 'Copy the command it shows and run it once on that computer.', 'Return and press test. Sessions can then use the computer by name.', 'For faster file access or desktop control, also install Yulor Companion.'],
+        },
+        tips: { zh: ['只连接你自己的电脑，两台设备需要在同一局域网。', '可以绑定多台电脑，用名字区分。'], en: ['Only link computers of your own, on the same local network.', 'You can link several and tell them apart by name.'] },
+    },
+    {
+        id: 'marketplace', category: 'devices', audience: 'all', icon: 'storefront-outline', action: 'marketplace',
+        title: { zh: '能力市场', en: 'Marketplace' },
+        summary: { zh: '为会话接入工具（MCP）、技能、工作流和固定上下文。', en: 'Give sessions tools (MCP), skills, workflows and pinned contexts.' },
+        steps: {
+            zh: ['MCP 连接外部工具和数据，Skill 教 Agent 一类做法，Workflow 是可重复的步骤，固定上下文会附在每个会话里。', '找到需要的能力，点加号开启；标有待填写的，先补上地址或凭据。', '工作流开启后，在输入框键入 `/` 就能运行。', '也可以直接在会话里说要做什么，Agent 会查找合适的能力，征得你同意后开启。'],
+            en: ['MCP connects tools and data, a skill teaches a way of working, a workflow repeats a set of steps, and a pinned context goes with every session.', 'Press plus to turn one on. If it needs setup, fill in the address or credentials first.', 'Run an enabled workflow by typing `/` in the message box.', 'Or just say what you need: the agent looks for a fitting capability and asks before turning it on.'],
+        },
+        tips: { zh: ['凭据请填在能力市场里，不要发在聊天中。', '固定上下文会占用每次对话的篇幅，只开真正需要的。'], en: ['Enter credentials in the Marketplace, never in a chat.', 'Pinned contexts use room in every conversation, so keep only the ones you need.'] },
+    },
+    {
+        id: 'memory', category: 'devices', audience: 'all', icon: 'library-outline', action: 'memory',
+        title: { zh: '知识记忆', en: 'Memory' },
+        summary: { zh: '让 Agent 记住你的偏好、决定和经验，换会话、换引擎也能接上。', en: 'The agent remembers preferences, decisions and lessons across sessions and engines.' },
+        steps: {
+            zh: ['在「设置 → 个性化」里确认记忆已开启。', '重要的决定直接说「记住这件事」，以后可以问「之前是怎么定的」。', '在同一处设置回答的风格和自定义指令。'],
+            en: ['Check that memory is on in Settings → Personalization.', 'Say “remember this” for decisions that matter, and later ask what was decided.', 'Set the tone and your own instructions in the same place.'],
+        },
+        tips: { zh: ['不要让 Agent 记住密码、令牌等敏感信息。'], en: ['Never ask the agent to remember passwords or tokens.'] },
+    },
+    {
+        id: 'push', category: 'devices', audience: 'all', icon: 'notifications-outline', action: 'notifications',
+        title: { zh: '手机推送通知', en: 'Phone notifications' },
+        summary: { zh: '需要审批或回答问题时，手机会收到系统通知。', en: 'Your phone tells you when a session needs an approval or an answer.' },
+        steps: {
+            zh: ['iPhone 用 Safari 打开 Yulor，点分享，选「添加到主屏幕」。', '从主屏幕图标打开，进入「设置 → 常规」，开启本设备通知并允许系统权限。', '点「发送测试通知」，确认能收到。'],
+            en: ['On an iPhone, open Yulor in Safari, press Share and choose Add to Home Screen.', 'Open it from the Home Screen, go to Settings → General, turn on notifications for this device and allow them.', 'Send a test notification to make sure it arrives.'],
+        },
+        tips: { zh: ['iPhone 需要 iOS 16.4 或更高版本，并且必须从主屏幕图标打开。', '推送需要受信任的 HTTPS 地址。', '之前拒绝过权限的，要到系统设置里重新允许。'], en: ['iPhones need iOS 16.4 or later, and Yulor must be opened from the Home Screen.', 'Notifications need a trusted HTTPS address.', 'If you once refused permission, allow it again in the system settings.'] },
+    },
+    // ── Team ─────────────────────────────────────────────────────────────────
+    {
+        id: 'leaderboard', category: 'team', audience: 'multi_account', icon: 'trophy-outline', action: 'leaderboard',
+        title: { zh: '天梯榜与战力名片', en: 'Leaderboard and profile card' },
+        summary: { zh: '看看团队里谁在用、怎么用，也能把自己的成绩做成图片分享。', en: 'See how the team uses Yulor, and share your own results as a picture.' },
+        steps: {
+            zh: ['从账号菜单打开天梯榜，切换本周、近 30 天或累计。', '按深度效能、知识沉淀、能力生态查看分榜，点成员看六项指标。', '打开自己的名片，保存或复制图片。'],
+            en: ['Open the leaderboard from the account menu and choose this week, 30 days or all time.', 'Compare usage, knowledge and ecosystem boards, and open a member to see six measures.', 'Open your own card to save or copy it as a picture.'],
+        },
+        tips: { zh: ['分数怎么算，可以在榜单的「积分规则」里查看。'], en: ['The leaderboard shows exactly how points are calculated.'] },
+    },
+    {
+        id: 'feedback', category: 'team', audience: 'multi_account', icon: 'chatbox-ellipses-outline', action: 'feedback',
+        title: { zh: '提交产品反馈', en: 'Send feedback' },
+        summary: { zh: '遇到问题或有想法，直接在产品里提，还能看到处理进度。', en: 'Report a problem or an idea inside the app, and follow what happens to it.' },
+        steps: {
+            zh: ['先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
+            en: ['Search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
+        },
+        tips: { zh: ['附带的环境信息只有版本、平台、主题、窗口尺寸和语言，不含会话内容。'], en: ['The attached details cover version, platform, theme, window size and language, never your conversations.'] },
+    },
+    {
+        id: 'changelog', category: 'team', audience: 'all', icon: 'newspaper-outline', action: 'changelog',
+        title: { zh: '更新日志', en: "What's new" },
+        summary: { zh: '每个版本改了什么，一处看全。', en: 'What changed in each version.' },
+        steps: { zh: ['点下方按钮，或在「设置 → 关于」里打开更新日志。', '遇到界面和以前不一样时，先看最近一版的说明。'], en: ['Use the button below, or open it from Settings → About.', 'When something looks different, check the latest entry first.'] },
+    },
+    {
+        id: 'shared-sessions', category: 'team', audience: 'multi_account', icon: 'share-social-outline',
+        title: { zh: '共享会话', en: 'Shared sessions' },
+        summary: { zh: '把一个会话开放给同事查看，也可以允许对方参与。', en: 'Let a colleague read a session, or take part in it.' },
+        steps: {
+            zh: ['打开会话菜单里的共享设置，选择成员。', '默认只读；需要时再分别允许发言、停止或单次审批。', '不再需要时，在同一处收回权限。'],
+            en: ['Open sharing from the session menu and choose members.', 'Access is read-only by default. Allow sending, stopping or single approvals only when needed.', 'Withdraw access in the same place.'],
+        },
+        tips: { zh: ['共享会包含完整历史和会话附件，分享前先确认没有敏感内容。', '已保存的文件需要另外共享。'], en: ['Sharing includes the full history and attachments, so check for sensitive content first.', 'Saved files are shared separately.'] },
+    },
+    // ── Administration ───────────────────────────────────────────────────────
+    {
+        id: 'marketplace-policy', category: 'governance', audience: 'co_admin_plus', forSoleOwner: true, icon: 'storefront-outline', action: 'marketplace',
+        title: { zh: '能力策略与生效人群', en: 'Capability policy and audience' },
+        summary: { zh: '决定每项能力是强制、默认开启、可选还是停用，以及对哪些部门和成员生效。', en: 'Decide whether each capability is required, on by default, optional or off, and for whom.' },
+        steps: {
+            zh: ['在能力市场点「策略管理」。', '为每项能力选择全员强制、默认开启、成员可选或隐藏停用。', '点人群按钮，按部门或成员定向，也可以排除个别成员。', '保存前看一下预计命中人数，为 0 表示不会对任何人生效。'],
+            en: ['Press Policy in the Marketplace.', 'Set each capability to required, default on, optional or disabled.', 'Press its audience button to aim it at departments or members, and to exclude people.', 'Check the number of matching members before saving. Zero means it applies to nobody.'],
+        },
+        tips: { zh: ['选中上级部门会包含它的全部子部门。', '共用的密钥放在托管凭据里，成员看不到明文。'], en: ['Choosing a department includes everything below it.', 'Keep shared keys in managed credentials, where members never see them.'] },
+    },
+    {
+        id: 'team-usage', category: 'governance', audience: 'co_admin_plus', icon: 'analytics-outline', action: 'usage',
+        title: { zh: '团队用量分析', en: 'Team usage' },
+        summary: { zh: '按成员、部门、模型和时间查看用量，找出异常和浪费。', en: 'See usage by member, department, model and time, and spot anything unusual.' },
+        steps: {
+            zh: ['从账号菜单打开仪表盘，先选时间范围。', '查看成员明细，按部门或角色筛选。', '需要留档时导出 CSV。'],
+            en: ['Open the dashboard from the account menu and choose a period.', 'Look at members, filtered by department or role.', 'Export a CSV when you need a record.'],
+        },
+    },
+    {
+        id: 'feedback-triage', category: 'governance', audience: 'co_admin_plus', icon: 'checkmark-done-outline', action: 'feedback',
+        title: { zh: '反馈分拣', en: 'Feedback triage' },
+        summary: { zh: '给成员的反馈定状态、写说明，让提出的人知道进展。', en: 'Give each report a status and a note, so people know where it stands.' },
+        steps: {
+            zh: ['账号菜单上的数字是待处理反馈数。', '打开一条反馈，设为已确认、排期中、已修复或暂不处理。', '写一句说明，已修复的可以填上版本号，然后保存。'],
+            en: ['The number in the account menu counts open reports.', 'Open a report and set it to confirmed, planned, resolved or will not fix.', 'Add a short note, and the version for resolved items, then save.'],
+        },
+    },
+    {
+        id: 'members', category: 'governance', audience: 'admin_only', icon: 'shield-checkmark-outline', action: 'members',
+        title: { zh: '成员、角色与模型权限', en: 'Members, roles and model access' },
+        summary: { zh: '审批新成员，分配角色，并限定每个人能用的设备、引擎和模型。', en: 'Approve new members, assign roles, and limit which devices, engines and models each may use.' },
+        steps: {
+            zh: ['在成员管理里处理待审批的账号，或邀请新成员。', '分配角色：成员使用，协管员管能力、用量和反馈，管理员管全部。', '进入成员详情，设置可用设备、引擎、模型和思考强度上限。', '成本高的模型可以设为仅执行节点可用。'],
+            en: ['Approve waiting accounts or invite people under Members.', 'Members use Yulor, co-admins look after capabilities, usage and feedback, and admins manage everything.', 'Open a member to set devices, engines, models and the highest thinking effort.', 'Costly models can be limited to workers.'],
+        },
+        tips: { zh: ['离职或转岗时先停用账号，正在运行的访问会一并失效。'], en: ['When someone leaves, disable the account first. Access in progress ends too.'] },
+    },
+    {
+        id: 'pools', category: 'governance', audience: 'admin_only', icon: 'git-branch-outline', action: 'devices',
+        title: { zh: '算力池、网络出口与并发', en: 'Compute pools, egress and concurrency' },
+        summary: { zh: '把主机和订阅分给不同部门，并控制出口和同时运行的会话数。', en: 'Divide hosts and subscriptions between departments, and control egress and parallel sessions.' },
+        steps: {
+            zh: ['在设备设置里建立算力池，加入主机并绑定部门。', '为成员指定主算力池，没有指定的按部门继承。', '为主机选择网络出口，并锁定订阅与出口的对应关系。', '按主机内存设置会话并发上限，包含中枢和执行节点。'],
+            en: ['Create pools in device settings, then add hosts and link departments.', 'Give members a main pool. Everyone else follows their department.', 'Choose an egress for each host and lock it to its subscription.', 'Set a session limit that fits the host’s memory. Hubs and workers count too.'],
+        },
+        tips: { zh: ['会话长时间不用就归档，可以释放并发名额和内存。'], en: ['Archive idle sessions to free slots and memory.'] },
+    },
+    {
+        id: 'hosts', category: 'governance', audience: 'admin_only', forSoleOwner: true, icon: 'server-outline', action: 'devices',
+        title: { zh: '宿主机与在线升级', en: 'Hosts and updates' },
+        summary: { zh: '查看每台主机的状态，在线升级 Agent 和引擎。', en: 'Check each host and update its agent and engines online.' },
+        steps: {
+            zh: ['在「设置 → 设备与 Agent 升级」查看主机是否在线、版本和资源余量。', '有新版本时点「一键升级」，按提示完成。', '运行中的会话会平稳交接，不需要手动停止。', '主机离线时，到那台机器上确认后台服务是否在运行。'],
+            en: ['Settings → Devices and agent upgrades shows whether each host is online, its version and free resources.', 'When an update is available, press Upgrade and follow the steps.', 'Running sessions are handed over. You do not need to stop them.', 'If a host is offline, check on that machine that the background service is running.'],
+        },
+    },
+];
+
+export type WikiRole = 'member' | 'co_admin' | 'admin' | 'owner';
+
+export interface WikiPermissions {
+    /** `owner` runs a workbench without member accounts. */
+    role: WikiRole;
+    multiAccount: boolean;
+    /** Engines this account may use; null when nothing limits it. */
+    engines: readonly string[] | null;
+}
+
+/** Until the account is known, it counts as a plain member: showing too little is the safe mistake. */
+export function resolveWikiPermissions(account: {
+    loaded: boolean;
+    accountId: string | null;
+    role: string | null | undefined;
+    isAdmin?: boolean;
+    allowedEngines?: readonly string[] | null;
+}): WikiPermissions {
+    if (!account.loaded) return { role: 'member', multiAccount: false, engines: null };
+    if (account.accountId === null) return { role: 'owner', multiAccount: false, engines: null };
+    const role = account.isAdmin === true || account.role === 'admin' ? 'admin' : account.role === 'co_admin' ? 'co_admin' : 'member';
+    return { role, multiAccount: true, engines: role === 'admin' ? null : account.allowedEngines ?? null };
+}
+
+function canSee(article: WikiArticle, permissions: WikiPermissions): boolean {
+    if (article.requiresEngine && permissions.engines && !permissions.engines.includes(article.requiresEngine)) return false;
+    switch (article.audience) {
+        case 'all': return true;
+        case 'multi_account': return permissions.multiAccount;
+        case 'co_admin_plus': return permissions.role === 'co_admin' || permissions.role === 'admin' || (permissions.role === 'owner' && article.forSoleOwner === true);
+        case 'admin_only': return permissions.role === 'admin' || (permissions.role === 'owner' && article.forSoleOwner === true);
+        // An audience this version does not know stays hidden.
+        default: return false;
+    }
+}
+
+export const filterWikiArticles = (articles: readonly WikiArticle[], permissions: WikiPermissions): WikiArticle[] =>
+    articles.filter((article) => canSee(article, permissions));
+
+/** Every word has to appear somewhere in the article; hits in the title come first. */
+export function searchWikiArticles(articles: readonly WikiArticle[], query: string, zh: boolean): WikiArticle[] {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [...articles];
+    const pick = (text: WikiText) => (zh ? text.zh : text.en).toLowerCase();
+    const hits = articles.map((article) => {
+        const title = pick(article.title);
+        const steps = [...(zh ? article.steps.zh : article.steps.en), ...((zh ? article.tips?.zh : article.tips?.en) ?? [])];
+        const all = [title, pick(article.summary), ...steps].join('\n').toLowerCase();
+        return { article, found: words.every((word) => all.includes(word)), inTitle: words.every((word) => title.includes(word)) };
+    }).filter((hit) => hit.found);
+    return [...hits.filter((hit) => hit.inTitle), ...hits.filter((hit) => !hit.inTitle)].map((hit) => hit.article);
+}
+
+export interface WikiCapabilityGroup {
+    kind: MarketplaceKind;
+    enabled: MarketplaceItemView[];
+    /** Off, but this account can turn it on itself. */
+    available: MarketplaceItemView[];
+}
+
+/**
+ * What the Marketplace offers this account. Members only receive their own items; admins also
+ * receive switched-off ones and ones aimed at others, which are not theirs to use.
+ */
+export function groupWikiCapabilities(items: readonly MarketplaceItemView[]): WikiCapabilityGroup[] {
+    const own = items.filter((item) => item.policy !== 'disabled' && item.audienceMatched !== false);
+    return (['mcp', 'skill', 'workflow', 'context'] as const).map((kind) => ({
+        kind,
+        enabled: own.filter((item) => item.kind === kind && item.enabled),
+        // Shared community items number in the hundreds; the Marketplace is the place to browse those.
+        available: own.filter((item) => item.kind === kind && !item.enabled && !item.locked && item.scope !== 'community'),
+    }));
+}

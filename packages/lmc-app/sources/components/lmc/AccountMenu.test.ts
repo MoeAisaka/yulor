@@ -189,7 +189,7 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', '产品反馈', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki · 使用指南', '产品反馈', '能力市场', '设置', '退出登录']);
         // Signed out as far as the sync client knows: no tier request is made.
         expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
@@ -220,7 +220,9 @@ describe('AccountMenu and Settings consolidation', () => {
         const memberLabels = memberMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(memberLabels).not.toContain('仪表盘');
         expect(memberLabels).toContain('天梯榜');
-        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('天梯榜') + 1);
+        expect(memberLabels).toContain('Yulor Wiki · 使用指南');
+        expect(memberLabels.indexOf('Yulor Wiki · 使用指南')).toBe(memberLabels.indexOf('天梯榜') + 1);
+        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki · 使用指南') + 1);
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();

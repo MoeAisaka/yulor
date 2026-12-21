@@ -3,6 +3,7 @@ import { View, ScrollView, ActivityIndicator, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { FileIcon } from '@/components/FileIcon';
 import { DiffChunk } from '@/components/diff/DiffChunk';
@@ -196,18 +197,13 @@ const DiffStyleToggle = React.memo<{ value: 'unified' | 'split'; onChange: (v: '
         borderRadius: 6,
         backgroundColor: active ? theme.colors.surface : 'transparent',
     });
-    const textStyle = (active: boolean) => ({
-        fontSize: 12,
-        ...Typography.default(active ? 'semiBold' : undefined),
-        color: active ? theme.colors.text : theme.colors.textSecondary,
-    });
     return (
         <View style={[toggleStyles.container, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
             <Pressable onPress={() => onChange('unified')} style={buttonStyle(value === 'unified')}>
-                <Text style={textStyle(value === 'unified')}>Unified</Text>
+                <StableTabLabel label="Unified" active={value === 'unified'} color={value === 'unified' ? theme.colors.text : theme.colors.textSecondary} style={{ fontSize: 12 }} />
             </Pressable>
             <Pressable onPress={() => onChange('split')} style={buttonStyle(value === 'split')}>
-                <Text style={textStyle(value === 'split')}>Split</Text>
+                <StableTabLabel label="Split" active={value === 'split'} color={value === 'split' ? theme.colors.text : theme.colors.textSecondary} style={{ fontSize: 12 }} />
             </Pressable>
         </View>
     );

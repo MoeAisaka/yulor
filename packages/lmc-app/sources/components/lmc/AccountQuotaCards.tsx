@@ -74,7 +74,7 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     // Pinned under the body, so footers of one row share a baseline.
     footer: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
     fableRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginTop: -4, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)' },
-    filterTrack: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, padding: 3, borderRadius: 16, backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.04)' },
+    filterTrack: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, padding: 3, borderRadius: 999, backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.04)' },
     filterChip: { borderColor: 'transparent', backgroundColor: 'transparent' },
     groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
     summary: { flexDirection: 'row', alignItems: 'center', gap: 6 },

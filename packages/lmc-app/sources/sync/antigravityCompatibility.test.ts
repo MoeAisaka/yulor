@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { assertAntigravityProtocol } from './antigravityCompatibility';
+import { assertAntigravityProtocol, supportsAntigravityProtocol } from './antigravityCompatibility';
 import { resolveMessageModeMeta } from './messageMeta';
 import { machineModelMetadata } from './modelCatalogMetadata';
+import { CLUSTER_MIN_AGENT_VERSION } from '@/utils/lmc/clusterNewSession';
 
 describe('Antigravity Agent compatibility', () => {
     it('blocks messages to an old or unknown adapter before they are posted', () => {
@@ -13,6 +14,11 @@ describe('Antigravity Agent compatibility', () => {
     it('allows a compatible adapter without changing Claude or Codex behavior', () => {
         expect(() => assertAntigravityProtocol('agy', '1.2.118')).not.toThrow();
         for (const flavor of ['claude', 'codex']) expect(() => assertAntigravityProtocol(flavor, '1.0.0')).not.toThrow();
+    });
+
+    it('treats the cluster/shared-machine minimum agent version as Antigravity-compatible when member payloads redact host versions', () => {
+        expect(supportsAntigravityProtocol(CLUSTER_MIN_AGENT_VERSION)).toBe(true);
+        expect(() => assertAntigravityProtocol('agy', CLUSTER_MIN_AGENT_VERSION)).not.toThrow();
     });
 
     it('carries the selected machine Agent version into new-session model validation', () => {

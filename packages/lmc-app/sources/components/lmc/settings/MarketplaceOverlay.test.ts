@@ -3,7 +3,8 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { updateSubscriptionMock } = vi.hoisted(() => ({
+const { updateSubscriptionMock, createAdminItemMock } = vi.hoisted(() => ({
+    createAdminItemMock: vi.fn().mockResolvedValue({}),
     updateSubscriptionMock: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
@@ -58,6 +59,7 @@ vi.mock('@/text', () => ({
 }));
 
 vi.mock('../lmcColors', () => ({
+    withAlpha: (color: string) => color,
     lmcColors: () => ({
         brand: '#6D28D9',
         brandInk: '#6D28D9',
@@ -77,14 +79,15 @@ vi.mock('./MarketplaceSquircleIcon', () => ({
 
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
 vi.mock('@/sync/apiMarketplace', () => ({
-    createAdminMarketplaceItem: vi.fn(),
+    createAdminMarketplaceItem: createAdminItemMock,
+    fetchAdminMarketplaceAudienceOptions: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),
     estimateContextTokens: () => 0,
     renderMarketplaceWorkflow: vi.fn(),
     updateMarketplaceSubscription: updateSubscriptionMock,
 }));
 
-import { ItemConfigOverlay } from './MarketplaceOverlay';
+import { CustomExtensionOverlay, ItemConfigOverlay } from './MarketplaceOverlay';
 import type { MarketplaceItemView } from '@/sync/apiMarketplace';
 
 function makeDingTalkDocsItem(): MarketplaceItemView {
@@ -287,5 +290,56 @@ describe('MarketplaceOverlay Web modal focus-trap compatibility', () => {
         act(() => {
             tree!.unmount();
         });
+    });
+});
+
+describe('creating a team item', () => {
+    const options = {
+        status: 'ready' as const,
+        data: {
+            departments: [{ corpId: 'c', deptId: 'design', name: 'Design', parentId: null, memberCount: 1 }],
+            members: [{ id: 'ann', username: 'ann', displayName: 'Ann', role: 'member' as const, enabled: true, deptIds: ['design'], deptPath: 'Design', topDeptName: 'Design' }],
+        },
+    };
+    let tree: any;
+    const find = (testID: string) => tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === testID)[0];
+    const textOf = (node: any): string => (typeof node === 'string' ? node : node.children.map(textOf).join(''));
+    const press = (node: any) => act(async () => { await node.props.onPress(); });
+    const button = (label: string) => tree.root.findAllByType('InteractionPressable').find((node: any) => textOf(node) === label);
+    const fill = async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        createAdminItemMock.mockClear();
+        await act(async () => {
+            tree = create(React.createElement(CustomExtensionOverlay, { visible: true, isAdmin: true, defaultKind: 'context', audienceOptions: options, onLoadAudienceOptions: vi.fn(), onClose: vi.fn(), onCreated: vi.fn() }));
+        });
+        expect(find('marketplace-custom-audience-row')).toBeUndefined();
+        await press(button('发布到全员市场'));
+        const inputs = () => tree.root.findAllByType('TextInput');
+        await act(async () => inputs().find((node: any) => !node.props.multiline).props.onChangeText('House style'));
+        await act(async () => inputs().filter((node: any) => node.props.multiline).at(-1).props.onChangeText('Be brief.'));
+    };
+    const submit = () => press(tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === 'marketplace-custom-submit')[0]);
+
+    it('aims it at the chosen departments', async () => {
+        await fill();
+        expect(textOf(find('marketplace-custom-audience'))).toBe('全员');
+        await press(find('marketplace-custom-audience'));
+        await press(find('marketplace-audience-mode-targeted'));
+        await press(find('marketplace-audience-dept-design'));
+        await press(find('marketplace-audience-save'));
+        expect(find('marketplace-audience-modal')).toBeUndefined();
+        expect(textOf(find('marketplace-custom-audience'))).toBe('按部门与成员定向 · Design');
+        await submit();
+        expect(createAdminItemMock.mock.calls[0][0]).toMatchObject({ kind: 'context', policy: 'optional', audience: { mode: 'targeted', deptIds: ['design'], accountIds: [], excludeAccountIds: [] } });
+        await act(async () => tree.unmount());
+    });
+
+    it('sends no audience for everyone, which older servers would refuse', async () => {
+        await fill();
+        await submit();
+        expect(createAdminItemMock).toHaveBeenCalledTimes(1);
+        expect(createAdminItemMock.mock.calls[0][0]).not.toHaveProperty('audience');
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
     });
 });

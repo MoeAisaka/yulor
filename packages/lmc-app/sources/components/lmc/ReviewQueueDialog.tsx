@@ -14,6 +14,7 @@ import { useReviewQueueStore, type ReviewQueueItem } from '@/sync/reviewQueueKv'
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { getSessionName } from '@/utils/sessionUtils';
 import { UtilityDialog } from './UtilityDialog';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { lmcColors } from './lmcColors';
 
 type FilterTab = 'open' | 'resolved' | 'all';
@@ -154,9 +155,12 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
                                         backgroundColor: active ? `${colors.brand}18` : theme.colors.surfaceHigh,
                                     }}
                                 >
-                                    <Text numberOfLines={1} style={{ ...Typography.default(active ? 'semiBold' : undefined), fontSize: 12, color: active ? colors.brand : theme.colors.text }}>
-                                        {entry.label}
-                                    </Text>
+                                    <StableTabLabel
+                                        label={entry.label}
+                                        active={active}
+                                        color={active ? colors.brand : theme.colors.text}
+                                        style={{ fontSize: 12 }}
+                                    />
                                 </Pressable>
                             );
                         })}

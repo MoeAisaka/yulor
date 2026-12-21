@@ -409,12 +409,11 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         const agentsText = readFileSync(synced.agentsMdPath, 'utf8');
         const claudeText = readFileSync(synced.claudeMdPath, 'utf8');
         expect(agentsText).toContain(SHARED_RULES_BEGIN);
-        expect(agentsText).toContain('No Reverse-Proxying or Re-Exposing Yulor');
-        expect(agentsText).toContain('严禁反代 Yulor');
+        expect(agentsText).toContain('No Reverse-Proxying Yulor');
+        expect(agentsText).toContain('No Agent Host Takeover');
         expect(agentsText).toContain('Yulor Companion');
         expect(agentsText).toContain('install_companion');
-        expect(agentsText).toContain('Personalized Capabilities');
-        expect(agentsText).toContain('Skills 等个性化能力迁移接续');
+        expect(agentsText).toContain('migrating prior AI context/Skills');
         expect(agentsText).toContain('manage_extensions');
         expect(agentsText).toContain('Dual-Delivery File Card Rule');
         expect(agentsText).toContain('publish_file');

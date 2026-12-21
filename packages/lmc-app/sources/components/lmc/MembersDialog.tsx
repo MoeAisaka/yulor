@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
@@ -529,17 +530,12 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             })}
         >
             {opts.icon ? <Ionicons name={opts.icon} size={11} color={opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary} /> : null}
-            <Text
-                numberOfLines={1}
-                style={{
-                    fontSize: 12,
-                    lineHeight: 16,
-                    color: opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary,
-                    ...Typography.default(opts.active ? 'semiBold' : 'regular'),
-                }}
-            >
-                {opts.label}
-            </Text>
+            <StableTabLabel
+                label={opts.label}
+                active={opts.active}
+                color={opts.active ? (opts.palette?.fg ?? theme.colors.text) : theme.colors.textSecondary}
+                style={{ fontSize: 12, lineHeight: 16 }}
+            />
         </Pressable>
     );
 
@@ -1068,9 +1064,12 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                                                     size={12}
                                                                                     color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                                                                 />
-                                                                                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                                                                    {SHARED_ENGINE_LABELS[engine]}
-                                                                                </Text>
+                                                                                <StableTabLabel
+                                                                                    label={SHARED_ENGINE_LABELS[engine]}
+                                                                                    active={selected}
+                                                                                    color={selected ? tokens.accentInk : theme.colors.textSecondary}
+                                                                                    style={{ fontSize: 12, lineHeight: 16 }}
+                                                                                />
                                                                             </Pressable>
                                                                         );
                                                                     })}

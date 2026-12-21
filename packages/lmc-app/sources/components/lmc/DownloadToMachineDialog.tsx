@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
@@ -361,9 +362,12 @@ function RemoteSshDirectoryBrowser({
                                 })}
                             >
                                 <Ionicons name={quickDirIcon(q.id)} size={12} color={active ? tokens.accentInk : theme.colors.textSecondary} />
-                                <Text style={{ fontSize: 12, color: active ? tokens.accentInk : theme.colors.text, ...Typography.default(active ? 'semiBold' : 'regular') }}>
-                                    {q.label}
-                                </Text>
+                                <StableTabLabel
+                                    label={q.label}
+                                    active={active}
+                                    color={active ? tokens.accentInk : theme.colors.text}
+                                    style={{ fontSize: 12 }}
+                                />
                             </Pressable>
                         );
                     })}
@@ -828,9 +832,12 @@ export function DownloadToMachineDialog({
                                                         })}
                                                     >
                                                         <Ionicons name={opt.icon} size={16} color={active ? tokens.accentInk : theme.colors.textSecondary} />
-                                                        <Text style={{ fontSize: 12, lineHeight: 16, textAlign: 'center', color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default(active ? 'semiBold' : 'regular') }}>
-                                                            {opt.label}
-                                                        </Text>
+                                                        <StableTabLabel
+                                                            label={opt.label}
+                                                            active={active}
+                                                            color={active ? theme.colors.text : theme.colors.textSecondary}
+                                                            style={{ fontSize: 12, lineHeight: 16, textAlign: 'center' }}
+                                                        />
                                                     </Pressable>
                                                 );
                                             })}

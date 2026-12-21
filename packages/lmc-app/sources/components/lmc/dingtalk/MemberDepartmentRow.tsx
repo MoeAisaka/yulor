@@ -2,6 +2,7 @@ import * as React from 'react';
 import { TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { SettingsBadge, SettingsButton, useSettingsTokens } from '@/components/lmc/settings/settingsPrimitives';
 import { putMemberDepartment, type AccountDepartmentInfo } from '@/sync/apiAccounts';
@@ -150,9 +151,12 @@ export function MemberDepartmentRow({ accountId, department, disabled, onChanged
                                             opacity: locked ? 0.5 : pressed ? 0.7 : 1,
                                         })}
                                     >
-                                        <Text style={{ fontSize: 12, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.text, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                            {row.path || row.name}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={row.path || row.name}
+                                            active={selected}
+                                            color={selected ? tokens.accentInk : theme.colors.text}
+                                            style={{ fontSize: 12, lineHeight: 16 }}
+                                        />
                                     </Pressable>
                                 );
                             })}

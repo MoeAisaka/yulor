@@ -39,6 +39,7 @@ import { createClusterSession } from '@/sync/apiCluster';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import {
     CLUSTER_AUTO_MACHINE_ID,
+    CLUSTER_MIN_AGENT_VERSION,
     buildClusterMachine,
     clusterEngines,
     resolveClusterAgentVersion,
@@ -686,7 +687,10 @@ function NewSessionScreen() {
                         host: sm.host ?? sm.name,
                         displayName: sm.displayName ?? sm.name,
                         platform: sm.platform,
-                        happyCliVersion: sm.agentVersion ?? '',
+                        // Regular members receive sanitized shared-machine payloads with agentVersion
+                        // omitted for quiet architecture; shared-machine hosts require modern agents,
+                        // so fall back to CLUSTER_MIN_AGENT_VERSION instead of tripping legacy guards.
+                        happyCliVersion: sm.agentVersion || CLUSTER_MIN_AGENT_VERSION,
                         homeDir: '',
                         happyHomeDir: '',
                         ...(derivedCliAvailability ? { cliAvailability: derivedCliAvailability } : {}),

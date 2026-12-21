@@ -83,6 +83,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Read and edit DingTalk Docs with per-member endpoint/token isolation or admin-managed blind injection.',
         category: 'collaboration',
         icon: 'document-text-outline',
+        docsUrl: 'https://mcp.dingtalk.com/',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'dingtalk-docs',
@@ -122,6 +123,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Read and update DingTalk Sheets, ranges, filters, and formulas under each member identity.',
         category: 'collaboration',
         icon: 'grid-outline',
+        docsUrl: 'https://mcp.dingtalk.com/',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'dingtalk-sheets',
@@ -161,6 +163,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Query and manage DingTalk AI Tables, records, dashboards, and views.',
         category: 'collaboration',
         icon: 'albums-outline',
+        docsUrl: 'https://mcp.dingtalk.com/',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'dingtalk-ai-table',
@@ -200,6 +203,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Connect Alibaba Cloud Yunxiao projects, work items, repos, merge requests, and test plans.',
         category: 'engineering',
         icon: 'git-branch-outline',
+        docsUrl: 'https://devops.aliyun.com/',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'yunxiao',
@@ -241,6 +245,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Inspect Figma frames, design tokens, components, and screenshots directly in sessions.',
         category: 'design',
         icon: 'color-palette-outline',
+        docsUrl: 'https://www.figma.com/developers/api',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'figma',
@@ -281,6 +286,7 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
         descriptionEn: 'Interact with GitHub repositories, issues, pull requests, and code search.',
         category: 'engineering',
         icon: 'logo-github',
+        docsUrl: 'https://github.com/settings/tokens',
         defaultPolicy: 'optional',
         mcp: {
             serverName: 'github',

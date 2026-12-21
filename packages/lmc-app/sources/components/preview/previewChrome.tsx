@@ -29,7 +29,7 @@ export function Segmented<T extends string>({ theme, label, value, options, onCh
             const active = option.id === value;
             return <button key={option.id} type="button" role="radio" aria-checked={active} onClick={() => onChange(option.id)} style={{
                 minHeight: 28, padding: '3px 10px', borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12.5, fontFamily: 'inherit',
-                background: active ? colors.brand : 'transparent', color: active ? colors.onBrand : theme.colors.textSecondary, fontWeight: active ? 600 : 400,
+                background: active ? colors.brand : 'transparent', color: active ? colors.onBrand : theme.colors.textSecondary, fontWeight: 500,
             }}>{option.label}</button>;
         })}
     </div>;

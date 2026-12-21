@@ -330,12 +330,29 @@ describe('Yulor Agent MCP tools', () => {
         const adminPort = makePort({ actorRole: 'admin', isSharedRuntime: false });
         expect((await runAdminManageMarketplace(adminPort, { action: 'set_policy', item_id: 'github', policy: 'required' })).isError).toBe(false);
         expect((await runAdminManageMarketplace(adminPort, { action: 'set_policy', item_id: 'nowledge-mem', policy: 'default_on' })).isError).toBe(false);
+        expect((await runAdminManageMarketplace(adminPort, {
+            action: 'set_audience',
+            item_id: 'ctx-mysql-ddl-spec',
+            audience: { mode: 'targeted', deptIds: ['dept-eng'], accountIds: ['acct_m1'], excludeAccountIds: ['acct_m9'] },
+        })).isError).toBe(false);
+        expect(adminPort.marketplaceRequest).toHaveBeenCalledWith(
+            'PUT',
+            '/v1/lmc/marketplace/admin/items/ctx-mysql-ddl-spec/audience',
+            { audience: { mode: 'targeted', deptIds: ['dept-eng'], accountIds: ['acct_m1'], excludeAccountIds: ['acct_m9'] } },
+        );
+        expect((await runAdminManageMarketplace(adminPort, { action: 'list_audience_options' })).isError).toBe(false);
+        expect(adminPort.marketplaceRequest).toHaveBeenCalledWith(
+            'GET',
+            '/v1/lmc/marketplace/admin/audience-options',
+        );
         expect((await runAdminManageMembers(adminPort, { action: 'list_members' })).isError).toBe(false);
         expect((await runAdminManageMembers(adminPort, { action: 'grant_member_item', member_id: 'acct_m1', item_id: 'yulor-desktop', enabled: true, locked: true })).isError).toBe(false);
         expect((await runAdminManageMembers(adminPort, { action: 'set_member_secret', member_id: 'acct_m1', secret_key: 'YUNXIAO_TOKEN', secret_payload: { value: 'pt-secret' } })).isError).toBe(false);
 
         const memberPort = makePort({ actorRole: 'member', isSharedRuntime: true });
         expect((await runAdminManageMarketplace(memberPort, { action: 'set_policy', item_id: 'github', policy: 'required' })).isError).toBe(true);
+        expect((await runAdminManageMarketplace(memberPort, { action: 'set_audience', item_id: 'ctx-mysql-ddl-spec', audience: { mode: 'all' } })).isError).toBe(true);
+        expect((await runAdminManageMarketplace(memberPort, { action: 'list_audience_options' })).isError).toBe(true);
         expect((await runAdminManageMembers(memberPort, { action: 'list_members' })).isError).toBe(true);
         expect(memberPort.marketplaceRequest).not.toHaveBeenCalled();
     });

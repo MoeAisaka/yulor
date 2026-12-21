@@ -2147,24 +2147,64 @@ export async function runLanCompanion(
 export async function runAdminManageMarketplace(
     port: YulorToolPort,
     args: {
-        action: 'set_policy' | 'create_team_item' | 'update_team_item' | 'delete_team_item';
+        action:
+            | 'set_policy'
+            | 'set_audience'
+            | 'list_audience_options'
+            | 'create_team_item'
+            | 'update_team_item'
+            | 'delete_team_item';
         item_id?: string;
         policy?: 'required' | 'default_on' | 'optional' | 'disabled';
+        audience?: {
+            mode: 'all' | 'targeted';
+            deptIds?: string[];
+            accountIds?: string[];
+            excludeAccountIds?: string[];
+        };
         payload?: Record<string, unknown>;
     },
 ): Promise<YulorToolResponse> {
     const blocked = assertAdminGovernance(port, 'admin_manage_marketplace');
     if (blocked) return blocked;
+    const normalizeAudienceArg = (raw: NonNullable<typeof args.audience>) => ({
+        mode: raw.mode,
+        deptIds: Array.isArray(raw.deptIds) ? raw.deptIds : [],
+        accountIds: Array.isArray(raw.accountIds) ? raw.accountIds : [],
+        excludeAccountIds: Array.isArray(raw.excludeAccountIds) ? raw.excludeAccountIds : [],
+    });
     try {
         switch (args.action) {
             case 'set_policy': {
                 if (!args.item_id || !args.policy) {
                     return { isError: true, text: 'set_policy requires item_id and policy (required|default_on|optional|disabled).' };
                 }
+                const body: Record<string, unknown> = { policy: args.policy };
+                if (args.audience) {
+                    body.audience = normalizeAudienceArg(args.audience);
+                }
                 const res = await port.marketplaceRequest(
                     'PUT',
                     `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}/policy`,
-                    { policy: args.policy },
+                    body,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'set_audience': {
+                if (!args.item_id || !args.audience) {
+                    return { isError: true, text: 'set_audience requires item_id and audience ({ mode: "all"|"targeted", deptIds?, accountIds?, excludeAccountIds? }).' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PUT',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}/audience`,
+                    { audience: normalizeAudienceArg(args.audience) },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'list_audience_options': {
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    '/v1/lmc/marketplace/admin/audience-options',
                 );
                 return { isError: false, text: compactJson(res) };
             }

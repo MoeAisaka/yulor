@@ -15,6 +15,8 @@ import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore, DEFAULT_CLUSTER_POOL_ID, type ClusterMachineSlotBinding } from './clusterStore';
 import { clusterPoolForbidden, clusterPoolLoadOpts, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './clusterPools';
 import { marketplaceStore } from '../marketplace/store';
+import { loadAccountAudienceContext } from '../marketplace/audienceContext';
+import type { AccountAudienceContext } from '../marketplace/types';
 import {
     clusterBreakers,
     engineBreakerKey,
@@ -901,9 +903,13 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
 }
 
 /** Collects host affinity tags preferred by the account's currently enabled Marketplace MCPs. */
-export function resolveAccountPreferredClusterTags(accountId: string, role: AccountRole): string[] {
+export function resolveAccountPreferredClusterTags(
+    accountId: string,
+    role: AccountRole,
+    audienceCtx?: AccountAudienceContext | null,
+): string[] {
     try {
-        const view = marketplaceStore.getView(accountId, role);
+        const view = marketplaceStore.getView(accountId, role, audienceCtx);
         const tags = new Set<string>();
         for (const item of view.items) {
             if (item.kind !== 'mcp' || !item.enabled) continue;
@@ -975,7 +981,8 @@ export async function rebalanceClusterRun(input: {
     if (session.active) return null;
 
     const runAccount = await db.account.findUnique({ where: { id: run.accountId }, select: { role: true } }).catch(() => null);
-    const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member');
+    const runAudienceCtx = await loadAccountAudienceContext(run.accountId).catch(() => null);
+    const preferredTags = resolveAccountPreferredClusterTags(run.accountId, (runAccount?.role as AccountRole) ?? 'member', runAudienceCtx);
     // The session owner's authorized pool scope bounds every target, whoever asked for the move.
     const ownerPoolAccess = await resolveAccountClusterPoolAccess(run.accountId, runAccount?.role ?? 'member');
     const canFallback = !ownerPoolAccess.unrestricted

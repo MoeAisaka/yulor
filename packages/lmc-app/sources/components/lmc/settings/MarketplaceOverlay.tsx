@@ -2,24 +2,26 @@ import * as React from 'react';
 import { uiTones } from '@/components/ui/tokens';
 import {
     ActivityIndicator,
-    Modal as RNModal,
+    Linking,
     Platform,
     ScrollView,
     TextInput,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from '../lmcColors';
-import { lmcElevation, lmcSurfaceBorder } from '../elevation';
 import { CommunityDetailSection } from './MarketplaceCommunity';
 import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
+import { FloatingBlurShell } from './MarketplaceDialogShell';
+import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
+import { DEFAULT_MARKETPLACE_AUDIENCE, formatAudienceBadge, isOutsideAudience } from './marketplaceAudience';
 import {
     createAdminMarketplaceItem,
     createPersonalMarketplaceItem,
@@ -28,6 +30,7 @@ import {
     updateMarketplaceSubscription,
     type CustomItemPayload,
     type ManagedSecretSlotView,
+    type MarketplaceAudience,
     type MarketplaceCategory,
     type MarketplaceItemView,
     type MarketplaceKind,
@@ -44,152 +47,6 @@ import {
     type CustomStarterTemplate,
     type ParsedMcpCandidate,
 } from '@/utils/lmc/customCapabilityParser';
-
-const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
-const stopWebModalPropagation = (e: { stopPropagation: () => void }) => e.stopPropagation();
-const webModalEventHandlers = Platform.OS === 'web'
-    ? { onClick: stopWebModalPropagation, onPointerDown: stopWebModalPropagation, onTouchStart: stopWebModalPropagation }
-    : {};
-let resolvedUseSafeAreaInsets: (() => { top: number; right: number; bottom: number; left: number }) | null = null;
-try {
-    const mod = require('react-native-safe-area-context') as {
-        useSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
-    };
-    if (typeof mod?.useSafeAreaInsets === 'function') {
-        resolvedUseSafeAreaInsets = mod.useSafeAreaInsets;
-    }
-} catch {
-    resolvedUseSafeAreaInsets = null;
-}
-
-function FloatingBlurShell({
-    visible,
-    title,
-    subtitle,
-    onClose,
-    maxWidth = 540,
-    testID,
-    children,
-}: {
-    visible: boolean;
-    title: string;
-    subtitle?: string;
-    onClose: () => void;
-    maxWidth?: number;
-    testID?: string;
-    children: React.ReactNode;
-}) {
-    const { theme } = useUnistyles();
-    const { width, height } = useWindowDimensions();
-    const insets = resolvedUseSafeAreaInsets ? resolvedUseSafeAreaInsets() : ZERO_INSETS;
-
-    if (!visible) return null;
-
-    const card = (
-        <View
-            testID={testID}
-            style={{
-                width: Math.min(maxWidth, Math.max(0, width - insets.left - insets.right - 28)),
-                maxHeight: Math.min(680, Math.max(0, height - insets.top - insets.bottom - 48)),
-                borderRadius: 16,
-                overflow: 'hidden',
-                backgroundColor: theme.colors.surface,
-                zIndex: 1,
-                ...lmcSurfaceBorder(theme),
-                ...lmcElevation(theme, 3),
-            }}
-        >
-            <View
-                style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    paddingHorizontal: 16,
-                    paddingVertical: 12,
-                    borderBottomWidth: 1,
-                    borderBottomColor: theme.colors.divider,
-                }}
-            >
-                <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                        {title}
-                    </Text>
-                    {subtitle ? (
-                        <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, marginTop: 2, ...Typography.default() }}>
-                            {subtitle}
-                        </Text>
-                    ) : null}
-                </View>
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Close"
-                    onPress={onClose}
-                    style={({ pressed }) => ({
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: pressed ? 0.65 : 1,
-                    })}
-                >
-                    <Ionicons name="close" size={19} color={theme.colors.text} />
-                </Pressable>
-            </View>
-            <ScrollView
-                style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
-                contentContainerStyle={{ padding: 16, gap: 12 }}
-                keyboardShouldPersistTaps="handled"
-            >
-                {children}
-            </ScrollView>
-        </View>
-    );
-
-    // Render through RNModal on Web as well so nested Marketplace overlays join
-    // react-native-web's activeModalStack and hand off ModalFocusTrap from parent
-    // BaseModal (LmcSettingsDialog). Portaling directly to document.body left the
-    // parent ModalFocusTrap active and yanked focus out of TextInputs on click.
-    return (
-        <RNModal
-            visible={visible}
-            transparent
-            animationType={Platform.OS === 'web' ? 'none' : 'fade'}
-            onRequestClose={onClose}
-        >
-            <View
-                {...(webModalEventHandlers as any)}
-                style={{
-                    flex: 1,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: 16,
-                    backgroundColor: theme.dark
-                        ? (Platform.OS === 'web' ? 'rgba(6, 10, 18, 0.56)' : 'rgba(6, 10, 18, 0.68)')
-                        : (Platform.OS === 'web' ? 'rgba(15, 23, 42, 0.36)' : 'rgba(15, 23, 42, 0.44)'),
-                    ...(Platform.OS === 'web'
-                        ? ({
-                            pointerEvents: 'auto',
-                            backdropFilter: 'blur(8px)',
-                            WebkitBackdropFilter: 'blur(8px)',
-                        } as any)
-                        : {}),
-                }}
-            >
-                <Pressable
-                    interaction="none"
-                    accessible={false}
-                    focusable={false}
-                    {...(Platform.OS === 'web' ? ({ tabIndex: -1 } as any) : {})}
-                    onPress={onClose}
-                    style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
-                />
-                {card}
-            </View>
-        </RNModal>
-    );
-}
 
 export function ItemConfigOverlay({
     item,
@@ -318,8 +175,49 @@ export function ItemConfigOverlay({
         ? '个人凭据将按当前账号加密保存，仅注入你的隔离会话，不会暴露或影响他人。'
         : 'Credentials are encrypted per account and injected strictly into your isolated sessions.';
 
+    const safeDocsUrl = (() => {
+        if (!item.docsUrl) return null;
+        try {
+            const parsed = new URL(item.docsUrl.trim());
+            return parsed.protocol === 'https:' ? parsed.toString() : null;
+        } catch {
+            return null;
+        }
+    })();
+
     return (
         <FloatingBlurShell visible={Boolean(item)} title={title} subtitle={subtitle} onClose={onClose} testID="marketplace-config-overlay">
+            {safeDocsUrl ? (
+                <Pressable
+                    testID="marketplace-config-docs-link"
+                    accessibilityRole="link"
+                    accessibilityLabel={safeDocsUrl}
+                    onPress={() => {
+                        if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function') {
+                            window.open(safeDocsUrl, '_blank', 'noopener,noreferrer');
+                        } else {
+                            void Linking.openURL(safeDocsUrl).catch(() => {});
+                        }
+                    }}
+                    style={({ pressed }) => ({
+                        alignSelf: 'flex-start',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 8,
+                        opacity: pressed ? 0.65 : 0.88,
+                    })}
+                >
+                    <Ionicons name="open-outline" size={13} color={colors.brandInk} />
+                    <Text style={{ fontSize: 12.5, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>
+                        {zh
+                            ? (safeDocsUrl.includes('dingtalk.com') ? '前往钉钉开放平台获取或续期 MCP 地址' : '打开对应开放平台 / 凭据管理页')
+                            : (safeDocsUrl.includes('dingtalk.com') ? 'Open DingTalk MCP Console' : 'Open platform console')}
+                    </Text>
+                </Pressable>
+            ) : null}
             {item.managedByAdmin ? (
                 <View
                     style={{
@@ -546,12 +444,16 @@ export function CustomExtensionOverlay({
     visible,
     isAdmin,
     defaultKind = 'mcp',
+    audienceOptions,
+    onLoadAudienceOptions,
     onClose,
     onCreated,
 }: {
     visible: boolean;
     isAdmin: boolean;
     defaultKind?: MarketplaceKind;
+    audienceOptions: AudienceOptionsState;
+    onLoadAudienceOptions: () => void;
     onClose: () => void;
     onCreated: () => Promise<void> | void;
 }) {
@@ -562,6 +464,8 @@ export function CustomExtensionOverlay({
     const [kind, setKind] = React.useState<MarketplaceKind>(defaultKind);
     const [publishScope, setPublishScope] = React.useState<'personal' | 'team'>('personal');
     const [teamPolicy, setTeamPolicy] = React.useState<MarketplacePolicy>('optional');
+    const [teamAudience, setTeamAudience] = React.useState<MarketplaceAudience>(DEFAULT_MARKETPLACE_AUDIENCE);
+    const [pickingAudience, setPickingAudience] = React.useState(false);
     const [name, setName] = React.useState('');
     const [description, setDescription] = React.useState('');
     // MCP fields
@@ -601,6 +505,8 @@ export function CustomExtensionOverlay({
         setKind(defaultKind);
         setPublishScope('personal');
         setTeamPolicy('optional');
+        setTeamAudience(DEFAULT_MARKETPLACE_AUDIENCE);
+        setPickingAudience(false);
         setName('');
         setDescription('');
         setServerName('');
@@ -835,7 +741,11 @@ export function CustomExtensionOverlay({
                 name: cleanName,
                 description: description.trim(),
                 category: 'custom' as MarketplaceCategory,
-                ...(publishScope === 'team' ? { policy: teamPolicy } : { enabled: true }),
+                ...(publishScope === 'team' ? {
+                    policy: teamPolicy,
+                    // Everyone is the default; a server without audiences would refuse the extra field.
+                    ...(teamAudience.mode === 'targeted' ? { audience: teamAudience } : {}),
+                } : { enabled: true }),
             };
 
             if (kind === 'mcp') {
@@ -936,9 +846,12 @@ export function CustomExtensionOverlay({
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {(['mcp', 'skill', 'workflow', 'context'] as MarketplaceKind[]).map((k) => (
                     <Pressable key={k} onPress={() => handleSwitchKind(k)} style={pillBtn(kind === k)}>
-                        <Text style={{ fontSize: 13, lineHeight: 18, color: kind === k ? colors.brand : theme.colors.text, ...Typography.default(kind === k ? 'semiBold' : undefined) }}>
-                            {k === 'mcp' ? 'MCP' : k === 'skill' ? 'Skill' : k === 'workflow' ? 'Workflow' : (zh ? '固定上下文' : 'Context')}
-                        </Text>
+                        <StableTabLabel
+                            label={k === 'mcp' ? 'MCP' : k === 'skill' ? 'Skill' : k === 'workflow' ? 'Workflow' : (zh ? '固定上下文' : 'Context')}
+                            active={kind === k}
+                            color={kind === k ? colors.brand : theme.colors.text}
+                            style={{ fontSize: 13, lineHeight: 18 }}
+                        />
                     </Pressable>
                 ))}
                 {isAdmin ? (
@@ -971,6 +884,36 @@ export function CustomExtensionOverlay({
                             </Text>
                         </Pressable>
                     ))}
+                </View>
+            ) : null}
+
+            {isAdmin && publishScope === 'team' ? (
+                <View testID="marketplace-custom-audience-row" style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>{zh ? '生效人群：' : 'Audience:'}</Text>
+                    <Pressable
+                        testID="marketplace-custom-audience"
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '设置生效人群' : 'Choose audience'}
+                        onPress={() => setPickingAudience(true)}
+                        style={{ ...pillBtn(teamAudience.mode === 'targeted'), borderRadius: 999, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 5 }}
+                    >
+                        <Ionicons name={teamAudience.mode === 'targeted' ? 'people' : 'people-outline'} size={13} color={teamAudience.mode === 'targeted' ? colors.brand : theme.colors.text} />
+                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: teamAudience.mode === 'targeted' ? colors.brand : theme.colors.text }}>
+                            {teamAudience.mode === 'targeted'
+                                ? `${zh ? '按部门与成员定向' : 'Targeted'} · ${formatAudienceBadge(teamAudience, audienceOptions.data?.departments ?? [], zh)}`
+                                : (zh ? '全员' : 'Everyone')}
+                        </Text>
+                        <Ionicons name="chevron-forward" size={12} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <MarketplaceAudienceModal
+                        visible={pickingAudience}
+                        itemName={name.trim() || undefined}
+                        audience={teamAudience}
+                        options={audienceOptions}
+                        onLoadOptions={onLoadAudienceOptions}
+                        onClose={() => setPickingAudience(false)}
+                        onSave={(next) => { setTeamAudience(next); setPickingAudience(false); }}
+                    />
                 </View>
             ) : null}
 
@@ -1049,9 +992,12 @@ export function CustomExtensionOverlay({
                                     backgroundColor: active ? `${colors.brand}1A` : theme.colors.surface,
                                 }}
                             >
-                                <Text style={{ fontSize: 12, lineHeight: 16, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
-                                    {zh ? tpl.chipLabel : tpl.chipLabelEn}
-                                </Text>
+                                <StableTabLabel
+                                    label={zh ? tpl.chipLabel : tpl.chipLabelEn}
+                                    active={active}
+                                    color={active ? colors.brand : theme.colors.text}
+                                    style={{ fontSize: 12, lineHeight: 16 }}
+                                />
                             </Pressable>
                         );
                     })}
@@ -1627,7 +1573,10 @@ export function ItemDetailOverlay({
                 : (zh ? `团队共创 · ${item.community?.authorName || '团队成员'} 共享` : `Community · shared by ${item.community?.authorName || 'a teammate'}`),
         });
     }
-    if (item.locked) {
+    const outsideAudience = isOutsideAudience(item);
+    if (outsideAudience) {
+        statusRows.push({ color: theme.colors.textSecondary, text: zh ? '按人群定向 · 当前账号未命中' : 'Targeted · outside your scope' });
+    } else if (item.locked) {
         statusRows.push({
             color: uiTones(theme)[item.lockReason === 'admin_grant_required' ? 'warning' : 'success'].fg,
             text: item.lockReason === 'admin_grant_required'
@@ -1727,22 +1676,18 @@ export function ItemDetailOverlay({
                                         backgroundColor: active ? theme.colors.surface : 'transparent',
                                     }}
                                 >
-                                    <Text
-                                        numberOfLines={1}
-                                        style={{
-                                            fontSize: 12, lineHeight: 16,
-                                            color: active ? theme.colors.text : theme.colors.textSecondary,
-                                            ...Typography.default(active ? 'semiBold' : 'regular'),
-                                        }}
-                                    >
-                                        {p === 'required'
+                                    <StableTabLabel
+                                        label={p === 'required'
                                             ? (zh ? '全员强制' : 'Required')
                                             : p === 'default_on'
                                                 ? (zh ? '默认开启' : 'Default On')
                                                 : p === 'optional'
                                                     ? (zh ? '成员可选' : 'Optional')
                                                     : (zh ? '隐藏停用' : 'Disabled')}
-                                    </Text>
+                                        active={active}
+                                        color={active ? theme.colors.text : theme.colors.textSecondary}
+                                        style={{ fontSize: 12, lineHeight: 16 }}
+                                    />
                                 </Pressable>
                             );
                         })}
@@ -1866,6 +1811,13 @@ export function ItemDetailOverlay({
 
                     {busy ? (
                         <ActivityIndicator size="small" color={theme.colors.text} />
+                    ) : outsideAudience ? (
+                        <View testID="marketplace-detail-outside-audience" style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 7.5, borderRadius: 9, backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : '#F1F5F9' }}>
+                            <Ionicons name="people-outline" size={13.5} color={theme.colors.textSecondary} />
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? '对你未生效' : 'Not active for you'}
+                            </Text>
+                        </View>
                     ) : item.lockReason === 'admin_grant_required' ? (
                         <View
                             style={{

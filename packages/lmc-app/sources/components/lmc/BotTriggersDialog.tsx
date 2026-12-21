@@ -5,6 +5,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useAllMachines } from '@/sync/storage';
@@ -217,9 +218,12 @@ export const BotTriggersDialog = React.memo(function BotTriggersDialog({ onClose
                                         backgroundColor: active ? `${colors.brand}1C` : theme.colors.surface,
                                     }}
                                 >
-                                    <Text style={{ fontSize: 12, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
-                                        {zh ? p.labelZh : p.labelEn}
-                                    </Text>
+                                    <StableTabLabel
+                                        label={zh ? p.labelZh : p.labelEn}
+                                        active={active}
+                                        color={active ? colors.brand : theme.colors.text}
+                                        style={{ fontSize: 12 }}
+                                    />
                                 </Pressable>
                             );
                         })}

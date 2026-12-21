@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { store, sessionAbort } = vi.hoisted(() => ({
-    store: { session: null as any, messages: [] as any[], communications: [] as any[], workers: [] as any[], presence: {} as Record<string, { receivedAt: number }>, messageReads: 0 },
+    store: { session: null as any, sessions: {} as Record<string, any>, messages: [] as any[], communications: [] as any[], workers: [] as any[], presence: {} as Record<string, { receivedAt: number }>, messageReads: 0 },
     sessionAbort: vi.fn(async () => {}),
 }));
 
@@ -20,7 +20,7 @@ vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://center.test
 vi.mock('@/sync/ops', () => ({ sessionAbort }));
 vi.mock('@/sync/rig', () => ({ rigCanAbort: () => true }));
 vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => ({ sessionPresence: store.presence }) },
+    storage: { getState: () => ({ sessionPresence: store.presence, sessions: store.sessions }) },
     useSession: () => store.session,
     useSessionMessages: () => { store.messageReads += 1; return { messages: store.messages }; },
     useSessionPendingCommunications: () => store.communications,
@@ -147,7 +147,7 @@ describe('TurnLivenessRow', () => {
         vi.setSystemTime(NOW);
         __resetPlatformStatusForTest();
         sessionAbort.mockClear();
-        Object.assign(store, { session: { id: 's1', thinking: true, active: true, agentState: null, metadata: {} }, messages: [], communications: [], workers: [], presence: {}, messageReads: 0 });
+        Object.assign(store, { session: { id: 's1', thinking: true, active: true, agentState: null, metadata: {} }, sessions: {}, messages: [], communications: [], workers: [], presence: {}, messageReads: 0 });
     });
     afterEach(() => { vi.useRealTimers(); });
 
@@ -222,6 +222,23 @@ describe('TurnLivenessRow', () => {
         const tree = render();
         expect(find(tree, 'turn-liveness-text')[0].props.children).toBe('暂无新进展');
         expect(find(tree, 'turn-liveness-stop')).toHaveLength(0);
+        act(() => tree.unmount());
+    });
+
+    it('cascades stop to active bound workers when confirmed on a Hub session', () => {
+        store.session = {
+            ...store.session,
+            metadata: { orchestration: { role: 'hub', workers: [{ sessionId: 'w1' }, { sessionId: 'w-unshared' }] } },
+            agentState: { engineDiagnostics: { noProgress: quietFor(6, 'none') } },
+        };
+        store.sessions = { s1: store.session, w1: { id: 'w1', active: true, thinking: true } };
+        const tree = render();
+        const stop = () => find(tree, 'turn-liveness-stop')[0].props;
+        act(() => stop().onPress());
+        act(() => stop().onPress());
+        expect(sessionAbort).toHaveBeenCalledTimes(2);
+        expect(sessionAbort).toHaveBeenNthCalledWith(1, 's1');
+        expect(sessionAbort).toHaveBeenNthCalledWith(2, 'w1');
         act(() => tree.unmount());
     });
 });

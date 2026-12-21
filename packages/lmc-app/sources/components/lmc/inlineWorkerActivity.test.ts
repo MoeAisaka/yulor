@@ -313,6 +313,23 @@ describe('inlineWorkerActivity', () => {
             isZh: true,
         })).toBe('已接收任务，等待工位响应…');
 
+        expect(formatWorkerLiveVoice({
+            activity: emptyActivity(),
+            isWorking: false,
+            isStopped: true,
+            isArchived: false,
+            boardState: 'dispatched',
+            isZh: true,
+        })).toBe('已停止，未提交汇报');
+        expect(formatWorkerLiveVoice({
+            activity: emptyActivity(),
+            isWorking: false,
+            isStopped: true,
+            isArchived: false,
+            boardState: 'dispatched',
+            isZh: false,
+        })).toBe('Stopped before reporting');
+
         // Structured report summary surfaces cleanly on Row 2 once reported
         expect(formatWorkerLiveVoice({
             activity: emptyActivity(),

@@ -3,13 +3,122 @@ import type { SessionLifecycle } from '@/sync/sessionLifecycle';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import type { TurnElapsed } from '@/utils/turnElapsed';
 
-const DISPATCH_GRACE_MS = 10 * 60_000;
+export const DISPATCH_GRACE_MS = 10 * 60_000;
 const HUB_TO_WORKER_HANDOFF_GRACE_MS = 120_000;
 /** The board stamp can land just after the worker's turn began, or on another host's clock. */
 const DISPATCH_CLOCK_SKEW_MS = 10_000;
+/** Fallback quiet window when a worker stopped without a turnLifecycle endedAt stamp. */
+export const WORKER_IDLE_QUIET_MS = 15_000;
 
 const validTimestamp = (n: unknown): n is number =>
     typeof n === 'number' && Number.isFinite(n) && n > 0;
+
+/**
+ * True once the worker has finished or aborted a turn belonging to this dispatch
+ * (so a lingering `dispatched` board entry must no longer keep it "working").
+ */
+export function hasWorkerTurnEndedAfterDispatch(
+    session: Pick<Session, 'thinking' | 'turnLifecycle'> | null | undefined,
+    dispatchAt: number | null | undefined,
+): boolean {
+    if (!session || session.thinking) return false;
+    const timing = session.turnLifecycle?.timing;
+    if (!timing || timing.status === 'running') return false;
+    if (!validTimestamp(timing.endedAt)) return false;
+    if (!validTimestamp(dispatchAt)) return true;
+    return timing.endedAt >= dispatchAt - DISPATCH_CLOCK_SKEW_MS;
+}
+
+export interface InlineWorkerExecutionState {
+    isWorking: boolean;
+    isStopped: boolean;
+    endedAt: number | null;
+}
+
+/**
+ * Derives whether an inline worker task card is actively working or was stopped
+ * before sending a formal `report_task`. Prevents aborted workers whose board entry
+ * remains `dispatched` from pulsing and ticking forever.
+ */
+export function resolveInlineWorkerExecutionState(input: {
+    workerSession: Pick<Session, 'thinking' | 'presence' | 'turnLifecycle'> | null | undefined;
+    isArchived: boolean;
+    isSettledAttempt: boolean;
+    effectiveBoardState: string | undefined;
+    effectiveDispatchAt: number;
+    firstActivityAt: number | null;
+    lastActivityAt: number | null;
+    stoppedLocally?: boolean;
+    now?: number;
+}): InlineWorkerExecutionState {
+    const {
+        workerSession,
+        isArchived,
+        isSettledAttempt,
+        effectiveBoardState,
+        effectiveDispatchAt,
+        firstActivityAt,
+        lastActivityAt,
+        stoppedLocally = false,
+        now = Date.now(),
+    } = input;
+
+    if (isArchived || isSettledAttempt) {
+        return { isWorking: false, isStopped: false, endedAt: null };
+    }
+    if (workerSession?.thinking) {
+        return { isWorking: true, isStopped: false, endedAt: null };
+    }
+
+    const dispatchAt = validTimestamp(effectiveDispatchAt) ? effectiveDispatchAt : null;
+    const endedAfterDispatch = hasWorkerTurnEndedAfterDispatch(workerSession, dispatchAt);
+    const lifecycleEndedAt = validTimestamp(workerSession?.turnLifecycle?.timing?.endedAt)
+        ? workerSession!.turnLifecycle!.timing!.endedAt
+        : null;
+
+    if (stoppedLocally || endedAfterDispatch) {
+        return {
+            isWorking: false,
+            isStopped: effectiveBoardState === 'dispatched',
+            endedAt: lifecycleEndedAt ?? lastActivityAt ?? null,
+        };
+    }
+
+    if (effectiveBoardState === 'dispatched') {
+        if (workerSession) {
+            if (workerSession.presence !== 'online') {
+                return {
+                    isWorking: false,
+                    isStopped: true,
+                    endedAt: lastActivityAt ?? dispatchAt,
+                };
+            }
+            if (firstActivityAt !== null && lastActivityAt !== null && now - lastActivityAt >= WORKER_IDLE_QUIET_MS) {
+                return {
+                    isWorking: false,
+                    isStopped: true,
+                    endedAt: lastActivityAt,
+                };
+            }
+            if (dispatchAt !== null && now - dispatchAt >= DISPATCH_GRACE_MS) {
+                return {
+                    isWorking: false,
+                    isStopped: true,
+                    endedAt: lastActivityAt ?? dispatchAt,
+                };
+            }
+            return { isWorking: true, isStopped: false, endedAt: null };
+        }
+        const withinGrace = dispatchAt === null || now - dispatchAt < DISPATCH_GRACE_MS;
+        return {
+            isWorking: withinGrace,
+            isStopped: !withinGrace,
+            endedAt: withinGrace ? null : (lastActivityAt ?? dispatchAt),
+        };
+    }
+
+    return { isWorking: false, isStopped: false, endedAt: null };
+}
 
 export interface WorkingHubWorker {
     sessionId: string;
@@ -18,18 +127,18 @@ export interface WorkingHubWorker {
 }
 
 export function isHubWorkerWorking(
-    session: Pick<Session, 'thinking' | 'presence'> | undefined,
+    session: Pick<Session, 'thinking' | 'presence' | 'turnLifecycle'> | undefined,
     latestTask: { state?: string; updatedAt: number } | undefined,
     archived: boolean,
     now: number = Date.now(),
 ): boolean {
-    return !archived && (
-        Boolean(session?.thinking)
-        || (
-            latestTask?.state === 'dispatched'
-            && now - latestTask.updatedAt < DISPATCH_GRACE_MS
-            && session?.presence === 'online'
-        )
+    if (archived) return false;
+    if (session?.thinking) return true;
+    if (hasWorkerTurnEndedAfterDispatch(session, latestTask?.updatedAt)) return false;
+    return (
+        latestTask?.state === 'dispatched'
+        && now - latestTask.updatedAt < DISPATCH_GRACE_MS
+        && session?.presence === 'online'
     );
 }
 

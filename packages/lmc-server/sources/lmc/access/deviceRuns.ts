@@ -57,6 +57,7 @@ import {
     type SanitizedHardwareHeadroom,
 } from './clusterScheduler';
 import { marketplaceStore } from '../marketplace/store';
+import { loadAccountAudienceContext } from '../marketplace/audienceContext';
 import { isSessionCurrentlyThinking } from './userTelemetry';
 import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { trafficEgressStore } from './trafficEgress';
@@ -3524,7 +3525,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     }
                     const runAcct = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
                     const runRole = (runAcct?.role === 'admin' || runAcct?.role === 'co_admin' ? runAcct.role : 'member') as AccountRole;
-                    const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole, preExistingFailedMcpIds);
+                    const runAudienceCtx = await loadAccountAudienceContext(run.accountId).catch(() => null);
+                    const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole, preExistingFailedMcpIds, runAudienceCtx);
                     if (!preflight.ok) {
                         return { kind: 'skip', status: 'skipped', reason: 'preflight_failed', failedMcpIds: preflight.failedMcpIds };
                     }

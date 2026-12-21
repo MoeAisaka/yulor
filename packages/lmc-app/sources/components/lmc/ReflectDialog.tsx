@@ -12,6 +12,7 @@ import { storage, useAllMachines, useAllSessions, useSetting } from '@/sync/stor
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { buildReflectRecap, type ReflectRangeDays } from '@/utils/lmc/reflectRecap';
 import { UtilityDialog } from './UtilityDialog';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
@@ -100,9 +101,12 @@ export const ReflectDialog = React.memo(function ReflectDialog({
                                     backgroundColor: active ? `${colors.brand}1A` : theme.colors.surface,
                                 }}
                             >
-                                <Text style={{ fontSize: 12.5, color: active ? colors.brand : theme.colors.text, ...Typography.default(active ? 'semiBold' : undefined) }}>
-                                    {opt.label}
-                                </Text>
+                                <StableTabLabel
+                                    label={opt.label}
+                                    active={active}
+                                    color={active ? colors.brand : theme.colors.text}
+                                    style={{ fontSize: 12.5 }}
+                                />
                             </Pressable>
                         );
                     })}

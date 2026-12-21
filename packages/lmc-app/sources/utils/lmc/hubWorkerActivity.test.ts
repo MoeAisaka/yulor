@@ -3,8 +3,10 @@ import type { Session } from '@/sync/storageTypes';
 import {
     collectWorkingHubIds,
     findWorkingHubWorkers,
+    hasWorkerTurnEndedAfterDispatch,
     isHubWorkerWorking,
     resolveHubTurnElapsed,
+    resolveInlineWorkerExecutionState,
 } from './hubWorkerActivity';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
@@ -179,5 +181,72 @@ describe('hubWorkerActivity', () => {
 
         // Idle non-dispatched worker does not trigger running
         expect(isHubWorkerWorking({ thinking: false, presence: 'online' }, { state: 'reported', updatedAt: now }, false, now)).toBe(false);
+    });
+
+    it('immediately clears working state once an aborted worker ends its turn even while the board stays dispatched', () => {
+        const now = 1_700_000_000_000;
+        const dispatchAt = now - 5 * 60_000;
+        const endedAt = now - 60_000;
+        const abortedWorker = makeSession({
+            id: 'w-aborted',
+            thinking: false,
+            presence: 'online',
+            turnLifecycle: {
+                seq: 3,
+                thinking: false,
+                timing: { startedAt: dispatchAt + 1_000, endedAt, startSeq: 1, approximate: false, status: 'completed' },
+            },
+        });
+
+        expect(hasWorkerTurnEndedAfterDispatch(abortedWorker, dispatchAt)).toBe(true);
+        expect(isHubWorkerWorking(abortedWorker, { state: 'dispatched', updatedAt: dispatchAt }, false, now)).toBe(false);
+
+        expect(resolveInlineWorkerExecutionState({
+            workerSession: abortedWorker,
+            isArchived: false,
+            isSettledAttempt: false,
+            effectiveBoardState: 'dispatched',
+            effectiveDispatchAt: dispatchAt,
+            firstActivityAt: dispatchAt + 2_000,
+            lastActivityAt: endedAt - 500,
+            now,
+        })).toEqual({
+            isWorking: false,
+            isStopped: true,
+            endedAt,
+        });
+
+        // Fallback for older CLIs without turnLifecycle: quiet after activity clears working state cleanly.
+        const legacyStopped = makeSession({ id: 'w-legacy', thinking: false, presence: 'online' });
+        expect(resolveInlineWorkerExecutionState({
+            workerSession: legacyStopped,
+            isArchived: false,
+            isSettledAttempt: false,
+            effectiveBoardState: 'dispatched',
+            effectiveDispatchAt: dispatchAt,
+            firstActivityAt: dispatchAt + 2_000,
+            lastActivityAt: now - 20_000,
+            now,
+        })).toEqual({
+            isWorking: false,
+            isStopped: true,
+            endedAt: now - 20_000,
+        });
+
+        // Pre-start handoff grace still keeps a freshly dispatched worker working while warming up.
+        expect(resolveInlineWorkerExecutionState({
+            workerSession: legacyStopped,
+            isArchived: false,
+            isSettledAttempt: false,
+            effectiveBoardState: 'dispatched',
+            effectiveDispatchAt: now - 5_000,
+            firstActivityAt: null,
+            lastActivityAt: null,
+            now,
+        })).toEqual({
+            isWorking: true,
+            isStopped: false,
+            endedAt: null,
+        });
     });
 });

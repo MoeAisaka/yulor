@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { FileIcon } from '@/components/FileIcon';
 import { t } from '@/text';
@@ -82,16 +83,13 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
                             ]}
                         >
                             <FileIcon fileName={name} size={14} />
-                            <Text
-                                numberOfLines={1}
-                                style={[
-                                    styles.tabText,
-                                    { color: active ? theme.colors.text : theme.colors.textSecondary },
-                                    active && styles.tabTextActive,
-                                ]}
-                            >
-                                {name}
-                            </Text>
+                            <StableTabLabel
+                                label={name}
+                                active={active}
+                                color={active ? theme.colors.text : theme.colors.textSecondary}
+                                style={styles.tabText}
+                                align="flex-start"
+                            />
                             {dirty && <View style={[styles.dirtyDot, { backgroundColor: theme.colors.warning }]} />}
                             <Pressable
                                 accessibilityRole="button"

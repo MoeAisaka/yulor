@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/Switch';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { FileIcon } from '@/components/FileIcon';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
@@ -752,17 +753,14 @@ export function ResourceSharingDialog({
                                                                                     size={14}
                                                                                     color={selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary}
                                                                                 />
-                                                                                <Text
-                                                                                    numberOfLines={1}
-                                                                                    style={{
-                                                                                        fontSize: 13,
-                                                                                        lineHeight: 18,
-                                                                                        fontWeight: selected ? '600' : '500',
-                                                                                        color: selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary,
-                                                                                    }}
-                                                                                >
-                                                                                    {SHARED_ENGINE_LABELS[engine]}
-                                                                                </Text>
+                                                                                <StableTabLabel
+                                                                                    label={SHARED_ENGINE_LABELS[engine]}
+                                                                                    active={selected}
+                                                                                    inactiveWeight="medium"
+                                                                                    activeWeight="semiBold"
+                                                                                    color={selected ? (theme.dark ? '#7DB5FF' : theme.colors.textLink) : theme.colors.textSecondary}
+                                                                                    style={{ fontSize: 13, lineHeight: 18 }}
+                                                                                />
                                                                             </Pressable>
                                                                         );
                                                                     })}

@@ -25,9 +25,11 @@ import {
     AI_PERSONALIZATION_BASE_STYLES,
     AI_PERSONALIZATION_LEVELS,
     SAFE_ACCOUNT_ID_RE,
+    SAFE_DEPT_ID_RE,
     SAFE_FIELD_KEY_RE,
     SAFE_ITEM_ID_RE,
     SAFE_SLUG_RE,
+    type AccountAudienceContext,
     type AiPersonalizationBaseStyle,
     type AiPersonalizationLevel,
     type AiPersonalizationPatch,
@@ -46,6 +48,7 @@ import {
     type ManagedItemOverridePatch,
     type ManagedSecretSlotView,
     type ManagedSecretUpsert,
+    type MarketplaceAudience,
     type MarketplaceKind,
     type MarketplacePolicy,
     type MarketplaceRevisionsResponse,
@@ -129,11 +132,107 @@ function emptyAccountState(): StoredAccountMarketplaceState {
     };
 }
 
+export const DEFAULT_MARKETPLACE_AUDIENCE: MarketplaceAudience = {
+    mode: 'all',
+    deptIds: [],
+    accountIds: [],
+    excludeAccountIds: [],
+};
+
+export function normalizeMarketplaceAudience(raw: unknown): MarketplaceAudience {
+    if (!raw || typeof raw !== 'object') {
+        return { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] };
+    }
+    const obj = raw as Record<string, unknown>;
+    if (obj.mode !== 'targeted') {
+        return { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] };
+    }
+    const dedup = (val: unknown, re: RegExp, max: number): string[] => {
+        if (!Array.isArray(val)) return [];
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const entry of val) {
+            const s = typeof entry === 'number' && Number.isFinite(entry)
+                ? String(Math.trunc(entry))
+                : typeof entry === 'string'
+                    ? entry.trim()
+                    : '';
+            if (!s || !re.test(s) || seen.has(s)) continue;
+            seen.add(s);
+            out.push(s);
+            if (out.length >= max) break;
+        }
+        return out;
+    };
+    return {
+        mode: 'targeted',
+        deptIds: dedup(obj.deptIds, SAFE_DEPT_ID_RE, 64),
+        accountIds: dedup(obj.accountIds, SAFE_ACCOUNT_ID_RE, 200),
+        excludeAccountIds: dedup(obj.excludeAccountIds, SAFE_ACCOUNT_ID_RE, 200),
+    };
+}
+
+/**
+ * Evaluates whether `accountId` (with directory/override `deptIds` including ancestors)
+ * matches `audience`. Fail-closed: a `targeted` audience with empty `deptIds` and
+ * empty `accountIds` matches nobody; `excludeAccountIds` overrides department inclusion.
+ */
+export function matchesMarketplaceAudience(
+    audience: MarketplaceAudience | undefined | null,
+    accountId: string,
+    audienceCtx?: AccountAudienceContext | null,
+): boolean {
+    if (!audience || audience.mode !== 'targeted') return true;
+    if (audience.excludeAccountIds.includes(accountId)) return false;
+    if (audience.accountIds.includes(accountId)) return true;
+    if (audience.deptIds.length > 0 && audienceCtx && audienceCtx.deptIds.length > 0) {
+        const memberDepts = new Set(audienceCtx.deptIds);
+        for (const targetDept of audience.deptIds) {
+            if (memberDepts.has(targetDept)) return true;
+        }
+    }
+    return false;
+}
+
+function audienceContextFromIdentity(
+    explicit?: AccountAudienceContext | null,
+    identity?: MarketplaceRuntimeIdentity | null,
+): AccountAudienceContext | null {
+    if (explicit) return explicit;
+    if (!identity) return null;
+    const set = new Set<string>();
+    const add = (v: unknown) => {
+        const s = typeof v === 'number' && Number.isFinite(v)
+            ? String(Math.trunc(v))
+            : typeof v === 'string'
+                ? v.trim()
+                : '';
+        if (s && SAFE_DEPT_ID_RE.test(s)) set.add(s);
+    };
+    if (Array.isArray(identity.deptIds)) identity.deptIds.forEach(add);
+    if (Array.isArray(identity.deptAncestorIds)) identity.deptAncestorIds.forEach(add);
+    add(identity.primaryDeptId);
+    add(identity.topDeptId);
+    return { deptIds: [...set] };
+}
+
+function readCatalogAudiences(raw: unknown): Record<string, MarketplaceAudience> {
+    const out: Record<string, MarketplaceAudience> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+        if (!SAFE_ITEM_ID_RE.test(id)) continue;
+        const norm = normalizeMarketplaceAudience(val);
+        if (norm.mode === 'targeted') out[id] = norm;
+    }
+    return out;
+}
+
 function emptyFile(): StoredMarketplaceFile {
     return {
         schemaVersion: 1,
         revision: 1,
         catalogPolicies: {},
+        catalogAudiences: {},
         adminItems: {},
         sharedHostCatalog: {},
         accounts: {},
@@ -166,6 +265,7 @@ function readState(): StoredMarketplaceFile {
             schemaVersion: 1,
             revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 1,
             catalogPolicies: raw.catalogPolicies && typeof raw.catalogPolicies === 'object' ? raw.catalogPolicies : {},
+            catalogAudiences: readCatalogAudiences(raw.catalogAudiences),
             adminItems: raw.adminItems && typeof raw.adminItems === 'object' ? raw.adminItems : {},
             sharedHostCatalog: raw.sharedHostCatalog && typeof raw.sharedHostCatalog === 'object' ? raw.sharedHostCatalog : {},
             communityItems: readCommunityItems(raw.communityItems),
@@ -499,6 +599,7 @@ interface UnifiedCatalogEntry {
     icon: string;
     docsUrl?: string;
     policy: MarketplacePolicy;
+    audience?: MarketplaceAudience;
     coreLocked: boolean;
     requiresAdminGrant?: boolean;
     mcp?: McpSpec;
@@ -543,6 +644,9 @@ function collectCatalogEntriesForAccount(
             icon: builtin.icon,
             docsUrl: builtin.docsUrl,
             policy: overridden,
+            audience: builtin.coreLocked
+                ? { ...DEFAULT_MARKETPLACE_AUDIENCE }
+                : normalizeMarketplaceAudience(state.catalogAudiences?.[builtin.id]),
             coreLocked: Boolean(builtin.coreLocked),
             requiresAdminGrant: Boolean(builtin.requiresAdminGrant),
             mcp: builtin.mcp,
@@ -567,6 +671,7 @@ function collectCatalogEntriesForAccount(
             icon: teamItem.icon || (teamItem.kind === 'mcp' ? 'extension-puzzle-outline' : teamItem.kind === 'skill' ? 'school-outline' : teamItem.kind === 'context' ? 'document-text-outline' : 'git-network-outline'),
             docsUrl: teamItem.docsUrl,
             policy: teamItem.policy,
+            audience: normalizeMarketplaceAudience(teamItem.audience),
             coreLocked: false,
             mcp: teamItem.mcp,
             skill: teamItem.skill,
@@ -591,6 +696,7 @@ function collectCatalogEntriesForAccount(
             category: 'custom',
             icon: hostItem.icon,
             policy,
+            audience: normalizeMarketplaceAudience(state.catalogAudiences?.[hostItem.id]),
             coreLocked: false,
             mcp: hostItem.mcp,
             skill: hostItem.skill,
@@ -1007,9 +1113,19 @@ function buildResolvedItemView(
     managed: StoredManagedItemOverride | undefined,
     role: AccountRole = 'member',
     accountId?: string,
+    audienceCtx?: AccountAudienceContext | null,
 ): ResolvedMarketplaceItemView {
-    const isRequired = entry.coreLocked || entry.policy === 'required';
-    const isDefaultOn = !isRequired && entry.policy === 'default_on';
+    const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
+    const normalizedAudience = supportsAudience
+        ? normalizeMarketplaceAudience(entry.audience)
+        : undefined;
+    const directAudienceMatch = supportsAudience
+        ? matchesMarketplaceAudience(normalizedAudience, accountId ?? '', audienceCtx)
+        : true;
+    const inAudienceScope = directAudienceMatch || managed?.enabled === true;
+
+    const isRequired = entry.coreLocked || (inAudienceScope && entry.policy === 'required');
+    const isDefaultOn = !isRequired && inAudienceScope && entry.policy === 'default_on';
     const isDisabledPolicy = entry.policy === 'disabled';
     const managedLocked = Boolean(managed?.locked);
     const missingAdminGrant = Boolean(
@@ -1019,7 +1135,7 @@ function buildResolvedItemView(
         && !isDefaultOn
         && managed?.enabled !== true,
     );
-    const locked = entry.coreLocked || isRequired || managedLocked || missingAdminGrant;
+    const locked = entry.coreLocked || isRequired || managedLocked || missingAdminGrant || !inAudienceScope;
     const lockReason: ResolvedMarketplaceItemView['lockReason'] = entry.coreLocked
         ? 'core'
         : isRequired
@@ -1031,7 +1147,7 @@ function buildResolvedItemView(
                     : null;
 
     let enabled: boolean;
-    if (isDisabledPolicy || missingAdminGrant) {
+    if (isDisabledPolicy || missingAdminGrant || !inAudienceScope) {
         enabled = false;
     } else if (entry.coreLocked || isRequired) {
         enabled = true;
@@ -1066,6 +1182,7 @@ function buildResolvedItemView(
         icon: entry.icon,
         docsUrl: entry.docsUrl,
         policy: entry.policy,
+        ...(supportsAudience ? { audience: normalizedAudience, audienceMatched: inAudienceScope } : {}),
         coreLocked: entry.coreLocked,
         ...(entry.requiresAdminGrant ? { requiresAdminGrant: true } : {}),
         enabled,
@@ -1867,11 +1984,17 @@ export const marketplaceStore = {
         return Boolean(builtin?.requiresAdminGrant);
     },
 
-    getView(accountId: string, role: AccountRole): MarketplaceViewResponse {
+    getView(accountId: string, role: AccountRole, audienceCtx?: AccountAudienceContext | null): MarketplaceViewResponse {
         const state = readState();
         const isAdmin = canManageTeamCapabilities(role);
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId, isAdmin, 'view');
+        const rawEntries = collectCatalogEntriesForAccount(state, accountId, isAdmin, 'view');
+        const entries = rawEntries.filter((entry) => {
+            if (isAdmin) return true;
+            if (entry.scope !== 'builtin' && entry.scope !== 'team' && entry.scope !== 'host') return true;
+            const managed = acct?.managedItemOverrides[entry.id];
+            return matchesMarketplaceAudience(entry.audience, accountId, audienceCtx) || managed?.enabled === true;
+        });
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const matchedLocalMcps = new Set<string>();
         const matchedLocalSkills = new Set<string>();
@@ -1880,7 +2003,7 @@ export const marketplaceStore = {
         const items: ResolvedMarketplaceItemView[] = entries.map((entry) => {
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
-            const view = buildResolvedItemView(entry, sub, managed, role, accountId);
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId, audienceCtx);
 
             if (entry.kind === 'mcp' && entry.mcp?.serverName) {
                 const key = entry.mcp.serverName.toLowerCase();
@@ -1892,7 +2015,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...hit.sources];
                     view.localMachines = [...hit.machines];
-                    if (view.policy !== 'disabled' && sub?.enabled !== false && view.lockReason !== 'admin_grant_required') {
+                    if (view.policy !== 'disabled' && view.audienceMatched !== false && sub?.enabled !== false && view.lockReason !== 'admin_grant_required') {
                         view.enabled = true;
                         view.configured = true;
                         view.missingRequiredFields = [];
@@ -1918,7 +2041,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...mergedSources];
                     view.localMachines = [...mergedMachines];
-                    if (view.policy !== 'disabled' && sub?.enabled !== false) {
+                    if (view.policy !== 'disabled' && view.audienceMatched !== false && sub?.enabled !== false) {
                         view.enabled = true;
                     }
                     view.updatedAt = Math.max(view.updatedAt ?? 0, hitAt);
@@ -1931,7 +2054,7 @@ export const marketplaceStore = {
                     view.installedLocally = true;
                     view.localSources = [...hit.sources];
                     view.localMachines = [...hit.machines];
-                    if (view.policy !== 'disabled' && sub?.enabled !== false) {
+                    if (view.policy !== 'disabled' && view.audienceMatched !== false && sub?.enabled !== false) {
                         view.enabled = true;
                     }
                     view.updatedAt = Math.max(view.updatedAt ?? 0, hit.updatedAt);
@@ -2079,6 +2202,7 @@ export const marketplaceStore = {
 
         // A shared item counts only where the account can actually switch it on.
         const countable = (i: ResolvedMarketplaceItemView) => i.policy !== 'disabled'
+            && i.audienceMatched !== false
             && (i.scope !== 'community' || (i.community?.status === 'published' && !i.community.isAuthor));
         const mcpItems = items.filter((i) => i.kind === 'mcp' && countable(i));
         const skillItems = items.filter((i) => i.kind === 'skill' && countable(i));
@@ -2104,7 +2228,7 @@ export const marketplaceStore = {
             viewContextCharsTotal += trimmedLen;
         }
 
-        const revisions = this.getRevisions(accountId, role);
+        const revisions = this.getRevisions(accountId, role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
 
         return {
             revision: state.revision,
@@ -2135,7 +2259,13 @@ export const marketplaceStore = {
         };
     },
 
-    updateSubscription(accountId: string, role: AccountRole, itemId: string, patch: SubscriptionPatch): ResolvedMarketplaceItemView {
+    updateSubscription(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        patch: SubscriptionPatch,
+        audienceCtx?: AccountAudienceContext | null,
+    ): ResolvedMarketplaceItemView {
         if (!SAFE_ITEM_ID_RE.test(itemId)) {
             throw new AccessError(400, 'invalid_item_id', '项目标识无效');
         }
@@ -2149,6 +2279,10 @@ export const marketplaceStore = {
         }
 
         const managed = acct.managedItemOverrides[itemId];
+        const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
+        if (supportsAudience && !matchesMarketplaceAudience(entry.audience, accountId, audienceCtx) && managed?.enabled !== true) {
+            throw new AccessError(403, 'audience_restricted', '该能力仅对指定部门或成员开放');
+        }
         const isRequired = entry.coreLocked || entry.policy === 'required';
         const isDefaultOn = !isRequired && entry.policy === 'default_on';
         if (entry.requiresAdminGrant && role !== 'admin' && patch.enabled === true && !isRequired && !isDefaultOn && managed?.enabled !== true) {
@@ -2704,26 +2838,105 @@ export const marketplaceStore = {
 
     // ── Admin Catalog Management ─────────────────────────────────────────────
 
-    setAdminItemPolicy(itemId: string, policy: MarketplacePolicy): { itemId: string; policy: MarketplacePolicy; revision: number } {
+    setAdminItemPolicy(
+        itemId: string,
+        policy: MarketplacePolicy,
+        audience?: MarketplaceAudience,
+        actorRole: AccountRole = 'admin',
+    ): { itemId: string; policy: MarketplacePolicy; audience?: MarketplaceAudience; revision: number } {
         if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
         const state = readState();
         const builtin = BUILTIN_MARKETPLACE_BY_ID.get(itemId);
+        const normalizedAudience = audience !== undefined ? normalizeMarketplaceAudience(audience) : undefined;
         if (builtin) {
             if (builtin.coreLocked && policy !== 'required') {
                 throw new AccessError(400, 'core_locked', '系统核心能力 (lmc) 不可降级或停用');
             }
+            if (builtin.coreLocked && normalizedAudience && normalizedAudience.mode === 'targeted') {
+                throw new AccessError(400, 'core_locked', '系统核心能力 (lmc) 仅支持全员生效');
+            }
             state.catalogPolicies[itemId] = policy;
+            if (normalizedAudience) {
+                state.catalogAudiences = state.catalogAudiences ?? {};
+                if (normalizedAudience.mode === 'targeted') state.catalogAudiences[itemId] = normalizedAudience;
+                else delete state.catalogAudiences[itemId];
+            }
         } else if (state.adminItems[itemId]) {
-            state.adminItems[itemId].policy = policy;
-            state.adminItems[itemId].updatedAt = Date.now();
+            const teamItem = state.adminItems[itemId];
+            if (actorRole !== 'admin' && normalizedAudience && (teamItem.mcp?.transport === 'stdio' || storedAdminItemUsesIdentityToken(teamItem))) {
+                throw new AccessError(403, 'admin_required', '该受控能力的人群定向仅限管理员修改');
+            }
+            teamItem.policy = policy;
+            if (normalizedAudience) {
+                if (normalizedAudience.mode === 'targeted') teamItem.audience = normalizedAudience;
+                else delete teamItem.audience;
+            }
+            teamItem.updatedAt = Date.now();
         } else if (state.sharedHostCatalog?.[itemId]) {
+            const hostItem = state.sharedHostCatalog[itemId];
+            if (actorRole !== 'admin' && hostItem.mcp?.transport === 'stdio') {
+                throw new AccessError(403, 'admin_required', '宿主机本地 Stdio MCP 的策略与定向仅限管理员修改');
+            }
             state.catalogPolicies[itemId] = policy;
+            if (normalizedAudience) {
+                state.catalogAudiences = state.catalogAudiences ?? {};
+                if (normalizedAudience.mode === 'targeted') state.catalogAudiences[itemId] = normalizedAudience;
+                else delete state.catalogAudiences[itemId];
+            }
         } else {
             throw new AccessError(404, 'not_found', '目录项不存在');
         }
         state.revision += 1;
         writeState(state);
-        return { itemId, policy, revision: state.revision };
+        return {
+            itemId,
+            policy,
+            ...(normalizedAudience ? { audience: normalizedAudience } : {}),
+            revision: state.revision,
+        };
+    },
+
+    setAdminItemAudience(
+        itemId: string,
+        audience: MarketplaceAudience,
+        actorRole: AccountRole = 'admin',
+    ): { itemId: string; audience: MarketplaceAudience; revision: number } {
+        if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
+        const state = readState();
+        const normalized = normalizeMarketplaceAudience(audience);
+        const builtin = BUILTIN_MARKETPLACE_BY_ID.get(itemId);
+        if (builtin) {
+            if (builtin.coreLocked && normalized.mode === 'targeted') {
+                throw new AccessError(400, 'core_locked', '系统核心能力 (lmc) 仅支持全员生效');
+            }
+            if (actorRole !== 'admin' && builtin.requiresAdminGrant) {
+                throw new AccessError(403, 'admin_required', '宿主机桌面控制生效范围仅限管理员修改');
+            }
+            state.catalogAudiences = state.catalogAudiences ?? {};
+            if (normalized.mode === 'targeted') state.catalogAudiences[itemId] = normalized;
+            else delete state.catalogAudiences[itemId];
+        } else if (state.adminItems[itemId]) {
+            const teamItem = state.adminItems[itemId];
+            if (actorRole !== 'admin' && (teamItem.mcp?.transport === 'stdio' || storedAdminItemUsesIdentityToken(teamItem))) {
+                throw new AccessError(403, 'admin_required', '该受控能力的人群定向仅限管理员修改');
+            }
+            if (normalized.mode === 'targeted') teamItem.audience = normalized;
+            else delete teamItem.audience;
+            teamItem.updatedAt = Date.now();
+        } else if (state.sharedHostCatalog?.[itemId]) {
+            const hostItem = state.sharedHostCatalog[itemId];
+            if (actorRole !== 'admin' && hostItem.mcp?.transport === 'stdio') {
+                throw new AccessError(403, 'admin_required', '宿主机本地 Stdio MCP 的人群定向仅限管理员修改');
+            }
+            state.catalogAudiences = state.catalogAudiences ?? {};
+            if (normalized.mode === 'targeted') state.catalogAudiences[itemId] = normalized;
+            else delete state.catalogAudiences[itemId];
+        } else {
+            throw new AccessError(404, 'not_found', '目录项不存在');
+        }
+        state.revision += 1;
+        writeState(state);
+        return { itemId, audience: normalized, revision: state.revision };
     },
 
     createAdminCatalogItem(actorId: string, input: CustomItemInput, actorRole: AccountRole = 'admin'): StoredCatalogItem {
@@ -2778,6 +2991,7 @@ export const marketplaceStore = {
         }
 
         const now = Date.now();
+        const normalizedAudience = input.audience ? normalizeMarketplaceAudience(input.audience) : undefined;
         const stored: StoredCatalogItem = {
             id,
             kind: input.kind,
@@ -2789,6 +3003,7 @@ export const marketplaceStore = {
             ...(input.icon ? { icon: input.icon } : {}),
             ...(input.docsUrl ? { docsUrl: input.docsUrl } : {}),
             policy: input.policy ?? 'optional',
+            ...(normalizedAudience && normalizedAudience.mode === 'targeted' ? { audience: normalizedAudience } : {}),
             ...(cleanMcp ? { mcp: cleanMcp } : {}),
             ...(input.skill ? { skill: input.skill } : {}),
             ...(input.workflow ? { workflow: input.workflow } : {}),
@@ -2870,6 +3085,9 @@ export const marketplaceStore = {
             }
         }
 
+        const nextAudience = patch.audience !== undefined
+            ? normalizeMarketplaceAudience(patch.audience)
+            : existing.audience;
         state.adminItems[itemId] = {
             ...existing,
             ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -2880,6 +3098,7 @@ export const marketplaceStore = {
             ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
             ...(patch.docsUrl !== undefined ? { docsUrl: patch.docsUrl } : {}),
             ...(patch.policy !== undefined ? { policy: patch.policy } : {}),
+            audience: nextAudience && nextAudience.mode === 'targeted' ? nextAudience : undefined,
             ...(nextMcp ? { mcp: nextMcp } : {}),
             ...(nextSkill ? { skill: nextSkill } : {}),
             ...(nextWorkflow ? { workflow: nextWorkflow } : {}),
@@ -2913,7 +3132,7 @@ export const marketplaceStore = {
 
     // ── Admin Per-Member Managed Secrets & Managed Capabilities ──────────────
 
-    getMemberManagedState(targetAccountId: string): {
+    getMemberManagedState(targetAccountId: string, audienceCtx?: AccountAudienceContext | null): {
         accountId: string;
         revision: number;
         items: ResolvedMarketplaceItemView[];
@@ -2930,6 +3149,7 @@ export const marketplaceStore = {
             acct?.managedItemOverrides[entry.id],
             'member',
             targetAccountId,
+            audienceCtx,
         ));
         const managedItemIds = acct ? Object.keys(acct.managedItemOverrides) : [];
         const managedSecrets: ManagedSecretSlotView[] = acct
@@ -3154,6 +3374,7 @@ export const marketplaceStore = {
         role: AccountRole,
         itemIdOrSlug: string,
         inputs: Record<string, string> = {},
+        audienceCtx?: AccountAudienceContext | null,
     ): {
         itemId: string;
         name: string;
@@ -3174,7 +3395,10 @@ export const marketplaceStore = {
         if (!entry || !entry.workflow) {
             throw new AccessError(404, 'workflow_not_found', `未找到工作流：${itemIdOrSlug}`);
         }
-        const resolved = buildResolvedItemView(entry, acct?.subscriptions[entry.id], acct?.managedItemOverrides[entry.id]);
+        const resolved = buildResolvedItemView(entry, acct?.subscriptions[entry.id], acct?.managedItemOverrides[entry.id], role, accountId, audienceCtx);
+        if (resolved.audienceMatched === false) {
+            throw new AccessError(403, 'audience_restricted', '该工作流仅对指定部门或成员开放');
+        }
         if (!resolved.enabled) {
             throw new AccessError(403, 'workflow_disabled', '该工作流尚未启用，请先在能力市场中开启');
         }
@@ -3224,10 +3448,12 @@ export const marketplaceStore = {
         role: AccountRole,
         itemId: string,
         identity?: MarketplaceRuntimeIdentity | null,
+        audienceCtx?: AccountAudienceContext | null,
     ): MarketplaceProbeTarget {
         const state = readState();
         const acct = state.accounts[accountId];
-        const entries = collectCatalogEntriesForAccount(state, accountId, canManageTeamCapabilities(role));
+        const isManager = canManageTeamCapabilities(role);
+        const entries = collectCatalogEntriesForAccount(state, accountId, isManager);
         const entry = entries.find((e) => e.id === itemId);
         if (!entry || entry.policy === 'disabled') {
             throw new AccessError(404, 'item_not_found', `未找到能力项：${itemId}`);
@@ -3237,7 +3463,11 @@ export const marketplaceStore = {
         }
         const sub = acct?.subscriptions[entry.id];
         const managed = acct?.managedItemOverrides[entry.id];
-        const view = buildResolvedItemView(entry, sub, managed, role, accountId);
+        const resolvedAudienceCtx = audienceContextFromIdentity(audienceCtx, identity);
+        const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx);
+        if (!isManager && view.audienceMatched === false) {
+            throw new AccessError(403, 'audience_restricted', '该能力仅对指定部门或成员开放');
+        }
         if (view.lockReason === 'admin_grant_required') {
             throw new AccessError(403, 'admin_grant_required', '该能力需管理员授权后方可使用');
         }
@@ -3310,9 +3540,10 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
-        options?: { groupSafeOnly?: boolean; skipCommunityUsage?: boolean },
+        options?: { groupSafeOnly?: boolean; skipCommunityUsage?: boolean; audienceContext?: AccountAudienceContext | null },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
+        const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
         const state = readState();
         const storedAcct = state.accounts[accountId];
         const acct = groupSafeOnly ? undefined : storedAcct;
@@ -3322,7 +3553,12 @@ export const marketplaceStore = {
             return [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
                 .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
         };
-        const entries = collectCatalogEntriesForAccount(state, accountId, false);
+        // Prioritize team/personal contexts ahead of built-in generic contexts so organization specs
+        // never get truncated behind built-in boilerplate if total context chars approach the cap.
+        const rawEntries = collectCatalogEntriesForAccount(state, accountId, false);
+        const scopePriority = (e: UnifiedCatalogEntry): number =>
+            e.kind !== 'context' ? 0 : (e.scope === 'team' ? 0 : e.scope === 'personal' ? 1 : e.scope === 'community' ? 2 : 3);
+        const entries = [...rawEntries].sort((a, b) => scopePriority(a) - scopePriority(b));
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const vault = openSecretVault(accountId, acct);
         const secretLookup = vault.lookup;
@@ -3368,6 +3604,7 @@ export const marketplaceStore = {
             if (entry.policy === 'disabled') continue;
             if (groupSafeOnly) {
                 if (isMemberAuthoredScope(entry.scope)) continue;
+                if (entry.audience?.mode === 'targeted') continue;
                 if (entry.kind === 'mcp') {
                     const isPlatformBuiltin = entry.scope === 'builtin'
                         && entry.mcp?.transport === 'builtin'
@@ -3379,7 +3616,12 @@ export const marketplaceStore = {
             }
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
-            const view = buildResolvedItemView(entry, sub, managed, role, accountId);
+            const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
+            const inAudienceScope = !supportsAudience
+                || matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
+                || managed?.enabled === true;
+            if (!inAudienceScope) continue;
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx);
             const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false && view.lockReason !== 'admin_grant_required';
             const digestEnabled = view.enabled || locallyActive;
             const compactDesc = (entry.description || entry.descriptionEn || entry.name)
@@ -3660,7 +3902,7 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
-        options?: { groupSafeOnly?: boolean },
+        options?: { groupSafeOnly?: boolean; audienceContext?: AccountAudienceContext | null },
     ): MarketplaceRevisionsResponse {
         const bundle = this.resolveRuntimeBundle(accountId, role, identity, { ...options, skipCommunityUsage: true });
         return {
@@ -3674,18 +3916,22 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         preExistingFailedMcpIds: readonly string[] = [],
+        audienceCtx?: AccountAudienceContext | null,
     ): { ok: boolean; failedMcpIds: string[] } {
-        const bundle = this.resolveRuntimeBundle(accountId, role, undefined, { skipCommunityUsage: true });
+        const bundle = this.resolveRuntimeBundle(accountId, role, undefined, {
+            skipCommunityUsage: true,
+            ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+        });
         const baseline = new Set(preExistingFailedMcpIds);
         const failedMcpIds = (bundle.failedPreflightMcpIds ?? []).filter((id) => !baseline.has(id));
         return { ok: failedMcpIds.length === 0, failedMcpIds };
     },
 
-    getPersonalization(accountId: string, role: AccountRole): AiPersonalizationViewResponse {
+    getPersonalization(accountId: string, role: AccountRole, audienceCtx?: AccountAudienceContext | null): AiPersonalizationViewResponse {
         const state = readState();
         const acct = state.accounts[accountId];
         const personalization = normalizeAiPersonalization(acct?.aiPersonalization);
-        const revisions = this.getRevisions(accountId, role);
+        const revisions = this.getRevisions(accountId, role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
         const nmemEntry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === 'nowledge-mem');
         if (!nmemEntry) {
             return {
@@ -3701,6 +3947,8 @@ export const marketplaceStore = {
             acct?.subscriptions['nowledge-mem'],
             acct?.managedItemOverrides['nowledge-mem'],
             role,
+            accountId,
+            audienceCtx,
         );
         return {
             revision: state.revision,
@@ -3716,9 +3964,9 @@ export const marketplaceStore = {
         };
     },
 
-    updatePersonalization(accountId: string, role: AccountRole, patch: AiPersonalizationPatch): AiPersonalizationViewResponse {
+    updatePersonalization(accountId: string, role: AccountRole, patch: AiPersonalizationPatch, audienceCtx?: AccountAudienceContext | null): AiPersonalizationViewResponse {
         if (typeof patch.memoryEnabled === 'boolean') {
-            this.updateSubscription(accountId, role, 'nowledge-mem', { enabled: patch.memoryEnabled });
+            this.updateSubscription(accountId, role, 'nowledge-mem', { enabled: patch.memoryEnabled }, audienceCtx);
         }
         const hasStyleFields =
             patch.baseStyle !== undefined
@@ -3749,6 +3997,6 @@ export const marketplaceStore = {
             state.revision += 1;
             writeState(state);
         }
-        return this.getPersonalization(accountId, role);
+        return this.getPersonalization(accountId, role, audienceCtx);
     },
 };

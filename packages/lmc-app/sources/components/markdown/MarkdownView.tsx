@@ -328,13 +328,19 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
     const label = block.summary.map(span => span.text).join('') || t('profile.details');
     return (
         <View style={[style.details, first && style.first, last && style.last]}>
-            <Pressable dataSet={{ yulorHover: 'inset' }}
+            <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityState={{ expanded }}
                 aria-expanded={expanded}
                 onPress={() => setExpanded(value => !value)}
-                style={({ pressed }) => [style.detailsSummary, pressed && { opacity: 0.7 }]}
+                style={({ pressed }) => [
+                    style.detailsSummary,
+                    expanded
+                        ? { borderTopLeftRadius: 9, borderTopRightRadius: 9, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                        : { borderRadius: 9 },
+                    pressed && { opacity: 0.7 },
+                ]}
             >
                 <SmoothChevron expanded={expanded} mode="forward-down" size={16} color={theme.colors.textSecondary} />
                 <Text style={style.detailsTitle}>

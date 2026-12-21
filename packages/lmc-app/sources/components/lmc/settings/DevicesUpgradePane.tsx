@@ -17,6 +17,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { usePaneInset } from './flatSettings';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
@@ -1222,16 +1223,12 @@ function DeviceCard({
                                                 color={selected ? tokens.tones.accent.fg : theme.colors.textSecondary}
                                             />
                                         )}
-                                        <Text
-                                            style={{
-                                                fontSize: 12,
-                                                lineHeight: 16,
-                                                color: selected ? tokens.tones.accent.fg : theme.colors.text,
-                                                ...Typography.default(selected ? 'semiBold' : 'regular'),
-                                            }}
-                                        >
-                                            {opt.name}
-                                        </Text>
+                                        <StableTabLabel
+                                            label={opt.name}
+                                            active={selected}
+                                            color={selected ? tokens.tones.accent.fg : theme.colors.text}
+                                            style={{ fontSize: 12, lineHeight: 16 }}
+                                        />
                                     </Pressable>
                                 );
                             })}

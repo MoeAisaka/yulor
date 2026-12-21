@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import type { ClusterMultiPoolMode, MemberClusterAccess } from '@/sync/apiAccounts';
@@ -172,9 +173,12 @@ export function ClusterAccessSection({
                                     size={12}
                                     color={selected ? tokens.accentInk : theme.colors.textSecondary}
                                 />
-                                <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 16, color: selected ? tokens.accentInk : theme.colors.textSecondary, ...Typography.default(selected ? 'semiBold' : 'regular') }}>
-                                    {SHARED_ENGINE_LABELS[engine]}
-                                </Text>
+                                <StableTabLabel
+                                    label={SHARED_ENGINE_LABELS[engine]}
+                                    active={selected}
+                                    color={selected ? tokens.accentInk : theme.colors.textSecondary}
+                                    style={{ fontSize: 11.5, lineHeight: 16 }}
+                                />
                             </Pressable>
                         );
                     })}
