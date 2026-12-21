@@ -6,6 +6,7 @@ import {
     chmodSync,
     constants as fsConstants,
     existsSync,
+    lstatSync,
     mkdirSync,
     readdirSync,
     readFileSync,
@@ -16,7 +17,7 @@ import {
 } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
     deriveSharedAccountSlugPure,
@@ -890,6 +891,56 @@ export function resolvePosixControlSocketDir(accountId: string, platform: NodeJS
     return join('/tmp', `yc-${digest}`);
 }
 
+const SAFE_CONTROL_SOCKET_BASENAME_RE = /^yc-[0-9a-f]{12}$/;
+
+/**
+ * Safely ensures `<memberTmpDir>/yc-<12hex>` exists as a real non-symlink 0700 directory
+ * so Linux bwrap sessions (which bind `<userRoot>/tmp` to `/tmp`) can bind OpenSSH
+ * ControlMaster sockets at `/tmp/yc-<12hex>/%C`. Never follows or chmods symlinks.
+ */
+export function ensureMemberSandboxControlSocketDir(
+    userRoot: string,
+    controlSocketDir: string,
+    opts?: { explicitTmpDir?: string },
+): string | null {
+    const dirName = basename(controlSocketDir.trim());
+    if (!SAFE_CONTROL_SOCKET_BASENAME_RE.test(dirName)) return null;
+    const resolvedUserRoot = resolve(userRoot);
+    const tmpDir = opts?.explicitTmpDir ? resolve(opts.explicitTmpDir) : join(resolvedUserRoot, 'tmp');
+    try {
+        if (!opts?.explicitTmpDir) {
+            if (!existsSync(resolvedUserRoot)) return null;
+            const rootStat = lstatSync(resolvedUserRoot);
+            if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+        }
+        if (!existsSync(tmpDir)) {
+            mkdirSync(tmpDir, { mode: 0o700 });
+            const createdTmpStat = lstatSync(tmpDir);
+            if (createdTmpStat.isSymbolicLink() || !createdTmpStat.isDirectory()) return null;
+            safeChmod(tmpDir, 0o700);
+        }
+        const tmpStat = lstatSync(tmpDir);
+        if (tmpStat.isSymbolicLink() || !tmpStat.isDirectory()) return null;
+        const target = join(tmpDir, dirName);
+        try {
+            mkdirSync(target, { mode: 0o700 });
+            // Only chmod when we ourselves created it cleanly and it is not a symlink.
+            const createdStat = lstatSync(target);
+            if (!createdStat.isSymbolicLink() && createdStat.isDirectory()) {
+                safeChmod(target, 0o700);
+            }
+            return target;
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
+            const existingStat = lstatSync(target);
+            if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) return null;
+            return target;
+        }
+    } catch {
+        return null;
+    }
+}
+
 export function renderSharedSshConfig(opts: {
     privateKeyPath: string;
     knownHostsPath: string;
@@ -1326,6 +1377,7 @@ export function ensureSharedAccountSsh(opts: {
     if (controlSocketDir) {
         mkdirSync(controlSocketDir, { recursive: true, mode: 0o700 });
         safeChmod(controlSocketDir, 0o700);
+        ensureMemberSandboxControlSocketDir(wsPaths.userRoot, controlSocketDir);
     }
     const configContent = renderSharedSshConfig({
         privateKeyPath,
@@ -1440,6 +1492,13 @@ export function refreshExistingSharedUserSshWrappers(opts: {
                     knownHostsPath: join(sshDir, 'known_hosts'),
                     platform,
                 });
+                if (platform !== 'win32' && existsSync(configPath)) {
+                    const cfgText = readFileSync(configPath, 'utf8');
+                    const cmMatch = /ControlPath\s+"?(\/tmp\/yc-[0-9a-f]{12})\/%C"?/.exec(cfgText);
+                    if (cmMatch?.[1]) {
+                        ensureMemberSandboxControlSocketDir(join(root, entry.name), cmMatch[1]);
+                    }
+                }
                 refreshed += 1;
             } catch {
                 // Continue upgrading remaining users.

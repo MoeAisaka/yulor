@@ -1,10 +1,14 @@
 import { execFileSync, type SpawnOptions as NodeSpawnOptions } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { MissionIsolationTier } from 'lmc-wire';
 import { configuration } from '@/configuration';
-import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from './sharedUserEnv';
+import {
+    buildSharedChildSshPathEnv,
+    resolveExecutableFromCleanPath,
+    resolvePosixControlSocketDir,
+} from './sharedUserEnv';
 import { projectPath } from '@/projectPath';
 import { readRuntimeSelection } from '@/runtime/managedRuntime';
 import { logger } from '@/ui/logger';
@@ -42,6 +46,7 @@ export interface SharedLinuxSandboxOptions {
     fsProbe?: {
         existsSync?: (p: string) => boolean;
         lstatSync?: (p: string) => { isSymbolicLink: () => boolean; isDirectory: () => boolean; isFile?: () => boolean };
+        readlinkSync?: (p: string) => string;
         realpathSync?: (p: string) => string;
         readdirSync?: (p: string) => string[];
         readFileSync?: (p: string, enc: BufferEncoding) => string;
@@ -817,7 +822,7 @@ function buildSharedLinuxSandboxLayout(
     const verifiedWorkspaceRoot = addVerifiedMemberRoot(workspaceRoot);
     if (!verifiedUserRoot && !verifiedWorkspaceRoot) return null;
 
-    const explicitAccountId = env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim();
+    const explicitAccountId = env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim() || env.LMC_SHARED_ACCOUNT_ID?.trim();
     const memberAccountId =
         (explicitAccountId && explicitAccountId !== '.' && explicitAccountId !== '..' && SAFE_ACCOUNT_SEGMENT_RE.test(explicitAccountId))
             ? explicitAccountId
@@ -905,12 +910,88 @@ function buildSharedLinuxSandboxLayout(
     // Re-bind the running Yulor Agent package dir (for stdio MCP bridges & node_modules),
     // managed engine runtime-releases (Codex/Claude/Agent managed installs), and optional
     // standalone antigravity-mcp.cjs bridge — NEVER the entire `lmcHomeDir`.
+    const readlinkFn = opts.fsProbe?.readlinkSync ?? ((p: string) => readlinkSync(p));
     const agentProjectDir = resolve(opts.projectDir ?? projectPath());
     if (
         (isPathInsideOrEqual(agentProjectDir, hostHome) || isPathInsideOrEqual(agentProjectDir, lmcHomeDir))
         && agentProjectDir !== lmcHomeDir
     ) {
         addIfExists(roMounts, agentProjectDir, existsFn, realFn);
+        // When a local Agent deploy reuses `node_modules` or `tools` via chained symlinks
+        // to an earlier sibling release (e.g. `releases/deploy-v311/node_modules ->
+        // releases/deploy-v292/node_modules -> releases/deploy-v235/node_modules`),
+        // mount every sibling hop and the final target read-only strictly inside that
+        // `releases` root so `happyMcpStdioBridge.mjs` can always resolve `@modelcontextprotocol/sdk`
+        // without exposing any sibling credentials or `lmcHomeDir` state.
+        const resolvedAgentProjectDir = strictRealpath(agentProjectDir, realFn) ?? agentProjectDir;
+        const agentReleasesRoot = dirname(resolvedAgentProjectDir);
+        const releasesBase = basename(agentReleasesRoot);
+        const validReleasesRoot =
+            !isInsideMemberAllowedRwRoots(resolvedAgentProjectDir)
+            && (releasesBase === 'releases' || releasesBase === 'runtime-releases' || releasesBase === 'agent-releases')
+            && agentReleasesRoot !== '/'
+            && agentReleasesRoot !== hostHome
+            && agentReleasesRoot !== lmcHomeDir;
+        if (validReleasesRoot) {
+            const isStrictSiblingAsset = (candidate: string, assetName: string): boolean => {
+                const norm = resolve(candidate);
+                return (
+                    basename(norm) === assetName
+                    && dirname(dirname(norm)) === agentReleasesRoot
+                    && isPathInsideOrEqual(norm, agentReleasesRoot)
+                );
+            };
+            const isVerifiedSiblingDir = (candidate: string, assetName: string): boolean => {
+                if (!isStrictSiblingAsset(candidate, assetName) || !existsFn(candidate)) return false;
+                try {
+                    const st = lstatFn(candidate);
+                    return !st.isSymbolicLink() && st.isDirectory();
+                } catch {
+                    return false;
+                }
+            };
+            for (const assetName of ['node_modules', 'tools'] as const) {
+                let current = join(resolvedAgentProjectDir, assetName);
+                const visited = new Set<string>([current]);
+                for (let hop = 0; hop < 8; hop += 1) {
+                    if (!existsFn(current)) break;
+                    let isLink = false;
+                    try {
+                        isLink = lstatFn(current).isSymbolicLink();
+                    } catch {
+                        break;
+                    }
+                    if (!isLink) break;
+                    let rawTarget: string;
+                    try {
+                        rawTarget = readlinkFn(current);
+                    } catch {
+                        break;
+                    }
+                    const nextTarget = resolve(dirname(current), rawTarget);
+                    if (!isStrictSiblingAsset(nextTarget, assetName)) break;
+                    const siblingReleaseDir = dirname(nextTarget);
+                    try {
+                        if (lstatFn(siblingReleaseDir).isSymbolicLink()) break;
+                    } catch {
+                        break;
+                    }
+                    if (strictRealpath(siblingReleaseDir, realFn) !== siblingReleaseDir) break;
+                    const hopReal = strictRealpath(nextTarget, realFn);
+                    if (!hopReal || !isVerifiedSiblingDir(hopReal, assetName)) break;
+                    if (existsFn(nextTarget)) {
+                        roMounts.add(nextTarget);
+                    }
+                    if (visited.has(nextTarget)) break;
+                    visited.add(nextTarget);
+                    current = nextTarget;
+                }
+                const finalReal = strictRealpath(join(resolvedAgentProjectDir, assetName), realFn);
+                if (finalReal && finalReal !== join(resolvedAgentProjectDir, assetName) && isVerifiedSiblingDir(finalReal, assetName)) {
+                    roMounts.add(finalReal);
+                }
+            }
+        }
     }
     const runtimeReleasesDir = join(lmcHomeDir, 'runtime-releases');
     if (isPathInsideOrEqual(runtimeReleasesDir, hostHome) || tmpfsMasks.has(lmcHomeDir)) {
@@ -1260,6 +1341,14 @@ function buildSharedLinuxSandboxLayout(
         }
     }
 
+    // Create the member's SSH ControlPath directory (`/tmp/yc-<12hex>`) strictly inside the
+    // bwrap mount namespace (no host-side mkdir/symlink race) so `ssh` inside bwrap never fails
+    // with `unix_listener: cannot bind to path /tmp/yc-...: ENOENT`, even with ephemeral `/tmp`.
+    const sandboxControlSocketDir =
+        opts.scrubMissionCreds !== true && memberAccountId
+            ? resolvePosixControlSocketDir(memberAccountId, 'linux')
+            : null;
+
     // 4. Assemble final bwrap invocation.
     const bwrapArgs: string[] = [
         '--ro-bind', '/', '/',
@@ -1267,6 +1356,7 @@ function buildSharedLinuxSandboxLayout(
         '--tmpfs', '/dev/shm',
         '--proc', '/proc',
         ...(memberTmpBindDir ? ['--bind', memberTmpBindDir, '/tmp'] : ['--tmpfs', '/tmp']),
+        ...(sandboxControlSocketDir ? ['--dir', sandboxControlSocketDir] : []),
         '--die-with-parent',
         // Always isolate PID namespace (hides host/sibling `/proc/<pid>` and atomically reaps
         // child trees on exit), including for interactive PTY terminals.

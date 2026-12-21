@@ -21,11 +21,13 @@ import {
     ALL_MEMBER_GLOBAL_RULES_MD,
     buildIsolatedSshEnv,
     computeSshPublicKeyFingerprint,
+    ensureMemberSandboxControlSocketDir,
     ensureSharedAccountSsh,
     exportSharedAccountSshProfile,
     normalizeLanCompanionSecurityPolicy,
     refreshExistingSharedUserSshWrappers,
     removeSharedLanDevice,
+    resolvePosixControlSocketDir,
     SHARED_LAN_DEVICES_BEGIN,
     SHARED_RULES_BEGIN,
     syncSharedAccountSshProfile,
@@ -740,5 +742,64 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         const agentsMd = readFileSync(join(tmpRoot, 'AGENTS.md'), 'utf8');
         expect(agentsMd).toContain('Default project dirs: `D:\\workspace\\app`');
         expect(agentsMd).toContain('Allowed local HTTP ports (`local_http_request`): `localhost:3000`, `localhost:8080`');
+    });
+
+    it('creates member sandbox SSH ControlPath directory under <userRoot>/tmp, auto-repairs on refresh, and refuses symlink attacks', () => {
+        const root = makeTempDir('lmc-sandbox-ctl-');
+        const lmcHome = join(root, 'lmc-home');
+        const hostHome = join(root, 'host-home');
+        const sharedRoot = join(root, 'SharedUsers');
+        mkdirSync(lmcHome, { recursive: true });
+        mkdirSync(hostHome, { recursive: true });
+        mkdirSync(sharedRoot, { recursive: true });
+        writeFileSync(
+            join(lmcHome, 'shared-account-policies.json'),
+            JSON.stringify({ schemaVersion: 2, defaultPolicy: { workspaceRoot: sharedRoot } }),
+        );
+
+        // 1. ensureSharedAccountSsh provisions `<userRoot>/tmp/yc-<12hex>` on POSIX
+        const info = ensureSharedAccountSsh({
+            accountId: 'acct-linux-ssh-1',
+            accountUsername: 'alice',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            platform: 'linux',
+        });
+        const expectedCtl = resolvePosixControlSocketDir('acct-linux-ssh-1', 'linux')!;
+        expect(expectedCtl).toMatch(/^\/tmp\/yc-[0-9a-f]{12}$/);
+        const ctlBase = expectedCtl.slice('/tmp/'.length);
+        const sandboxCtlDir = join(info.userRoot, 'tmp', ctlBase);
+        expect(existsSync(sandboxCtlDir)).toBe(true);
+        expect(lstatSync(sandboxCtlDir).isDirectory()).toBe(true);
+        expect(lstatSync(sandboxCtlDir).isSymbolicLink()).toBe(false);
+
+        // 2. Deleting `<userRoot>/tmp/yc-*` is automatically repaired by refreshExistingSharedUserSshWrappers on Linux
+        rmSync(sandboxCtlDir, { recursive: true, force: true });
+        expect(existsSync(sandboxCtlDir)).toBe(false);
+        const refreshed = refreshExistingSharedUserSshWrappers({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            platform: 'linux',
+        });
+        expect(refreshed).toBe(1);
+        expect(existsSync(sandboxCtlDir)).toBe(true);
+        expect(lstatSync(sandboxCtlDir).isDirectory()).toBe(true);
+
+        // 3. Symlink attacks on `<userRoot>/tmp` or `<userRoot>/tmp/yc-*` and invalid basenames are refused
+        const decoyDir = join(root, 'host-secret-target');
+        mkdirSync(decoyDir, { recursive: true });
+        const victimRoot1 = join(root, 'victim-1');
+        mkdirSync(victimRoot1, { recursive: true });
+        symlinkSync(decoyDir, join(victimRoot1, 'tmp'));
+        expect(ensureMemberSandboxControlSocketDir(victimRoot1, expectedCtl)).toBeNull();
+        expect(existsSync(join(decoyDir, ctlBase))).toBe(false);
+
+        const victimRoot2 = join(root, 'victim-2');
+        mkdirSync(join(victimRoot2, 'tmp'), { recursive: true });
+        symlinkSync(decoyDir, join(victimRoot2, 'tmp', ctlBase));
+        expect(ensureMemberSandboxControlSocketDir(victimRoot2, expectedCtl)).toBeNull();
+
+        expect(ensureMemberSandboxControlSocketDir(info.userRoot, '/tmp/not-valid')).toBeNull();
+        expect(ensureMemberSandboxControlSocketDir(info.userRoot, '/tmp/../etc')).toBeNull();
     });
 }, 20_000);

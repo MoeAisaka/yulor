@@ -901,4 +901,133 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         expect(sshJoined).toContain(`--setenv PATH ${sshBin}:/usr/bin`);
         expect(sshJoined.indexOf(`--bind ${memberRoot} ${memberRoot}`)).toBeLessThan(sshJoined.indexOf(`--ro-bind ${sshBin} ${sshBin}`));
     });
+
+    it('re-binds chained sibling node_modules/tools release symlinks RO and refuses escapes outside releases root', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc';
+        const relRoot = '/home/host/.lmc/agent/releases';
+        const v311 = `${relRoot}/deploy-v311`;
+        const v292 = `${relRoot}/deploy-v292`;
+        const v235 = `${relRoot}/deploy-v235`;
+        const v277 = `${relRoot}/deploy-v277`;
+        const memberRoot = '/data/shared-users/alice';
+
+        // 1. Valid chained sibling symlinks: deploy-v311/node_modules -> deploy-v292/node_modules -> deploy-v235/node_modules
+        //    and deploy-v311/tools -> deploy-v277/tools
+        const linkTargets = new Map<string, string>([
+            [`${v311}/node_modules`, `${v292}/node_modules`],
+            [`${v292}/node_modules`, `${v235}/node_modules`],
+            [`${v311}/tools`, '../deploy-v277/tools'],
+        ]);
+        const realMap = new Map<string, string>([
+            [`${v311}/node_modules`, `${v235}/node_modules`],
+            [`${v292}/node_modules`, `${v235}/node_modules`],
+            [`${v311}/tools`, `${v277}/tools`],
+        ]);
+        const existing = new Set<string>([
+            hostHome,
+            lmcHome,
+            `${lmcHome}/agent`,
+            relRoot,
+            v311,
+            v292,
+            v235,
+            `${v235}/node_modules`,
+            v277,
+            `${v277}/tools`,
+            '/data/shared-users',
+            memberRoot,
+            `${memberRoot}/tmp`,
+            '/run',
+        ]);
+        const fsProbe = {
+            existsSync: (p: string) => existing.has(p) || linkTargets.has(p),
+            lstatSync: (p: string) => ({
+                isSymbolicLink: () => linkTargets.has(p),
+                isDirectory: () => !linkTargets.has(p) && existing.has(p),
+            }),
+            readlinkSync: (p: string) => {
+                const target = linkTargets.get(p);
+                if (!target) throw new Error(`EINVAL: ${p}`);
+                return target;
+            },
+            realpathSync: (p: string) => realMap.get(p) ?? p,
+            readdirSync: () => [] as string[],
+        };
+        const args = buildSharedLinuxSandboxArgs('/usr/bin/node', ['--version'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            projectDir: v311,
+            runtimeReleaseDirs: [],
+            env: {
+                LMC_SHARED_USER_ROOT: memberRoot,
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+                LMC_SHARED_ACCOUNT_ID: 'acct-alice-1',
+                TMPDIR: `${memberRoot}/tmp`,
+            },
+            fsProbe,
+        });
+        expect(args).not.toBeNull();
+        const joined = args!.join(' ');
+        expect(joined).toContain(`--ro-bind ${v311} ${v311}`);
+        expect(joined).toContain(`--ro-bind ${v292}/node_modules ${v292}/node_modules`);
+        expect(joined).toContain(`--ro-bind ${v235}/node_modules ${v235}/node_modules`);
+        expect(joined).toContain(`--ro-bind ${v277}/tools ${v277}/tools`);
+        // SSH ControlPath dir is ensured strictly inside the sandbox mount namespace (compatible with all bwrap versions)
+        expect(joined).toMatch(/--bind \/data\/shared-users\/alice\/tmp \/tmp --dir \/tmp\/yc-[0-9a-f]{12}/);
+        // Sibling release dirs themselves (or host .lmc secrets) are NOT exposed wholesale
+        expect(joined).not.toContain(`--ro-bind ${v292} ${v292}`);
+        expect(joined).not.toContain(`--ro-bind ${v235} ${v235}`);
+        expect(joined).not.toContain(`--ro-bind ${lmcHome} ${lmcHome}`);
+
+        // 2. Escape attempt: deploy-v311/node_modules -> deploy-v292/node_modules -> /home/host/.ssh
+        //    and deploy-v311/tools -> /home/host/.lmc/access.key MUST NEVER be mounted!
+        const escapeLinks = new Map<string, string>([
+            [`${v311}/node_modules`, `${v292}/node_modules`],
+            [`${v292}/node_modules`, `${hostHome}/.ssh`],
+            [`${v311}/tools`, `${lmcHome}/access.key`],
+        ]);
+        const escapeReal = new Map<string, string>([
+            [`${v311}/node_modules`, `${hostHome}/.ssh`],
+            [`${v292}/node_modules`, `${hostHome}/.ssh`],
+            [`${v311}/tools`, `${lmcHome}/access.key`],
+        ]);
+        const escapeExisting = new Set<string>([
+            ...existing,
+            `${hostHome}/.ssh`,
+            `${lmcHome}/access.key`,
+        ]);
+        const escapeProbe = {
+            existsSync: (p: string) => escapeExisting.has(p) || escapeLinks.has(p),
+            lstatSync: (p: string) => ({
+                isSymbolicLink: () => escapeLinks.has(p),
+                isDirectory: () => !escapeLinks.has(p) && !p.endsWith('access.key') && escapeExisting.has(p),
+            }),
+            readlinkSync: (p: string) => {
+                const target = escapeLinks.get(p);
+                if (!target) throw new Error(`EINVAL: ${p}`);
+                return target;
+            },
+            realpathSync: (p: string) => escapeReal.get(p) ?? p,
+            readdirSync: () => [] as string[],
+        };
+        const escapeArgs = buildSharedLinuxSandboxArgs('/usr/bin/node', ['--version'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            projectDir: v311,
+            runtimeReleaseDirs: [],
+            env: {
+                LMC_SHARED_USER_ROOT: memberRoot,
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+            },
+            fsProbe: escapeProbe,
+        });
+        expect(escapeArgs).not.toBeNull();
+        const escapeJoined = escapeArgs!.join(' ');
+        expect(escapeJoined).not.toContain(`${hostHome}/.ssh`);
+        expect(escapeJoined).not.toContain('access.key');
+        expect(escapeJoined).not.toContain(`${v292}/node_modules`);
+    });
 });

@@ -4,9 +4,13 @@ import { describe, expect, it } from 'vitest';
 import {
     classifyIpAddress,
     createPinnedLookup,
+    isPublicFqdnCandidate,
     isRestrictedInternalIp,
     isStrictlyPublicIp,
+    isTunFakeIpAddress,
+    resetDohCacheForTest,
     resolveAndPinHost,
+    resolvePublicHostViaDoh,
 } from './networkSsrfGuard';
 
 describe('networkSsrfGuard classification', () => {
@@ -53,6 +57,7 @@ describe('networkSsrfGuard classification', () => {
         ['224.0.0.1', 'reserved'],
         ['255.255.255.255', 'reserved'],
         ['198.18.0.1', 'reserved'],
+        ['2001:2::20', 'reserved'],
         ['example.com', 'invalid'],
         ['999.1.1.1', 'invalid'],
         ['', 'invalid'],
@@ -138,6 +143,159 @@ describe('resolveAndPinHost', () => {
     it('reports DNS failures and empty answers as dns_failed', async () => {
         expect(await resolveAndPinHost('nx.example.test', { isAllowed: () => true, lookup: dns({}) })).toMatchObject({ ok: false, reason: 'dns_failed' });
         expect(await resolveAndPinHost('empty.example.test', { isAllowed: () => true, lookup: dns({ 'empty.example.test': [] }) })).toMatchObject({ ok: false, reason: 'dns_failed' });
+    });
+
+    it('detects TUN fake-ip ranges and resolves real public IPs via fallback while failing closed on bypass attempts', async () => {
+        expect(isTunFakeIpAddress('198.18.0.32')).toBe(true);
+        expect(isTunFakeIpAddress('198.19.255.1')).toBe(true);
+        expect(isTunFakeIpAddress('::ffff:198.18.0.32')).toBe(true);
+        expect(isTunFakeIpAddress('2001:2::20')).toBe(true);
+        expect(isTunFakeIpAddress('203.0.113.10')).toBe(false);
+        expect(isTunFakeIpAddress('192.168.1.10')).toBe(false);
+
+        expect(isPublicFqdnCandidate('api.example.com')).toBe(true);
+        expect(isPublicFqdnCandidate('198.18.0.32')).toBe(false);
+        expect(isPublicFqdnCandidate('localhost')).toBe(false);
+        expect(isPublicFqdnCandidate('intranet')).toBe(false);
+        expect(isPublicFqdnCandidate('printer.local')).toBe(false);
+        expect(isPublicFqdnCandidate('db.corp')).toBe(false);
+        expect(isPublicFqdnCandidate('service.internal')).toBe(false);
+
+        // 1. All-fake-ip system DNS for a public FQDN falls back to verified real public IP and pins IPv4 first
+        let fallbackCalls = 0;
+        const okRes = await resolveAndPinHost('api.example.com', {
+            isAllowed: isStrictlyPublicIp,
+            lookup: dns({ 'api.example.com': [{ address: '198.18.0.32', family: 4 }, { address: '2001:2::20', family: 6 }] }),
+            fakeIpFallbackLookup: async () => {
+                fallbackCalls += 1;
+                return [
+                    { address: '2606:4700:4700::1111', family: 6 },
+                    { address: '203.0.113.10', family: 4 },
+                ];
+            },
+        });
+        expect(okRes).toMatchObject({ ok: true, address: '203.0.113.10', family: 4 });
+        expect(fallbackCalls).toBe(1);
+
+        // 2. Direct literal fake-ip NEVER invokes fallback and stays blocked
+        let literalCalls = 0;
+        const litRes = await resolveAndPinHost('198.18.0.32', {
+            isAllowed: isStrictlyPublicIp,
+            fakeIpFallbackLookup: async () => {
+                literalCalls += 1;
+                return [{ address: '203.0.113.10', family: 4 }];
+            },
+        });
+        expect(litRes).toMatchObject({ ok: false, reason: 'blocked_address' });
+        expect(literalCalls).toBe(0);
+
+        // 3. Mixed fake-ip + private IP NEVER invokes fallback and stays blocked
+        let mixedCalls = 0;
+        const mixedRes = await resolveAndPinHost('mixed.example.com', {
+            isAllowed: isStrictlyPublicIp,
+            lookup: dns({ 'mixed.example.com': [{ address: '198.18.0.32', family: 4 }, { address: '192.168.1.10', family: 4 }] }),
+            fakeIpFallbackLookup: async () => {
+                mixedCalls += 1;
+                return [{ address: '203.0.113.10', family: 4 }];
+            },
+        });
+        expect(mixedRes).toMatchObject({ ok: false, reason: 'blocked_address' });
+        expect(mixedCalls).toBe(0);
+
+        // 4. Local-only domains (.local / single-label) NEVER invoke fallback
+        let localCalls = 0;
+        const localRes = await resolveAndPinHost('nas.local', {
+            isAllowed: isStrictlyPublicIp,
+            lookup: dns({ 'nas.local': [{ address: '198.18.0.55', family: 4 }] }),
+            fakeIpFallbackLookup: async () => {
+                localCalls += 1;
+                return [{ address: '203.0.113.10', family: 4 }];
+            },
+        });
+        expect(localRes).toMatchObject({ ok: false, reason: 'blocked_address' });
+        expect(localCalls).toBe(0);
+
+        // 5. Fallback returning private, loopback, metadata, or another fake-ip is strictly rejected
+        for (const badAnswer of [
+            [{ address: '203.0.113.10', family: 4 }, { address: '127.0.0.1', family: 4 }],
+            [{ address: '192.168.1.10', family: 4 }],
+            [{ address: '169.254.169.254', family: 4 }],
+            [{ address: '198.18.0.99', family: 4 }],
+            [{ address: '2001:2::99', family: 6 }],
+        ]) {
+            const rejected = await resolveAndPinHost('evil.example.com', {
+                isAllowed: isStrictlyPublicIp,
+                lookup: dns({ 'evil.example.com': [{ address: '198.18.0.32', family: 4 }] }),
+                fakeIpFallbackLookup: async () => badAnswer,
+            });
+            expect(rejected, JSON.stringify(badAnswer)).toMatchObject({ ok: false, reason: 'blocked_address' });
+        }
+
+        // 6. Fallback errors fail closed as dns_failed
+        const errRes = await resolveAndPinHost('offline.example.com', {
+            isAllowed: isStrictlyPublicIp,
+            lookup: dns({ 'offline.example.com': [{ address: '198.18.0.32', family: 4 }] }),
+            fakeIpFallbackLookup: async () => {
+                throw new Error('ETIMEDOUT');
+            },
+        });
+        expect(errRes).toMatchObject({ ok: false, reason: 'dns_failed' });
+    });
+
+    it('resolvePublicHostViaDoh races literal-IP providers, aborts the loser, caps body size, caches, and fails closed on non-zero status', async () => {
+        resetDohCacheForTest();
+        let loserAborted = false;
+        let fetchCount = 0;
+        const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            fetchCount += 1;
+            const url = String(input);
+            if (url.startsWith('https://1.1.1.1/')) {
+                return await new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => {
+                        loserAborted = true;
+                        reject(new Error('aborted'));
+                    });
+                });
+            }
+            if (url.includes('type=A&') || url.endsWith('type=A')) {
+                return new Response(JSON.stringify({
+                    Status: 0,
+                    Answer: [
+                        { type: 5, data: 'edge.example.com.' },
+                        { type: 1, data: '203.0.113.10' },
+                    ],
+                }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ Status: 0 }), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const first = await resolvePublicHostViaDoh('api.example.com', { fetchImpl: mockFetch, useCache: true, timeoutMs: 2000 });
+        expect(first).toEqual([{ address: '203.0.113.10', family: 4 }]);
+        expect(loserAborted).toBe(true);
+        const countAfterFirst = fetchCount;
+        // Cached hit skips network calls
+        const second = await resolvePublicHostViaDoh('api.example.com', { fetchImpl: mockFetch, useCache: true, timeoutMs: 2000 });
+        expect(second).toEqual([{ address: '203.0.113.10', family: 4 }]);
+        expect(fetchCount).toBe(countAfterFirst);
+
+        // Non-zero DNS status on AAAA fails closed
+        const servfailFetch = (async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith('type=AAAA')) {
+                return new Response(JSON.stringify({ Status: 2 }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '203.0.113.10' }] }), { status: 200 });
+        }) as unknown as typeof fetch;
+        await expect(resolvePublicHostViaDoh('broken-aaaa.example.com', { fetchImpl: servfailFetch })).rejects.toThrow();
+
+        // Oversized DoH body (> 64 KiB) fails closed via streaming byte cap
+        const hugeFetch = (async () => new Response('x'.repeat(70_000), { status: 200 })) as unknown as typeof fetch;
+        await expect(resolvePublicHostViaDoh('huge.example.com', { fetchImpl: hugeFetch })).rejects.toThrow();
+
+        // Refuses non-public-FQDN candidates outright
+        await expect(resolvePublicHostViaDoh('198.18.0.32', { fetchImpl: mockFetch })).rejects.toThrow();
+        await expect(resolvePublicHostViaDoh('printer.local', { fetchImpl: mockFetch })).rejects.toThrow();
+        resetDohCacheForTest();
     });
 });
 

@@ -131,6 +131,7 @@ function classifyIpv6(w: number[]): IpAddressKind {
         return inner === 'public' ? 'public' : 'reserved';
     }
     if (w[0] === 0x2001 && w[1] === 0x0000) return 'reserved'; // Teredo
+    if (w[0] === 0x2001 && w[1] === 0x0002 && w[2] === 0x0000) return 'reserved'; // RFC 5180 IPv6 benchmarking (also TUN fake-ip6)
     if (w[0] === 0xfd00 && w[1] === 0x0ec2 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0 && w[6] === 0 && w[7] === 0x0254) {
         return 'metadata'; // AWS IPv6 IMDS fd00:ec2::254
     }
@@ -172,16 +173,236 @@ export function isBlockedHostnameLiteral(hostname: string): boolean {
     return BLOCKED_HOSTNAMES.has(h) || h.endsWith('.localhost');
 }
 
+const LOCAL_ONLY_DOMAIN_SUFFIXES = [
+    '.local',
+    '.localhost',
+    '.internal',
+    '.lan',
+    '.home',
+    '.home.arpa',
+    '.arpa',
+    '.corp',
+    '.intranet',
+    '.localdomain',
+    '.private',
+] as const;
+
+/**
+ * True only for RFC 2544 (`198.18.0.0/15`) and RFC 5180 (`2001:2::/48`) benchmark ranges
+ * commonly synthesized by local Clash/Mihomo/Surge TUN fake-ip DNS resolvers.
+ */
+export function isTunFakeIpAddress(raw: string): boolean {
+    const clean = raw.trim().replace(/^\[|\]$/g, '');
+    if (!clean) return false;
+    const v4 = parseIpv4Octets(clean);
+    if (v4) return v4[0] === 198 && (v4[1] === 18 || v4[1] === 19);
+    const v6 = expandIpv6Words(clean);
+    if (v6) {
+        const firstFiveZero = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0;
+        if (firstFiveZero && (v6[5] === 0xffff || v6[5] === 0)) {
+            const inner = wordsToIpv4(v6[6], v6[7]);
+            return inner[0] === 198 && (inner[1] === 18 || inner[1] === 19);
+        }
+        return v6[0] === 0x2001 && v6[1] === 0x0002 && v6[2] === 0x0000;
+    }
+    return false;
+}
+
+/** True only for multi-label external FQDNs (never IP literals, localhost, or private/local suffixes). */
+export function isPublicFqdnCandidate(hostname: string): boolean {
+    const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (!clean || net.isIP(clean) !== 0) return false;
+    if (isBlockedHostnameLiteral(clean)) return false;
+    if (!clean.includes('.')) return false;
+    for (const suffix of LOCAL_ONLY_DOMAIN_SUFFIXES) {
+        if (clean.endsWith(suffix)) return false;
+    }
+    return true;
+}
+
+const DOH_CACHE_TTL_MS = 30_000;
+const DOH_CACHE_MAX_ENTRIES = 256;
+const MAX_DOH_RESPONSE_BYTES = 65_536;
+const dohCache = new Map<string, { expiresAt: number; addresses: ResolvedAddress[] }>();
+
+export function resetDohCacheForTest(): void {
+    dohCache.clear();
+}
+
+const LITERAL_IP_DOH_PROVIDERS: ReadonlyArray<{ buildUrl: (hostname: string, rrType: 'A' | 'AAAA') => string }> = [
+    { buildUrl: (h, t) => `https://223.5.5.5/resolve?name=${encodeURIComponent(h)}&type=${t}` },
+    { buildUrl: (h, t) => `https://1.1.1.1/dns-query?name=${encodeURIComponent(h)}&type=${t}` },
+];
+
+async function readResponseTextCapped(res: Response, maxBytes: number): Promise<string> {
+    const contentLengthHeader = res.headers?.get?.('content-length');
+    if (contentLengthHeader) {
+        const declared = Number(contentLengthHeader);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            throw new Error(`DoH response too large (${declared} bytes)`);
+        }
+    }
+    if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    await reader.cancel().catch(() => {});
+                    throw new Error(`DoH response too large (> ${maxBytes} bytes)`);
+                }
+                chunks.push(value);
+            }
+        } finally {
+            reader.releaseLock();
+        }
+        return Buffer.concat(chunks, total).toString('utf8');
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+        throw new Error(`DoH response too large (${buf.byteLength} bytes)`);
+    }
+    return buf.toString('utf8');
+}
+
+async function queryLiteralIpDohProvider(
+    provider: { buildUrl: (hostname: string, rrType: 'A' | 'AAAA') => string },
+    hostname: string,
+    signal: AbortSignal,
+    fetchImpl: typeof fetch,
+): Promise<ResolvedAddress[]> {
+    const queryOne = async (rrType: 'A' | 'AAAA', expectedCode: 1 | 28, expectedFamily: 4 | 6): Promise<{ status: number; ips: ResolvedAddress[] }> => {
+        const res = await fetchImpl(provider.buildUrl(hostname, rrType), {
+            method: 'GET',
+            headers: { Accept: 'application/dns-json' },
+            signal,
+        });
+        if (!res.ok) throw new Error(`DoH HTTP ${res.status}`);
+        const text = await readResponseTextCapped(res, MAX_DOH_RESPONSE_BYTES);
+        const json = JSON.parse(text) as { Status?: unknown; Answer?: Array<{ type?: unknown; data?: unknown }> };
+        const status = typeof json?.Status === 'number' ? json.Status : -1;
+        if (status !== 0) return { status, ips: [] };
+        const ips: ResolvedAddress[] = [];
+        for (const ans of Array.isArray(json.Answer) ? json.Answer : []) {
+            if (ans?.type !== expectedCode || typeof ans.data !== 'string') continue;
+            const addr = ans.data.trim();
+            if (net.isIP(addr) === expectedFamily) {
+                ips.push({ address: addr, family: expectedFamily });
+            }
+        }
+        return { status, ips };
+    };
+
+    const [aRes, aaaaRes] = await Promise.all([
+        queryOne('A', 1, 4),
+        queryOne('AAAA', 28, 6),
+    ]);
+    if (aRes.status !== 0 || aaaaRes.status !== 0) {
+        throw new Error(`DoH non-zero DNS status (A=${aRes.status}, AAAA=${aaaaRes.status})`);
+    }
+    const merged: ResolvedAddress[] = [];
+    const seen = new Set<string>();
+    for (const entry of [...aRes.ips, ...aaaaRes.ips]) {
+        if (!seen.has(entry.address)) {
+            seen.add(entry.address);
+            merged.push(entry);
+        }
+    }
+    if (merged.length === 0) {
+        throw new Error(`DoH returned no A/AAAA records for ${hostname}`);
+    }
+    return merged;
+}
+
+/**
+ * Resolves a public FQDN via literal-IP DNS-over-HTTPS (`223.5.5.5` / `1.1.1.1`) so hosts
+ * running TUN fake-ip DNS interception can still verify and pin the real authoritative public
+ * IP addresses without ever connecting through an unverified `198.18.0.0/15` synthetic IP.
+ *
+ * Security invariant: callers passing this as `fakeIpFallbackLookup` to `resolveAndPinHost`
+ * MUST pin the outbound socket directly to the returned `address` (`createPinnedLookup` or
+ * explicit IP connect host) and never reconnect via the unpinned hostname.
+ */
+export async function resolvePublicHostViaDoh(
+    hostname: string,
+    opts?: { timeoutMs?: number; fetchImpl?: typeof fetch; useCache?: boolean },
+): Promise<ResolvedAddress[]> {
+    const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (!isPublicFqdnCandidate(clean)) {
+        throw new Error(`Host ${hostname} is not eligible for public DoH verification`);
+    }
+    const cacheEnabled = opts?.useCache ?? !opts?.fetchImpl;
+    const now = Date.now();
+    if (cacheEnabled) {
+        const cached = dohCache.get(clean);
+        if (cached && cached.expiresAt > now) {
+            return cached.addresses;
+        }
+    }
+    const timeoutMs = opts?.timeoutMs ?? 2500;
+    const fetchImpl = opts?.fetchImpl ?? fetch;
+    const raceController = new AbortController();
+    const timer = setTimeout(() => raceController.abort(new Error('DoH request timed out')), timeoutMs);
+    timer.unref?.();
+    let addresses: ResolvedAddress[];
+    try {
+        addresses = await Promise.any(
+            LITERAL_IP_DOH_PROVIDERS.map((provider) => queryLiteralIpDohProvider(provider, clean, raceController.signal, fetchImpl)),
+        );
+    } finally {
+        clearTimeout(timer);
+        raceController.abort();
+    }
+    if (cacheEnabled) {
+        if (dohCache.size >= DOH_CACHE_MAX_ENTRIES) {
+            const oldestKey = dohCache.keys().next().value;
+            if (oldestKey !== undefined) dohCache.delete(oldestKey);
+        }
+        dohCache.set(clean, { expiresAt: Date.now() + DOH_CACHE_TTL_MS, addresses });
+    }
+    return addresses;
+}
+
 const defaultLookup: HostLookup = async (hostname) => dnsLookup(hostname, { all: true, verbatim: true });
+
+function parseRawLookupAddresses(
+    host: string,
+    raw: Array<{ address: string; family?: number }>,
+): { ok: true; addresses: ResolvedAddress[] } | { ok: false; reason: 'blocked_address' | 'dns_failed'; detail: string } {
+    const addresses: ResolvedAddress[] = [];
+    for (const entry of Array.isArray(raw) ? raw : []) {
+        const address = typeof entry?.address === 'string' ? entry.address.trim() : '';
+        const family = net.isIP(address);
+        if (family !== 4 && family !== 6) {
+            return { ok: false, reason: 'blocked_address', detail: `Host ${host} resolved to an unparsable address` };
+        }
+        addresses.push({ address, family });
+    }
+    if (addresses.length === 0) {
+        return { ok: false, reason: 'dns_failed', detail: `Host ${host} did not resolve` };
+    }
+    return { ok: true, addresses };
+}
 
 /**
  * Resolves `hostname` once and returns one address to pin the connection to. Every resolved
  * address must pass `isAllowed`, otherwise the whole host is refused (an attacker controlling
  * DNS could otherwise mix a public and an internal answer).
+ *
+ * When `fakeIpFallbackLookup` is provided and the system resolver returned ONLY TUN fake-ip
+ * addresses (`198.18.0.0/15` or `2001:2::/48`) for a public FQDN, resolves the real
+ * authoritative records via `fakeIpFallbackLookup`, validates EVERY record against `isAllowed`
+ * (refusing any fake-ip or private record), and pins the connection directly to the verified
+ * real public IP.
  */
 export async function resolveAndPinHost(
     hostname: string,
-    opts: { isAllowed: (address: string) => boolean; lookup?: HostLookup },
+    opts: { isAllowed: (address: string) => boolean; lookup?: HostLookup; fakeIpFallbackLookup?: HostLookup },
 ): Promise<PinnedHostResult> {
     const host = hostname.trim().replace(/^\[|\]$/g, '');
     if (isBlockedHostnameLiteral(host)) {
@@ -200,20 +421,42 @@ export async function resolveAndPinHost(
     } catch (error) {
         return { ok: false, reason: 'dns_failed', detail: error instanceof Error ? error.message : String(error) };
     }
-    const addresses: ResolvedAddress[] = [];
-    for (const entry of Array.isArray(raw) ? raw : []) {
-        const address = typeof entry?.address === 'string' ? entry.address.trim() : '';
-        const family = net.isIP(address);
-        if (family !== 4 && family !== 6) {
-            return { ok: false, reason: 'blocked_address', detail: `Host ${host} resolved to an unparsable address` };
-        }
-        addresses.push({ address, family });
-    }
-    if (addresses.length === 0) {
-        return { ok: false, reason: 'dns_failed', detail: `Host ${host} did not resolve` };
-    }
+    const parsed = parseRawLookupAddresses(host, raw);
+    if (!parsed.ok) return parsed;
+    const { addresses } = parsed;
+
     const bad = addresses.find((entry) => !opts.isAllowed(entry.address));
     if (bad) {
+        if (
+            opts.fakeIpFallbackLookup
+            && isPublicFqdnCandidate(host)
+            && addresses.every((entry) => isTunFakeIpAddress(entry.address))
+        ) {
+            let fallbackRaw: Array<{ address: string; family?: number }>;
+            try {
+                fallbackRaw = await opts.fakeIpFallbackLookup(host);
+            } catch (error) {
+                return {
+                    ok: false,
+                    reason: 'dns_failed',
+                    detail: `TUN fake-ip fallback failed for ${host}: ${error instanceof Error ? error.message : String(error)}`,
+                };
+            }
+            const fallbackParsed = parseRawLookupAddresses(host, fallbackRaw);
+            if (!fallbackParsed.ok) return fallbackParsed;
+            const badFallback = fallbackParsed.addresses.find(
+                (entry) => isTunFakeIpAddress(entry.address) || !opts.isAllowed(entry.address),
+            );
+            if (badFallback) {
+                return {
+                    ok: false,
+                    reason: 'blocked_address',
+                    detail: `Host ${host} resolved via DoH to a disallowed address ${badFallback.address}`,
+                };
+            }
+            const preferred = fallbackParsed.addresses.find((entry) => entry.family === 4) ?? fallbackParsed.addresses[0];
+            return { ok: true, address: preferred.address, family: preferred.family, addresses: fallbackParsed.addresses };
+        }
         return { ok: false, reason: 'blocked_address', detail: `Host ${host} resolved to a disallowed address ${bad.address}` };
     }
     return { ok: true, address: addresses[0].address, family: addresses[0].family, addresses };

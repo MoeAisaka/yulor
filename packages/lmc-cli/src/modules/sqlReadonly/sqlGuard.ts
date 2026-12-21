@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { URL } from 'node:url';
-import { isRestrictedInternalIp, resolveAndPinHost, type HostLookup } from '@/modules/security/networkSsrfGuard';
+import { isRestrictedInternalIp, resolveAndPinHost, resolvePublicHostViaDoh, type HostLookup } from '@/modules/security/networkSsrfGuard';
 
 export type DirectSqlDialect = 'mysql' | 'postgresql';
 
@@ -195,7 +195,7 @@ export async function resolveAndPinDirectSqlHost(
     if (opts.adminManaged === true) return { connectHost: bare, ...(servername ? { servername } : {}) };
     const resolved = await resolveAndPinHost(bare, {
         isAllowed: (address) => !isRestrictedSqlHost(address) && !isRestrictedInternalIp(address),
-        ...(opts.lookup ? { lookup: opts.lookup } : {}),
+        ...(opts.lookup ? { lookup: opts.lookup } : { fakeIpFallbackLookup: resolvePublicHostViaDoh }),
     });
     if (!resolved.ok) {
         throw new Error(resolved.reason === 'dns_failed'

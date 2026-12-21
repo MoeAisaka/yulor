@@ -69,7 +69,7 @@ import {
     type NmemSharedLookup,
 } from './nmemReadOnlyFirewall';
 import { createDirectSqlMcpRequestHandler } from '@/modules/sqlReadonly/sqlReadonlyMcp';
-import { createPinnedLookup, isStrictlyPublicIp, resolveAndPinHost, type HostLookup } from '@/modules/security/networkSsrfGuard';
+import { createPinnedLookup, isStrictlyPublicIp, resolveAndPinHost, resolvePublicHostViaDoh, type HostLookup } from '@/modules/security/networkSsrfGuard';
 
 export {
     listSharedAccountProjects,
@@ -1206,7 +1206,11 @@ type UpstreamPin = { address: string; family: 4 | 6 } | null;
  */
 async function pinUpstreamMcpTarget(target: ResolvedUpstreamMcpTarget): Promise<{ ok: true; pin: UpstreamPin } | { ok: false; detail: string }> {
     if (target.adminManaged === true) return { ok: true, pin: null };
-    const resolved = await resolveAndPinHost(target.url.hostname, { isAllowed: isStrictlyPublicIp, lookup: target.hostLookup });
+    const resolved = await resolveAndPinHost(target.url.hostname, {
+        isAllowed: isStrictlyPublicIp,
+        lookup: target.hostLookup,
+        fakeIpFallbackLookup: target.hostLookup ? undefined : resolvePublicHostViaDoh,
+    });
     if (!resolved.ok) return { ok: false, detail: resolved.detail };
     return { ok: true, pin: { address: resolved.address, family: resolved.family } };
 }
