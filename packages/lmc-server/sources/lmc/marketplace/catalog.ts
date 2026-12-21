@@ -810,7 +810,8 @@ description: Structure operational metrics analysis, funnel/cohort breakdowns, a
 1. **Lock Metric Definitions First**: Always state time window, denominator/numerator, deduplication rule (UV vs PV), and data source before comparing periods.
 2. **Decompose Changes**: Break top-line fluctuations into Traffic × Conversion × AOV/Retention (or channel/segment slices) rather than stopping at surface deltas.
 3. **Actionable Output**: Pair every anomaly with likely drivers, confidence level, and 2–3 concrete next experiments. Render charts in \`lmc-ui\` and export \`.xlsx\` via \`publish_file\` when tabular handoff is needed.
-4. **Compliance & Tone**: Avoid unverified superlatives or absolute claims in external marketing copy.`,
+4. **Compliance & Tone**: Avoid unverified superlatives or absolute claims in external marketing copy.
+5. **Verification & Reproducible Pack**: Whenever real queries or data tables back the analysis, end the reply with a concise "数据查询说明 / Data Query Notes" (sources, layers, time window, cross-layer delta, and any permission/coverage gaps) and deliver both a full verification report (\`.md\`) and runnable verification SQL (\`.sql\`, plus scripts if Python/CSV processing was used) via \`publish_file\`.`,
         },
     },
     {
@@ -1379,7 +1380,64 @@ description: Turn raw work logs, project updates, or review drafts into crisp ex
         },
     },
 
-    // ── Curated Pinned Contexts (Optional fixed technical standards injected into sessions) ─
+    // ── Curated Pinned Contexts (Fixed technical & analytical standards injected into sessions) ─
+    {
+        id: 'ctx-data-verification-pack',
+        kind: 'context',
+        name: '数据取数核验与复现交付规范',
+        nameEn: 'Data Query Verification & Reproducible Pack',
+        description: '默认以「索引外置」轻量开启：凡涉及 SQL 取数、数仓/BI 对账或数据分析，回复末尾自动附数据查询与权限缺口说明，并通过 publish_file 交付完整核验报告（.md）与可重复执行核验 SQL（.sql）。',
+        descriptionEn: 'Lightweight default-on Skill-Index standard: whenever running SQL, warehouse, or analytics queries, append transparent query & reconciliation notes and deliver a full verification report (.md) plus runnable verification SQL (.sql) via publish_file.',
+        category: 'operations',
+        icon: 'document-text-outline',
+        defaultPolicy: 'default_on',
+        context: {
+            slug: 'data-verification-pack',
+            tags: ['data', 'sql', 'verification', 'analytics', 'audit'],
+            injectionMode: 'skill_index',
+            triggerHint: '执行 SQL/数仓/DataWorks 取数、数据库对账或基于业务数据出具数字结论时',
+            coreRule: '凡真实取数或出数字结论，文末必须附「数据查询说明」并用 publish_file 交付核验报告(.md)与可复跑SQL(.sql)，禁隐瞒权限缺口',
+            content: `### 数据取数核验与复现交付规范
+
+当本次任务涉及 **真实数据查询、跨层对账、日志统计、报表核算或基于业务数据得出数字结论**（覆盖 MySQL / PostgreSQL、DataWorks / ODPS / Hive、只读 SQL MCP、日志服务、BI 导出或本地 CSV / Excel 脚本分析）时，必须完整执行以下核验与交付流程：
+
+#### 1. 查询与对账纪律
+- **口径前置锁定**：所有结论必须明确统计时间窗、时区、分母/分子定义、去重规则（UV / PV / 订单主键）与金额单位（分/元、含税/未税）。
+- **机械留痕优先**：若当前会话挂载了内置只读 SQL 工具 \`sql_get_audit_trail\`，生成核验物料前**必须先调用 \`sql_get_audit_trail\`** 拉取本会话真实执行过的原样 SQL、返回行数、是否被 LIMIT 截断及权限报错记录，严禁凭记忆手抄或美化未实际执行的语句。
+- **多层交叉核验与缺口诚实披露**：当存在业务库、同步流水与数仓明细多层数据时，优先做关键总量交叉核验并量化差异比例（例如两层相差 0.09%）；若遇到子账号缺少直连权限、表无权读取、时间窗缺数或查询被截断，**必须在回复与报告中明确写清「未完成独立对账」的边界**，严禁静默跳过或补估数字。
+
+#### 2. 两份必交可复现物料（均通过 \`publish_file\` 交付）
+在本地工作区生成以下文件后，**必须调用 \`publish_file\` 交付**（Yulor 网页端与手机端支持直接站内渲染 Markdown 报告与高亮复制 SQL，切勿只贴本机文件路径）：
+1. **完整数据核验报告（\`<主题>-data-verification-report.md\`）**：
+   - **核心结论与关键数字摘要表**（附统计周期与样本量）
+   - **指标口径与分母定义**（字段映射、状态过滤、金额换算、去重键）
+   - **数据源与权限核查清单**（逐项列出已查数据源/层级/库表，以及无权限或未连通来源）
+   - **交叉核验与差异说明**（多层对账数值、差值比例、截断/空值/异常值检查）
+   - **关键明细汇总与分析局限**（待补充实验或后续对账建议）
+2. **可重复执行的核验 SQL（\`<主题>-verification.sql\`）**：
+   - 文件头以注释写清：目标引擎/方言、数据库名、执行时间、统计时间窗与核心参数。
+   - 按步骤编号保留实际执行过的完整只读 SQL（可直接复制到 MySQL / PostgreSQL / DataWorks 等目标引擎复跑）；权限受阻或失败的尝试以注释保留说明，不破坏主脚本可执行性。
+   - **安全红线**：严禁在报告或 SQL 中包含数据库密码、连接串 DSN、Token、密钥或个人敏感路径。
+   - 若本轮通过 Python / Node 对 CSV / Excel / 日志做了二次加工，同步用 \`publish_file\` 附带可复现脚本（\`.py\` / \`.mjs\`）或按需附带明细表格（\`.csv\` / \`.xlsx\`）。
+
+#### 3. 回复末尾统一呈现格式
+在主结论与分析建议之后，用分隔线收尾并保持克制清晰的固定结构：
+
+\`\`\`markdown
+---
+
+**数据查询说明**：本次实际查询了 <实际数据源、层级与库表>，统计周期为 <时间窗>；<多层交叉核验差异比例或截断说明>。<若存在无权限/未直连来源，明确写出尚未完成独立对账的边界>。
+
+完整结果和复核语句已保存：
+- 查看完整数据核验报告（见上方/下方 \`publish_file\` 交付卡片与链接）
+- 查看可重复执行的核验 SQL（见上方/下方 \`publish_file\` 交付卡片与链接）
+\`\`\`
+
+#### 4. 适用边界
+- 仅讨论 SQL 语法、审阅建表 DDL、规划埋点方案或未实际取数的纯概念问答，无需强行生成核验报告与 \`.sql\` 物料。
+- 在只读群聊等无写文件与 \`publish_file\` 权限的受限会话中，文末保留「数据查询说明」与精简关键核验 SQL 片段即可，不强行写盘。`,
+        },
+    },
     {
         id: 'ctx-mysql-ddl-spec',
         kind: 'context',

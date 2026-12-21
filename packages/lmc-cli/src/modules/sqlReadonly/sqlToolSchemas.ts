@@ -10,6 +10,7 @@ export const SQL_READONLY_TOOL_NAMES = [
     'sql_describe_table',
     'sql_query',
     'sql_explain',
+    'sql_get_audit_trail',
 ] as const;
 
 export const SQL_READONLY_TOOL_DEFS = {
@@ -49,6 +50,16 @@ export const SQL_READONLY_TOOL_DEFS = {
             sql: z.string().min(1).max(65536).describe('Read-only SELECT / WITH query (with or without leading EXPLAIN)'),
             timeout_ms: z.number().int().min(1000).max(MAX_SQL_TIMEOUT_MS).optional().describe(`Timeout in milliseconds (default ${DEFAULT_SQL_TIMEOUT_MS}, max ${MAX_SQL_TIMEOUT_MS})`),
             database: z.string().max(64).optional().describe('Optional SQL MCP serverName selector when multiple direct SQL databases are configured'),
+        },
+    },
+    sql_get_audit_trail: {
+        description: 'Export the in-session audit trail of executed read-only SQL queries (exact SQL, database alias, dialect, row counts, truncation flags, timing, and redacted permission/query errors) together with a ready-to-save reproducible .sql script.',
+        title: 'Get SQL Audit Trail',
+        inputSchema: {
+            database: z.string().max(64).optional().describe('Optional SQL MCP serverName filter when multiple direct SQL databases are configured'),
+            include_errors: z.boolean().optional().describe('Include failed or permission-denied query attempts (default true)'),
+            include_explain: z.boolean().optional().describe('Include sql_explain calls in addition to sql_query calls (default false)'),
+            limit: z.number().int().min(1).max(50).optional().describe('Maximum recent entries to return (default 30, max 50)'),
         },
     },
 };

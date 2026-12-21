@@ -187,7 +187,7 @@ describe('marketplace audience targeting (departments + members)', () => {
 
             const engARuntime2 = await app.inject({ method: 'GET', url: '/v1/lmc/marketplace/runtime', headers: { authorization: 'Bearer eng-a-session' } });
             const ctxIds = engARuntime2.json().contexts.map((c: any) => c.itemId);
-            expect(ctxIds).toEqual(['team-ctx-alpha', 'ctx-mysql-ddl-spec']);
+            expect(ctxIds).toEqual(['team-ctx-alpha', 'ctx-data-verification-pack', 'ctx-mysql-ddl-spec']);
 
             // Excluded acct_eng_b does not get ctx-mysql-ddl-spec even though dept-eng matches.
             const engBRuntime2 = await app.inject({ method: 'GET', url: '/v1/lmc/marketplace/runtime', headers: { authorization: 'Bearer eng-b-session' } });

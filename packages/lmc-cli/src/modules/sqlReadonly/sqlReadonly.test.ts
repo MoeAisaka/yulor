@@ -12,7 +12,9 @@ import {
     validateReadOnlySql,
 } from './sqlGuard';
 import {
+    createDirectSqlAuditLog,
     createDirectSqlExecutor,
+    formatReproducibleSqlScript,
     normalizeSqlCellValue,
     SQL_READONLY_TOOL_NAMES,
     startDirectSqlMcpBridge,
@@ -338,6 +340,160 @@ describe('sqlReadonly guardrails and built-in MCP bridge', () => {
                 url: 'postgresql://reader:reader-secret@mapped.example.test:5432/app',
             }, { hostLookup: lookup });
             await expect(pgExecutor.query({ sql: 'SELECT 1' })).rejects.toThrow(/loopback or cloud metadata/);
+        });
+    });
+
+    describe('in-session SQL audit trail and reproducible .sql export', () => {
+        it('records queries across stateless MCP HTTP calls without leaking DSN secrets and exports runnable .sql', async () => {
+            const bridge = await startDirectSqlMcpBridge([
+                {
+                    itemId: 'sql-audit-test',
+                    name: 'Audit Test DB',
+                    serverName: 'analytics-ro',
+                    url: 'mysql://ro_user:super-secret-pw-99@127.0.0.1:1/metrics_dw',
+                    adminManaged: true,
+                    locked: true,
+                },
+            ]);
+            expect(bridge).not.toBeNull();
+            try {
+                const srv = bridge!.httpServers[0];
+                const client = new Client({ name: 'sql-audit-client', version: '1.0.0' }, { capabilities: {} });
+                const transport = new StreamableHTTPClientTransport(new URL(srv.url), {
+                    requestInit: { headers: srv.headers },
+                });
+                await client.connect(transport);
+                try {
+                    const blocked = await client.callTool({
+                        name: 'sql_query',
+                        arguments: { sql: 'DELETE FROM orders WHERE id = 1' },
+                    });
+                    expect(blocked.isError).toBe(true);
+
+                    const connErr = await client.callTool({
+                        name: 'sql_query',
+                        arguments: { sql: 'SELECT COUNT(*) AS cnt FROM orders WHERE dt = 20261221' },
+                    });
+                    expect(connErr.isError).toBe(true);
+
+                    const auditRes = await client.callTool({
+                        name: 'sql_get_audit_trail',
+                        arguments: { include_errors: true },
+                    });
+                    expect(auditRes.isError).toBe(false);
+                    const text = (auditRes.content as Array<{ type: string; text: string }>)[0].text;
+                    expect(text).not.toContain('super-secret-pw-99');
+                    const parsed = JSON.parse(text);
+                    expect(parsed.totalRecorded).toBe(2);
+                    expect(parsed.returnedCount).toBe(2);
+                    expect(parsed.failedCount).toBe(2);
+                    expect(parsed.serversQueried).toEqual(['analytics-ro']);
+                    expect(parsed.entries[0].status).toBe('error');
+                    expect(parsed.entries[1].sql).toContain('SELECT COUNT(*) AS cnt FROM orders');
+                    expect(parsed.reproducibleSql).toContain('-- [Query #2 FAILED]');
+                    expect(parsed.reproducibleSql).toContain('-- SELECT COUNT(*) AS cnt FROM orders');
+
+                    const badDb = await client.callTool({
+                        name: 'sql_get_audit_trail',
+                        arguments: { database: 'other-db' },
+                    });
+                    expect(badDb.isError).toBe(true);
+                } finally {
+                    await client.close();
+                }
+            } finally {
+                await bridge!.stop();
+            }
+        });
+
+        it('formats runnable .sql with sanitized comment headers, ring-buffer cap, and commented-out failures', () => {
+            const log = createDirectSqlAuditLog(2);
+            log.record({
+                timestamp: '2026-12-21T10:00:00.000Z',
+                serverName: 'dw-ro',
+                dialect: 'mysql',
+                database: 'orders',
+                tool: 'sql_query',
+                sql: 'SELECT 1;',
+                status: 'ok',
+                durationMs: 5,
+                rowCount: 1,
+                truncated: false,
+            });
+            log.record({
+                timestamp: '2026-12-21T10:01:00.000Z',
+                serverName: 'dw-ro',
+                dialect: 'mysql',
+                database: 'orders',
+                tool: 'sql_query',
+                sql: 'SELECT dt, SUM(fee)/100 AS rev FROM pay GROUP BY dt;',
+                status: 'ok',
+                durationMs: 42,
+                rowCount: 7,
+                truncated: true,
+                truncatedReason: 'row_limit',
+                columns: ['dt', 'rev'],
+            });
+            log.record({
+                timestamp: '2026-12-21T10:02:00.000Z',
+                serverName: 'prod-ro',
+                dialect: 'postgresql',
+                database: 'prod_core',
+                tool: 'sql_query',
+                sql: 'SELECT * FROM users\nWHERE id = 1',
+                status: 'error',
+                durationMs: 12,
+                errorMessage: 'permission denied\nDROP TABLE users;',
+            });
+
+            const snap = log.snapshot({ includeErrors: true });
+            expect(snap.totalRecorded).toBe(3);
+            expect(snap.returnedCount).toBe(2);
+            expect(snap.succeededCount).toBe(1);
+            expect(snap.failedCount).toBe(1);
+            expect(snap.reproducibleSql).toContain('SELECT dt, SUM(fee)/100 AS rev FROM pay GROUP BY dt;');
+            expect(snap.reproducibleSql).toContain('truncated=true(row_limit)');
+            expect(snap.reproducibleSql).toContain('-- Error: permission denied DROP TABLE users;');
+            expect(snap.reproducibleSql).not.toMatch(/\nDROP TABLE users;/);
+            expect(snap.reproducibleSql).toContain('-- SELECT * FROM users\n-- WHERE id = 1');
+
+            const okOnly = formatReproducibleSqlScript(log.snapshot({ includeErrors: false }).entries);
+            expect(okOnly).toContain('1 succeeded, 0 failed');
+            expect(okOnly).not.toContain('FAILED');
+
+            // Bare CR / Unicode line separators in failed queries must never escape `-- ` comments,
+            // and trailing line comments on successful queries must not swallow the `;` terminator.
+            const edgeScript = formatReproducibleSqlScript([
+                {
+                    seq: 1,
+                    timestamp: '2026-12-21T10:05:00.000Z',
+                    serverName: 'pg-ro',
+                    dialect: 'postgresql',
+                    database: 'metrics',
+                    tool: 'sql_query',
+                    sql: 'SELECT 1 -- trailing note',
+                    status: 'ok',
+                    durationMs: 3,
+                    rowCount: 1,
+                    truncated: false,
+                },
+                {
+                    seq: 2,
+                    timestamp: '2026-12-21T10:06:00.000Z',
+                    serverName: 'pg-ro',
+                    dialect: 'postgresql',
+                    database: 'metrics',
+                    tool: 'sql_query',
+                    sql: 'SELECT 1\rDROP TABLE orders;\u2028DELETE FROM users;',
+                    status: 'error',
+                    durationMs: 2,
+                    errorMessage: 'rejected',
+                },
+            ]);
+            expect(edgeScript).toContain('SELECT 1 -- trailing note\n;');
+            expect(edgeScript).toContain('-- SELECT 1\n-- DROP TABLE orders;\n-- DELETE FROM users;');
+            expect(edgeScript).not.toContain('\r');
+            expect(edgeScript).not.toMatch(/(?:^|\n)DROP TABLE orders;/);
         });
     });
 });

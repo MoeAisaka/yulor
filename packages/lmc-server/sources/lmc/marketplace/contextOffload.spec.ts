@@ -77,7 +77,10 @@ describe('pinned context skill_index offload mode', () => {
     });
 
     it('relieves the 64 KB always-on budget across multiple 25 KB contexts and emits native offload SKILL.md without inflating skillCount', async () => {
-        const baseSkillCount = marketplaceStore.resolveRuntimeBundle('acct_author', 'member').summary.skillCount;
+        const baselineBundle = marketplaceStore.resolveRuntimeBundle('acct_author', 'member');
+        const baseSkillCount = baselineBundle.summary.skillCount;
+        const baseContextCount = baselineBundle.contexts.length;
+        const baseOffloadCount = baselineBundle.skills.filter((s) => s.origin === 'context_offload').length;
         const bigBody = `# Long Engineering Spec\n${'Rule detail line with concrete guidance for services.\n'.repeat(460)}`;
         expect(bigBody.length).toBeGreaterThan(24_000);
         expect(bigBody.length).toBeLessThan(32_000);
@@ -113,11 +116,11 @@ describe('pinned context skill_index offload mode', () => {
         const bundle = marketplaceStore.resolveRuntimeBundle('acct_author', 'member');
         expect(bundle.summary.contextsTruncated).toBe(false);
         expect(bundle.summary.contextCharsTotal).toBeLessThan(3_000);
-        expect(bundle.contexts).toHaveLength(4);
+        expect(bundle.contexts).toHaveLength(baseContextCount + 4);
         expect(bundle.summary.skillCount).toBe(baseSkillCount);
 
         const offloadedSkills = bundle.skills.filter((s) => s.origin === 'context_offload');
-        expect(offloadedSkills).toHaveLength(4);
+        expect(offloadedSkills).toHaveLength(baseOffloadCount + 4);
         const skill1 = offloadedSkills.find((s) => s.slug === 'ctx-large-spec-1')!;
         expect(skill1.content).toMatch(/^---\nname: ctx-large-spec-1\ndescription: "/);
         expect(skill1.content).toContain('UNIQUE_MARKER_1');
@@ -188,8 +191,9 @@ describe('pinned context skill_index offload mode', () => {
         const itemId = createRes.json().item.id;
 
         const before = marketplaceStore.resolveRuntimeBundle('acct_author', 'member');
-        expect(before.contexts[0].injectionMode).toBeUndefined();
-        expect(before.skills.filter((s) => s.origin === 'context_offload')).toHaveLength(0);
+        const beforeCtx = before.contexts.find((c) => c.itemId === itemId)!;
+        expect(beforeCtx.injectionMode).toBeUndefined();
+        expect(before.skills.some((s) => s.itemId === itemId && s.origin === 'context_offload')).toBe(false);
 
         // Switch always_on -> skill_index
         const switchRes = await call(app, 'PATCH', `/v1/lmc/marketplace/custom/${itemId}`, 'author-web', {
@@ -234,8 +238,9 @@ describe('pinned context skill_index offload mode', () => {
         });
         expect(rollbackRes.statusCode).toBe(200);
         const afterRollback = marketplaceStore.resolveRuntimeBundle('acct_author', 'member');
-        expect(afterRollback.contexts[0].injectionMode).toBeUndefined();
-        expect(afterRollback.skills.filter((s) => s.origin === 'context_offload')).toHaveLength(0);
+        const rollbackCtx = afterRollback.contexts.find((c) => c.itemId === itemId)!;
+        expect(rollbackCtx.injectionMode).toBeUndefined();
+        expect(afterRollback.skills.some((s) => s.itemId === itemId && s.origin === 'context_offload')).toBe(false);
     });
 
     it('blocks reserved markers and secret/home-path leaks in triggerHint and coreRule, and keeps groupSafeOnly team-only', async () => {
@@ -294,5 +299,31 @@ describe('pinned context skill_index offload mode', () => {
         expect(groupBundle.skills.some((s) => s.slug === 'ctx-team-group-sop' && s.origin === 'context_offload')).toBe(true);
         expect(groupBundle.contexts.some((c) => c.slug === 'leaky-ctx')).toBe(false);
         expect(groupBundle.skills.some((s) => s.slug === 'ctx-leaky-ctx')).toBe(false);
+    });
+
+    it('ships built-in ctx-data-verification-pack as default_on skill_index with compact always-on footprint and offloaded SKILL.md', async () => {
+        const viewRes = await call(app, 'GET', '/v1/lmc/marketplace', 'author-web');
+        expect(viewRes.statusCode).toBe(200);
+        const view = viewRes.json();
+        const pack = view.items.find((i: any) => i.id === 'ctx-data-verification-pack');
+        expect(pack).toBeTruthy();
+        expect(pack.policy).toBe('default_on');
+        expect(pack.enabled).toBe(true);
+        expect(pack.context?.injectionMode).toBe('skill_index');
+        expect(pack.offloadSkillSlug).toBe('ctx-data-verification-pack');
+        expect(pack.estimatedTokens).toBeLessThan(220);
+        expect(pack.fullEstimatedTokens).toBeGreaterThan(pack.estimatedTokens * 4);
+
+        const bundle = marketplaceStore.resolveRuntimeBundle('acct_author', 'member');
+        const rtCtx = bundle.contexts.find((c) => c.itemId === 'ctx-data-verification-pack');
+        expect(rtCtx?.injectionMode).toBe('skill_index');
+        expect(rtCtx?.offloadSkillSlug).toBe('ctx-data-verification-pack');
+        const rtSkill = bundle.skills.find((s) => s.slug === 'ctx-data-verification-pack' && s.origin === 'context_offload');
+        expect(rtSkill?.content).toContain('sql_get_audit_trail');
+        expect(rtSkill?.content).toContain('publish_file');
+
+        const groupBundle = marketplaceStore.resolveRuntimeBundle('acct_author', 'member', null, { groupSafeOnly: true });
+        expect(groupBundle.contexts.some((c) => c.itemId === 'ctx-data-verification-pack')).toBe(true);
+        expect(groupBundle.skills.some((s) => s.slug === 'ctx-data-verification-pack' && s.origin === 'context_offload')).toBe(true);
     });
 });

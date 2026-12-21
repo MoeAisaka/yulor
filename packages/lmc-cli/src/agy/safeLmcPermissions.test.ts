@@ -149,6 +149,9 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         expect(ask(lmc('sql_query', { sql: 'select 1' }), none, sql)).toBe(true);
         expect(ask(lmc('sql_query', { sql: 'select 1', database: 'orders-ro' }), none, sql)).toBe(true);
         expect(ask({ name: 'mcp__lmc__sql_list_tables', rawInput: {} }, none, sql)).toBe(true);
+        expect(ask(lmc('sql_get_audit_trail', {}), none, sql)).toBe(true);
+        expect(ask(lmc('sql_get_audit_trail', { database: 'orders-ro' }), none, sql)).toBe(true);
+        expect(ask(lmc('sql_get_audit_trail', { database: 'private-db' }), none, sql)).toBe(false);
         expect(ask(lmc('sql_query', { sql: 'select 1', database: 'private-db' }), none, sql)).toBe(false);
         expect(ask(lmc('sql_query', { sql: 'select 1', database: 7 }), none, sql)).toBe(false);
         for (const tool of ['spawn_worker', 'lan_companion', 'publish_file', 'run_command', 'sql_execute']) {

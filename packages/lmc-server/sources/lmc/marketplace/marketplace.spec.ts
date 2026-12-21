@@ -118,8 +118,11 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(mysqlCtx).toBeTruthy();
         expect(mysqlCtx.enabled).toBe(false);
         expect(mysqlCtx.estimatedTokens).toBeGreaterThan(20);
-        expect(body.summary.contextTotal).toBeGreaterThanOrEqual(4);
-        expect(body.summary.contextEstimatedTokens).toBe(0);
+        const dataVerifyCtx: any = byId.get('ctx-data-verification-pack');
+        expect(dataVerifyCtx).toMatchObject({ kind: 'context', enabled: true });
+        expect(dataVerifyCtx.context?.injectionMode).toBe('skill_index');
+        expect(body.summary.contextTotal).toBeGreaterThanOrEqual(5);
+        expect(body.summary.contextEstimatedTokens).toBe(dataVerifyCtx.estimatedTokens);
 
         // Admin can force-enable a pinned context via policy='required' -> member sees it enabled & locked and cannot disable it
         expect((await app.inject({
@@ -165,7 +168,7 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         expect(createCustomCtx.statusCode).toBe(200);
         const ctxRt = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
         expect(ctxRt.contexts.map((c) => c.slug)).toEqual(expect.arrayContaining(['api-security-spec', 'mysql-ddl-spec', 'go-coding-spec']));
-        expect(ctxRt.summary.contextCount).toBe(3);
+        expect(ctxRt.summary.contextCount).toBe(4);
         expect(ctxRt.summary.contextEstimatedTokens).toBeGreaterThan(30);
         expect(ctxRt.catalogDigest.some((d) => d.kind === 'context' && d.id === 'ctx-frontend-ui-spec' && !d.enabled && (d.estimatedTokens ?? 0) > 10)).toBe(true);
 
@@ -1929,6 +1932,8 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
     });
 
     it('reports pinned context character budget and truncation telemetry in both getView and runtime bundle', () => {
+        const baselineView = marketplaceStore.getView('acct_member', 'member');
+        const baseChars = baselineView.summary.contextCharsTotal;
         const ctx1 = marketplaceStore.createPersonalItem('acct_member', {
             kind: 'context',
             name: 'Big Standard 1',
@@ -1940,10 +1945,10 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
         const viewUnder = marketplaceStore.getView('acct_member', 'member');
         const bundleUnder = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
         expect(viewUnder.summary.contextCharsLimit).toBe(65_536);
-        expect(viewUnder.summary.contextCharsTotal).toBe(30_000);
+        expect(viewUnder.summary.contextCharsTotal).toBe(baseChars + 30_000);
         expect(viewUnder.summary.contextsTruncated).toBe(false);
         expect(bundleUnder.summary.contextCharsLimit).toBe(65_536);
-        expect(bundleUnder.summary.contextCharsTotal).toBe(30_000);
+        expect(bundleUnder.summary.contextCharsTotal).toBe(baseChars + 30_000);
         expect(bundleUnder.summary.contextsTruncated).toBe(false);
 
         // Exceed 64K total across two more enabled contexts -> both view and runtime bundle flag truncation
@@ -1966,7 +1971,7 @@ describe('marketplace store, blind managed secrets, and Fastify routes', () => {
 
         const viewOver = marketplaceStore.getView('acct_member', 'member');
         const bundleOver = marketplaceStore.resolveRuntimeBundle('acct_member', 'member');
-        expect(viewOver.summary.contextCharsTotal).toBe(70_000);
+        expect(viewOver.summary.contextCharsTotal).toBe(baseChars + 70_000);
         expect(viewOver.summary.contextsTruncated).toBe(true);
         expect(bundleOver.summary.contextsTruncated).toBe(true);
         expect(bundleOver.summary.contextCharsTotal).toBeLessThanOrEqual(65_536);

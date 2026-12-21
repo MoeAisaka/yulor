@@ -267,10 +267,198 @@ async function withPgReadOnlyConnection<T>(
 export interface DirectSqlExecutor {
     dialect: DirectSqlDialect;
     serverName: string;
+    database: string | null;
+    redactMessage(raw: string): string;
     listTables(args: { schema?: string; pattern?: string; limit?: number }): Promise<Record<string, unknown>>;
     describeTable(args: { table: string; schema?: string }): Promise<Record<string, unknown>>;
     query(args: { sql: string; limit?: number; timeout_ms?: number }): Promise<Record<string, unknown>>;
     explain(args: { sql: string; timeout_ms?: number }): Promise<Record<string, unknown>>;
+}
+
+export const MAX_SQL_AUDIT_ENTRIES = 50;
+const MAX_AUDIT_SQL_CHARS = 16_384;
+const MAX_AUDIT_COLUMNS = 64;
+const MAX_AUDIT_ERROR_CHARS = 512;
+
+export interface SqlAuditEntry {
+    seq: number;
+    timestamp: string;
+    serverName: string;
+    dialect: DirectSqlDialect;
+    database: string | null;
+    tool: 'sql_query' | 'sql_explain';
+    sql: string;
+    sqlTruncated?: boolean;
+    status: 'ok' | 'error';
+    durationMs: number;
+    rowCount?: number;
+    limit?: number;
+    truncated?: boolean;
+    truncatedReason?: 'row_limit' | 'payload_size_limit';
+    columns?: string[];
+    errorMessage?: string;
+}
+
+export interface SqlAuditSnapshot {
+    totalRecorded: number;
+    returnedCount: number;
+    succeededCount: number;
+    failedCount: number;
+    serversQueried: string[];
+    entries: SqlAuditEntry[];
+    reproducibleSql: string;
+}
+
+export interface DirectSqlAuditLog {
+    record: (entry: Omit<SqlAuditEntry, 'seq'>) => SqlAuditEntry;
+    snapshot: (opts?: {
+        allowedServerNames?: ReadonlySet<string>;
+        serverName?: string;
+        includeErrors?: boolean;
+        includeExplain?: boolean;
+        limit?: number;
+    }) => SqlAuditSnapshot;
+}
+
+function sanitizeSqlCommentInline(raw: string | null | undefined, maxLen = 240): string {
+    return String(raw ?? '')
+        .replace(/[\r\n\u0000-\u001F\u007F\u2028\u2029]+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+function splitSqlCommentLines(raw: string): string[] {
+    return raw
+        .split(/\r\n|\r|\n|\u2028|\u2029/)
+        .map((line) => line.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, ' '));
+}
+
+function appendSqlStatementTerminator(body: string): string {
+    const lastLine = body.split(/\r\n|\r|\n|\u2028|\u2029/).pop() ?? '';
+    return /(?:--|#|\/\/)/.test(lastLine) ? `${body}\n;` : `${body};`;
+}
+
+/**
+ * Renders a self-contained, directly runnable `.sql` verification script from recorded
+ * session audit entries. Failed or permission-denied attempts are preserved purely as
+ * line-by-line comments so they document coverage gaps without breaking script execution.
+ */
+export function formatReproducibleSqlScript(entries: readonly SqlAuditEntry[], generatedAt = new Date().toISOString()): string {
+    const succeeded = entries.filter((e) => e.status === 'ok').length;
+    const failed = entries.length - succeeded;
+    const lines: string[] = [
+        '-- Yulor Read-Only SQL Verification Script',
+        `-- Generated At: ${sanitizeSqlCommentInline(generatedAt, 64)}`,
+        `-- Queries Included: ${succeeded} succeeded, ${failed} failed`,
+        '-- Note: Exported from session read-only audit log (zero credentials). Review date parameters before re-running.',
+    ];
+
+    if (entries.length === 0) {
+        lines.push('', '-- No read-only SQL queries recorded in this session yet.');
+        return `${lines.join('\n')}\n`;
+    }
+
+    for (const entry of entries) {
+        const srv = sanitizeSqlCommentInline(entry.serverName, 64);
+        const dialect = sanitizeSqlCommentInline(entry.dialect, 32);
+        const db = sanitizeSqlCommentInline(entry.database ?? 'default', 64);
+        const at = sanitizeSqlCommentInline(entry.timestamp, 64);
+        const toolTag = entry.tool === 'sql_explain' ? ' EXPLAIN' : '';
+        lines.push('');
+        if (entry.status === 'ok') {
+            const truncTag = entry.truncated
+                ? `truncated=true(${sanitizeSqlCommentInline(entry.truncatedReason ?? 'row_limit', 32)})`
+                : 'truncated=false';
+            lines.push(
+                `-- [Query #${entry.seq}${toolTag}] server=${srv} | dialect=${dialect} | database=${db} | rows=${entry.rowCount ?? 0} | ${truncTag} | duration=${entry.durationMs}ms | at=${at}`,
+            );
+            const body = entry.sql.trim().replace(/;+\s*$/, '');
+            if (entry.sqlTruncated) {
+                lines.push('-- Note: SQL exceeded 16 KB audit cap and was truncated; verify before running.');
+                for (const line of splitSqlCommentLines(body)) {
+                    lines.push(`-- ${line}`);
+                }
+            } else {
+                lines.push(appendSqlStatementTerminator(body));
+            }
+        } else {
+            const errText = sanitizeSqlCommentInline(entry.errorMessage ?? 'Query failed', MAX_AUDIT_ERROR_CHARS);
+            lines.push(
+                `-- [Query #${entry.seq}${toolTag} FAILED] server=${srv} | dialect=${dialect} | database=${db} | duration=${entry.durationMs}ms | at=${at}`,
+            );
+            lines.push(`-- Error: ${errText}`);
+            for (const line of splitSqlCommentLines(entry.sql.trim())) {
+                lines.push(`-- ${line}`);
+            }
+        }
+    }
+
+    return `${lines.join('\n')}\n`;
+}
+
+export function createDirectSqlAuditLog(maxEntries = MAX_SQL_AUDIT_ENTRIES): DirectSqlAuditLog {
+    const cap = Math.max(1, Math.min(200, Math.floor(maxEntries)));
+    const entries: SqlAuditEntry[] = [];
+    let seq = 0;
+
+    return {
+        record(raw) {
+            seq += 1;
+            const trimmedSql = String(raw.sql ?? '').trim();
+            const sqlTruncated = trimmedSql.length > MAX_AUDIT_SQL_CHARS;
+            const boundedSql = sqlTruncated ? trimmedSql.slice(0, MAX_AUDIT_SQL_CHARS) : trimmedSql;
+            const entry: SqlAuditEntry = {
+                seq,
+                timestamp: raw.timestamp,
+                serverName: raw.serverName,
+                dialect: raw.dialect,
+                database: raw.database,
+                tool: raw.tool,
+                sql: boundedSql,
+                ...(sqlTruncated ? { sqlTruncated: true } : {}),
+                status: raw.status,
+                durationMs: Math.max(0, Math.round(raw.durationMs)),
+                ...(raw.rowCount !== undefined ? { rowCount: raw.rowCount } : {}),
+                ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+                ...(raw.truncated !== undefined ? { truncated: raw.truncated } : {}),
+                ...(raw.truncatedReason ? { truncatedReason: raw.truncatedReason } : {}),
+                ...(Array.isArray(raw.columns) ? { columns: raw.columns.slice(0, MAX_AUDIT_COLUMNS) } : {}),
+                ...(raw.errorMessage ? { errorMessage: sanitizeSqlCommentInline(raw.errorMessage, MAX_AUDIT_ERROR_CHARS) } : {}),
+            };
+            entries.push(entry);
+            while (entries.length > cap) {
+                entries.shift();
+            }
+            return entry;
+        },
+
+        snapshot(opts = {}) {
+            const includeErrors = opts.includeErrors !== false;
+            const includeExplain = opts.includeExplain === true;
+            const limit = clampInt(opts.limit, 30, 1, cap);
+            const serverFilter = opts.serverName?.trim() || undefined;
+            const filtered = entries.filter((e) => {
+                if (opts.allowedServerNames && !opts.allowedServerNames.has(e.serverName)) return false;
+                if (serverFilter && e.serverName !== serverFilter) return false;
+                if (!includeErrors && e.status === 'error') return false;
+                if (!includeExplain && e.tool === 'sql_explain') return false;
+                return true;
+            });
+            const sliced = filtered.length > limit ? filtered.slice(filtered.length - limit) : filtered;
+            const succeededCount = sliced.filter((e) => e.status === 'ok').length;
+            const failedCount = sliced.length - succeededCount;
+            const serversQueried = [...new Set(sliced.map((e) => e.serverName))];
+            return {
+                totalRecorded: seq,
+                returnedCount: sliced.length,
+                succeededCount,
+                failedCount,
+                serversQueried,
+                entries: sliced,
+                reproducibleSql: formatReproducibleSqlScript(sliced),
+            };
+        },
+    };
 }
 
 export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostLookup?: HostLookup } = {}): DirectSqlExecutor {
@@ -280,14 +468,18 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostL
         ...(opts.hostLookup ? { lookup: opts.hostLookup } : {}),
     };
 
+    const redactMessage = (raw: string): string => redactDsnSecrets(raw, dsn.secretsToRedact);
+
     const wrapError = (error: unknown): Error => {
         const msg = error instanceof Error ? error.message : String(error);
-        return new Error(redactDsnSecrets(msg, dsn.secretsToRedact));
+        return new Error(redactMessage(msg));
     };
 
     return {
         dialect: dsn.dialect,
         serverName: spec.serverName,
+        database: dsn.database || null,
+        redactMessage,
 
         async listTables(args) {
             const startedAt = Date.now();
@@ -584,6 +776,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostL
 export function registerDirectSqlToolsOnMcpServer(
     mcp: McpServer,
     specs: readonly DirectSqlServerSpec[],
+    opts?: { auditLog?: DirectSqlAuditLog },
 ): void {
     const executors = new Map<string, DirectSqlExecutor>();
     for (const spec of specs) {
@@ -594,6 +787,9 @@ export function registerDirectSqlToolsOnMcpServer(
         }
     }
     if (executors.size === 0) return;
+
+    const auditLog = opts?.auditLog ?? createDirectSqlAuditLog();
+    const allowedServerNames = new Set(executors.keys());
 
     const pickExecutor = (database?: string): DirectSqlExecutor => {
         if (database?.trim()) {
@@ -623,6 +819,53 @@ export function registerDirectSqlToolsOnMcpServer(
         }
     };
 
+    const runAuditedSql = async (
+        tool: 'sql_query' | 'sql_explain',
+        database: string | undefined,
+        rawSql: string,
+        execute: (exec: DirectSqlExecutor) => Promise<Record<string, unknown>>,
+    ): Promise<Record<string, unknown>> => {
+        const exec = pickExecutor(database);
+        const startedAt = Date.now();
+        const timestamp = new Date(startedAt).toISOString();
+        const safeSql = exec.redactMessage(rawSql);
+        try {
+            const res = await execute(exec);
+            auditLog.record({
+                timestamp,
+                serverName: exec.serverName,
+                dialect: exec.dialect,
+                database: exec.database,
+                tool,
+                sql: safeSql,
+                status: 'ok',
+                durationMs: typeof res.durationMs === 'number' ? res.durationMs : Date.now() - startedAt,
+                rowCount: typeof res.rowCount === 'number' ? res.rowCount : undefined,
+                limit: typeof res.limit === 'number' ? res.limit : undefined,
+                truncated: typeof res.truncated === 'boolean' ? res.truncated : undefined,
+                truncatedReason: res.truncatedReason === 'row_limit' || res.truncatedReason === 'payload_size_limit'
+                    ? res.truncatedReason
+                    : undefined,
+                columns: Array.isArray(res.columns) ? res.columns.map(String) : undefined,
+            });
+            return res;
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            auditLog.record({
+                timestamp,
+                serverName: exec.serverName,
+                dialect: exec.dialect,
+                database: exec.database,
+                tool,
+                sql: safeSql,
+                status: 'error',
+                durationMs: Date.now() - startedAt,
+                errorMessage: exec.redactMessage(msg),
+            });
+            throw error;
+        }
+    };
+
     mcp.registerTool('sql_list_tables', SQL_READONLY_TOOL_DEFS.sql_list_tables, async (args) =>
         wrapTool(() => pickExecutor(args.database).listTables(args)),
     );
@@ -630,22 +873,37 @@ export function registerDirectSqlToolsOnMcpServer(
         wrapTool(() => pickExecutor(args.database).describeTable(args)),
     );
     mcp.registerTool('sql_query', SQL_READONLY_TOOL_DEFS.sql_query, async (args) =>
-        wrapTool(() => pickExecutor(args.database).query(args)),
+        wrapTool(() => runAuditedSql('sql_query', args.database, args.sql, (exec) => exec.query(args))),
     );
     mcp.registerTool('sql_explain', SQL_READONLY_TOOL_DEFS.sql_explain, async (args) =>
-        wrapTool(() => pickExecutor(args.database).explain(args)),
+        wrapTool(() => runAuditedSql('sql_explain', args.database, args.sql, (exec) => exec.explain(args))),
+    );
+    mcp.registerTool('sql_get_audit_trail', SQL_READONLY_TOOL_DEFS.sql_get_audit_trail, async (args) =>
+        wrapTool(async () => {
+            const serverName = args.database?.trim() ? pickExecutor(args.database).serverName : undefined;
+            const snap = auditLog.snapshot({
+                allowedServerNames,
+                serverName,
+                includeErrors: args.include_errors,
+                includeExplain: args.include_explain,
+                limit: args.limit,
+            });
+            return snap as unknown as Record<string, unknown>;
+        }),
     );
 }
 
 /**
  * Stateless Streamable HTTP MCP handler for a single direct-SQL server.
- * Creates a fresh McpServer + StreamableHTTPServerTransport per request (required by MCP SDK >=1.27).
+ * Creates a fresh McpServer + StreamableHTTPServerTransport per request (required by MCP SDK >=1.27),
+ * while retaining one per-session read-only query audit log across requests for this server.
  */
 export function createDirectSqlMcpRequestHandler(
     spec: DirectSqlServerSpec,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
     // Validate DSN eagerly so broken configs fail early instead of mounting a broken route.
     createDirectSqlExecutor(spec);
+    const auditLog = createDirectSqlAuditLog();
 
     return async (req: IncomingMessage, res: ServerResponse) => {
         if (req.method !== 'POST') {
@@ -664,7 +922,7 @@ export function createDirectSqlMcpRequestHandler(
                 name: `Yulor Read-Only SQL (${spec.serverName})`,
                 version: '1.0.0',
             });
-            registerDirectSqlToolsOnMcpServer(mcp, [spec]);
+            registerDirectSqlToolsOnMcpServer(mcp, [spec], { auditLog });
             transport = new StreamableHTTPServerTransport({
                 sessionIdGenerator: undefined,
             });

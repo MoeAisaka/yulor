@@ -47,7 +47,7 @@ import {
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_MUTATING_TOOL_NAMES, WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { createWorkspaceSessionHub, type WorkspaceSessionHub } from '@/modules/workspace/workspaceHub';
-import { registerDirectSqlToolsOnMcpServer } from '@/modules/sqlReadonly/sqlReadonlyMcp';
+import { createDirectSqlAuditLog, registerDirectSqlToolsOnMcpServer, type DirectSqlAuditLog } from '@/modules/sqlReadonly/sqlReadonlyMcp';
 import type { DirectSqlServerSpec } from '@/modules/sqlReadonly/sqlGuard';
 import {
     handleProposeAutopilot,
@@ -180,6 +180,7 @@ export function createMcpServer(
         includeAdmin?: boolean;
         excludeAccountTools?: boolean;
         directSqlServers?: DirectSqlServerSpec[];
+        directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
         missionPort?: MissionToolPort | null;
     },
@@ -456,7 +457,9 @@ export function createMcpServer(
     }
 
     if (actorOptions?.directSqlServers && actorOptions.directSqlServers.length > 0) {
-        registerDirectSqlToolsOnMcpServer(mcp, actorOptions.directSqlServers);
+        registerDirectSqlToolsOnMcpServer(mcp, actorOptions.directSqlServers, {
+            auditLog: actorOptions.directSqlAuditLog,
+        });
     }
 
     const missionPort = actorOptions?.missionPort ?? null;
@@ -842,6 +845,10 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         },
     );
 
+    const directSqlAuditLog = host?.directSqlServers && host.directSqlServers.length > 0
+        ? createDirectSqlAuditLog()
+        : undefined;
+
     const server = createServer(async (req, res) => {
         if (!safeBearerTokenMatch(req.headers.authorization, authToken)) {
             res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized Happy MCP request' }));
@@ -865,6 +872,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 includeAdmin: includeAdminTools,
                 excludeAccountTools: isLegacyOverrideMember,
                 directSqlServers: host?.directSqlServers,
+                directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
                 missionPort: host?.missionPort ?? {
                     getMissionId: () => {
