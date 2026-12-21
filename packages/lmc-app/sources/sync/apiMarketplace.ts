@@ -142,10 +142,16 @@ export interface MarketplaceWorkflowSpec {
     requiredSkills: string[];
 }
 
+/** `always_on` injects the whole text every turn; `skill_index` leaves a one-line pointer to a Skill. */
+export type ContextInjectionMode = 'always_on' | 'skill_index';
+
 export interface MarketplaceContextSpec {
     slug: string;
     content: string;
     tags?: string[];
+    injectionMode?: ContextInjectionMode;
+    triggerHint?: string;
+    coreRule?: string;
 }
 
 const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/g;
@@ -234,7 +240,10 @@ export interface MarketplaceItemView {
     skill?: MarketplaceSkillSpec;
     workflow?: MarketplaceWorkflowSpec;
     context?: MarketplaceContextSpec;
+    /** What every turn carries: the index line for `skill_index`, the whole text otherwise. */
     estimatedTokens?: number;
+    fullEstimatedTokens?: number;
+    offloadSkillSlug?: string;
     updatedAt: number | null;
     /** Present on `scope: 'personal'` items: `communityShare` is null until the author shares it. */
     personal?: { communityShare: CommunityShareStateView | null };

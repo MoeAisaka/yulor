@@ -57,8 +57,10 @@ import {
 import { VersionPill } from './MarketplaceEditOverlay';
 import { MarketplaceVersionHistoryModal } from './MarketplaceVersionHistoryModal';
 import { useMcpOAuth } from './McpOAuth';
+import { ContextOffloadSuggestion } from './ContextOffload';
+import { isLongAlwaysOn, offloadStats } from './contextInjection';
 import { canAuthorize, describeOAuth } from './marketplaceOAuth';
-import { hasVersionHistory, resolveEditSource } from './marketplaceVersions';
+import { editTarget, hasVersionHistory, resolveEditSource } from './marketplaceVersions';
 import { SettingsSegmentedControl } from './settingsPrimitives';
 import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
 import { useTabPanel } from '@/hooks/useTabPanel';
@@ -222,7 +224,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const [runWorkflowItem, setRunWorkflowItem] = React.useState<MarketplaceItemView | null>(null);
     const [showCustomCreator, setShowCustomCreator] = React.useState(false);
     // Kept as opened, so a refresh in the background cannot reset a half-written edit.
-    const [editing, setEditing] = React.useState<{ source: MarketplaceItemView; openedFrom: string } | null>(null);
+    const [editing, setEditing] = React.useState<{ source: MarketplaceItemView; openedFrom: string; offload?: boolean } | null>(null);
     const [versionsItemId, setVersionsItemId] = React.useState<string | null>(null);
     const [audienceItemId, setAudienceItemId] = React.useState<string | null>(null);
     const [showSecretsModal, setShowSecretsModal] = React.useState(false);
@@ -368,7 +370,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         [detailItemId, items],
     );
     const versionsItem = versionsItemId ? items.find((item) => item.id === versionsItemId) ?? null : null;
-    const startEditing = (item: MarketplaceItemView) => setEditing({ source: resolveEditSource(item, items), openedFrom: item.id });
+    const startEditing = (item: MarketplaceItemView, offload = false) => setEditing({ source: resolveEditSource(item, items), openedFrom: item.id, offload });
     const audienceItem = audienceItemId ? items.find((item) => item.id === audienceItemId) ?? null : null;
 
     const visibleItemsAllKinds = React.useMemo(
@@ -410,6 +412,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const contextBudget = React.useMemo(() => resolveContextBudget(summary), [summary]);
     const showBudgetUsage = kindTab === 'context' && contextBudget !== null && contextBudget.nearLimit && contextBudget.limit > 0;
     const stripGap = isCompact ? 8 : 10;
+    // The longest context this account could move behind an index, offered only once the budget is felt.
+    const offloadCandidate = kindTab === 'context' && (activeContextStats.tokens > 4000 || contextBudget?.nearLimit || contextBudget?.truncated)
+        ? items
+            .filter((i) => i.enabled && i.policy !== 'disabled' && isLongAlwaysOn(i) && editTarget(i))
+            .sort((a, b) => (b.context?.content.length ?? 0) - (a.context?.content.length ?? 0))[0]
+        : undefined;
 
     const kindSummary = React.useMemo(() => {
         const kindItems = visibleItemsAllKinds.filter((i) => i.kind === kindTab);
@@ -957,6 +965,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const contextTokens = item.kind === 'context'
             ? (item.estimatedTokens ?? estimateContextTokens(item.context?.content))
             : 0;
+        const offload = offloadStats(item);
         const inlineHint = item.workflow?.slashCommand
             ? `/${item.workflow.slashCommand}`
             : item.kind === 'context' && contextTokens > 0
@@ -1043,7 +1052,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     </View>
                                 ) : null}
                                 {hasVersionHistory(item) && item.version >= 2 ? <VersionPill testID={`marketplace-version-pill-${item.id}`} version={item.version} /> : null}
-                                {inlineHint ? (
+                                {offload ? (
+                                    <View testID={`marketplace-context-offload-badge-${item.id}`} style={{ flexShrink: 0, paddingHorizontal: 6, borderRadius: 999, backgroundColor: uiTones(theme).success.bg }}>
+                                        <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: uiTones(theme).success.fg, ...Typography.default('semiBold') }}>
+                                            {`${width < 390 ? (zh ? '外置' : 'Idx') : (zh ? '索引外置' : 'Indexed')}${offload.saved > 0 ? ` -${offload.saved}%` : ''}`}
+                                        </Text>
+                                    </View>
+                                ) : null}
+                                {inlineHint && !offload ? (
                                     <Text
                                         testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
                                         numberOfLines={1}
@@ -1828,6 +1844,16 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 </View>
                             ) : null}
                         </SmoothCollapsible>
+                        <SmoothCollapsible expanded={Boolean(offloadCandidate)} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
+                            {offloadCandidate ? (
+                                <ContextOffloadSuggestion
+                                    testID="marketplace-budget-offload"
+                                    zh={zh}
+                                    text={zh ? `「${offloadCandidate.name}」最长，改为索引外置可腾出大部分篇幅。` : `"${offloadCandidate.nameEn}" is the longest. Moving it to the skill index frees most of its space.`}
+                                    onPress={() => startEditing(offloadCandidate, true)}
+                                />
+                            ) : null}
+                        </SmoothCollapsible>
                         <SmoothCollapsible expanded={contextBudget?.truncated === true} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
                             {contextBudget ? (
                                 <View
@@ -2038,7 +2064,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 onRun={(it) => setRunWorkflowItem(it)}
                 onDelete={handleDeleteCustom}
                 onPolicyChange={handlePolicyChange}
-                onEdit={startEditing}
+                onEdit={(it) => startEditing(it)}
+                onOffload={(it) => startEditing(it, true)}
                 onShowVersions={(it) => setVersionsItemId(it.id)}
                 oauth={oauth}
                 probeStatus={detailItem ? probes[detailItem.id]?.result?.status : undefined}
@@ -2086,6 +2113,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 visible={showCustomCreator}
                 isAdmin={isAdmin}
                 defaultKind={kindTab}
+                editOffload={editing?.offload}
                 editingItem={editing?.source}
                 audienceOptions={audienceOptions.options}
                 onLoadAudienceOptions={audienceOptions.load}

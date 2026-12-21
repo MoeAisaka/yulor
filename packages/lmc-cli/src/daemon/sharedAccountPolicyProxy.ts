@@ -2136,6 +2136,9 @@ export async function startSharedAccountPolicyRuntime(
                 : undefined;
         let isolatedCodexAgentsPath: string | undefined;
         let isolatedClaudeMdPath: string | undefined;
+        let isolatedSkillDirs: string[] = [];
+        let isolatedWorkflowDirs: string[] = [];
+        const isolatedTrustedBaseDirs = [join(lmcHomeDir, 'shared-profiles', safeAccountId), wsPaths.userRoot];
         const agyWillMaterializePlugin = opts.engine === 'agy';
         try {
             syncSharedUserRulesFiles({
@@ -2181,11 +2184,14 @@ export async function startSharedAccountPolicyRuntime(
             });
             env.CODEX_HOME = codexHome.codexHomeDir;
             isolatedCodexAgentsPath = join(codexHome.codexHomeDir, 'AGENTS.md');
+            isolatedSkillDirs = [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')];
+            isolatedWorkflowDirs = [join(codexHome.codexHomeDir, 'prompts')];
             if (opts.marketplaceBundle) {
                 try {
                     materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
-                        skillDirs: [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')],
-                        workflowDirs: [join(codexHome.codexHomeDir, 'prompts')],
+                        skillDirs: isolatedSkillDirs,
+                        workflowDirs: isolatedWorkflowDirs,
+                        trustedBaseDirs: isolatedTrustedBaseDirs,
                     });
                 } catch (skillsErr) {
                     logger.debug('[sharedAccountPolicyProxy] Failed to materialize Codex marketplace skills:', skillsErr);
@@ -2249,13 +2255,16 @@ export async function startSharedAccountPolicyRuntime(
                     );
                 }
                 env.CLAUDE_CONFIG_DIR = claudeHomeDir;
+                isolatedSkillDirs = [
+                    join(claudeHomeDir, 'skills'),
+                    ...(resolve(wsPaths.userRoot) !== resolve(hostHomeDir) ? [join(wsPaths.userRoot, '.agents', 'skills')] : []),
+                ];
+                isolatedWorkflowDirs = [join(claudeHomeDir, 'commands')];
                 if (opts.marketplaceBundle) {
                     materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
-                        skillDirs: [
-                            join(claudeHomeDir, 'skills'),
-                            ...(resolve(wsPaths.userRoot) !== resolve(hostHomeDir) ? [join(wsPaths.userRoot, '.agents', 'skills')] : []),
-                        ],
-                        workflowDirs: [join(claudeHomeDir, 'commands')],
+                        skillDirs: isolatedSkillDirs,
+                        workflowDirs: isolatedWorkflowDirs,
+                        trustedBaseDirs: isolatedTrustedBaseDirs,
                     });
                 }
             } catch (claudeErr) {
@@ -2264,6 +2273,13 @@ export async function startSharedAccountPolicyRuntime(
         }
         syncMarketplaceRules = (nextBundle) => {
             try {
+                if (nextBundle && (isolatedSkillDirs.length > 0 || isolatedWorkflowDirs.length > 0)) {
+                    materializeMarketplaceSkillsAndWorkflows(nextBundle, {
+                        skillDirs: isolatedSkillDirs,
+                        workflowDirs: isolatedWorkflowDirs,
+                        trustedBaseDirs: isolatedTrustedBaseDirs,
+                    });
+                }
                 const nextMemoryEnabled = !isPersonalMemoryOff(nextBundle);
                 const groupMemoryOffered = groupSharedSpaceId !== undefined
                     && nextBundle?.groupSafeOnly === true

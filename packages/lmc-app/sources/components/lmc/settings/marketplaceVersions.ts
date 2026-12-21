@@ -12,6 +12,7 @@ import type {
 } from '@/sync/apiMarketplace';
 import { extractWorkflowPlaceholders, formatArgsText, tokenizeArgsLine } from '@/utils/lmc/customCapabilityParser';
 import { buildOAuthConfig, createOAuthDraft, type OAuthDraft } from './marketplaceOAuth';
+import { buildContextMeta, createContextDraft, type ContextDraft } from './contextInjection';
 
 /** Only these keep a history, and only on servers that number versions. */
 export function hasVersionHistory(item: MarketplaceItemView): item is MarketplaceItemView & { scope: 'personal' | 'community' | 'team'; version: number } {
@@ -41,7 +42,7 @@ export const isSharedWithTeam = (item: MarketplaceItemView): boolean =>
 export const editNeedsReview = (item: MarketplaceItemView, isManager: boolean): boolean =>
     isSharedWithTeam(item) && (!isManager || item.kind === 'mcp');
 
-export interface EditDraft {
+export interface EditDraft extends ContextDraft {
     name: string;
     nameEn: string;
     description: string;
@@ -82,6 +83,7 @@ export function createEditDraft(item: MarketplaceItemView): EditDraft {
         addedText: '',
         oauth: createOAuthDraft(item.mcp?.oauth),
         content: contentOf(item),
+        ...createContextDraft(item.context),
     };
 }
 
@@ -169,9 +171,17 @@ export function buildEditPatch(item: MarketplaceItemView, draft: EditDraft): Mar
         return patch;
     }
     const content = draft.content.trim();
-    if (content === contentOf(item).trim()) return patch;
+    const textChanged = content !== contentOf(item).trim();
+    if (item.context) {
+        const { injectionMode, triggerHint, coreRule, ...stored } = item.context;
+        const meta = buildContextMeta(draft);
+        if (textChanged || stable(meta) !== stable(buildContextMeta(createContextDraft(item.context)))) {
+            patch.context = { ...stored, content, ...meta };
+        }
+        return patch;
+    }
+    if (!textChanged) return patch;
     if (item.skill) patch.skill = { ...item.skill, content };
-    if (item.context) patch.context = { ...item.context, content };
     if (item.workflow) {
         const stored = item.workflow;
         const mentionedBefore = new Set(extractWorkflowPlaceholders(stored.content).inputs.map((input) => input.key));
@@ -207,6 +217,10 @@ export function describeVersionChanges(older: MarketplaceVersionSnapshot, curren
     add(['运行参数', 'inputs'], older.workflow?.inputs ?? [], current.workflow?.inputs ?? []);
     add(['依赖能力', 'required capabilities'], [older.workflow?.requiredMcps ?? [], older.workflow?.requiredSkills ?? []], [current.workflow?.requiredMcps ?? [], current.workflow?.requiredSkills ?? []]);
     add(['标签', 'tags'], older.skill?.tags ?? older.context?.tags ?? [], current.skill?.tags ?? current.context?.tags ?? []);
+    const [oldContext, newContext] = [createContextDraft(older.context), createContextDraft(current.context)];
+    add(['注入方式', 'injection mode'], oldContext.injectionMode, newContext.injectionMode);
+    add(['触发场景', 'trigger'], oldContext.triggerHint, newContext.triggerHint);
+    add(['一句话底线', 'core rule'], oldContext.coreRule, newContext.coreRule);
     const [a, b] = [older.mcp, current.mcp];
     if (a || b) {
         add(['传输方式', 'transport'], a?.transport, b?.transport);

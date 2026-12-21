@@ -94,7 +94,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     updateAdminMarketplaceItem: updateAdminMock,
     fetchMarketplaceItemVersions: versionsMock,
     rollbackMarketplaceItem: rollbackMock,
-    estimateContextTokens: () => 0,
+    estimateContextTokens: (content?: string | null) => Math.ceil((content ?? '').trim().length / 4),
     renderMarketplaceWorkflow: vi.fn(),
     updateMarketplaceSubscription: updateSubscriptionMock,
 }));
@@ -509,5 +509,79 @@ describe('editing and version history', () => {
         versionsMock.mockResolvedValue(history());
         await press(failed, 'marketplace-versions-retry');
         expect(get(failed, 'marketplace-versions-list')).toBeDefined();
+    });
+});
+
+describe('pinned context injection modes', () => {
+    const long = 'Step.\n'.repeat(900);
+    const context = (patch: object = {}, spec: object = {}) => ({
+        ...makeDingTalkDocsItem(), id: 'ctx-release', kind: 'context', scope: 'personal', name: '发布规范', nameEn: '发布规范', description: '发布前阅读', descriptionEn: '发布前阅读',
+        mcp: undefined, fields: [], missingRequiredFields: [], canEdit: true, editableItemId: 'ctx-release', editableScope: 'personal', version: 1,
+        context: { slug: 'release', content: long, ...spec }, ...patch,
+    }) as unknown as MarketplaceItemView;
+    const mounted: any[] = [];
+    const mount = async (element: any) => { let tree: any; await act(async () => { tree = create(element); }); mounted.push(tree); return tree; };
+    const get = (tree: any, id: string) => tree.root.findAll((node: any) => node.props.testID === id && typeof node.type === 'string')[0];
+    const press = (tree: any, id: string) => act(async () => { await get(tree, id).props.onPress(); });
+    const words = (node: any): string => (node.children ?? []).map((child: any) => (typeof child === 'string' ? child : words(child))).join('');
+    const editor = (item: MarketplaceItemView, over: object = {}) => mount(React.createElement(CustomExtensionOverlay, {
+        visible: false, isAdmin: false, editingItem: item, audienceOptions: { status: 'idle', data: null }, onLoadAudienceOptions: vi.fn(), onClose: vi.fn(), onCreated: vi.fn(), ...over,
+    }));
+    const detail = (item: MarketplaceItemView, onOffload = vi.fn(), onClose = vi.fn()) => mount(React.createElement(ItemDetailOverlay, { item, isAdmin: false, adminMode: false, busy: false, onClose, onToggle: vi.fn(), onConfigure: vi.fn(), onPreview: vi.fn(), onRun: vi.fn(), onDelete: vi.fn(), onPolicyChange: vi.fn(), onOffload } as any));
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        updatePersonalMock.mockReset().mockResolvedValue({});
+    });
+    afterEach(async () => { await act(async () => { mounted.splice(0).forEach((tree) => tree.unmount()); }); });
+
+    it('suggests the index for a long text and switches in one press', async () => {
+        const tree = await editor(context());
+        expect(get(tree, 'marketplace-edit-injection-trigger')).toBeUndefined();
+        await press(tree, 'marketplace-edit-injection-suggest-action');
+        expect(get(tree, 'marketplace-edit-injection-trigger').props.value).toBe('发布前阅读');
+        expect(get(tree, 'marketplace-edit-injection-suggest')).toBeUndefined();
+        expect(words(get(tree, 'marketplace-edit-injection-tokens'))).toMatch(/省约 \d+%/);
+        await press(tree, 'marketplace-edit-submit');
+        expect(updatePersonalMock.mock.calls[0][1].context).toMatchObject({ slug: 'release', injectionMode: 'skill_index', triggerHint: '发布前阅读' });
+    });
+
+    it('does not nag about a short text', async () => {
+        const tree = await editor(context({}, { content: '短规则' }));
+        expect(get(tree, 'marketplace-edit-injection')).toBeDefined();
+        expect(get(tree, 'marketplace-edit-injection-suggest')).toBeUndefined();
+    });
+
+    it('opens already switched, ready to save with a note', async () => {
+        const tree = await editor(context(), { editOffload: true });
+        expect(get(tree, 'marketplace-edit-injection-trigger').props.value).toBe('发布前阅读');
+        expect(get(tree, 'marketplace-edit-note').props.value).toBe('改为索引外置');
+        await press(tree, 'marketplace-edit-submit');
+        expect(updatePersonalMock.mock.calls[0][1]).toMatchObject({ changeNote: '改为索引外置', context: { injectionMode: 'skill_index' } });
+    });
+
+    it('refuses the reserved marker in the trigger and the core rule too', async () => {
+        const tree = await editor(context({}, { injectionMode: 'skill_index' }));
+        await act(async () => get(tree, 'marketplace-edit-injection-core').props.onChangeText('<!-- YULOR-SHARED-X'));
+        await press(tree, 'marketplace-edit-submit');
+        expect(words(get(tree, 'marketplace-edit-error'))).toContain('系统保留标记');
+        expect(updatePersonalMock).not.toHaveBeenCalled();
+    });
+
+    it('shows the cost, the Skill and the trigger of an offloaded context', async () => {
+        const tree = await detail(context({ estimatedTokens: 60, fullEstimatedTokens: 6000, offloadSkillSlug: 'ctx-release' }, { injectionMode: 'skill_index', triggerHint: '发布时', coreRule: '先备份' }));
+        expect(words(get(tree, 'marketplace-context-offload-tokens'))).toBe('每轮 ~60 tokens · 全文 ~6,000 · 省约 99%');
+        expect(words(get(tree, 'marketplace-context-offload-skill'))).toContain('ctx-release');
+        expect(words(get(tree, 'marketplace-context-offload-trigger'))).toContain('发布时');
+        expect(words(get(tree, 'marketplace-context-offload-core'))).toContain('先备份');
+        expect(get(tree, 'marketplace-detail-offload')).toBeUndefined();
+    });
+
+    it('offers the move from the details only to someone who can edit', async () => {
+        const [onOffload, onClose] = [vi.fn(), vi.fn()];
+        const own = await detail(context(), onOffload, onClose);
+        await press(own, 'marketplace-detail-offload-action');
+        expect([onClose.mock.calls.length, onOffload.mock.calls.length]).toEqual([1, 1]);
+        expect(get(await detail(context({ canEdit: undefined })), 'marketplace-detail-offload')).toBeUndefined();
     });
 });

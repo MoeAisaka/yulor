@@ -1631,6 +1631,7 @@ export function prepareAgySharedAccountIsolation(
         materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
             skillDirs: [join(agyCliHomeDir, 'skills'), join(profileHomeDir, '.agents', 'skills')],
             workflowDirs: [join(agyCliHomeDir, 'global_workflows')],
+            trustedBaseDirs: [profileRoot, profileHomeDir],
         });
     }
     if (platform === 'darwin') {
@@ -1698,6 +1699,13 @@ export function prepareAgySharedAccountIsolation(
     }
     const rulesTargetPath = join(geminiDir, 'AGENTS.md');
     const syncRulesForBundle = (bundle: MarketplaceRuntimeBundle | null | undefined) => {
+        if (bundle) {
+            materializeMarketplaceSkillsAndWorkflows(bundle, {
+                skillDirs: [join(agyCliHomeDir, 'skills'), join(profileHomeDir, '.agents', 'skills')],
+                workflowDirs: [join(agyCliHomeDir, 'global_workflows')],
+                trustedBaseDirs: [profileRoot, profileHomeDir],
+            });
+        }
         const agyMemoryEnabled = !(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
         const groupMemoryOffered = bundle?.groupSafeOnly === true
             && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId;
@@ -1857,6 +1865,7 @@ export function prepareAgySharedAccountIsolation(
         materializeMarketplaceSkillsAndWorkflows(bundle, {
             skillDirs: [join(agyCliHomeDir, 'skills'), join(profileHomeDir, '.agents', 'skills')],
             workflowDirs: [join(agyCliHomeDir, 'global_workflows')],
+            trustedBaseDirs: [profileRoot, profileHomeDir],
         });
         syncRulesForBundle(bundle);
         updateManagedMcpServers(servers, { preserveOnEmpty: false });

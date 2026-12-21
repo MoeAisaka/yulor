@@ -217,6 +217,7 @@ export interface RuntimeSkillSpec {
     description: string;
     content: string;
     locked: boolean;
+    origin?: 'skill' | 'context_offload';
 }
 
 export interface RuntimeWorkflowSpec {
@@ -239,6 +240,8 @@ export interface RuntimeWorkflowSpec {
     locked: boolean;
 }
 
+export type RuntimeContextInjectionMode = 'always_on' | 'skill_index';
+
 export interface RuntimeContextSpec {
     itemId: string;
     name: string;
@@ -246,7 +249,12 @@ export interface RuntimeContextSpec {
     description: string;
     content: string;
     estimatedTokens?: number;
+    fullEstimatedTokens?: number;
     locked: boolean;
+    injectionMode?: RuntimeContextInjectionMode;
+    triggerHint?: string;
+    coreRule?: string;
+    offloadSkillSlug?: string;
 }
 
 export interface MarketplaceSessionSummary {
@@ -262,7 +270,15 @@ export interface MarketplaceSessionSummary {
     activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
     activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
     activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
-    activeContexts?: Array<{ id: string; name: string; slug: string; estimatedTokens?: number; locked: boolean }>;
+    activeContexts?: Array<{
+        id: string;
+        name: string;
+        slug: string;
+        estimatedTokens?: number;
+        locked: boolean;
+        injectionMode?: RuntimeContextInjectionMode;
+        offloadSkillSlug?: string;
+    }>;
     syncedAt?: number;
 }
 
@@ -292,6 +308,7 @@ export interface MarketplaceCatalogDigestItem {
     slashCommand?: string;
     contextSlug?: string;
     estimatedTokens?: number;
+    injectionMode?: RuntimeContextInjectionMode;
 }
 
 export type RuntimeAiPersonalizationBaseStyle =
@@ -534,8 +551,24 @@ export function materializeAgyPinnedContextPlugin(
     const catalogBody = typeof opts.extraCatalogBlock === 'string' ? opts.extraCatalogBlock.trim() : '';
 
     const desiredFiles = new Map<string, string>();
+    const skillIndexContexts = orderedContexts.filter((ctx) => ctx.injectionMode === 'skill_index');
+    const alwaysOnContexts = orderedContexts.filter((ctx) => ctx.injectionMode !== 'skill_index');
+
+    if (skillIndexContexts.length > 0) {
+        const indexBody = renderSkillIndexContextsSection(skillIndexContexts);
+        if (indexBody) {
+            const frontmatter = `---\ntrigger: always_on\ndescription: "Yulor Pinned Context Skill Index (Read Skill When Triggered)"\n---\n`;
+            const headerBytes = Buffer.byteLength(frontmatter, 'utf8') + 64;
+            const chunks = splitUtf8MarkdownChunks(indexBody, Math.max(1024, AGY_MAX_RULE_FILE_BYTES - headerBytes));
+            chunks.forEach((chunk, idx) => {
+                const suffix = chunks.length > 1 ? `-part${idx + 1}` : '';
+                desiredFiles.set(`00-yulor-context-skill-index${suffix}.md`, `${frontmatter}${chunk}\n`);
+            });
+        }
+    }
+
     let seq = 0;
-    for (const ctx of orderedContexts) {
+    for (const ctx of alwaysOnContexts) {
         const body = sanitizePromptText(ctx.content);
         if (!body) continue;
         seq += 1;
@@ -664,6 +697,35 @@ function sanitizePromptText(
     return text.trim();
 }
 
+function escapeMarkdownTableCell(raw: string | null | undefined, maxLen = 280): string {
+    return sanitizePromptText(raw, { singleLine: true, stripBackticks: true })
+        .replace(/\|/g, '\\|')
+        .slice(0, maxLen);
+}
+
+function renderSkillIndexContextsSection(indexedContexts: readonly RuntimeContextSpec[]): string {
+    const rows: string[] = [];
+    for (const ctx of indexedContexts) {
+        const rawSkillSlug = (ctx.offloadSkillSlug || (ctx.slug.startsWith('ctx-') ? ctx.slug : `ctx-${ctx.slug}`)).trim();
+        const safeSkillSlug = SAFE_SLUG_RE.test(rawSkillSlug)
+            ? rawSkillSlug
+            : safePluginRuleFileSegment(rawSkillSlug, 'ctx-rule');
+        const safeName = escapeMarkdownTableCell(ctx.name || ctx.slug, 80);
+        const safeTrigger = escapeMarkdownTableCell(ctx.triggerHint || ctx.description || ctx.name, 240);
+        const safeCore = escapeMarkdownTableCell(ctx.coreRule, 320);
+        rows.push(`| ${safeName} | ${safeTrigger} | \`${safeSkillSlug}\` | ${safeCore || '—'} |`);
+    }
+    if (rows.length === 0) return '';
+    return [
+        '### 按需外置固定上下文索引（命中场景必读 Skill）',
+        '以下固定上下文全文已自动同步为本地原生 Skill，不在每轮对话重复灌入。只要当前任务命中下表任一触发场景，或经历长对话上下文压缩后仍处于对应场景，**必须先读取对应 Skill 全文再执行**；表中标注的核心底线在所有轮次均须遵守：',
+        '',
+        '| 规范名称 | 触发场景 | 必读 Skill | 核心底线 |',
+        '| --- | --- | --- | --- |',
+        ...rows,
+    ].join('\n');
+}
+
 /**
  * Renders all enabled Marketplace Pinned Contexts (technical standards / fixed rules)
  * as a single bounded Markdown block injected into every session.
@@ -674,13 +736,29 @@ export function renderPinnedContextsPromptBlock(
     const contexts = sortPinnedContextsByPriority(bundle?.contexts);
     if (contexts.length === 0) return '';
 
+    const skillIndexContexts = contexts.filter((ctx) => ctx.injectionMode === 'skill_index');
+    const alwaysOnContexts = contexts.filter((ctx) => ctx.injectionMode !== 'skill_index');
+
     const sections: string[] = [
         PINNED_CONTEXTS_BEGIN,
         '## Yulor Pinned Contexts (Enabled Technical Standards & Guidelines)',
         'Follow the enabled fixed contexts below consistently throughout this session:',
     ];
     let totalChars = sections.join('\n').length;
-    for (const ctx of contexts) {
+
+    if (skillIndexContexts.length > 0) {
+        const indexSection = `\n${renderSkillIndexContextsSection(skillIndexContexts)}`;
+        const remaining = MAX_PINNED_CONTEXTS_CHARS - totalChars - PINNED_CONTEXTS_END.length - 4;
+        if (remaining > 120) {
+            const snippet = indexSection.length > remaining
+                ? `${indexSection.slice(0, remaining - 20).trimEnd()}\n…(truncated)`
+                : indexSection;
+            sections.push(snippet);
+            totalChars += snippet.length;
+        }
+    }
+
+    for (const ctx of alwaysOnContexts) {
         const body = sanitizePromptText(ctx.content);
         if (!body) continue;
         const safeName = sanitizePromptText(ctx.name, { singleLine: true, stripBackticks: true });
@@ -858,7 +936,9 @@ export function renderMarketplaceCatalogPromptBlock(
                 const safeCmd = item.slashCommand ? sanitizePromptText(item.slashCommand, { singleLine: true, stripBackticks: true }) : '';
                 const cmdHint = safeCmd ? `, /${safeCmd}` : '';
                 const tokenHint = item.kind === 'context' && typeof item.estimatedTokens === 'number' && item.estimatedTokens > 0
-                    ? ` [~${item.estimatedTokens} tokens]`
+                    ? (item.injectionMode === 'skill_index'
+                        ? ` [skill_index · ~${item.estimatedTokens} tokens]`
+                        : ` [~${item.estimatedTokens} tokens]`)
                     : '';
                 const credHint = item.requiresAdminGrant
                     ? ' [requires admin grant]'
@@ -916,6 +996,7 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
                 requiresConfig: Boolean(item.requiresConfig),
                 requiresAdminGrant: Boolean(item.requiresAdminGrant),
                 estimatedTokens: typeof item.estimatedTokens === 'number' ? item.estimatedTokens : null,
+                injectionMode: item.injectionMode ?? null,
             }))
             .sort((a, b) => a.id.localeCompare(b.id))
         : [];
@@ -924,7 +1005,15 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
         : [];
     const contexts = Array.isArray(bundle.contexts)
         ? [...bundle.contexts]
-            .map((ctx) => ({ itemId: ctx.itemId, name: ctx.name, content: ctx.content }))
+            .map((ctx) => ({
+                itemId: ctx.itemId,
+                name: ctx.name,
+                content: ctx.content,
+                injectionMode: ctx.injectionMode ?? 'always_on',
+                triggerHint: ctx.triggerHint ?? null,
+                coreRule: ctx.coreRule ?? null,
+                offloadSkillSlug: ctx.offloadSkillSlug ?? null,
+            }))
             .sort((a, b) => a.itemId.localeCompare(b.itemId))
         : [];
     const ai = bundle.aiPersonalization
@@ -1053,17 +1142,35 @@ export function formatMarketplaceCatalogDeltaNotice(
         }
     }
 
+    const contextDeltaSig = (c: RuntimeContextSpec) => JSON.stringify([
+        c.itemId,
+        c.name,
+        c.content,
+        c.injectionMode ?? 'always_on',
+        c.triggerHint ?? '',
+        c.coreRule ?? '',
+        c.offloadSkillSlug ?? '',
+    ]);
     const prevCtxSig = JSON.stringify(
         (prevBundle?.contexts ?? [])
-            .map((c) => [c.itemId, c.name, c.content])
+            .map((c) => [c.itemId, contextDeltaSig(c)])
             .sort((a, b) => a[0].localeCompare(b[0])),
     );
     const nextCtxSig = JSON.stringify(
         (nextBundle.contexts ?? [])
-            .map((c) => [c.itemId, c.name, c.content])
+            .map((c) => [c.itemId, contextDeltaSig(c)])
             .sort((a, b) => a[0].localeCompare(b[0])),
     );
     const contextsChanged = prevCtxSig !== nextCtxSig;
+    if (
+        contextsChanged
+        && (
+            (prevBundle?.contexts ?? []).some((c) => c.injectionMode === 'skill_index')
+            || (nextBundle.contexts ?? []).some((c) => c.injectionMode === 'skill_index')
+        )
+    ) {
+        skillOrWorkflowHotSynced = true;
+    }
 
     const normalizeAi = (ai: RuntimeAiPersonalization | undefined) => ai
         ? {
@@ -1097,9 +1204,9 @@ export function formatMarketplaceCatalogDeltaNotice(
     }
     if (contextsChanged) {
         const nextContexts = nextBundle.contexts ?? [];
-        const prevContexts = new Map((prevBundle?.contexts ?? []).map((context) => [context.slug, context.content]));
+        const prevContexts = new Map((prevBundle?.contexts ?? []).map((context) => [context.slug, contextDeltaSig(context)]));
         const nextSlugs = new Set(nextContexts.map((context) => context.slug));
-        const changedContexts = nextContexts.filter((context) => prevContexts.get(context.slug) !== context.content);
+        const changedContexts = nextContexts.filter((context) => prevContexts.get(context.slug) !== contextDeltaSig(context));
         const removedContexts = (prevBundle?.contexts ?? []).filter((context) => !nextSlugs.has(context.slug));
         const renderedContexts = changedContexts.length ? renderPinnedContextsPromptBlock({ ...nextBundle, contexts: changedContexts }) : '';
         if (renderedContexts) {
@@ -1432,13 +1539,92 @@ function formatWorkflowMarkdown(wf: RuntimeWorkflowSpec): string {
 }
 
 /**
+ * Verifies and prepares a managed skills/workflows root directory without ever following
+ * a symlinked root or symlinked intermediate directory.
+ *
+ * When `trustedBaseDirs` is supplied (required for shared-account isolated workspaces), every
+ * path segment from the matching trusted base down to `rawDir` is walked and verified with
+ * `lstatSync` + `realpathSync` containment so a member replacing `.agents` or `.agents/skills`
+ * with a symlink can never redirect writes or pruning outside their sandbox.
+ */
+function resolveSafeManagedRootDir(rawDir: string, trustedBaseDirs?: readonly string[]): string | null {
+    const target = resolve(rawDir);
+
+    if (trustedBaseDirs && trustedBaseDirs.length > 0) {
+        let matchedBaseResolved: string | null = null;
+        let matchedBaseReal: string | null = null;
+        for (const rawBase of trustedBaseDirs) {
+            const baseResolved = resolve(rawBase);
+            if (!isRealPathWithin(baseResolved, target)) continue;
+            try {
+                const baseSt = lstatSync(baseResolved);
+                if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) continue;
+                matchedBaseResolved = baseResolved;
+                matchedBaseReal = realpathSync(baseResolved);
+                break;
+            } catch {
+                continue;
+            }
+        }
+        if (!matchedBaseResolved || !matchedBaseReal) {
+            return null;
+        }
+        const rel = target.slice(matchedBaseResolved.length).replace(/^[/\\]+/, '');
+        const segments = rel ? rel.split(/[/\\]+/).filter(Boolean) : [];
+        let cur = matchedBaseReal;
+        for (const seg of segments) {
+            cur = join(cur, seg);
+            try {
+                const st = lstatSync(cur);
+                if (st.isSymbolicLink() || !st.isDirectory()) {
+                    return null;
+                }
+            } catch (err: any) {
+                if (err?.code !== 'ENOENT') return null;
+                mkdirSync(cur, { mode: 0o700 });
+            }
+            const curReal = realpathSync(cur);
+            if (!isRealPathWithin(matchedBaseReal, curReal)) {
+                return null;
+            }
+            cur = curReal;
+        }
+        return cur;
+    }
+
+    // Even without an explicit trustedBaseDirs list, refuse if the root itself or its
+    // immediate parent (e.g. `.agents` for `.agents/skills`) is a symlink or non-directory.
+    for (const checkPath of [dirname(target), target]) {
+        try {
+            const st = lstatSync(checkPath);
+            if (st.isSymbolicLink() || !st.isDirectory()) {
+                return null;
+            }
+        } catch (err: any) {
+            if (err?.code !== 'ENOENT') return null;
+        }
+    }
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    const postSt = lstatSync(target);
+    if (postSt.isSymbolicLink() || !postSt.isDirectory()) {
+        return null;
+    }
+    const parentReal = realpathSync(dirname(target));
+    const targetReal = realpathSync(target);
+    if (!isRealPathWithin(parentReal, targetReal)) {
+        return null;
+    }
+    return targetReal;
+}
+
+/**
  * Materializes Marketplace Skills (`<slug>/SKILL.md`) and Workflows (`<slug>.md`) into engine directories.
  * Never overwrites user-maintained skills/workflows that lack our `.yulor-marketplace-managed` marker,
- * and cleanly prunes previously managed entries once disabled.
+ * refuses symlinked roots and entries, and cleanly prunes previously managed entries once disabled.
  */
 export function materializeMarketplaceSkillsAndWorkflows(
     bundle: Pick<MarketplaceRuntimeBundle, 'skills' | 'workflows'>,
-    opts: { skillDirs?: string[]; workflowDirs?: string[] },
+    opts: { skillDirs?: string[]; workflowDirs?: string[]; trustedBaseDirs?: string[] },
 ): { writtenSkills: string[]; writtenWorkflows: string[] } {
     const writtenSkills: string[] = [];
     const writtenWorkflows: string[] = [];
@@ -1446,31 +1632,55 @@ export function materializeMarketplaceSkillsAndWorkflows(
     for (const rawSkillDir of opts.skillDirs ?? []) {
         const skillDir = resolve(rawSkillDir);
         try {
-            mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+            const skillDirReal = resolveSafeManagedRootDir(skillDir, opts.trustedBaseDirs);
+            if (!skillDirReal) {
+                logger.debug(`[marketplaceRuntime] Refusing to sync skills into unsafe/symlinked root: ${skillDir}`);
+                continue;
+            }
             const activeSlugs = new Set<string>();
             for (const skill of bundle.skills) {
                 if (!SAFE_SLUG_RE.test(skill.slug)) continue;
-                const targetDir = join(skillDir, skill.slug);
+                const targetDir = join(skillDirReal, skill.slug);
                 const markerPath = join(targetDir, MANAGED_SKILL_MARKER);
-                const skillFile = join(targetDir, 'SKILL.md');
-                // Skip if a user-managed skill already exists at this slug without our marker.
-                if (existsSync(targetDir) && !existsSync(markerPath)) {
-                    continue;
+                // Never follow symlinks or overwrite user-maintained skills lacking our marker.
+                try {
+                    const st = lstatSync(targetDir);
+                    if (st.isSymbolicLink() || !st.isDirectory()) {
+                        continue;
+                    }
+                    let markerIsRegularFile = false;
+                    try {
+                        const markerSt = lstatSync(markerPath);
+                        markerIsRegularFile = !markerSt.isSymbolicLink() && markerSt.isFile();
+                    } catch {
+                        markerIsRegularFile = false;
+                    }
+                    if (!markerIsRegularFile) {
+                        continue;
+                    }
+                } catch (err: any) {
+                    if (err?.code !== 'ENOENT') continue;
                 }
-                mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-                writeFileSync(skillFile, skill.content.endsWith('\n') ? skill.content : `${skill.content}\n`, { mode: 0o600 });
-                writeFileSync(markerPath, JSON.stringify({ itemId: skill.itemId, slug: skill.slug }), { mode: 0o600 });
+                const targetReal = ensureRealDirWithin(skillDirReal, targetDir);
+                const skillFile = join(targetReal, 'SKILL.md');
+                const safeMarkerPath = join(targetReal, MANAGED_SKILL_MARKER);
+                writeFileNoFollow(skillFile, skill.content.endsWith('\n') ? skill.content : `${skill.content}\n`, 0o600);
+                writeFileNoFollow(safeMarkerPath, JSON.stringify({ itemId: skill.itemId, slug: skill.slug }), 0o600);
                 activeSlugs.add(skill.slug);
                 writtenSkills.push(skillFile);
             }
 
-            // Prune stale marketplace-managed skills only.
-            for (const entry of readdirSync(skillDir, { withFileTypes: true })) {
-                if (!entry.isDirectory() || activeSlugs.has(entry.name)) continue;
-                const candidateDir = join(skillDir, entry.name);
-                if (existsSync(join(candidateDir, MANAGED_SKILL_MARKER))) {
-                    rmSync(candidateDir, { recursive: true, force: true });
-                }
+            // Prune stale marketplace-managed skills only (refusing symlinks).
+            for (const entry of readdirSync(skillDirReal, { withFileTypes: true })) {
+                if (entry.isSymbolicLink() || !entry.isDirectory() || activeSlugs.has(entry.name)) continue;
+                const candidateDir = join(skillDirReal, entry.name);
+                const candidateMarker = join(candidateDir, MANAGED_SKILL_MARKER);
+                try {
+                    const markerSt = lstatSync(candidateMarker);
+                    if (!markerSt.isSymbolicLink() && markerSt.isFile()) {
+                        rmSync(candidateDir, { recursive: true, force: true });
+                    }
+                } catch {}
             }
         } catch (error) {
             logger.debug(`[marketplaceRuntime] Failed syncing skills into ${skillDir}:`, error);
@@ -1480,8 +1690,23 @@ export function materializeMarketplaceSkillsAndWorkflows(
     for (const rawWfDir of opts.workflowDirs ?? []) {
         const wfDir = resolve(rawWfDir);
         try {
-            mkdirSync(wfDir, { recursive: true, mode: 0o700 });
-            const manifestPath = join(wfDir, MANAGED_WORKFLOW_MANIFEST);
+            const wfDirReal = resolveSafeManagedRootDir(wfDir, opts.trustedBaseDirs);
+            if (!wfDirReal) {
+                logger.debug(`[marketplaceRuntime] Refusing to sync workflows into unsafe/symlinked root: ${wfDir}`);
+                continue;
+            }
+            const manifestPath = join(wfDirReal, MANAGED_WORKFLOW_MANIFEST);
+            let manifestUnsafe = false;
+            try {
+                const mSt = lstatSync(manifestPath);
+                if (mSt.isSymbolicLink() || !mSt.isFile()) manifestUnsafe = true;
+            } catch (err: any) {
+                if (err?.code !== 'ENOENT') manifestUnsafe = true;
+            }
+            if (manifestUnsafe) {
+                logger.debug(`[marketplaceRuntime] Refusing to use symlinked/non-file workflow manifest: ${manifestPath}`);
+                continue;
+            }
             const previousFiles = new Set(readStringArrayManifest(manifestPath));
             const nextFiles: string[] = [];
 
@@ -1489,12 +1714,17 @@ export function materializeMarketplaceSkillsAndWorkflows(
                 const slug = SAFE_SLUG_RE.test(wf.slashCommand) ? wf.slashCommand : wf.slug;
                 if (!SAFE_SLUG_RE.test(slug)) continue;
                 const fileName = `${slug}.md`;
-                const filePath = join(wfDir, fileName);
-                // Do not clobber a hand-authored file not tracked by our manifest.
-                if (existsSync(filePath) && !previousFiles.has(fileName)) {
-                    continue;
+                const filePath = join(wfDirReal, fileName);
+                // Do not clobber a symlink or a hand-authored file not tracked by our manifest.
+                try {
+                    const fSt = lstatSync(filePath);
+                    if (fSt.isSymbolicLink() || !fSt.isFile() || !previousFiles.has(fileName)) {
+                        continue;
+                    }
+                } catch (err: any) {
+                    if (err?.code !== 'ENOENT') continue;
                 }
-                writeFileSync(filePath, formatWorkflowMarkdown(wf), { mode: 0o600 });
+                writeFileNoFollow(filePath, formatWorkflowMarkdown(wf), 0o600);
                 nextFiles.push(fileName);
                 writtenWorkflows.push(filePath);
             }
@@ -1503,14 +1733,17 @@ export function materializeMarketplaceSkillsAndWorkflows(
             for (const stale of previousFiles) {
                 if (nextSet.has(stale)) continue;
                 if (basename(stale) !== stale || !stale.endsWith('.md')) continue;
-                const stalePath = join(wfDir, stale);
+                const stalePath = join(wfDirReal, stale);
                 try {
-                    if (existsSync(stalePath)) unlinkSync(stalePath);
+                    const staleSt = lstatSync(stalePath);
+                    if (!staleSt.isSymbolicLink() && staleSt.isFile()) {
+                        unlinkSync(stalePath);
+                    }
                 } catch {}
             }
 
             if (nextFiles.length > 0 || previousFiles.size > 0) {
-                writeFileSync(manifestPath, JSON.stringify(nextFiles, null, 2), { mode: 0o600 });
+                writeFileNoFollow(manifestPath, JSON.stringify(nextFiles, null, 2), 0o600);
             }
         } catch (error) {
             logger.debug(`[marketplaceRuntime] Failed syncing workflows into ${wfDir}:`, error);

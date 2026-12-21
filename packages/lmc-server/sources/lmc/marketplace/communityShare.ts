@@ -114,6 +114,8 @@ export function scanCommunityShareSecrets(item: Pick<
         scanText('workflow.inputs', `${input.placeholder ?? ''}\n${input.defaultValue ?? ''}`, out);
     }
     scanText('context.content', item.context?.content, out);
+    scanText('context.triggerHint', item.context?.triggerHint, out);
+    scanText('context.coreRule', item.context?.coreRule, out);
     if (item.mcp) {
         const shared = sanitizeMcpSpecForCommunity(item.mcp);
         scanText('mcp.url', shared.url, out);

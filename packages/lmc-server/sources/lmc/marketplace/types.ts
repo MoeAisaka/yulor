@@ -195,6 +195,9 @@ export type WorkflowSpec = z.infer<typeof WorkflowSpecSchema>;
 
 const FORBIDDEN_CONTEXT_MARKER_RE = /<!--\s*YULOR-(?:PINNED-CONTEXTS|MARKETPLACE-CATALOG|SHARED-)/i;
 
+export const CONTEXT_INJECTION_MODES = ['always_on', 'skill_index'] as const;
+export type ContextInjectionMode = (typeof CONTEXT_INJECTION_MODES)[number];
+
 export const ContextSpecSchema = z.object({
     slug: z.string().regex(SAFE_SLUG_RE),
     content: z.string().min(1).max(32_768).refine(
@@ -202,6 +205,23 @@ export const ContextSpecSchema = z.object({
         { message: '固定上下文内容不能包含系统保留标记' },
     ),
     tags: z.array(z.string().min(1).max(40)).max(16).optional(),
+    /**
+     * Injection mode:
+     * - `always_on` (default): inject full content directly into every turn's always-on rules.
+     * - `skill_index`: materialize full content as a native engine Skill (`ctx-<slug>/SKILL.md`)
+     *   and keep only a compact routing-index entry in always-on rules.
+     */
+    injectionMode: z.enum(CONTEXT_INJECTION_MODES).optional(),
+    /** Concise trigger scenario describing when the agent must read this offloaded context Skill. */
+    triggerHint: z.string().trim().max(240).refine(
+        (v) => !FORBIDDEN_CONTEXT_MARKER_RE.test(v),
+        { message: '触发场景不能包含系统保留标记' },
+    ).optional(),
+    /** Optional one-sentence bottom-line guard kept directly in the always-on routing index. */
+    coreRule: z.string().trim().max(320).refine(
+        (v) => !FORBIDDEN_CONTEXT_MARKER_RE.test(v),
+        { message: '核心底线不能包含系统保留标记' },
+    ).optional(),
 }).strict();
 export type ContextSpec = z.infer<typeof ContextSpecSchema>;
 
@@ -747,7 +767,12 @@ export interface ResolvedMarketplaceItemView {
     skill?: SkillSpec;
     workflow?: WorkflowSpec;
     context?: ContextSpec;
+    /** Effective always-on token footprint (compact index tokens when `injectionMode === 'skill_index'`). */
     estimatedTokens?: number;
+    /** Full body token count when `context.injectionMode === 'skill_index'` (used to show token savings). */
+    fullEstimatedTokens?: number;
+    /** Materialized native Skill slug (`ctx-<slug>`) when `context.injectionMode === 'skill_index'`. */
+    offloadSkillSlug?: string;
     /** Present on `scope: 'personal'` items: `communityShare` is null until the author shares it. */
     personal?: { communityShare: CommunityShareStateView | null };
     /** Present on `scope: 'community'` items. */
@@ -837,6 +862,8 @@ export interface RuntimeSkillSpec {
     description: string;
     content: string;
     locked: boolean;
+    /** Set to `'context_offload'` when synthesized from a `skill_index` Pinned Context. */
+    origin?: 'skill' | 'context_offload';
 }
 
 export interface RuntimeWorkflowSpec {
@@ -871,6 +898,11 @@ export interface RuntimeContextSpec {
     content: string;
     estimatedTokens: number;
     locked: boolean;
+    injectionMode?: ContextInjectionMode;
+    triggerHint?: string;
+    coreRule?: string;
+    offloadSkillSlug?: string;
+    fullEstimatedTokens?: number;
 }
 
 export interface MarketplaceCatalogDigestItem {
@@ -888,6 +920,7 @@ export interface MarketplaceCatalogDigestItem {
     slashCommand?: string;
     contextSlug?: string;
     estimatedTokens?: number;
+    injectionMode?: ContextInjectionMode;
 }
 
 export interface MarketplaceRuntimeBundle {
@@ -929,7 +962,15 @@ export interface MarketplaceRuntimeBundle {
         activeMcps: Array<{ id: string; name: string; serverName: string; locked: boolean; managedByAdmin: boolean }>;
         activeSkills: Array<{ id: string; name: string; slug: string; locked: boolean }>;
         activeWorkflows: Array<{ id: string; name: string; slug: string; slashCommand: string; locked: boolean }>;
-        activeContexts: Array<{ id: string; name: string; slug: string; estimatedTokens: number; locked: boolean }>;
+        activeContexts: Array<{
+            id: string;
+            name: string;
+            slug: string;
+            estimatedTokens: number;
+            locked: boolean;
+            injectionMode?: ContextInjectionMode;
+            offloadSkillSlug?: string;
+        }>;
         contextsTruncated?: boolean;
         /** Total pinned-context characters actually injected into this runtime bundle (`<= contextCharsLimit`). */
         contextCharsTotal?: number;

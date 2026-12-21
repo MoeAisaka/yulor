@@ -22,7 +22,9 @@ import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
-import { DialogButton, MarketplaceEditOverlay, McpOAuthFields, VersionPill } from './MarketplaceEditOverlay';
+import { ContextInjectionFields, DialogButton, MarketplaceEditOverlay, McpOAuthFields, VersionPill } from './MarketplaceEditOverlay';
+import { ContextOffloadSuggestion, ContextOffloadSummary } from './ContextOffload';
+import { buildContextMeta, createContextDraft, isLongAlwaysOn, offloadStats } from './contextInjection';
 import { buildOAuthConfig, createOAuthDraft } from './marketplaceOAuth';
 import { McpOAuthSection, type McpOAuthController } from './McpOAuth';
 import { editTarget, hasVersionHistory } from './marketplaceVersions';
@@ -450,6 +452,7 @@ interface CustomExtensionOverlayProps {
     defaultKind?: MarketplaceKind;
     /** Edits this item instead of adding one. For a shared copy, pass the item behind it. */
     editingItem?: MarketplaceItemView | null;
+    editOffload?: boolean;
     audienceOptions: AudienceOptionsState;
     onLoadAudienceOptions: () => void;
     onClose: () => void;
@@ -457,9 +460,9 @@ interface CustomExtensionOverlayProps {
     onCreated: () => Promise<void> | void;
 }
 
-export function CustomExtensionOverlay({ editingItem, ...props }: CustomExtensionOverlayProps) {
+export function CustomExtensionOverlay({ editingItem, editOffload, ...props }: CustomExtensionOverlayProps) {
     return editingItem
-        ? <MarketplaceEditOverlay key={editingItem.id} item={editingItem} isManager={props.isAdmin} onClose={props.onClose} onSaved={props.onCreated} />
+        ? <MarketplaceEditOverlay key={editingItem.id} item={editingItem} offload={editOffload} isManager={props.isAdmin} onClose={props.onClose} onSaved={props.onCreated} />
         : <CreateExtensionOverlay {...props} />;
 }
 
@@ -471,7 +474,7 @@ function CreateExtensionOverlay({
     onLoadAudienceOptions,
     onClose,
     onCreated,
-}: Omit<CustomExtensionOverlayProps, 'editingItem'>) {
+}: Omit<CustomExtensionOverlayProps, 'editingItem' | 'editOffload'>) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -492,6 +495,7 @@ function CreateExtensionOverlay({
     const [argsText, setArgsText] = React.useState('');
     const [envText, setEnvText] = React.useState('');
     const [oauthDraft, setOauthDraft] = React.useState(createOAuthDraft);
+    const [contextDraft, setContextDraft] = React.useState(() => createContextDraft());
     // Skill / Workflow fields
     const [slug, setSlug] = React.useState('');
     const [content, setContent] = React.useState('');
@@ -533,6 +537,7 @@ function CreateExtensionOverlay({
         setArgsText('');
         setEnvText('');
         setOauthDraft(createOAuthDraft());
+        setContextDraft(createContextDraft());
         setSlug('');
         setContent('');
         resetTransientQuickStart();
@@ -796,10 +801,10 @@ function CreateExtensionOverlay({
                 payload.skill = { slug: normalizedSlug, content: content.trim() };
             } else if (kind === 'context') {
                 if (!content.trim()) throw new Error(zh ? '请填写固定上下文内容 (Markdown)' : 'Pinned context markdown content is required');
-                if (hasForbiddenContextMarker(content)) {
+                if ([content, contextDraft.triggerHint, contextDraft.coreRule].some(hasForbiddenContextMarker)) {
                     throw new Error(zh ? '固定上下文内容不能包含系统保留标记' : 'Pinned context cannot contain reserved system markers');
                 }
-                payload.context = { slug: normalizedSlug, content: content.trim() };
+                payload.context = { slug: normalizedSlug, content: content.trim(), ...buildContextMeta(contextDraft) };
             } else {
                 if (!content.trim()) throw new Error(zh ? '请填写 Workflow 步骤模板' : 'Workflow template content is required');
                 payload.workflow = {
@@ -1210,6 +1215,9 @@ function CreateExtensionOverlay({
                             placeholderTextColor={colors.tertiary}
                             style={[inputStyle, { minHeight: 136, textAlignVertical: 'top' }]}
                         />
+                        {kind === 'context' ? (
+                            <ContextInjectionFields testID="marketplace-custom-injection" zh={zh} value={contextDraft} onChange={setContextDraft} content={content} name={name} description={description} slug={slug} />
+                        ) : null}
                         {kind === 'workflow' ? (
                             <View testID="marketplace-custom-workflow-vars" style={{ gap: 4 }}>
                                 {workflowScan.inputs.length > 0 ? (
@@ -1443,12 +1451,15 @@ export function ItemPreviewOverlay({
                 : item.workflow
                     ? `WORKFLOW · /${item.workflow.slashCommand}`
                     : item.context
-                        ? `CONTEXT · ${item.context.slug} · ${zh ? `预计约 ~${contextTokens.toLocaleString()} tokens` : `est. ~${contextTokens.toLocaleString()} tokens`}`
+                        ? `CONTEXT · ${item.context.slug} · ${offloadStats(item)
+                            ? (zh ? '索引外置' : 'Skill index')
+                            : (zh ? `预计约 ~${contextTokens.toLocaleString()} tokens` : `est. ~${contextTokens.toLocaleString()} tokens`)}`
                         : item.id}
             onClose={onClose}
             maxWidth={600}
             testID="marketplace-preview-overlay"
         >
+            <ContextOffloadSummary item={item} zh={zh} />
             <View
                 style={{
                     padding: 12,
@@ -1526,6 +1537,7 @@ export function ItemDetailOverlay({
     onShowVersions,
     oauth,
     probeStatus,
+    onOffload,
 }: {
     item: MarketplaceItemView | null;
     isAdmin: boolean;
@@ -1542,6 +1554,7 @@ export function ItemDetailOverlay({
     onShowVersions?: (item: MarketplaceItemView) => void;
     oauth?: McpOAuthController;
     probeStatus?: string;
+    onOffload?: (item: MarketplaceItemView) => void;
 }) {
     const { theme } = useUnistyles();
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -1566,7 +1579,8 @@ export function ItemDetailOverlay({
     if (item.kind === 'workflow') metaParts.push(item.workflow?.slashCommand ? `WORKFLOW · /${item.workflow.slashCommand}` : 'WORKFLOW');
     if (item.kind === 'context') {
         metaParts.push(item.context?.slug ? `CONTEXT · ${item.context.slug}` : 'CONTEXT');
-        if (contextTokens > 0) metaParts.push(`~${contextTokens.toLocaleString()} tokens`);
+        // An offloaded context says what it costs in its own block.
+        if (contextTokens > 0 && !offloadStats(item)) metaParts.push(`~${contextTokens.toLocaleString()} tokens`);
     }
 
     const statusRows: Array<{ color: string; text: string }> = [];
@@ -1720,6 +1734,16 @@ export function ItemDetailOverlay({
                         })}
                     </View>
                 </View>
+            ) : null}
+
+            <ContextOffloadSummary item={item} zh={zh} />
+            {onOffload && isLongAlwaysOn(item) && editTarget(item) ? (
+                <ContextOffloadSuggestion
+                    testID="marketplace-detail-offload"
+                    zh={zh}
+                    text={zh ? '内容较长，每轮对话都会带上全文。' : 'This is long, and every turn carries all of it.'}
+                    onPress={() => { onClose(); onOffload(item); }}
+                />
             ) : null}
 
             {oauth ? <McpOAuthSection item={item} probeStatus={probeStatus} oauth={oauth} zh={zh} /> : null}

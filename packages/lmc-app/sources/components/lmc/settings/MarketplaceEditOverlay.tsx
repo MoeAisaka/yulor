@@ -30,6 +30,16 @@ import {
     type EditDraft,
 } from './marketplaceVersions';
 import type { OAuthDraft } from './marketplaceOAuth';
+import {
+    CORE_RULE_MAX,
+    LONG_CONTEXT_CHARS,
+    TRIGGER_HINT_MAX,
+    estimateIndexTokens,
+    savingsPercent,
+    suggestTriggerHint,
+    toSkillIndex,
+    type ContextDraft,
+} from './contextInjection';
 
 /** The server's limits; the longest text a pinned context may have is half of the others. */
 const contentLimit = (kind: MarketplaceItemView['kind']) => (kind === 'context' ? 32_768 : 65_536);
@@ -181,22 +191,115 @@ export function McpOAuthFields({ value, onChange, zh, testID }: { value: OAuthDr
     );
 }
 
+/** How a pinned context reaches each turn, with what each choice costs. */
+export function ContextInjectionFields({ value, onChange, content, name, description, slug, zh, testID }: {
+    value: ContextDraft;
+    onChange: (next: ContextDraft) => void;
+    content: string;
+    name: string;
+    description: string;
+    slug: string;
+    zh: boolean;
+    testID: string;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const offloaded = value.injectionMode === 'skill_index';
+    const full = estimateContextTokens(content);
+    const index = estimateIndexTokens(value, { slug, name, description });
+    const length = content.trim().length;
+    const small = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() };
+    return (
+        <View testID={testID} style={{ gap: uiSpace.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: uiSpace.sm }}>
+                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '注入方式' : 'Injection'}</Text>
+                {([['always_on', zh ? '常驻直注' : 'Always on'], ['skill_index', zh ? '索引外置' : 'Skill index']] as const).map(([mode, label]) => {
+                    const active = value.injectionMode === mode;
+                    return (
+                        <Pressable
+                            key={mode}
+                            testID={`${testID}-mode-${mode}`}
+                            accessibilityRole="radio"
+                            accessibilityState={{ checked: active }}
+                            onPress={() => onChange({ ...value, injectionMode: mode })}
+                            style={{ paddingHorizontal: uiSpace.md, paddingVertical: 5, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: active ? colors.brand : theme.colors.divider }}
+                        >
+                            <StableTabLabel label={label} active={active} color={active ? colors.brandInk : theme.colors.text} style={uiFont.caption} />
+                        </Pressable>
+                    );
+                })}
+            </View>
+            <Text style={small}>
+                {offloaded
+                    ? (zh ? '全文存为 Skill，每轮只带一行索引，命中场景时再读全文。适合长流程和指南。' : 'The text becomes a Skill. Each turn carries one index line and reads the rest when it applies. For long procedures and guides.')
+                    : (zh ? '全文每轮直接注入。适合 4,000 字以内的硬性红线。' : 'The whole text goes into every turn. For hard rules under 4,000 characters.')}
+            </Text>
+            {offloaded ? (
+                <>
+                    <FieldInput
+                        testID={`${testID}-trigger`}
+                        label={zh ? '触发场景（可选）' : 'When to read it (optional)'}
+                        hint={`${value.triggerHint.length} / ${TRIGGER_HINT_MAX}`}
+                        multiline
+                        numberOfLines={2}
+                        maxLength={TRIGGER_HINT_MAX}
+                        value={value.triggerHint}
+                        onChangeText={(triggerHint) => onChange({ ...value, triggerHint })}
+                        placeholder={suggestTriggerHint(description, name) || (zh ? '例如：写建表或改表 SQL 时' : 'e.g. when writing schema changes')}
+                    />
+                    <FieldInput
+                        testID={`${testID}-core`}
+                        label={zh ? '一句话底线（可选）' : 'One-line rule (optional)'}
+                        hint={`${value.coreRule.length} / ${CORE_RULE_MAX}`}
+                        multiline
+                        numberOfLines={2}
+                        maxLength={CORE_RULE_MAX}
+                        value={value.coreRule}
+                        onChangeText={(coreRule) => onChange({ ...value, coreRule })}
+                        placeholder={zh ? '即使没读全文也必须遵守的一条' : 'The one rule that holds even before reading'}
+                    />
+                </>
+            ) : null}
+            <Text testID={`${testID}-tokens`} style={{ ...small, color: theme.colors.text }}>
+                {!offloaded
+                    ? (zh ? `每轮常驻约 ~${full.toLocaleString()} tokens` : `About ~${full.toLocaleString()} tokens every turn`)
+                    : index < full
+                        ? (zh ? `每轮约 ~${index.toLocaleString()} tokens（全文 ~${full.toLocaleString()}），省约 ${savingsPercent(full, index)}%` : `~${index.toLocaleString()} tokens a turn (full ~${full.toLocaleString()}), ${savingsPercent(full, index)}% saved`)
+                        : (zh ? `内容还短，索引（~${index.toLocaleString()}）不比全文（~${full.toLocaleString()}）省` : `Short text: the index (~${index.toLocaleString()}) saves nothing over the full ~${full.toLocaleString()}`)}
+            </Text>
+            {!offloaded && length > LONG_CONTEXT_CHARS ? (
+                <View testID={`${testID}-suggest`} style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: uiSpace.sm, paddingHorizontal: uiSpace.md, paddingVertical: uiSpace.sm, borderRadius: uiRadius.card, backgroundColor: uiTones(theme).neutral.bg }}>
+                    <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, ...small }}>
+                        {zh ? `内容超过 ${LONG_CONTEXT_CHARS.toLocaleString()} 字，每轮都会带上全文。` : `Over ${LONG_CONTEXT_CHARS.toLocaleString()} characters, all of it sent every turn.`}
+                    </Text>
+                    <DialogButton testID={`${testID}-suggest-action`} label={zh ? '转为索引外置' : 'Move to skill index'} onPress={() => onChange(toSkillIndex(value, description, name))} />
+                </View>
+            ) : null}
+        </View>
+    );
+}
+
 /**
  * Changes an existing capability and publishes the result as its next version. Its kind and
  * identifiers stay fixed: sessions, commands and subscriptions refer to them.
  */
-export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved }: {
+export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offload = false }: {
     /** The stored item, not its shared copy; see `resolveEditSource`. */
     item: MarketplaceItemView;
     isManager: boolean;
     onClose: () => void;
     onSaved: () => Promise<void> | void;
+    /** Opens a pinned context already switched to the index, ready to check and save. */
+    offload?: boolean;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isChineseLanguage(getCurrentLanguage());
-    const [draft, setDraft] = React.useState<EditDraft>(() => createEditDraft(item));
-    const [changeNote, setChangeNote] = React.useState('');
+    const [draft, setDraft] = React.useState<EditDraft>(() => {
+        const initial = createEditDraft(item);
+        return offload && item.context ? { ...initial, ...toSkillIndex(initial, item.description, item.name) } : initial;
+    });
+    const [changeNote, setChangeNote] = React.useState(() => (offload && item.context ? (zh ? '改为索引外置' : 'Moved to skill index') : ''));
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
     const set = (patch: Partial<EditDraft>) => { setDraft((prev) => ({ ...prev, ...patch })); setError(null); };
@@ -220,7 +323,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved }: {
         if (kind !== 'mcp') {
             if (!draft.content.trim()) return zh ? '正文不能为空' : 'The text cannot be empty';
             if (draft.content.trim().length > limit) return zh ? `正文超过 ${limit.toLocaleString()} 字符上限` : `The text is over the ${limit.toLocaleString()} character limit`;
-            if (kind === 'context' && hasForbiddenContextMarker(draft.content)) return zh ? '固定上下文内容不能包含系统保留标记' : 'Pinned context cannot contain reserved system markers';
+            if (kind === 'context' && [draft.content, draft.triggerHint, draft.coreRule].some(hasForbiddenContextMarker)) return zh ? '固定上下文内容不能包含系统保留标记' : 'Pinned context cannot contain reserved system markers';
         }
         return null;
     };
@@ -371,15 +474,25 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved }: {
                     <FieldInput
                         testID="marketplace-edit-content"
                         label={kind === 'workflow' ? (zh ? '步骤模板（Markdown）*' : 'Steps (Markdown) *') : kind === 'context' ? (zh ? '固定上下文（Markdown）*' : 'Pinned context (Markdown) *') : (zh ? 'SKILL.md 正文 *' : 'SKILL.md text *')}
-                        hint={kind === 'context'
-                            ? (zh ? `约 ${estimateContextTokens(draft.content).toLocaleString()} tokens` : `About ${estimateContextTokens(draft.content).toLocaleString()} tokens`)
-                            : `${draft.content.trim().length.toLocaleString()} / ${limit.toLocaleString()}`}
+                        hint={`${draft.content.trim().length.toLocaleString()} / ${limit.toLocaleString()}`}
                         multiline
                         numberOfLines={10}
                         value={draft.content}
                         onChangeText={(content) => set({ content })}
                         style={{ minHeight: 220, maxHeight: 360, lineHeight: 20, ...Typography.mono() }}
                     />
+                    {kind === 'context' ? (
+                        <ContextInjectionFields
+                            testID="marketplace-edit-injection"
+                            zh={zh}
+                            value={draft}
+                            onChange={({ injectionMode, triggerHint, coreRule }) => set({ injectionMode, triggerHint, coreRule })}
+                            content={draft.content}
+                            name={draft.name}
+                            description={draft.description}
+                            slug={item.context?.slug ?? ''}
+                        />
+                    ) : null}
                     {inputs.length > 0 ? (
                         <Text testID="marketplace-edit-inputs" style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
                             {(zh ? '运行时填写：' : 'Asked for when it runs: ') + inputs.map((input) => input.key).join(zh ? '、' : ', ')}

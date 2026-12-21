@@ -49,6 +49,8 @@ import {
     type CommunityReviewAction,
     type CommunityShareStateView,
     COMMUNITY_ITEM_STATUSES,
+    type ContextInjectionMode,
+    type ContextSpec,
     type CustomItemInput,
     type CustomItemPatch,
     type FieldConfigurationStatus,
@@ -619,6 +621,110 @@ function cloneJsonValue<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function normalizeContextSpec(spec: ContextSpec | undefined): ContextSpec | undefined {
+    if (!spec) return undefined;
+    const triggerHint = spec.triggerHint?.trim();
+    const coreRule = spec.coreRule?.trim();
+    const tags = spec.tags !== undefined ? [...spec.tags] : undefined;
+    return {
+        slug: spec.slug,
+        content: spec.content,
+        ...(tags !== undefined ? { tags } : {}),
+        ...(spec.injectionMode === 'skill_index' ? { injectionMode: 'skill_index' as const } : {}),
+        ...(triggerHint ? { triggerHint } : {}),
+        ...(coreRule ? { coreRule } : {}),
+    };
+}
+
+function sanitizeContextMetaLine(raw: string | undefined, maxLen: number): string {
+    let text = String(raw ?? '');
+    let prev = '';
+    let guard = 0;
+    while (text !== prev && guard < 8) {
+        prev = text;
+        guard += 1;
+        text = text
+            .replace(/<!--/g, '&lt;!--')
+            .replace(/<(\/?(?:happy-system|yulor-system)\b)/gi, '&lt;$1');
+    }
+    return text.replace(/`/g, '\'').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+/**
+ * Derives a deterministic, collision-safe `SAFE_SLUG_RE`-compliant Skill slug (`ctx-<slug>`)
+ * for a `skill_index` Pinned Context so it never shadows an existing user/marketplace Skill.
+ */
+function buildOffloadContextSkillSlug(
+    slug: string,
+    itemId: string,
+    usedSkillSlugs?: ReadonlySet<string>,
+): string {
+    const cleaned = slug
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^[^a-z0-9]+|[-_]+$/g, '');
+    const prefixed = cleaned.startsWith('ctx-') ? cleaned : `ctx-${cleaned || 'rule'}`;
+    let base = prefixed.slice(0, 63).replace(/[-_]+$/g, '');
+    if (!SAFE_SLUG_RE.test(base)) base = 'ctx-rule';
+    if (!usedSkillSlugs || !usedSkillSlugs.has(base)) return base;
+
+    const hash = createHash('sha256').update(`${itemId}\n${slug}`).digest('hex').slice(0, 8);
+    const stem = base.slice(0, 54).replace(/[-_]+$/g, '') || 'ctx';
+    let candidate = `${stem}-${hash}`;
+    let counter = 2;
+    while (usedSkillSlugs.has(candidate) || !SAFE_SLUG_RE.test(candidate)) {
+        const suffix = `-${hash.slice(0, 6)}-${counter}`;
+        candidate = `${stem.slice(0, Math.max(3, 63 - suffix.length)).replace(/[-_]+$/g, '') || 'ctx'}${suffix}`;
+        counter += 1;
+    }
+    return candidate;
+}
+
+/**
+ * Builds the compact always-on routing guard text for a `skill_index` Pinned Context.
+ * Used both for always-on budget accounting and as backward-compatible `RuntimeContextSpec.content`
+ * so even older Agents (< 1.2.318) inject only this concise pointer instead of the full body.
+ */
+function buildCompactContextIndexContent(opts: {
+    name: string;
+    description: string;
+    offloadSkillSlug: string;
+    triggerHint?: string;
+    coreRule?: string;
+}): { content: string; triggerHint: string; coreRule?: string } {
+    const triggerHint = sanitizeContextMetaLine(opts.triggerHint || opts.description || opts.name, 240)
+        || sanitizeContextMetaLine(opts.name, 120)
+        || opts.offloadSkillSlug;
+    const coreRule = sanitizeContextMetaLine(opts.coreRule, 320) || undefined;
+    const parts = [
+        `[按需外置固定上下文 · 必读 Skill: \`${opts.offloadSkillSlug}\`]`,
+        `触发场景：${triggerHint}。命中该场景或长对话压缩后，必须先读取 Skill \`${opts.offloadSkillSlug}\` 全文再执行。`,
+    ];
+    if (coreRule) {
+        parts.push(`核心底线：${coreRule}`);
+    }
+    return {
+        content: parts.join(' '),
+        triggerHint,
+        ...(coreRule ? { coreRule } : {}),
+    };
+}
+
+/** Formats the full body of a `skill_index` Pinned Context as a native engine `SKILL.md`. */
+function formatOffloadedContextSkillMarkdown(opts: {
+    slug: string;
+    name: string;
+    triggerHint: string;
+    coreRule?: string;
+    content: string;
+}): string {
+    const descParts = [opts.triggerHint || opts.name];
+    if (opts.coreRule) descParts.push(`Core rule: ${opts.coreRule}`);
+    const safeDesc = sanitizeContextMetaLine(descParts.join(' | '), 320) || opts.slug;
+    const safeHeading = sanitizeContextMetaLine(opts.name, 120) || opts.slug;
+    return `---\nname: ${opts.slug}\ndescription: ${JSON.stringify(safeDesc)}\n---\n\n# ${safeHeading}\n\n${opts.content.trim()}\n`;
+}
+
 /** Builds a sanitized, non-secret snapshot suitable for version history and rollback. */
 function buildCapabilityVersionSnapshot(
     item: Pick<
@@ -630,6 +736,7 @@ function buildCapabilityVersionSnapshot(
     const cleanMcp = item.mcp
         ? (opts.communitySafe ? sanitizeMcpSpecForCommunity(item.mcp) : sanitizeMcpSpecForView(item.mcp))
         : undefined;
+    const cleanContext = normalizeContextSpec(item.context);
     return {
         name: item.name,
         ...(item.nameEn ? { nameEn: item.nameEn } : {}),
@@ -641,7 +748,7 @@ function buildCapabilityVersionSnapshot(
         ...(cleanMcp ? { mcp: cloneJsonValue(cleanMcp) } : {}),
         ...(item.skill ? { skill: cloneJsonValue(item.skill) } : {}),
         ...(item.workflow ? { workflow: cloneJsonValue(item.workflow) } : {}),
-        ...(item.context ? { context: cloneJsonValue(item.context) } : {}),
+        ...(cleanContext ? { context: cloneJsonValue(cleanContext) } : {}),
     };
 }
 
@@ -1509,6 +1616,7 @@ function buildResolvedItemView(
     accountId?: string,
     audienceCtx?: AccountAudienceContext | null,
     oauthCred?: StoredMcpOAuthState,
+    reservedSkillSlugs?: ReadonlySet<string>,
 ): ResolvedMarketplaceItemView {
     const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
     const normalizedAudience = supportsAudience
@@ -1568,6 +1676,28 @@ function buildResolvedItemView(
         ),
     );
 
+    const normalizedCtx = entry.kind === 'context' ? normalizeContextSpec(entry.context) : undefined;
+    const contextViewMeta = (() => {
+        if (!normalizedCtx) return {};
+        const fullTokens = estimateContextTokens(normalizedCtx.content);
+        if (normalizedCtx.injectionMode === 'skill_index') {
+            const offloadSkillSlug = buildOffloadContextSkillSlug(normalizedCtx.slug, entry.id, reservedSkillSlugs);
+            const compact = buildCompactContextIndexContent({
+                name: entry.name,
+                description: entry.description,
+                offloadSkillSlug,
+                triggerHint: normalizedCtx.triggerHint,
+                coreRule: normalizedCtx.coreRule,
+            });
+            return {
+                estimatedTokens: estimateContextTokens(compact.content),
+                fullEstimatedTokens: fullTokens,
+                offloadSkillSlug,
+            };
+        }
+        return { estimatedTokens: fullTokens };
+    })();
+
     return {
         id: entry.id,
         kind: entry.kind,
@@ -1593,8 +1723,8 @@ function buildResolvedItemView(
         mcp: entry.mcp ? sanitizeMcpSpecForView(entry.mcp) : undefined,
         skill: entry.skill,
         workflow: entry.workflow,
-        context: entry.context,
-        ...(entry.kind === 'context' && entry.context ? { estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
+        context: normalizedCtx ?? entry.context,
+        ...contextViewMeta,
         ...(entry.version !== undefined ? { version: entry.version } : {}),
         ...(entry.versionCount !== undefined ? { versionCount: entry.versionCount } : {}),
         ...(entry.latestChangeNote ? { latestChangeNote: entry.latestChangeNote } : {}),
@@ -2685,22 +2815,50 @@ export const marketplaceStore = {
         const contextItems = items.filter((i) => i.kind === 'context' && countable(i));
 
         const enabledContextItems = contextItems.filter((i) => i.enabled);
+        const viewContextScopePriority = (i: ResolvedMarketplaceItemView): number => {
+            const tier = i.scope === 'team' ? 1 : i.scope === 'personal' ? 2 : i.scope === 'community' ? 3 : 4;
+            return tier * 2 + (i.context?.injectionMode === 'skill_index' ? 0 : 1);
+        };
+        const orderedEnabledContexts = [...enabledContextItems].sort(
+            (a, b) => viewContextScopePriority(a) - viewContextScopePriority(b),
+        );
         const seenViewContextSlugs = new Set<string>();
+        const seenViewSkillSlugs = new Set<string>(
+            skillItems
+                .filter((s) => s.enabled && s.skill?.slug && SAFE_SLUG_RE.test(s.skill.slug))
+                .map((s) => s.skill!.slug),
+        );
         let viewContextCharsTotal = 0;
         let viewContextsTruncated = false;
-        for (const item of enabledContextItems) {
+        for (const item of orderedEnabledContexts) {
             const slug = item.context?.slug;
-            const trimmedLen = item.context?.content?.trim().length ?? 0;
-            if (!slug || !SAFE_SLUG_RE.test(slug) || seenViewContextSlugs.has(slug) || trimmedLen === 0) continue;
+            const rawTrimmed = item.context?.content?.trim() ?? '';
+            if (!slug || !SAFE_SLUG_RE.test(slug) || seenViewContextSlugs.has(slug) || rawTrimmed.length === 0) continue;
+            let effectiveLen = rawTrimmed.length;
+            if (item.context?.injectionMode === 'skill_index') {
+                const offloadSkillSlug = buildOffloadContextSkillSlug(slug, item.id, seenViewSkillSlugs);
+                const compact = buildCompactContextIndexContent({
+                    name: item.name,
+                    description: item.description,
+                    offloadSkillSlug,
+                    triggerHint: item.context.triggerHint,
+                    coreRule: item.context.coreRule,
+                });
+                item.offloadSkillSlug = offloadSkillSlug;
+                item.estimatedTokens = estimateContextTokens(compact.content);
+                item.fullEstimatedTokens = estimateContextTokens(rawTrimmed);
+                effectiveLen = compact.content.length;
+                seenViewSkillSlugs.add(offloadSkillSlug);
+            }
             const remaining = MAX_RUNTIME_CONTEXTS_TOTAL_CHARS - viewContextCharsTotal;
             if (remaining <= 128) {
                 viewContextsTruncated = true;
-                viewContextCharsTotal += trimmedLen;
+                viewContextCharsTotal += effectiveLen;
                 continue;
             }
             seenViewContextSlugs.add(slug);
-            if (trimmedLen > remaining) viewContextsTruncated = true;
-            viewContextCharsTotal += trimmedLen;
+            if (effectiveLen > remaining) viewContextsTruncated = true;
+            viewContextCharsTotal += effectiveLen;
         }
 
         const revisions = this.getRevisions(accountId, role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
@@ -2955,7 +3113,7 @@ export const marketplaceStore = {
             ...(cleanMcp ? { mcp: cleanMcp } : {}),
             ...(input.skill ? { skill: input.skill } : {}),
             ...(input.workflow ? { workflow: input.workflow } : {}),
-            ...(input.context ? { context: input.context } : {}),
+            ...(input.context ? { context: normalizeContextSpec(input.context) } : {}),
             ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : {}),
             version: 1,
             createdAt: now,
@@ -3006,7 +3164,7 @@ export const marketplaceStore = {
         }
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
-        const nextContext = patch.context ?? existing.context;
+        const nextContext = normalizeContextSpec(patch.context ?? existing.context);
         validateItemPayload(
             {
                 kind: existing.kind,
@@ -3751,7 +3909,7 @@ export const marketplaceStore = {
             ...(cleanMcp ? { mcp: cleanMcp } : {}),
             ...(input.skill ? { skill: input.skill } : {}),
             ...(input.workflow ? { workflow: input.workflow } : {}),
-            ...(input.context ? { context: input.context } : {}),
+            ...(input.context ? { context: normalizeContextSpec(input.context) } : {}),
             ...(Object.keys(sealedSecretFields).length > 0 ? { sealedSecretFields } : {}),
             version: 1,
             createdAt: now,
@@ -3802,7 +3960,7 @@ export const marketplaceStore = {
         assertCoAdminCannotRedirectSealedTeamMcp(actorRole, existing, patch.mcp ? nextMcp : undefined, patch.secretValues);
         const nextSkill = patch.skill ?? existing.skill;
         const nextWorkflow = patch.workflow ?? existing.workflow;
-        const nextContext = patch.context ?? existing.context;
+        const nextContext = normalizeContextSpec(patch.context ?? existing.context);
         validateItemPayload(
             {
                 kind: existing.kind,
@@ -4894,11 +5052,16 @@ export const marketplaceStore = {
             return hasOAuth || [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
                 .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
         };
-        // Prioritize team/personal contexts ahead of built-in generic contexts so organization specs
-        // never get truncated behind built-in boilerplate if total context chars approach the cap.
+        // Process non-context items first so every real Skill claims its slug before any
+        // `skill_index` Pinned Context derives its `ctx-<slug>` offload Skill. Within contexts,
+        // preserve `team > personal > community > builtin` and place compact `skill_index` entries
+        // ahead of full `always_on` blocks in the same tier so tiny routing rows are never starved.
         const rawEntries = collectCatalogEntriesForAccount(state, accountId, false);
-        const scopePriority = (e: UnifiedCatalogEntry): number =>
-            e.kind !== 'context' ? 0 : (e.scope === 'team' ? 0 : e.scope === 'personal' ? 1 : e.scope === 'community' ? 2 : 3);
+        const scopePriority = (e: UnifiedCatalogEntry): number => {
+            if (e.kind !== 'context') return 0;
+            const tier = e.scope === 'team' ? 1 : e.scope === 'personal' ? 2 : e.scope === 'community' ? 3 : 4;
+            return tier * 2 + (e.context?.injectionMode === 'skill_index' ? 0 : 1);
+        };
         const entries = [...rawEntries].sort((a, b) => scopePriority(a) - scopePriority(b));
         const localAgg = aggregateAccountLocalInventories(acct?.localInventories);
         const vault = openSecretVault(accountId, acct);
@@ -4986,7 +5149,13 @@ export const marketplaceStore = {
                     ...(entry.mcp?.serverName ? { serverName: entry.mcp.serverName } : {}),
                     ...(entry.skill?.slug ? { skillSlug: entry.skill.slug } : {}),
                     ...(entry.workflow?.slashCommand ? { slashCommand: entry.workflow.slashCommand } : {}),
-                    ...(entry.context?.slug ? { contextSlug: entry.context.slug, estimatedTokens: estimateContextTokens(entry.context.content) } : {}),
+                    ...(entry.context?.slug
+                        ? {
+                            contextSlug: entry.context.slug,
+                            estimatedTokens: view.estimatedTokens ?? estimateContextTokens(entry.context.content),
+                            ...(entry.context.injectionMode === 'skill_index' ? { injectionMode: 'skill_index' as const } : {}),
+                        }
+                        : {}),
                 });
             }
 
@@ -5102,12 +5271,13 @@ export const marketplaceStore = {
                     locked: view.locked,
                 });
             } else if (entry.kind === 'context' && entry.context) {
-                if (!SAFE_SLUG_RE.test(entry.context.slug) || seenContextSlugs.has(entry.context.slug)) continue;
-                const rawContent = entry.context.content.trim();
+                const normalizedCtx = normalizeContextSpec(entry.context);
+                if (!normalizedCtx || !SAFE_SLUG_RE.test(normalizedCtx.slug) || seenContextSlugs.has(normalizedCtx.slug)) continue;
+                const rawContent = normalizedCtx.content.trim();
                 if (!rawContent) continue;
                 const remaining = MAX_RUNTIME_CONTEXTS_TOTAL_CHARS - totalContextChars;
                 if (remaining <= 128) { contextsTruncated = true; continue; }
-                seenContextSlugs.add(entry.context.slug);
+                seenContextSlugs.add(normalizedCtx.slug);
                 if (entry.scope === 'community' && options?.skipCommunityUsage !== true) {
                     // A pinned context is injected, not called: count one active day per subscriber.
                     const sharedItem = state.communityItems?.[entry.id];
@@ -5123,6 +5293,63 @@ export const marketplaceStore = {
                         }
                     }
                 }
+                if (normalizedCtx.injectionMode === 'skill_index') {
+                    const offloadSkillSlug = buildOffloadContextSkillSlug(normalizedCtx.slug, entry.id, seenSkillSlugs);
+                    const compact = buildCompactContextIndexContent({
+                        name: entry.name,
+                        description: entry.description,
+                        offloadSkillSlug,
+                        triggerHint: normalizedCtx.triggerHint,
+                        coreRule: normalizedCtx.coreRule,
+                    });
+                    const boundedCompact = compact.content.length > remaining
+                        ? `${compact.content.slice(0, remaining - 20).trimEnd()}\n…(truncated)`
+                        : compact.content;
+                    if (compact.content.length > remaining) contextsTruncated = true;
+                    totalContextChars += boundedCompact.length;
+                    const estTokens = estimateContextTokens(boundedCompact);
+                    const fullEstTokens = estimateContextTokens(rawContent);
+                    seenSkillSlugs.add(offloadSkillSlug);
+                    skills.push({
+                        itemId: entry.id,
+                        name: entry.name,
+                        slug: offloadSkillSlug,
+                        description: compact.triggerHint,
+                        content: formatOffloadedContextSkillMarkdown({
+                            slug: offloadSkillSlug,
+                            name: entry.name,
+                            triggerHint: compact.triggerHint,
+                            coreRule: compact.coreRule,
+                            content: rawContent,
+                        }),
+                        locked: view.locked,
+                        origin: 'context_offload',
+                    });
+                    contexts.push({
+                        itemId: entry.id,
+                        name: entry.name,
+                        slug: normalizedCtx.slug,
+                        description: entry.description,
+                        content: boundedCompact,
+                        estimatedTokens: estTokens,
+                        fullEstimatedTokens: fullEstTokens,
+                        locked: view.locked,
+                        injectionMode: 'skill_index',
+                        triggerHint: compact.triggerHint,
+                        ...(compact.coreRule ? { coreRule: compact.coreRule } : {}),
+                        offloadSkillSlug,
+                    });
+                    activeContextsSummary.push({
+                        id: entry.id,
+                        name: entry.name,
+                        slug: normalizedCtx.slug,
+                        estimatedTokens: estTokens,
+                        locked: view.locked,
+                        injectionMode: 'skill_index',
+                        offloadSkillSlug,
+                    });
+                    continue;
+                }
                 const boundedContent = rawContent.length > remaining
                     ? `${rawContent.slice(0, remaining - 20).trimEnd()}\n…(truncated)`
                     : rawContent;
@@ -5132,7 +5359,7 @@ export const marketplaceStore = {
                 contexts.push({
                     itemId: entry.id,
                     name: entry.name,
-                    slug: entry.context.slug,
+                    slug: normalizedCtx.slug,
                     description: entry.description,
                     content: boundedContent,
                     estimatedTokens: estTokens,
@@ -5141,7 +5368,7 @@ export const marketplaceStore = {
                 activeContextsSummary.push({
                     id: entry.id,
                     name: entry.name,
-                    slug: entry.context.slug,
+                    slug: normalizedCtx.slug,
                     estimatedTokens: estTokens,
                     locked: view.locked,
                 });
@@ -5203,7 +5430,16 @@ export const marketplaceStore = {
             },
             contexts: [...contexts]
                 .sort((a, b) => a.itemId.localeCompare(b.itemId))
-                .map((c) => ({ itemId: c.itemId, slug: c.slug, name: c.name, content: c.content })),
+                .map((c) => ({
+                    itemId: c.itemId,
+                    slug: c.slug,
+                    name: c.name,
+                    content: c.content,
+                    injectionMode: c.injectionMode ?? 'always_on',
+                    triggerHint: c.triggerHint ?? null,
+                    coreRule: c.coreRule ?? null,
+                    offloadSkillSlug: c.offloadSkillSlug ?? null,
+                })),
             skills: [...skills]
                 .sort((a, b) => a.itemId.localeCompare(b.itemId))
                 .map((s) => ({ itemId: s.itemId, slug: s.slug, name: s.name, description: s.description, content: s.content })),

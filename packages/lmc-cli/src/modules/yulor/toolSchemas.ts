@@ -147,7 +147,7 @@ export const manageExtensionsSchema = {
     secrets: z.record(z.string(), z.string()).optional()
         .describe('Write-only personal secret field updates (sealed encrypted at rest; never echoed back).'),
     payload: z.record(z.string(), z.unknown()).optional()
-        .describe('Custom item payload for create_custom / update_custom (or optional OAuth start options { scopes?, clientId?, clientSecret? } for oauth_start). Strict custom fields: { kind: "mcp"|"skill"|"workflow"|"context", name, description?, category?, enabled?, changeNote?, mcp?: { serverName (lowercase a-z0-9_-), transport: "http"|"sse"|"stdio", url?, headers?, command?, args?, env?, fields?: [], oauth?: { mode?: "none"|"auto"|"oauth2", scopes?: string[], clientId?: string } }, skill?: { slug, content, tags? }, workflow?: { slug, slashCommand, content, inputs?: [], requiredMcps?: [], requiredSkills?: [] }, context?: { slug, content, tags? }, secretValues?: Record<string,string> }.'),
+        .describe('Custom item payload for create_custom / update_custom (or optional OAuth start options { scopes?, clientId?, clientSecret? } for oauth_start). Strict custom fields: { kind: "mcp"|"skill"|"workflow"|"context", name, description?, category?, enabled?, changeNote?, mcp?: { serverName (lowercase a-z0-9_-), transport: "http"|"sse"|"stdio", url?, headers?, command?, args?, env?, fields?: [], oauth?: { mode?: "none"|"auto"|"oauth2", scopes?: string[], clientId?: string } }, skill?: { slug, content, tags? }, workflow?: { slug, slashCommand, content, inputs?: [], requiredMcps?: [], requiredSkills?: [] }, context?: { slug, content, tags?, injectionMode?: "always_on"|"skill_index", triggerHint?, coreRule? }, secretValues?: Record<string,string> }. For long Pinned Contexts (>4 KB), prefer `injectionMode: "skill_index"` with concise `triggerHint` and optional `coreRule` so full text materializes as a native Skill while only a tiny routing index stays always-on.'),
     version: z.number().int().min(1).max(10_000).optional()
         .describe('Target version number to restore (required for rollback).'),
     change_note: z.string().trim().max(240).optional()
@@ -243,7 +243,7 @@ export const adminManageMarketplaceSchema = {
     }).optional()
         .describe('Optional audience rule for set_audience (required) or set_policy: mode="all" targets all members; mode="targeted" matches directory departments (deptIds, including sub-departments) plus accountIds minus excludeAccountIds.'),
     payload: z.record(z.string(), z.unknown()).optional()
-        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, spec, and optional audience/changeNote).'),
+        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, spec — for context: { slug, content, tags?, injectionMode?: "always_on"|"skill_index", triggerHint?, coreRule? } — and optional audience/changeNote).'),
     version: z.number().int().min(1).max(10_000).optional()
         .describe('Target version number to restore (required for rollback).'),
     change_note: z.string().trim().max(240).optional()

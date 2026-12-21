@@ -358,6 +358,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     probeMarketplaceMcp: probeMock,
     fetchAdminMarketplaceAudienceOptions: fetchAudienceOptionsMock,
     setAdminMarketplaceAudience: setAudienceMock,
+    MARKETPLACE_CHANGE_NOTE_MAX: 240,
     startMarketplaceItemOAuth: vi.fn(),
     fetchMarketplaceItemOAuthStatus: vi.fn(),
     disconnectMarketplaceItemOAuth: vi.fn(),
@@ -1101,6 +1102,40 @@ describe('MarketplacePane pinned-context budget', () => {
             mockPlatform.OS = 'ios';
             for (const key of Object.keys(summary)) delete summary[key];
             Object.assign(summary, original);
+        }
+    });
+});
+
+describe('MarketplacePane skill-index contexts', () => {
+    it('badges offloaded cards and offers the longest full one from the budget area', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockWindowWidth.current = 1024;
+        const previous = mockMarketplaceState.data.items;
+        const summary = mockMarketplaceState.data.summary as Record<string, unknown>;
+        const original = { ...summary };
+        const base: any = previous.find((i: any) => i.id === 'ctx-mysql-ddl-spec');
+        const make = (id: string, patch: object, spec: object) => ({ ...base, id, name: id, nameEn: id, scope: 'personal', canEdit: true, editableItemId: id, editableScope: 'personal', context: { ...base.context, slug: id, ...spec }, ...patch });
+        mockMarketplaceState.data.items = [
+            ...previous,
+            make('ctx-indexed', { estimatedTokens: 60, fullEstimatedTokens: 6000 }, { injectionMode: 'skill_index' }),
+            make('ctx-long', { estimatedTokens: 5000 }, { content: 'x'.repeat(9000) }),
+        ] as any;
+        let tree: any;
+        try {
+            await act(async () => { tree = create(React.createElement(MarketplacePane, {})); });
+            await act(async () => { tree.root.findByProps({ testID: 'marketplace-tab-context' }).props.onPress(); });
+            expect(textOf(byTestId(tree, 'marketplace-context-offload-badge-ctx-indexed')[0])).toBe('索引外置 -99%');
+            expect(byTestId(tree, 'marketplace-context-tokens-ctx-indexed')).toHaveLength(0);
+            expect(byTestId(tree, 'marketplace-context-tokens-ctx-mysql-ddl-spec')).toHaveLength(1);
+            expect(textOf(byTestId(tree, 'marketplace-budget-offload')[0])).toContain('ctx-long');
+            await act(async () => { byTestId(tree, 'marketplace-budget-offload-action')[0].props.onPress({}); });
+            expect(byTestId(tree, 'marketplace-edit-injection-trigger')).toHaveLength(1);
+        } finally {
+            await act(async () => tree.unmount());
+            mockMarketplaceState.data.items = previous;
+            for (const key of Object.keys(summary)) delete summary[key];
+            Object.assign(summary, original);
+            vi.unstubAllGlobals();
         }
     });
 });
