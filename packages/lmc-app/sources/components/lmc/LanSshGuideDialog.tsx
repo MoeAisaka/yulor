@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Platform, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
@@ -22,6 +22,7 @@ import {
     type LanSshDeviceOs,
     type LanSshSetupReport,
     type LanSshSetupTicketResponse,
+    type LocalConnectAppsMap,
     type MachineDeviceRole,
     type MachineLanSshStatus,
     type PortableSshHostSummary,
@@ -43,6 +44,15 @@ import { LATEST_COMPANION_VERSION, isCompanionOutdated, resolveYulorTier } from 
 import { invalidateYulorTier, useYulorTier } from '@/sync/useYulorTier';
 import { YulorTierSteps } from './YulorTierCard';
 import { buildLanSshSetupScript, buildLanSshWindowsCmdCommand } from '@/utils/lmc/lanSshScript';
+import {
+    connectAppDownloadUrl,
+    detectDesktopOs,
+    formatConnectAppSize,
+    pickConnectApp,
+    resolveSetupMode,
+    type SetupMode,
+} from '@/utils/lmc/connectAppHelpers';
+import { getServerUrl } from '@/sync/serverConfig';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import {
     LanCompanionSecurityPanel,
@@ -103,6 +113,24 @@ function suggestNextLanAlias(
     return `pc-${Date.now().toString(36).slice(-4)}`;
 }
 
+function currentDesktopOs(): LanSshDeviceOs | null {
+    return detectDesktopOs(typeof navigator === 'undefined' ? undefined : navigator);
+}
+
+function downloadFrom(url: string, filename: string) {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') {
+        void Linking.openURL(url).catch(() => {});
+        return;
+    }
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener noreferrer';
+    // Browsers ignore `download` for another site; without this the file would replace the page.
+    if (new URL(url).origin !== window.location.origin) link.target = '_blank';
+    link.click();
+}
+
 let draftSeq = 1;
 function makeDraftRow(alias: string, os: LanSshDeviceOs): LanSshDraftRow {
     draftSeq += 1;
@@ -158,7 +186,11 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const focusDoneRef = React.useRef(false);
     const [showKeyText, setShowKeyText] = React.useState(false);
 
-    const [targetOs, setTargetOs] = React.useState<LanSshDeviceOs>('windows');
+    // The PC being bound is usually the one in front of the person.
+    const thisOs = React.useMemo(currentDesktopOs, []);
+    const [targetOs, setTargetOs] = React.useState<LanSshDeviceOs>(thisOs ?? 'windows');
+    const [pickedMode, setPickedMode] = React.useState<SetupMode | null>(null);
+    const [copiedPairing, setCopiedPairing] = React.useState(false);
     const targetOsRef = React.useRef<LanSshDeviceOs>(targetOs);
     targetOsRef.current = targetOs;
     const [copiedKey, setCopiedKey] = React.useState(false);
@@ -173,8 +205,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
     const [autoFilledReport, setAutoFilledReport] = React.useState<LanSshSetupReport | null>(null);
     const [profileLocalMsi, setProfileLocalMsi] = React.useState<{ available: boolean; path: string; sha256: string } | null>(null);
     const [profileLocalNode, setProfileLocalNode] = React.useState<{ available: boolean; path: string; sha256: string; size: number } | null>(null);
+    const [profileConnectApps, setProfileConnectApps] = React.useState<LocalConnectAppsMap | null>(null);
 
-    const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', 'windows')]);
+    const [drafts, setDrafts] = React.useState<LanSshDraftRow[]>(() => [makeDraftRow('my-pc', targetOs)]);
     const scrollRef = React.useRef<ScrollView | null>(null);
     const addSectionYRef = React.useRef<number>(0);
 
@@ -226,6 +259,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
             setPortableHosts(res.hosts);
             setProfileLocalMsi(res.localWinOpenSshMsi?.available ? res.localWinOpenSshMsi : null);
             setProfileLocalNode(res.localWinNodeZip?.available ? res.localWinNodeZip : null);
+            setProfileConnectApps(res.connectApps ?? null);
             if (res.profile) {
                 syncDraftAliases(res.profile.devices);
                 if (!autoCollapseDoneRef.current) {
@@ -471,6 +505,13 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         targetOs === 'windows' && (setupTicket?.localMsiAvailable || profileLocalMsi?.available),
     );
 
+    const connectApp = pickConnectApp(targetOs, setupTicket?.connectApps, profileConnectApps);
+    const pairingCode = setupTicket?.pairingCode;
+    const setupMode = resolveSetupMode({ picked: pickedMode, app: connectApp, pairingCode, loading: loadingSetupTicket });
+    // Once saved, the rows are new and empty; the report then has nothing left to confirm.
+    const reportToConfirm = autoFilledReport && drafts.some((row) => row.host.trim() === autoFilledReport.ips[0] && row.username.trim() === autoFilledReport.username)
+        ? autoFilledReport : null;
+
     // Portable Node.js (needed by Companion) is also served from the LAN host on Windows.
     const hasLocalNodeAcceleration = Boolean(targetOs === 'windows' && profileLocalNode?.available);
     const hasLanAcceleration = hasLocalMsiAcceleration || hasLocalNodeAcceleration;
@@ -578,7 +619,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         };
     }, [addSectionOpen, targetOs, setupTicket, autoFilledReport, setupTicketExpired, activeDevices]);
 
-    const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd' | 'short') => {
+    const handleCopy = async (text: string, kind: 'key' | 'script' | 'cmd' | 'short' | 'pairing') => {
         if (!text) return;
         await Clipboard.setStringAsync(text);
         if (kind === 'key') {
@@ -590,6 +631,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         } else if (kind === 'short') {
             setCopiedShortOneLiner(true);
             setTimeout(() => setCopiedShortOneLiner(false), 1800);
+        } else if (kind === 'pairing') {
+            setCopiedPairing(true);
+            setTimeout(() => setCopiedPairing(false), 1800);
         } else {
             setCopiedScript(true);
             setTimeout(() => setCopiedScript(false), 1800);
@@ -1136,7 +1180,129 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         { value: 'linux' as const, label: 'Linux', icon: 'terminal-outline' as const },
     ]), []);
 
+    const modeOptions = React.useMemo(() => ([
+        { value: 'app' as const, label: zh ? '桌面助手（推荐）' : 'Connect App (Recommended)' },
+        { value: 'cli' as const, label: zh ? '终端命令' : 'Terminal command' },
+    ]), [zh]);
+
     const hasIdentity = Boolean(activePublicKey);
+
+    const appStep = (title: string, hint: string | null, body: React.ReactNode) => (
+        <View style={{ gap: 8 }}>
+            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
+            {body}
+            {hint ? <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>{hint}</Text> : null}
+        </View>
+    );
+
+    const renderConnectApp = () => {
+        if (!connectApp) {
+            // Before the first answer it is not known whether the server has the app.
+            if (loadingSetupTicket) return null;
+            return (
+                <SettingsBanner
+                    testID="lan-ssh-app-unavailable"
+                    tone="neutral"
+                    icon="information-circle-outline"
+                    message={zh
+                        ? `管理员还没有提供 ${osLabel(targetOs)} 版连接助手，可以先用终端命令完成绑定。`
+                        : `Your administrator has not provided Yulor Connect for ${osLabel(targetOs)} yet. You can bind this PC with the terminal command.`}
+                    action={(
+                        <SettingsButton
+                            testID="lan-ssh-app-use-cli"
+                            size="sm"
+                            variant="secondary"
+                            label={zh ? '用终端命令' : 'Use command'}
+                            onPress={() => setPickedMode('cli')}
+                        />
+                    )}
+                />
+            );
+        }
+        const size = formatConnectAppSize(connectApp.size);
+        const downloadUrl = (() => {
+            let server: string | null = null;
+            try { server = getServerUrl(); } catch { /* Not configured; the asset's own address may do. */ }
+            return connectAppDownloadUrl(connectApp, server);
+        })();
+        const openHint = targetOs === 'windows'
+            ? (zh ? '双击运行并点「是」允许管理员权限，无需手动打开 PowerShell；首次如遇 Windows 保护提示，点「更多信息 -> 仍要运行」。' : 'Double-click it and choose Yes for administrator rights (if SmartScreen prompts, choose More info -> Run anyway).')
+            : targetOs === 'macos'
+                ? (zh ? '解压后打开「Yulor Connect」（首次如遇安全提示请右键选「打开」），应用内可一键直达系统设置开启「远程登录」。' : 'Unzip and open Yulor Connect (if macOS warns on first launch, right-click -> Open). It links straight to Remote Login.')
+                : (zh ? '赋予可执行权限或双击运行，自动检测图形界面或终端向导。' : 'Make it executable or double-click it. It opens a window or a terminal guide, whichever works.');
+        // Read on a phone or another computer, the file and the code still belong on the PC being bound.
+        const elsewhere = thisOs !== targetOs
+            ? (zh ? `请在要绑定的 ${osLabel(targetOs)} 电脑上下载；口令也可以在那台电脑上手动输入。` : `Download it on the ${osLabel(targetOs)} PC you are binding. You can also type the code there by hand.`)
+            : null;
+        const pairing = !setupTicketExpired && pairingCode ? pairingCode : null;
+        return (
+            <View testID="lan-ssh-app-panel" style={{ gap: 14, padding: 12, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.cardElevatedBg }}>
+                {appStep(
+                    zh ? '第一步：下载并打开「Yulor 设备连接助手」' : 'First, download and open Yulor Connect',
+                    elsewhere ? `${openHint}\n${elsewhere}` : openHint,
+                    <View style={{ alignItems: 'flex-start' }}>
+                        <SettingsButton
+                            testID="lan-ssh-app-download"
+                            size="md"
+                            variant="primary"
+                            icon="download-outline"
+                            disabled={!downloadUrl}
+                            label={[zh ? `下载 ${osLabel(targetOs)} 助手` : `Download for ${osLabel(targetOs)}`, size].filter(Boolean).join(' · ')}
+                            onPress={() => { if (downloadUrl) downloadFrom(downloadUrl, connectApp.filename); }}
+                        />
+                    </View>,
+                )}
+                {appStep(
+                    zh ? '第二步：复制绑定口令' : 'Then copy the pairing code',
+                    pairing ? (zh ? '打开助手后会自动识别剪贴板，点击「一键绑定」即可。' : 'The app reads it from the clipboard when it opens. Press its bind button to finish.') : null,
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                        <View style={{ minWidth: 168, height: 44, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.codeBg }}>
+                            <Text
+                                testID="lan-ssh-pairing-code"
+                                selectable={Boolean(pairing)}
+                                numberOfLines={1}
+                                style={pairing
+                                    ? { fontFamily: monoFont, fontSize: 22, lineHeight: 28, letterSpacing: 1, fontVariant: ['tabular-nums'], color: theme.colors.text }
+                                    : { fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}
+                            >
+                                {pairing ?? (loadingSetupTicket ? (zh ? '正在生成…' : 'Preparing…') : setupTicketExpired ? (zh ? '口令已过期' : 'Code expired') : (zh ? '暂时没有口令' : 'No code available'))}
+                            </Text>
+                        </View>
+                        {pairing ? (
+                            <SettingsButton
+                                testID="lan-ssh-copy-pairing"
+                                size="md"
+                                variant="secondary"
+                                icon={copiedPairing ? 'checkmark-outline' : 'copy-outline'}
+                                label={copiedPairing ? (zh ? '已复制' : 'Copied') : (zh ? '复制绑定口令' : 'Copy pairing code')}
+                                onPress={() => void handleCopy(setupTicket?.pairingUri || pairing, 'pairing')}
+                            />
+                        ) : (
+                            <SettingsButton
+                                testID="lan-ssh-refresh-pairing"
+                                size="md"
+                                variant="secondary"
+                                icon="refresh-outline"
+                                loading={loadingSetupTicket}
+                                label={zh ? '刷新口令' : 'New code'}
+                                onPress={() => setSetupTicketNonce((n) => n + 1)}
+                            />
+                        )}
+                    </View>,
+                )}
+                {pairing ? (
+                    <View testID="lan-ssh-app-waiting" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name={autoFilledReport ? 'checkmark-circle' : 'radio-outline'} size={14} color={autoFilledReport ? tokens.tones.success.fg : theme.colors.textSecondary} />
+                        <Text style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                            {autoFilledReport
+                                ? (zh ? '已收到这台电脑的信息，请在下方确认并保存。' : 'This PC has reported in. Confirm and save below.')
+                                : (zh ? '正在等待连接助手回传本机信息…' : 'Waiting for Yulor Connect to report this PC...')}
+                        </Text>
+                    </View>
+                ) : null}
+            </View>
+        );
+    };
 
     // Once the sections exist, bring the one the user came for into view.
     React.useEffect(() => {
@@ -1768,7 +1934,9 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                                                 {stepIndicator(1)}
                                                 <Text style={{ fontSize: 12.5, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                                    {zh ? '运行配置命令' : 'Run setup command'}
+                                                    {setupMode === 'app'
+                                                        ? (zh ? '用设备连接助手绑定' : 'Bind with Yulor Connect')
+                                                        : (zh ? '运行配置命令' : 'Run setup command')}
                                                 </Text>
                                                 {hasLanAcceleration && (
                                                     <SettingsBadge
@@ -1788,77 +1956,119 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             />
                                         </View>
 
-                                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
-                                            {targetOs === 'windows'
-                                                ? (shortBootstrapCommand
-                                                    ? (zh
-                                                        ? '以管理员运行 PowerShell 或 CMD 粘贴执行，完成后自动回填。'
-                                                        : 'Run in Admin PowerShell or CMD; details auto-fill when done.')
-                                                    : (zh
-                                                        ? '以管理员运行 PowerShell，或在 CMD 中使用下方 CMD 命令。'
-                                                        : 'Run in Admin PowerShell, or copy the CMD command below.'))
-                                                : targetOs === 'macos'
-                                                    ? (zh
-                                                        ? '先在系统设置开启「远程登录」，再在终端运行。'
-                                                        : 'Enable Remote Login in System Settings, then run in Terminal.')
-                                                    : (zh
-                                                        ? '确认已启动 OpenSSH 服务，再在终端运行。'
-                                                        : 'Ensure OpenSSH Server is running, then run in Terminal.')}
-                                        </Text>
+                                        <View style={{ alignItems: 'flex-start' }}>
+                                            <SettingsSegmentedControl
+                                                testID="lan-ssh-setup-mode"
+                                                testIDPrefix="lan-ssh-mode"
+                                                value={setupMode}
+                                                options={modeOptions}
+                                                onChange={setPickedMode}
+                                                size="sm"
+                                            />
+                                        </View>
 
-                                        {shortBootstrapCommand ? (
-                                            <View style={{ gap: 8 }}>
-                                                <ScrollView horizontal showsHorizontalScrollIndicator>
-                                                    <Text selectable testID="lan-ssh-short-oneliner" style={[codeBlockStyle, { minWidth: '100%' }]}>
-                                                        {shortBootstrapCommand}
-                                                    </Text>
-                                                </ScrollView>
+                                        {setupMode === 'app' ? renderConnectApp() : (
+                                            <>
+                                                <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>
+                                                    {targetOs === 'windows'
+                                                        ? (shortBootstrapCommand
+                                                            ? (zh
+                                                                ? '以管理员运行 PowerShell 或 CMD 粘贴执行，完成后自动回填。'
+                                                                : 'Run in Admin PowerShell or CMD; details auto-fill when done.')
+                                                            : (zh
+                                                                ? '以管理员运行 PowerShell，或在 CMD 中使用下方 CMD 命令。'
+                                                                : 'Run in Admin PowerShell, or copy the CMD command below.'))
+                                                        : targetOs === 'macos'
+                                                            ? (zh
+                                                                ? '先在系统设置开启「远程登录」，再在终端运行。'
+                                                                : 'Enable Remote Login in System Settings, then run in Terminal.')
+                                                            : (zh
+                                                                ? '确认已启动 OpenSSH 服务，再在终端运行。'
+                                                                : 'Ensure OpenSSH Server is running, then run in Terminal.')}
+                                                </Text>
 
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                                                    <SettingsButton
-                                                        testID="lan-ssh-copy-oneliner"
-                                                        size="sm"
-                                                        variant="primary"
-                                                        icon={copiedShortOneLiner ? 'checkmark-outline' : 'copy-outline'}
-                                                        label={copiedShortOneLiner ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
-                                                        onPress={() => void handleCopy(shortBootstrapCommand, 'short')}
-                                                    />
-                                                    {setupTicketExpired && (
-                                                        <SettingsButton
-                                                            testID="lan-ssh-refresh-ticket"
-                                                            size="sm"
-                                                            variant="secondary"
-                                                            icon="refresh-outline"
-                                                            loading={loadingSetupTicket}
-                                                            label={zh ? '重新生成' : 'Refresh'}
-                                                            onPress={() => setSetupTicketNonce((n) => n + 1)}
-                                                        />
-                                                    )}
-                                                    <SettingsButton
-                                                        testID="lan-ssh-toggle-full-script"
-                                                        size="sm"
-                                                        variant="ghost"
-                                                        icon={showFullOfflineScript ? 'chevron-up-outline' : 'code-slash-outline'}
-                                                        label={showFullOfflineScript
-                                                            ? (zh ? '收起脚本' : 'Hide script')
-                                                            : (zh ? '离线脚本' : 'Offline script')}
-                                                        onPress={() => setShowFullOfflineScript((v) => !v)}
-                                                    />
-                                                </View>
+                                                {shortBootstrapCommand ? (
+                                                    <View style={{ gap: 8 }}>
+                                                        <ScrollView horizontal showsHorizontalScrollIndicator>
+                                                            <Text selectable testID="lan-ssh-short-oneliner" style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                                {shortBootstrapCommand}
+                                                            </Text>
+                                                        </ScrollView>
 
-                                                <SmoothCollapsible expanded={showFullOfflineScript}>
-                                                    <View style={{ gap: 8, paddingTop: 4 }}>
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                                            <SettingsButton
+                                                                testID="lan-ssh-copy-oneliner"
+                                                                size="sm"
+                                                                variant="primary"
+                                                                icon={copiedShortOneLiner ? 'checkmark-outline' : 'copy-outline'}
+                                                                label={copiedShortOneLiner ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
+                                                                onPress={() => void handleCopy(shortBootstrapCommand, 'short')}
+                                                            />
+                                                            {setupTicketExpired && (
+                                                                <SettingsButton
+                                                                    testID="lan-ssh-refresh-ticket"
+                                                                    size="sm"
+                                                                    variant="secondary"
+                                                                    icon="refresh-outline"
+                                                                    loading={loadingSetupTicket}
+                                                                    label={zh ? '重新生成' : 'Refresh'}
+                                                                    onPress={() => setSetupTicketNonce((n) => n + 1)}
+                                                                />
+                                                            )}
+                                                            <SettingsButton
+                                                                testID="lan-ssh-toggle-full-script"
+                                                                size="sm"
+                                                                variant="ghost"
+                                                                icon={showFullOfflineScript ? 'chevron-up-outline' : 'code-slash-outline'}
+                                                                label={showFullOfflineScript
+                                                                    ? (zh ? '收起脚本' : 'Hide script')
+                                                                    : (zh ? '离线脚本' : 'Offline script')}
+                                                                onPress={() => setShowFullOfflineScript((v) => !v)}
+                                                            />
+                                                        </View>
+
+                                                        <SmoothCollapsible expanded={showFullOfflineScript}>
+                                                            <View style={{ gap: 8, paddingTop: 4 }}>
+                                                                <ScrollView horizontal showsHorizontalScrollIndicator>
+                                                                    <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
+                                                                        {setupScript}
+                                                                    </Text>
+                                                                </ScrollView>
+                                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                                                    <SettingsButton
+                                                                        size="sm"
+                                                                        variant="secondary"
+                                                                        icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
+                                                                        label={copiedScript ? t('common.copied') : (zh ? '复制脚本' : 'Copy script')}
+                                                                        onPress={() => void handleCopy(setupScript, 'script')}
+                                                                    />
+                                                                    {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
+                                                                        <SettingsButton
+                                                                            size="sm"
+                                                                            variant="secondary"
+                                                                            icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
+                                                                            label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD' : 'Copy CMD')}
+                                                                            onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
+                                                                        />
+                                                                    )}
+                                                                </View>
+                                                            </View>
+                                                        </SmoothCollapsible>
+                                                    </View>
+                                                ) : (
+                                                    <>
                                                         <ScrollView horizontal showsHorizontalScrollIndicator>
                                                             <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
                                                                 {setupScript}
                                                             </Text>
                                                         </ScrollView>
+
                                                         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                                                             <SettingsButton
                                                                 size="sm"
-                                                                variant="secondary"
+                                                                variant="primary"
                                                                 icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                                                label={copiedScript ? t('common.copied') : (zh ? '复制脚本' : 'Copy script')}
+                                                                label={copiedScript ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
                                                                 onPress={() => void handleCopy(setupScript, 'script')}
                                                             />
                                                             {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
@@ -1871,35 +2081,8 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                                                 />
                                                             )}
                                                         </View>
-                                                    </View>
-                                                </SmoothCollapsible>
-                                            </View>
-                                        ) : (
-                                            <>
-                                                <ScrollView horizontal showsHorizontalScrollIndicator>
-                                                    <Text selectable style={[codeBlockStyle, { minWidth: '100%' }]}>
-                                                        {setupScript}
-                                                    </Text>
-                                                </ScrollView>
-
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                                                    <SettingsButton
-                                                        size="sm"
-                                                        variant="primary"
-                                                        icon={copiedScript ? 'checkmark-outline' : 'copy-outline'}
-                                                        label={copiedScript ? t('common.copied') : (zh ? '复制命令' : 'Copy')}
-                                                        onPress={() => void handleCopy(setupScript, 'script')}
-                                                    />
-                                                    {targetOs === 'windows' && Boolean(windowsCmdOneLiner) && (
-                                                        <SettingsButton
-                                                            size="sm"
-                                                            variant="secondary"
-                                                            icon={copiedCmdOneLiner ? 'checkmark-outline' : 'terminal-outline'}
-                                                            label={copiedCmdOneLiner ? t('common.copied') : (zh ? '复制 CMD' : 'Copy CMD')}
-                                                            onPress={() => void handleCopy(windowsCmdOneLiner, 'cmd')}
-                                                        />
-                                                    )}
-                                                </View>
+                                                    </>
+                                                )}
                                             </>
                                         )}
                                     </View>
@@ -1915,16 +2098,28 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                                             </Text>
                                         </View>
 
-                                        {autoFilledReport && (
+                                        {reportToConfirm && (
                                             <SettingsBanner
                                                 testID="lan-ssh-autofill-banner"
                                                 tone="success"
                                                 icon="checkmark-circle-outline"
                                                 message={
                                                     zh
-                                                        ? `已回填 ${autoFilledReport.username}@${autoFilledReport.ips[0]}，确认后点保存。`
-                                                        : `Auto-filled ${autoFilledReport.username}@${autoFilledReport.ips[0]}. Click Save below.`
+                                                        ? `已回填 ${reportToConfirm.username}@${reportToConfirm.ips[0]}，确认无误即可保存。`
+                                                        : `Auto-filled ${reportToConfirm.username}@${reportToConfirm.ips[0]}. Save it if this is right.`
                                                 }
+                                                action={(
+                                                    <SettingsButton
+                                                        testID="lan-ssh-autofill-save"
+                                                        size="sm"
+                                                        variant="primary"
+                                                        icon="flash-outline"
+                                                        loading={testing}
+                                                        disabled={testing || !selectedHost?.active}
+                                                        label={zh ? '立即测试并保存' : 'Verify & Save'}
+                                                        onPress={() => void runTestAndSave()}
+                                                    />
+                                                )}
                                             />
                                         )}
 

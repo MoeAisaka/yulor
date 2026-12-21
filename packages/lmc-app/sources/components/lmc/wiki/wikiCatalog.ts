@@ -5,6 +5,7 @@
  * Hiding an article only keeps the guide relevant. The server decides what an account may do.
  */
 import { formatShortcutChord } from '@/keyboard/shortcuts';
+import { detectDesktopOs } from '@/utils/lmc/connectAppHelpers';
 import type { MarketplaceItemView, MarketplaceKind } from '@/sync/apiMarketplace';
 
 export interface WikiText { zh: string; en: string }
@@ -86,33 +87,33 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '绑定个人电脑，升级能力版本', en: 'Bind your PC and upgrade your edition' },
         summary: { zh: '基础版 · 进阶版 · 专业版：绑定电脑升到进阶版，装上增强组件升到专业版。', en: 'Basic · Plus · Pro: binding a PC gives you Plus, and adding Companion gives you Pro.' },
         steps: {
-            zh: ['基础版开箱即用。进阶版让 Agent 在你的电脑上执行命令、读写项目文件；专业版再加上原生极速文件与 Git 操作、本地服务预览、桌面与浏览器协作。', '点下方按钮打开绑定向导，给电脑起个名字，例如 `my-pc`，并选择它的系统。'],
-            en: ['Basic works out of the box. Plus lets agents run commands and edit projects on your PC. Pro adds fast native file and Git operations, local previews, and desktop and browser collaboration.', 'Press the button below to open the guide, name the PC, for example `my-pc`, and choose its system.'],
+            zh: ['基础版开箱即用。进阶版让 Agent 在你的电脑上执行命令、读写项目文件；专业版再加上原生极速文件与 Git 操作、本地服务预览、桌面与浏览器协作。', '点下方按钮打开绑定向导，选择电脑的系统。推荐用「桌面助手」：下载 Yulor 设备连接助手，打开后粘贴绑定口令，全程不用命令行。'],
+            en: ['Basic works out of the box. Plus lets agents run commands and edit projects on your PC. Pro adds fast native file and Git operations, local previews, and desktop and browser collaboration.', 'Press the button below to open the guide and choose the system of the PC. The Connect App is recommended: download Yulor Connect, open it and paste the pairing code. No command line needed.'],
         },
         byOs: {
             macos: {
                 steps: {
-                    zh: ['在「系统设置 → 通用 → 共享」开启「远程登录」。', '复制向导里的命令，在「终端」运行一次；用户名和局域网 IP 会自动回填，没有回填就照输出填写。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。', '需要桌面操作时，按提示在「系统设置 → 隐私与安全性 → 辅助功能」里授权。'],
-                    en: ['Turn on Remote Login in System Settings → General → Sharing.', 'Copy the command from the guide and run it once in Terminal. The username and LAN IP fill in by themselves; if not, copy them from the output.', 'Save and test. The guide also installs Yulor Companion by default, which gives you Pro.', 'For desktop control, allow it under System Settings → Privacy & Security → Accessibility when asked.'],
+                    zh: ['解压并打开助手，按提示在「系统设置 → 通用 → 共享」开启「远程登录」，再点「一键绑定」。', '不用助手时，先开启「远程登录」，再把向导「终端命令」里的命令在「终端」运行一次。', '用户名和局域网 IP 回填后，点「立即测试并保存」。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。', '需要桌面操作时，按提示在「系统设置 → 隐私与安全性 → 辅助功能」里授权。'],
+                    en: ['Unzip and open the app, turn on Remote Login in System Settings → General → Sharing when it asks, then press its bind button.', 'Without the app, turn on Remote Login yourself and run the guide’s terminal command once in Terminal.', 'Once the username and LAN IP are filled in, press Verify & Save. The guide also installs Yulor Companion by default, which gives you Pro.', 'For desktop control, allow it under System Settings → Privacy & Security → Accessibility when asked.'],
                 },
                 tips: { zh: ['项目目录写成 `/Users/you/projects`。'], en: ['A project folder looks like `/Users/you/projects`.'] },
             },
             windows: {
                 steps: {
-                    zh: ['在开始菜单找到 PowerShell，选「以管理员身份运行」。', '粘贴向导里的命令。它会安装并启动 OpenSSH 服务、放行防火墙，再自动回填用户名和局域网 IP。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。'],
-                    en: ['Find PowerShell in the Start menu and choose Run as administrator.', 'Paste the command from the guide. It installs and starts OpenSSH Server, opens the firewall, then fills in the username and LAN IP.', 'Save and test. The guide also installs Yulor Companion by default, which gives you Pro.'],
+                    zh: ['双击打开助手，点「是」允许管理员权限，再点「一键绑定」。', '不用助手时，在开始菜单找到 PowerShell，选「以管理员身份运行」，粘贴向导「终端命令」里的命令。', '两种方式都会装好 OpenSSH 服务并放行防火墙。用户名和局域网 IP 回填后，点「立即测试并保存」。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。'],
+                    en: ['Double-click the app, choose Yes for administrator rights, then press its bind button.', 'Without the app, find PowerShell in the Start menu, choose Run as administrator and paste the guide’s terminal command.', 'Both set up OpenSSH Server and open the firewall. Once the username and LAN IP are filled in, press Verify & Save. The guide also installs Yulor Companion by default, which gives you Pro.'],
                 },
                 tips: { zh: ['项目目录写成 `C:\\Users\\you\\projects`。', '提示 sshd 没有装上时，到「设置 → 系统 → 可选功能」添加 OpenSSH 服务器后重试。'], en: ['A project folder looks like `C:\\Users\\you\\projects`.', 'If sshd could not be installed, add OpenSSH Server in Settings → System → Optional features and try again.'] },
             },
             linux: {
                 steps: {
-                    zh: ['确认已安装并启动 OpenSSH 服务（`sshd`）。', '复制向导里的命令，在终端运行一次；用户名和局域网 IP 会自动回填，没有回填就照输出填写。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，它以 `systemd` 用户服务运行，装好即为专业版。', '需要桌面操作时，安装 `xdotool` 和 `wmctrl`。'],
-                    en: ['Make sure OpenSSH Server (`sshd`) is installed and running.', 'Copy the command from the guide and run it once in a terminal. The username and LAN IP fill in by themselves; if not, copy them from the output.', 'Save and test. The guide also installs Yulor Companion by default, as a `systemd` user service, which gives you Pro.', 'For desktop control, install `xdotool` and `wmctrl`.'],
+                    zh: ['确认已安装并启动 OpenSSH 服务（`sshd`）。', '给助手加上可执行权限后打开，再点「一键绑定」；没有图形界面时，它会在终端里引导。', '不用助手时，把向导「终端命令」里的命令在终端运行一次。', '用户名和局域网 IP 回填后，点「立即测试并保存」。向导默认会同时安装 Yulor Companion 增强组件，它以 `systemd` 用户服务运行，装好即为专业版。', '需要桌面操作时，安装 `xdotool` 和 `wmctrl`。'],
+                    en: ['Make sure OpenSSH Server (`sshd`) is installed and running.', 'Make the app executable, open it and press its bind button. Without a desktop, it guides you in the terminal.', 'Without the app, run the guide’s terminal command once in a terminal.', 'Once the username and LAN IP are filled in, press Verify & Save. The guide also installs Yulor Companion by default, as a `systemd` user service, which gives you Pro.', 'For desktop control, install `xdotool` and `wmctrl`.'],
                 },
                 tips: { zh: ['项目目录写成 `/home/you/projects`。'], en: ['A project folder looks like `/home/you/projects`.'] },
             },
         },
-        tips: { zh: ['只绑定你自己的电脑，它要和宿主机在同一局域网。'], en: ['Only bind PCs of your own, on the same local network as the host.'] },
+        tips: { zh: ['只绑定你自己的电脑，它要和宿主机在同一局域网。', '绑定口令有时效，过期后在向导里刷新。没有看到助手下载时，说明管理员还没有提供，用终端命令即可。'], en: ['Only bind PCs of your own, on the same local network as the host.', 'Pairing codes expire; get a new one in the guide. If there is no app to download, your administrator has not provided it yet, and the terminal command does the same.'] },
     },
     {
         id: 'new-session', category: 'quickstart', audience: 'all', icon: 'rocket-outline', action: 'new_session',
@@ -382,13 +383,7 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
 ];
 
 /** The reader's desktop system; null on phones, tablets and anything unknown. */
-export function detectWikiOs(nav: { userAgent?: string; platform?: string; maxTouchPoints?: number; userAgentData?: { platform?: string } } | undefined): WikiOs | null {
-    const agent = nav?.userAgent ?? '';
-    // Android calls itself Linux, and an iPad calls itself a Mac.
-    if (/Android|iPhone|iPad|iPod/i.test(agent) || (/^Mac/.test(nav?.platform ?? '') && (nav?.maxTouchPoints ?? 0) > 1)) return null;
-    const platform = nav?.userAgentData?.platform || nav?.platform || agent;
-    return /mac/i.test(platform) ? 'macos' : /win/i.test(platform) ? 'windows' : /linux|x11/i.test(platform) ? 'linux' : null;
-}
+export const detectWikiOs: (nav: Parameters<typeof detectDesktopOs>[0]) => WikiOs | null = detectDesktopOs;
 
 export const WIKI_OS_OPTIONS: ReadonlyArray<{ value: WikiOs; label: string }> = [
     { value: 'macos', label: 'macOS' },

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-ignore - react-test-renderer types are not installed in this workspace
 import { act, create } from 'react-test-renderer';
 
@@ -82,7 +82,7 @@ vi.mock('@/components/lmc/settings/settingsPrimitives', () => ({
         React.createElement('Button', { testID, disabled, onPress, variant }, label),
     SettingsCard: ({ children, testID }: any) => React.createElement('Card', { testID }, children),
     SettingsRowIcon: ({ name }: any) => React.createElement('RowIcon', { name }),
-    SettingsSegmentedControl: () => React.createElement('Segmented'),
+    SettingsSegmentedControl: ({ testIDPrefix, value, options, onChange }: any) => React.createElement('Segmented', { testID: testIDPrefix, value, options, onChange }),
     formatMachineRoleLabel: (role: string, zh?: boolean) => (
         zh === false
             ? (role === 'shared' ? 'Shared' : role === 'work' ? 'Work' : 'Personal')
@@ -122,6 +122,7 @@ vi.mock('@/sync/apiAccounts', () => ({
     uninstallMachineLanCompanion: mocks.uninstallMachineLanCompanion,
     removeMachineLanSsh: mocks.removeMachineLanSsh,
 }));
+vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://team.example.com' }));
 vi.mock('@/sync/storage', () => ({
     useAllMachines: () => mocks.ownedMachines,
     useSetting: () => ({}),
@@ -161,7 +162,13 @@ vi.mock('@/text', () => ({
     },
 }));
 
+import * as Clipboard from 'expo-clipboard';
 import { LanSshGuideDialog } from './LanSshGuideDialog';
+
+const WINDOWS = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' };
+// The dialog starts with the system it is opened on, which must not be the one running the tests.
+beforeEach(() => vi.stubGlobal('navigator', WINDOWS));
+afterEach(() => vi.unstubAllGlobals());
 
 function collectText(node: any): string {
     if (node == null) return '';
@@ -971,5 +978,167 @@ describe('LanSshGuideDialog bound PC card', () => {
         await press(tree, 'lan-ssh-saved-add-button');
         expect(collectText(one(tree, 'lan-ssh-saved-add-button'))).toBe('Add');
         await act(async () => tree.unmount());
+    });
+});
+
+describe('binding with Yulor Connect', () => {
+    const app = (os: string, size: number) => ({ available: true as const, filename: `YulorConnect-${os}`, path: `/v1/lmc/ssh/connect-app/${os}`, url: `https://internal.example.com/v1/lmc/ssh/connect-app/${os}`, size, sha256: 'c'.repeat(64) });
+    const apps = { windows: app('windows', 112_640), macos: app('macos', 266_240), linux: null };
+    const ticket = (over: object = {}) => ({
+        token: 't'.repeat(36), expiresAt: Date.now() + 15 * 60_000, scriptUrl: 'https://team.example.com/s', oneLiner: 'curl one-liner', cmdOneLiner: 'cmd one-liner',
+        localMsiAvailable: false, localMsiSha256: null, localMsiUrl: null,
+        pairingCode: 'K7M9-P4Q2', pairingUri: 'yulor-connect://pair?server=https%3A%2F%2Fteam.example.com&code=K7M9-P4Q2', connectApps: apps, ...over,
+    });
+    const mounted: any[] = [];
+    const settle = () => act(async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); });
+    const open = async () => {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'ssh' })); });
+        await settle();
+        mounted.push(tree);
+        return tree;
+    };
+    const get = (tree: any, id: string) => findHostNodesByTestId(tree.root, id)[0];
+    const press = async (tree: any, id: string) => { await act(async () => { get(tree, id).props.onPress(); }); await settle(); };
+    const pick = async (tree: any, id: string, value: string) => { await act(async () => { get(tree, id).props.onChange(value); }); await settle(); };
+    const mode = (tree: any) => get(tree, 'lan-ssh-mode').props.value;
+    const links: any[] = [];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.zh = true;
+        mocks.ownedMachines = [];
+        mocks.fetchSharedMachines.mockResolvedValue({ machines: [] });
+        mocks.fetchPortableSshProfile.mockResolvedValue({ profile: { ...sampleProfile, devices: [] }, hosts: samplePortableHosts, connectApps: apps });
+        mocks.createLanSshSetupTicket.mockImplementation(async () => ticket());
+        mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'pending' });
+        mocks.testAndSaveMachineLanSsh.mockResolvedValue({ ok: true, latencyMs: 5, devices: [], syncedHostIds: [] });
+        mocks.installMachineLanCompanion.mockResolvedValue({ ok: true, alias: 'x', devices: [], latencyMs: 1 });
+        links.length = 0;
+        vi.stubGlobal('window', { location: { origin: 'https://team.example.com' } });
+        vi.stubGlobal('document', { createElement: () => { const link: any = { click: vi.fn() }; links.push(link); return link; } });
+    });
+    afterEach(async () => { await act(async () => { mounted.splice(0).forEach((tree) => tree.unmount()); }); vi.useRealTimers(); });
+
+    it('starts with the system it is opened on', async () => {
+        const starts = async (nav: object | undefined) => { vi.stubGlobal('navigator', nav); return get(await open(), 'lan-ssh-os').props.value; };
+        expect(await starts({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 })).toBe('macos');
+        expect(await starts({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('linux');
+        expect(await starts(WINDOWS)).toBe('windows');
+        expect(await starts({ platform: 'Linux armv8l', userAgent: 'Mozilla/5.0 (Linux; Android 16)' })).toBe('windows');
+        expect(await starts(undefined)).toBe('windows');
+        expect(mocks.createLanSshSetupTicket.mock.calls.map(([payload]) => payload.targetOs)).toEqual(['macos', 'linux', 'windows', 'windows', 'windows']);
+    });
+
+    it('leads with the app, and downloads it from the address the page is on', async () => {
+        const tree = await open();
+        expect(mode(tree)).toBe('app');
+        expect(get(tree, 'lan-ssh-short-oneliner')).toBeUndefined();
+        expect(collectText(get(tree, 'lan-ssh-app-download'))).toBe('下载 Windows 助手 · 110 KB');
+        expect(collectText(tree.toJSON())).toContain('无需手动打开 PowerShell');
+        expect(collectText(tree.toJSON())).not.toContain('请在要绑定的');
+        await press(tree, 'lan-ssh-app-download');
+        expect(links).toMatchObject([{ href: 'https://team.example.com/v1/lmc/ssh/connect-app/windows', download: 'YulorConnect-windows' }]);
+        expect(links[0].target).toBeUndefined();
+        expect(links[0].click).toHaveBeenCalledTimes(1);
+        await pick(tree, 'lan-ssh-os', 'macos');
+        expect(collectText(get(tree, 'lan-ssh-app-download'))).toBe('下载 macOS 助手 · 260 KB');
+        expect(collectText(tree.toJSON())).toContain('请在要绑定的 macOS 电脑上下载');
+    });
+
+    it('shows the code and copies the link behind it', async () => {
+        const tree = await open();
+        expect(collectText(get(tree, 'lan-ssh-pairing-code'))).toBe('K7M9-P4Q2');
+        expect(collectText(get(tree, 'lan-ssh-app-waiting'))).toContain('正在等待连接助手');
+        await press(tree, 'lan-ssh-copy-pairing');
+        expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(ticket().pairingUri);
+        expect(collectText(get(tree, 'lan-ssh-copy-pairing'))).toBe('已复制');
+        mocks.createLanSshSetupTicket.mockImplementation(async () => ticket({ pairingUri: undefined }));
+        await press(await open(), 'lan-ssh-copy-pairing');
+        expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('K7M9-P4Q2');
+    });
+
+    it('switches between the two ways and remembers the choice', async () => {
+        const tree = await open();
+        const options = get(tree, 'lan-ssh-mode').props.options;
+        await pick(tree, 'lan-ssh-mode', 'cli');
+        expect(collectText(get(tree, 'lan-ssh-short-oneliner'))).toBe('cmd one-liner');
+        expect(get(tree, 'lan-ssh-app-panel')).toBeUndefined();
+        // Same labels in both states, in a control that keeps one font weight.
+        expect(get(tree, 'lan-ssh-mode').props.options).toEqual(options);
+        await pick(tree, 'lan-ssh-os', 'macos');
+        expect([mode(tree), collectText(get(tree, 'lan-ssh-short-oneliner'))]).toEqual(['cli', 'curl one-liner']);
+        await pick(tree, 'lan-ssh-mode', 'app');
+        expect(get(tree, 'lan-ssh-app-panel')).toBeDefined();
+    });
+
+    it('does not flip to the command while a new code is being made', async () => {
+        const tree = await open();
+        mocks.createLanSshSetupTicket.mockImplementation(() => new Promise(() => {}));
+        await pick(tree, 'lan-ssh-os', 'macos');
+        expect([mode(tree), collectText(get(tree, 'lan-ssh-pairing-code'))]).toEqual(['app', '正在生成…']);
+    });
+
+    it('keeps the terminal command on servers without the app', async () => {
+        mocks.fetchPortableSshProfile.mockResolvedValue({ profile: { ...sampleProfile, devices: [] }, hosts: samplePortableHosts });
+        mocks.createLanSshSetupTicket.mockImplementation(async () => ticket({ pairingCode: undefined, pairingUri: undefined, connectApps: undefined }));
+        const tree = await open();
+        expect(mode(tree)).toBe('cli');
+        expect(get(tree, 'lan-ssh-short-oneliner')).toBeDefined();
+        await pick(tree, 'lan-ssh-mode', 'app');
+        expect(collectText(get(tree, 'lan-ssh-app-unavailable'))).toContain('还没有提供 Windows 版');
+        await press(tree, 'lan-ssh-app-use-cli');
+        expect(mode(tree)).toBe('cli');
+    });
+
+    it('falls back for just the system that has no package', async () => {
+        const tree = await open();
+        await pick(tree, 'lan-ssh-os', 'linux');
+        expect(mode(tree)).toBe('cli');
+        await pick(tree, 'lan-ssh-os', 'windows');
+        expect(mode(tree)).toBe('app');
+    });
+
+    it('replaces an expired code', async () => {
+        vi.useFakeTimers();
+        const tree = await open();
+        mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'expired' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+        expect(collectText(get(tree, 'lan-ssh-pairing-code'))).toBe('口令已过期');
+        expect([get(tree, 'lan-ssh-copy-pairing'), get(tree, 'lan-ssh-app-waiting')]).toEqual([undefined, undefined]);
+        mocks.createLanSshSetupTicket.mockImplementation(async () => ticket({ pairingCode: 'AAAA-2222' }));
+        await press(tree, 'lan-ssh-refresh-pairing');
+        expect(collectText(get(tree, 'lan-ssh-pairing-code'))).toBe('AAAA-2222');
+    });
+
+    it('fills in the PC that reported, and saves it only when asked', async () => {
+        vi.useFakeTimers();
+        mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({ status: 'reported', report: { username: 'bob', hostname: 'BOB-WIN', ips: ['198.51.100.7'], os: 'windows', reportedAt: 1 } });
+        const tree = await open();
+        await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+        expect(collectText(get(tree, 'lan-ssh-autofill-banner'))).toContain('bob@198.51.100.7');
+        expect(collectText(get(tree, 'lan-ssh-app-waiting'))).toContain('已收到');
+        expect(mocks.testAndSaveMachineLanSsh).not.toHaveBeenCalled();
+        let finish: any;
+        mocks.testAndSaveMachineLanSsh.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+        await press(tree, 'lan-ssh-autofill-save');
+        expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledWith('host-a', expect.objectContaining({ alias: 'bob-win', host: '198.51.100.7', username: 'bob', os: 'windows' }));
+        expect(get(tree, 'lan-ssh-autofill-save').props.disabled).toBe(true);
+        await act(async () => { finish({ ok: true, latencyMs: 5, devices: [], syncedHostIds: [] }); });
+        await settle();
+        // The rows are empty again, so there is nothing left to confirm.
+        expect(get(tree, 'lan-ssh-autofill-banner')).toBeUndefined();
+        expect(mocks.testAndSaveMachineLanSsh).toHaveBeenCalledTimes(1);
+    });
+
+    it('speaks English without a trace of Chinese', async () => {
+        mocks.zh = false;
+        const tree = await open();
+        expect(collectText(get(tree, 'lan-ssh-app-download'))).toBe('Download for Windows · 110 KB');
+        for (const os of ['windows', 'macos', 'linux']) {
+            await pick(tree, 'lan-ssh-os', os);
+            await pick(tree, 'lan-ssh-mode', 'app');
+            expect(collectText(tree.toJSON()), os).not.toMatch(/[\u3000-\u9fff]/);
+        }
     });
 });

@@ -3,11 +3,18 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    buildLocalConnectAppsManifest,
+    buildPairingUri,
     buildShortBootstrapCommands,
+    clearLocalConnectAppCacheForTests,
     clearLocalWinNodeZipCacheForTests,
     clearLocalWinOpenSshMsiCacheForTests,
+    ConnectClaimRateLimiter,
+    normalizePairingCode,
+    PAIRING_CODE_NORMALIZED_RE,
     renderLanSshBootstrapScript,
     resolveLanAssetOrigin,
+    resolveLocalConnectApp,
     resolveLocalWinNodeZip,
     resolveLocalWinOpenSshMsi,
     SshSetupTicketStore,
@@ -20,6 +27,7 @@ const TEST_PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleValidPublicKeyM
 afterEach(() => {
     clearLocalWinOpenSshMsiCacheForTests();
     clearLocalWinNodeZipCacheForTests();
+    clearLocalConnectAppCacheForTests();
     while (tempDirs.length > 0) {
         const d = tempDirs.pop()!;
         try { rmSync(d, { recursive: true, force: true }); } catch {}
@@ -211,5 +219,87 @@ describe('sshBootstrap', () => {
             .toBe('http://lan-cache.example.local:4193');
         expect(resolveLanAssetOrigin('https://yulor.example.com', { LMC_LAN_ASSET_ORIGIN: "https://bad/'inject" }))
             .toBe('https://yulor.example.com');
+    });
+
+    it('generates unambiguous 8-char pairing codes, enforces claim caps, normalizes input, and rate-limits failed claims', () => {
+        const store = new SshSetupTicketStore();
+        const ticket = store.create({
+            userId: 'u1',
+            publicKey: TEST_PUBKEY,
+            targetOs: 'macos',
+            origin: 'https://yulor.example.com',
+            now: 2_000_000,
+        });
+        expect(ticket.pairingCode).toMatch(PAIRING_CODE_NORMALIZED_RE);
+        expect(buildPairingUri(ticket)).toBe(
+            `yulor-connect://pair?server=${encodeURIComponent('https://yulor.example.com')}&code=${encodeURIComponent(ticket.pairingCode)}`,
+        );
+
+        // Normalization strips hyphens/spaces and rejects ambiguous characters (0/O/1/I/L)
+        const compact = ticket.pairingCode.replace('-', '').toLowerCase();
+        expect(normalizePairingCode(`  ${compact.slice(0, 4)}  ${compact.slice(4)} `)).toBe(ticket.pairingCode);
+        expect(normalizePairingCode('0O1I-L234')).toBeNull();
+        expect(normalizePairingCode('SHORT')).toBeNull();
+
+        // Wrong code returns null
+        expect(store.claimByPairingCode('2222-2222', 2_001_000)).toBeNull();
+
+        // Valid code works up to 5 times, then refuses further claims
+        for (let i = 0; i < 5; i++) {
+            const claimed = store.claimByPairingCode(compact, 2_002_000 + i);
+            expect(claimed?.token).toBe(ticket.token);
+        }
+        expect(store.claimByPairingCode(ticket.pairingCode, 2_003_000)).toBeNull();
+
+        // Rate limiter blocks after 12 failures within 5 minutes and unblocks after window expires
+        const limiter = new ConnectClaimRateLimiter();
+        for (let i = 0; i < 11; i++) {
+            limiter.recordFailure('203.0.113.9', 10_000 + i * 1000);
+            expect(limiter.isBlocked('203.0.113.9', 25_000)).toBe(false);
+        }
+        limiter.recordFailure('203.0.113.9', 26_000);
+        expect(limiter.isBlocked('203.0.113.9', 27_000)).toBe(true);
+        expect(limiter.isBlocked('203.0.113.10', 27_000)).toBe(false);
+        expect(limiter.isBlocked('203.0.113.9', 26_000 + 5 * 60_000 + 1)).toBe(false);
+    });
+
+    it('verifies magic headers, size bounds, and non-symlink rule for hosted Yulor Connect desktop apps', () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-connect-apps-'));
+        tempDirs.push(root);
+        const winPath = join(root, 'YulorConnect-win-x64.exe');
+        const macPath = join(root, 'YulorConnect-macos.zip');
+        const linuxPath = join(root, 'YulorConnect-linux.sh');
+
+        const env = {
+            LMC_CONNECT_APP_WINDOWS_PATH: winPath,
+            LMC_CONNECT_APP_MACOS_PATH: macPath,
+            LMC_CONNECT_APP_LINUX_PATH: linuxPath,
+        };
+        expect(buildLocalConnectAppsManifest('https://yulor.example.com', env)).toEqual({
+            windows: null,
+            macos: null,
+            linux: null,
+        });
+
+        // Bad magic rejected
+        writeFileSync(winPath, Buffer.concat([Buffer.from('XX'), Buffer.alloc(32 * 1024, 0x11)]));
+        expect(resolveLocalConnectApp('windows', env)).toBeNull();
+
+        // Valid magic + valid size accepted
+        writeFileSync(winPath, Buffer.concat([Buffer.from([0x4d, 0x5a]), Buffer.alloc(32 * 1024, 0x22)]));
+        writeFileSync(macPath, Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(32 * 1024, 0x33)]));
+        writeFileSync(linuxPath, Buffer.concat([Buffer.from('#!/usr/bin/env bash\n'), Buffer.alloc(4 * 1024, 0x23)]));
+        clearLocalConnectAppCacheForTests();
+
+        const manifest = buildLocalConnectAppsManifest('https://yulor.example.com', env);
+        expect(manifest.windows).toMatchObject({ available: true, filename: 'YulorConnect-win-x64.exe', path: '/v1/lmc/ssh/connect-app/windows', url: 'https://yulor.example.com/v1/lmc/ssh/connect-app/windows' });
+        expect(manifest.macos).toMatchObject({ available: true, filename: 'YulorConnect-macos.zip', path: '/v1/lmc/ssh/connect-app/macos', url: 'https://yulor.example.com/v1/lmc/ssh/connect-app/macos' });
+        expect(manifest.linux).toMatchObject({ available: true, filename: 'YulorConnect-linux.sh', path: '/v1/lmc/ssh/connect-app/linux', url: 'https://yulor.example.com/v1/lmc/ssh/connect-app/linux' });
+
+        // Symlinked connect app rejected fail-closed
+        const symPath = join(root, 'sym.exe');
+        symlinkSync(winPath, symPath);
+        clearLocalConnectAppCacheForTests();
+        expect(resolveLocalConnectApp('windows', { LMC_CONNECT_APP_WINDOWS_PATH: symPath })).toBeNull();
     });
 });

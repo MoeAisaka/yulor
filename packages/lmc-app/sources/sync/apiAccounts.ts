@@ -498,6 +498,17 @@ export type PortableSshProfile = {
     devices: LanSshDeviceEntry[];
     syncedHostIds: string[];
 };
+/** Yulor Connect for one system, served by this server. */
+export type LocalConnectAppAsset = {
+    available: true;
+    filename: string;
+    path: string;
+    url: string;
+    size: number;
+    sha256: string;
+};
+/** Null for a system whose package the administrator has not put on the server. */
+export type LocalConnectAppsMap = Record<LanSshDeviceOs, LocalConnectAppAsset | null>;
 export type PortableSshProfileResponse = {
     profile: PortableSshProfile | null;
     hosts: PortableSshHostSummary[];
@@ -514,6 +525,8 @@ export type PortableSshProfileResponse = {
         sha256: string;
         size: number;
     };
+    /** Missing on servers without Yulor Connect. */
+    connectApps?: LocalConnectAppsMap;
 };
 export type LanSshSetupTicketResponse = {
     token: string;
@@ -524,6 +537,14 @@ export type LanSshSetupTicketResponse = {
     localMsiAvailable: boolean;
     localMsiSha256: string | null;
     localMsiUrl: string | null;
+    localNodeZipAvailable?: boolean;
+    localNodeZipSha256?: string | null;
+    localNodeZipUrl?: string | null;
+    /** `XXXX-XXXX`, typed or pasted into Yulor Connect. Missing on servers without it. */
+    pairingCode?: string;
+    /** The code together with this server's address, as one link to copy. */
+    pairingUri?: string;
+    connectApps?: LocalConnectAppsMap;
 };
 export type LanSshSetupReport = {
     username: string;

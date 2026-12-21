@@ -66,11 +66,16 @@ import { transferProvenanceStore } from './transferProvenance';
 import { botScopeFromSessionMetadata, parseRuntimeScope, shouldSyncPortableSshForRun, type SharedRunBotContext } from './runtimeScope';
 export type { SharedRunBotContext } from './runtimeScope';
 import {
+    buildLocalConnectAppsManifest,
+    buildPairingUri,
     buildShortBootstrapCommands,
+    connectClaimRateLimiter,
+    createLocalConnectAppStream,
     createLocalWinNodeZipStream,
     createLocalWinOpenSshMsiStream,
     renderLanSshBootstrapScript,
     resolveLanAssetOrigin,
+    resolveLocalConnectApp,
     resolveLocalWinNodeZip,
     resolveLocalWinOpenSshMsi,
     SETUP_TICKET_TOKEN_RE,
@@ -2274,8 +2279,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
             }
             const safe = portableSshStore.getSanitizedProfile(actor.userId);
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
             const localMsi = resolveLocalWinOpenSshMsi();
             const localNodeZip = resolveLocalWinNodeZip();
+            const connectApps = buildLocalConnectAppsManifest(assetOrigin);
             return {
                 profile: safe,
                 hosts: hosts.map((h) => ({
@@ -2304,6 +2311,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         size: localNodeZip.size,
                     },
                 } : {}),
+                connectApps,
             };
         });
 
@@ -2312,6 +2320,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const assetOrigin = resolveLanAssetOrigin(deps.origin);
             const msi = resolveLocalWinOpenSshMsi();
             const nodeZip = resolveLocalWinNodeZip();
+            const connectApps = buildLocalConnectAppsManifest(assetOrigin);
             return {
                 assetOrigin,
                 openSshWin64Msi: msi ? {
@@ -2328,6 +2337,52 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     sha256: nodeZip.sha256,
                     size: nodeZip.size,
                 } : null,
+                connectApps,
+            };
+        });
+
+        scope.get('/v1/lmc/ssh/connect-app/:os', async (req, reply) => {
+            const { os } = z.object({
+                os: z.enum(['windows', 'macos', 'linux']),
+            }).parse(req.params);
+            const asset = resolveLocalConnectApp(os);
+            if (!asset) {
+                throw new AccessError(404, 'connect_app_unavailable', '服务端尚未托管该系统的 Yulor 设备连接助手');
+            }
+            reply.header('Cache-Control', 'public, max-age=3600');
+            reply.header('Content-Type', asset.contentType);
+            reply.header('Content-Disposition', `attachment; filename="${asset.filename}"`);
+            reply.header('Content-Length', String(asset.size));
+            reply.header('ETag', `"${asset.sha256}"`);
+            reply.header('X-Content-Type-Options', 'nosniff');
+            return reply.send(createLocalConnectAppStream(asset));
+        });
+
+        scope.post('/v1/lmc/ssh/connect/claim', { bodyLimit: 1024 }, async (req, reply) => {
+            const clientIp = req.ip || 'unknown';
+            if (connectClaimRateLimiter.isBlocked(clientIp)) {
+                throw new AccessError(429, 'connect_claim_rate_limited', '绑定码尝试次数过多，请 5 分钟后再试');
+            }
+            const body = z.object({
+                code: z.string().trim().min(4).max(32),
+            }).strict().parse(req.body ?? {});
+            const ticket = sshSetupTicketStore.claimByPairingCode(body.code);
+            if (!ticket) {
+                connectClaimRateLimiter.recordFailure(clientIp);
+                throw new AccessError(404, 'connect_pairing_code_invalid', '绑定码无效或已过期，请在 Yulor 网页端重新获取');
+            }
+            const assetOrigin = resolveLanAssetOrigin(deps.origin);
+            const msi = resolveLocalWinOpenSshMsi();
+            reply.header('Cache-Control', 'no-store');
+            reply.header('X-Content-Type-Options', 'nosniff');
+            return {
+                token: ticket.token,
+                publicKey: ticket.publicKey,
+                targetOs: ticket.targetOs,
+                reportUrl: `${ticket.origin}/v1/lmc/ssh/setup/${ticket.token}/report`,
+                expiresAt: ticket.expiresAt,
+                localMsiUrl: msi ? `${assetOrigin}/v1/lmc/ssh/assets/openssh-win64.msi` : null,
+                localMsiSha256: msi?.sha256 ?? null,
             };
         });
 
@@ -2394,9 +2449,12 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
             const msi = input.targetOs === 'windows' ? resolveLocalWinOpenSshMsi() : null;
             const nodeZip = input.targetOs === 'windows' ? resolveLocalWinNodeZip() : null;
+            const connectApps = buildLocalConnectAppsManifest(assetOrigin);
             const cmds = buildShortBootstrapCommands(ticket);
             return {
                 token: ticket.token,
+                pairingCode: ticket.pairingCode,
+                pairingUri: buildPairingUri(ticket),
                 expiresAt: ticket.expiresAt,
                 scriptUrl: cmds.scriptUrl,
                 oneLiner: cmds.oneLiner,
@@ -2407,6 +2465,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 localNodeZipAvailable: Boolean(nodeZip),
                 localNodeZipSha256: nodeZip?.sha256 ?? null,
                 localNodeZipUrl: nodeZip ? `${assetOrigin}/v1/lmc/ssh/assets/node-win-x64.zip` : null,
+                connectApps,
             };
         });
 

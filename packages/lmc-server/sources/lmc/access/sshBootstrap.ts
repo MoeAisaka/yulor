@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -7,6 +7,8 @@ export type SshBootstrapTargetOs = 'windows' | 'macos' | 'linux';
 
 export const STRICT_SSH_PUBLIC_KEY_RE = /^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/=]{16,16384}(?: [A-Za-z0-9._@:+-]{1,128})?$/;
 export const SETUP_TICKET_TOKEN_RE = /^[A-Za-z0-9_-]{24,64}$/;
+export const PAIRING_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+export const PAIRING_CODE_NORMALIZED_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/;
 export const SETUP_REPORT_USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}$/;
 export const SETUP_REPORT_HOSTNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -16,10 +18,19 @@ const OLE_MSI_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0]);
 const MIN_NODE_ZIP_BYTES = 1024 * 1024;
 const MAX_NODE_ZIP_BYTES = 128 * 1024 * 1024;
 const PK_ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const PE_EXE_MAGIC = Buffer.from([0x4d, 0x5a]); // MZ
+const SHEBANG_MAGIC = Buffer.from([0x23, 0x21]); // #!
+const MIN_CONNECT_BIN_BYTES = 16 * 1024;
+const MIN_CONNECT_LINUX_BYTES = 2 * 1024;
+const MAX_CONNECT_APP_BYTES = 64 * 1024 * 1024;
 const TICKET_TTL_MS = 15 * 60_000;
 const MAX_GLOBAL_TICKETS = 256;
 const MAX_USER_TICKETS = 8;
 const MAX_REPORTS_PER_TICKET = 5;
+const MAX_CLAIMS_PER_TICKET = 5;
+const CLAIM_RATE_WINDOW_MS = 5 * 60_000;
+const MAX_FAILED_CLAIMS_PER_IP = 12;
+const MAX_TRACKED_CLAIM_IPS = 2048;
 
 export interface LocalLanAssetInfo {
     filePath: string;
@@ -31,6 +42,27 @@ export interface LocalLanAssetInfo {
 export type LocalWinOpenSshMsiInfo = LocalLanAssetInfo;
 export type LocalWinNodeZipInfo = LocalLanAssetInfo;
 
+export interface LocalConnectAppInfo extends LocalLanAssetInfo {
+    os: SshBootstrapTargetOs;
+    filename: string;
+    contentType: string;
+}
+
+export interface LocalConnectAppManifestEntry {
+    available: true;
+    filename: string;
+    path: string;
+    url: string;
+    size: number;
+    sha256: string;
+}
+
+export interface LocalConnectAppsManifest {
+    windows: LocalConnectAppManifestEntry | null;
+    macos: LocalConnectAppManifestEntry | null;
+    linux: LocalConnectAppManifestEntry | null;
+}
+
 export interface SshSetupReport {
     username: string;
     hostname?: string;
@@ -41,6 +73,7 @@ export interface SshSetupReport {
 
 export interface SshSetupTicket {
     token: string;
+    pairingCode: string;
     userId: string;
     publicKey: string;
     targetOs: SshBootstrapTargetOs;
@@ -48,11 +81,17 @@ export interface SshSetupTicket {
     createdAt: number;
     expiresAt: number;
     reportCount: number;
+    claimCount: number;
     report?: SshSetupReport;
 }
 
 let cachedMsi: LocalWinOpenSshMsiInfo | null = null;
 let cachedNodeZip: LocalWinNodeZipInfo | null = null;
+const cachedConnectApps: Record<SshBootstrapTargetOs, LocalLanAssetInfo | null> = {
+    windows: null,
+    macos: null,
+    linux: null,
+};
 
 function resolveVerifiedBinaryAsset(opts: {
     filePath: string;
@@ -184,6 +223,186 @@ export function clearLocalWinNodeZipCacheForTests(): void {
     cachedNodeZip = null;
 }
 
+const CONNECT_APP_SPECS: Record<SshBootstrapTargetOs, {
+    envKey: string;
+    filename: string;
+    contentType: string;
+    minBytes: number;
+    maxBytes: number;
+    magic: Buffer;
+}> = {
+    windows: {
+        envKey: 'LMC_CONNECT_APP_WINDOWS_PATH',
+        filename: 'YulorConnect-win-x64.exe',
+        contentType: 'application/octet-stream',
+        minBytes: MIN_CONNECT_BIN_BYTES,
+        maxBytes: MAX_CONNECT_APP_BYTES,
+        magic: PE_EXE_MAGIC,
+    },
+    macos: {
+        envKey: 'LMC_CONNECT_APP_MACOS_PATH',
+        filename: 'YulorConnect-macos.zip',
+        contentType: 'application/zip',
+        minBytes: MIN_CONNECT_BIN_BYTES,
+        maxBytes: MAX_CONNECT_APP_BYTES,
+        magic: PK_ZIP_MAGIC,
+    },
+    linux: {
+        envKey: 'LMC_CONNECT_APP_LINUX_PATH',
+        filename: 'YulorConnect-linux.sh',
+        contentType: 'application/x-sh',
+        minBytes: MIN_CONNECT_LINUX_BYTES,
+        maxBytes: MAX_CONNECT_APP_BYTES,
+        magic: SHEBANG_MAGIC,
+    },
+};
+
+export function resolveLocalConnectAppPath(
+    os: SshBootstrapTargetOs,
+    env: NodeJS.ProcessEnv = process.env,
+): string {
+    const spec = CONNECT_APP_SPECS[os];
+    const explicit = env[spec.envKey]?.trim();
+    if (explicit) return resolve(explicit);
+    const dataDir = env.DATA_DIR?.trim() || '/srv/data';
+    return resolve(join(dataDir, 'assets', 'connect', spec.filename));
+}
+
+export function resolveLocalConnectApp(
+    os: SshBootstrapTargetOs,
+    env: NodeJS.ProcessEnv = process.env,
+): LocalConnectAppInfo | null {
+    const spec = CONNECT_APP_SPECS[os];
+    const info = resolveVerifiedBinaryAsset({
+        filePath: resolveLocalConnectAppPath(os, env),
+        minBytes: spec.minBytes,
+        maxBytes: spec.maxBytes,
+        magic: spec.magic,
+        cached: cachedConnectApps[os],
+        setCached: (next) => { cachedConnectApps[os] = next; },
+    });
+    if (!info) return null;
+    return {
+        ...info,
+        os,
+        filename: spec.filename,
+        contentType: spec.contentType,
+    };
+}
+
+export function buildLocalConnectAppsManifest(
+    assetOrigin: string,
+    env: NodeJS.ProcessEnv = process.env,
+): LocalConnectAppsManifest {
+    const safeOrigin = sanitizeBootstrapOrigin(assetOrigin);
+    if (!safeOrigin) {
+        return { windows: null, macos: null, linux: null };
+    }
+    const entryFor = (os: SshBootstrapTargetOs): LocalConnectAppManifestEntry | null => {
+        const info = resolveLocalConnectApp(os, env);
+        if (!info) return null;
+        const path = `/v1/lmc/ssh/connect-app/${os}`;
+        return {
+            available: true,
+            filename: info.filename,
+            path,
+            url: `${safeOrigin}${path}`,
+            size: info.size,
+            sha256: info.sha256,
+        };
+    };
+    return {
+        windows: entryFor('windows'),
+        macos: entryFor('macos'),
+        linux: entryFor('linux'),
+    };
+}
+
+export function createLocalConnectAppStream(info: LocalConnectAppInfo) {
+    return createReadStream(info.filePath);
+}
+
+export function clearLocalConnectAppCacheForTests(): void {
+    cachedConnectApps.windows = null;
+    cachedConnectApps.macos = null;
+    cachedConnectApps.linux = null;
+}
+
+/**
+ * Generates an unambiguous 8-character Crockford-style pairing code (`XXXX-XXXX`)
+ * using rejection sampling so every symbol in `PAIRING_CODE_ALPHABET` is uniform.
+ */
+export function generatePairingCode(): string {
+    const alphabetLen = PAIRING_CODE_ALPHABET.length; // 31
+    const maxUnbiased = Math.floor(256 / alphabetLen) * alphabetLen; // 248
+    let chars = '';
+    while (chars.length < 8) {
+        const buf = randomBytes(16);
+        for (let i = 0; i < buf.length && chars.length < 8; i++) {
+            const b = buf[i];
+            if (b < maxUnbiased) {
+                chars += PAIRING_CODE_ALPHABET[b % alphabetLen];
+            }
+        }
+    }
+    return `${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+}
+
+/**
+ * Normalizes a user-typed pairing code (`k7m9 p4q2`, `K7M9-P4Q2`, `k7m9p4q2`) into
+ * canonical `XXXX-XXXX` form, returning `null` if invalid.
+ */
+export function normalizePairingCode(raw: string): string | null {
+    if (typeof raw !== 'string') return null;
+    const stripped = raw.trim().toUpperCase().replace(/[\s-]+/g, '');
+    if (stripped.length !== 8) return null;
+    const formatted = `${stripped.slice(0, 4)}-${stripped.slice(4, 8)}`;
+    return PAIRING_CODE_NORMALIZED_RE.test(formatted) ? formatted : null;
+}
+
+export function buildPairingUri(ticket: Pick<SshSetupTicket, 'origin' | 'pairingCode'>): string {
+    const origin = validateBootstrapTicketOrigin(ticket.origin);
+    return `yulor-connect://pair?server=${encodeURIComponent(origin)}&code=${encodeURIComponent(ticket.pairingCode)}`;
+}
+
+export class ConnectClaimRateLimiter {
+    private failures = new Map<string, number[]>();
+
+    private pruneIp(ip: string, now: number): number[] {
+        const cutoff = now - CLAIM_RATE_WINDOW_MS;
+        const list = (this.failures.get(ip) ?? []).filter((ts) => ts > cutoff);
+        if (list.length === 0) {
+            this.failures.delete(ip);
+        } else {
+            this.failures.set(ip, list);
+        }
+        return list;
+    }
+
+    isBlocked(ip: string, now: number = Date.now()): boolean {
+        const key = ip.trim() || 'unknown';
+        return this.pruneIp(key, now).length >= MAX_FAILED_CLAIMS_PER_IP;
+    }
+
+    recordFailure(ip: string, now: number = Date.now()): void {
+        const key = ip.trim() || 'unknown';
+        const list = this.pruneIp(key, now);
+        list.push(now);
+        this.failures.set(key, list);
+        while (this.failures.size > MAX_TRACKED_CLAIM_IPS) {
+            const oldestKey = this.failures.keys().next().value;
+            if (!oldestKey) break;
+            this.failures.delete(oldestKey);
+        }
+    }
+
+    clearForTests(): void {
+        this.failures.clear();
+    }
+}
+
+export const connectClaimRateLimiter = new ConnectClaimRateLimiter();
+
 // Any C0/C1 control character, plus characters that could end or extend a quoted shell/PowerShell string
 // (ASCII and typographic single quotes, double quotes, backticks, `$`, separators and redirections).
 const UNSAFE_ORIGIN_CHARS_RE = /[\u0000-\u001f\u007f-\u009f'"`$\s;&|<>\u2018\u2019\u201A\u201B]/;
@@ -301,8 +520,14 @@ export class SshSetupTicketStore {
         }
 
         const token = randomBytes(24).toString('base64url');
+        const activeCodes = new Set(Array.from(this.tickets.values(), (t) => t.pairingCode));
+        let pairingCode = generatePairingCode();
+        for (let i = 0; i < 16 && activeCodes.has(pairingCode); i++) {
+            pairingCode = generatePairingCode();
+        }
         const ticket: SshSetupTicket = {
             token,
+            pairingCode,
             userId: opts.userId,
             publicKey: safeKey,
             targetOs: opts.targetOs,
@@ -310,6 +535,7 @@ export class SshSetupTicketStore {
             createdAt: now,
             expiresAt: now + (opts.ttlMs ?? TICKET_TTL_MS),
             reportCount: 0,
+            claimCount: 0,
         };
         this.tickets.set(token, ticket);
         return ticket;
@@ -321,6 +547,25 @@ export class SshSetupTicketStore {
         const ticket = this.tickets.get(token);
         if (!ticket || ticket.expiresAt <= now) return null;
         return ticket;
+    }
+
+    claimByPairingCode(rawCode: string, now: number = Date.now()): SshSetupTicket | null {
+        const normalized = normalizePairingCode(rawCode);
+        if (!normalized) return null;
+        this.prune(now);
+        const targetBuf = Buffer.from(normalized, 'utf8');
+        let matched: SshSetupTicket | null = null;
+        // Scan all active tickets with constant-time equality so response timing never reveals code prefixes.
+        for (const ticket of this.tickets.values()) {
+            const candidateBuf = Buffer.from(ticket.pairingCode, 'utf8');
+            if (candidateBuf.length === targetBuf.length && timingSafeEqual(candidateBuf, targetBuf)) {
+                matched = ticket;
+            }
+        }
+        if (!matched || matched.expiresAt <= now) return null;
+        if (matched.claimCount >= MAX_CLAIMS_PER_TICKET) return null;
+        matched.claimCount += 1;
+        return matched;
     }
 
     recordReport(
