@@ -15,7 +15,7 @@ import { AgentWorkGroupView, type ToolGroupLayoutAnchor, ToolGroupView } from '.
 import { Metadata, Session } from '@/sync/storageTypes';
 import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
-import { DisplayItem, ToolGroupItem, useGroupedMessages } from '@/hooks/useGroupedMessages';
+import { DisplayItem, ToolGroupItem, isInvisibleMessage, useGroupedMessages } from '@/hooks/useGroupedMessages';
 import { Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
@@ -33,6 +33,8 @@ import { ChatSearchBar } from './lmc/ChatSearchBar';
 import { touchTarget, uiStableGutter } from './ui/tokens';
 import { t } from '@/text';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
+import { BrowserRunIndexProvider } from './lmc/InlineBrowserPreviewCard';
+import { buildBrowserRunIndex } from '@/utils/lmc/browserToolRuns';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { findMatchingDisplayItemIndices } from '@/utils/lmc/chatSearch';
 import { ChatSearchActiveRowContext, ChatSearchQueryContext } from './ChatSearchHighlightContext';
@@ -214,13 +216,25 @@ const ChatListInternal = React.memo((props: {
         () => buildHubWorkerCardIndex(props.messages),
         [props.messages],
     );
+    const browserRunIndex = React.useMemo(
+        () => buildBrowserRunIndex(props.messages, { isInvisible: isInvisibleMessage, ignoredIds: workerCardIndex.absorbedMessageIds }),
+        [props.messages, workerCardIndex.absorbedMessageIds],
+    );
+    const turnRunning = Boolean(session && isSessionTurnRunning(session));
+    const browserRuns = React.useMemo(() => ({ index: browserRunIndex, turnRunning }), [browserRunIndex, turnRunning]);
+    const absorbedMessageIds = React.useMemo(
+        () => (browserRunIndex.absorbedMessageIds.size > 0
+            ? new Set([...workerCardIndex.absorbedMessageIds, ...browserRunIndex.absorbedMessageIds])
+            : workerCardIndex.absorbedMessageIds),
+        [browserRunIndex.absorbedMessageIds, workerCardIndex.absorbedMessageIds],
+    );
     const groupingOptions = React.useMemo(
         () => ({
             collapseCurrentTurn,
             timelineCurrentTurn: true,
-            absorbedMessageIds: workerCardIndex.absorbedMessageIds,
+            absorbedMessageIds,
         }),
-        [collapseCurrentTurn, workerCardIndex.absorbedMessageIds],
+        [collapseCurrentTurn, absorbedMessageIds],
     );
     const displayItems = useGroupedMessages(props.messages, groupToolCalls, groupingOptions);
     const agentCopyTextByMessageId = React.useMemo(
@@ -626,6 +640,7 @@ const ChatListInternal = React.memo((props: {
 
     return (
         <HubWorkerCardIndexProvider value={workerCardIndex}>
+        <BrowserRunIndexProvider value={browserRuns}>
         <MessageEngineProvider value={messageEngines}>
         <View
             style={{ flex: 1 }}
@@ -762,6 +777,7 @@ const ChatListInternal = React.memo((props: {
             )}
         </View>
         </MessageEngineProvider>
+        </BrowserRunIndexProvider>
         </HubWorkerCardIndexProvider>
     )
 });

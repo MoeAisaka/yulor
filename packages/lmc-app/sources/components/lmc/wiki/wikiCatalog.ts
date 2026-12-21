@@ -18,7 +18,7 @@ export type WikiOs = 'macos' | 'windows' | 'linux';
 export type WikiIcon =
     | 'rocket-outline' | 'folder-open-outline' | 'sparkles-outline' | 'search-outline' | 'document-text-outline' | 'keypad-outline'
     | 'git-network-outline' | 'paper-plane-outline' | 'time-outline' | 'file-tray-full-outline' | 'stats-chart-outline'
-    | 'laptop-outline' | 'ribbon-outline' | 'storefront-outline' | 'library-outline' | 'notifications-outline'
+    | 'laptop-outline' | 'globe-outline' | 'ribbon-outline' | 'storefront-outline' | 'library-outline' | 'notifications-outline'
     | 'trophy-outline' | 'chatbox-ellipses-outline' | 'newspaper-outline' | 'share-social-outline'
     | 'people-outline' | 'analytics-outline' | 'checkmark-done-outline' | 'shield-checkmark-outline' | 'git-branch-outline' | 'server-outline';
 
@@ -199,6 +199,16 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['Agent 也可以在对话中提议自主推进，只有你点开始才会运行。', '启动、暂停和审批需要在网页端操作。', '想在独立工作区里运行，可以从「自主任务」面板新建。'],
             en: ['The agent may propose Autopilot itself. Nothing runs until you press start.', 'Starting, pausing and approving happen in the web app.', 'To work in a separate worktree, create the mission in the Missions panel.'],
         },
+    },
+    {
+        id: 'browser-preview', category: 'autonomy', audience: 'all', icon: 'globe-outline',
+        title: { zh: '实时预览与接管浏览器', en: 'Watch and take over the browser' },
+        summary: { zh: 'Agent 使用浏览器时，对话里会出现一张预览卡，随时能看到它打开了什么。', en: 'When the agent uses a browser, a preview card in the chat shows what it has open.' },
+        steps: {
+            zh: ['让 Agent 打开网页或检查页面，对话里会出现浏览器预览卡，画面随操作更新。', '点画面放大查看；点「此前进展」查看每一步，再点某一步看详情。', '点「打开远程浏览器」可以自己操作；需要登录或扫码时，按钮会变成「接管浏览器」。'],
+            en: ['Ask the agent to open or check a page. A preview card appears in the chat and follows along.', 'Press the picture to enlarge it. Prior steps lists what was done, and each step opens its details.', 'Open browser lets you use it yourself. When a sign-in is needed, the button becomes Take over.'],
+        },
+        tips: { zh: ['实时画面只在使用 Yulor 浏览器时提供；使用你自己的 Chrome 时只显示步骤和截图。'], en: ['The live picture is for Yulor Browser. With your own Chrome, the card shows steps and screenshots only.'] },
     },
     {
         id: 'routines', category: 'autonomy', audience: 'all', icon: 'time-outline', action: 'routines',

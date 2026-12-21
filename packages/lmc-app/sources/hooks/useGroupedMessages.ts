@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Message } from '@/sync/typesMessage';
 import { knownTools } from '@/components/tools/knownTools';
 import { getToolSummaryCategory, isInteractiveQuestionToolName } from '@/utils/toolDisplay';
+import { buildBrowserRunIndex, isBrowserRunMessage } from '@/utils/lmc/browserToolRuns';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { buildHubWorkerCardIndex } from '@/components/lmc/hubWorkerCardIndex';
 import { t } from '@/text';
@@ -68,7 +69,7 @@ export function groupMessagesForDisplay(
     enabled: boolean = true,
     options: GroupingOptions = {},
 ): DisplayItem[] {
-    const absorbedMessageIds = options.absorbedMessageIds ?? buildHubWorkerCardIndex(messages).absorbedMessageIds;
+    const absorbedMessageIds = options.absorbedMessageIds ?? collectAbsorbedMessageIds(messages);
     if (!enabled) {
         return messages
             .filter((msg) => !absorbedMessageIds.has(msg.id))
@@ -94,7 +95,7 @@ export function groupMessagesForDisplay(
         // into one AgentWorkGroupItem above the final response.
         if (!collapseCurrentTurn && turnOf[index] === 0) return false;
         if (hiddenWorkIndexes.has(index)) return false;
-        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
+        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg) || isStandaloneCard(msg)) return false;
         return msg.kind === 'tool-call' && !isInteractiveQuestionToolName(msg.tool.name);
     };
 
@@ -310,13 +311,13 @@ function collectAgentWorkGroups(
         const hiddenIndexes = active || finalTextIndex === undefined ? visibleAgentIndexes : visibleAgentIndexes.filter((index) =>
             timelineCurrentTurn ? index !== finalTextIndex : index > finalTextIndex);
         if (hiddenIndexes.length === 0) continue;
-        // Turns containing only Hub/Worker orchestration cards (and prose) render
+        // Turns containing only Hub/Worker or browser cards (and prose) render
         // directly in the main stream without an empty grey process wrapper.
         const hasOrdinaryWorkTool = hiddenIndexes.some((index) => {
             const m = messages[index];
-            return m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m);
+            return m.kind === 'tool-call' && !isStandaloneCard(m);
         });
-        if (!hasOrdinaryWorkTool && hiddenIndexes.some((index) => isStandaloneOrchestrationToolCall(messages[index]))) {
+        if (!hasOrdinaryWorkTool && hiddenIndexes.some((index) => isStandaloneCard(messages[index]))) {
             continue;
         }
 
@@ -345,8 +346,20 @@ function collectAgentWorkGroups(
     return groups;
 }
 
+/** Calls drawn as a card of their own in the stream, never inside a process group. */
+function isStandaloneCard(msg: Message): boolean {
+    return isStandaloneOrchestrationToolCall(msg) || isBrowserRunMessage(msg);
+}
+
+/** What `ChatList` passes in, for callers that hold only the messages. */
+function collectAbsorbedMessageIds(messages: Message[]): ReadonlySet<string> {
+    const workers = buildHubWorkerCardIndex(messages).absorbedMessageIds;
+    const browser = buildBrowserRunIndex(messages, { isInvisible: isInvisibleMessage, ignoredIds: workers }).absorbedMessageIds;
+    return browser.size > 0 ? new Set([...workers, ...browser]) : workers;
+}
+
 /** Returns true for messages that render as null and should be excluded entirely */
-function isInvisibleMessage(msg: Message): boolean {
+export function isInvisibleMessage(msg: Message): boolean {
     // Hidden tools (ToolSearch, CodexReasoning, etc.)
     if (msg.kind === 'tool-call') {
         const known = knownTools[msg.tool.name as keyof typeof knownTools] as any;

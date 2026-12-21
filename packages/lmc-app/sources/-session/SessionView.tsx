@@ -99,6 +99,7 @@ import { supportsImageAttachmentsForFlavor } from '@/sync/attachmentSupport';
 import { getCurrentLanguage, t } from '@/text';
 import { tracking } from '@/track';
 import { getVoiceMessageCount, getVoiceOnboardingPromptLoadCount } from '@/sync/persistence';
+import { claimWebTabTitleOwner, releaseWebTabSessionTitle, setWebTabSessionTitle } from '@/sync/webTabTitle';
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { resolveStatusBarGitBranch } from '@/utils/sessionStatusBar';
@@ -822,6 +823,33 @@ export const SessionView = React.memo((props: { id: string }) => {
         };
     }, [session, isDataReady]);
     const headerReady = isDataReady && !!session;
+
+    // Keep the browser tab title synced to the active focused primary session on Web.
+    const webTabOwnerIdRef = React.useRef<number | null>(null);
+    const activeWebTabTitle = headerReady ? headerProps.title : null;
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        if (!isFocused) {
+            if (webTabOwnerIdRef.current !== null) {
+                releaseWebTabSessionTitle(webTabOwnerIdRef.current);
+                webTabOwnerIdRef.current = null;
+            }
+            return;
+        }
+        if (webTabOwnerIdRef.current === null) {
+            webTabOwnerIdRef.current = claimWebTabTitleOwner();
+        }
+        setWebTabSessionTitle(webTabOwnerIdRef.current, activeWebTabTitle);
+    }, [isFocused, activeWebTabTitle]);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        return () => {
+            if (webTabOwnerIdRef.current !== null) {
+                releaseWebTabSessionTitle(webTabOwnerIdRef.current);
+                webTabOwnerIdRef.current = null;
+            }
+        };
+    }, []);
     const headerRight = session && deviceType === 'phone' && Platform.OS === 'web'
         ? <SessionHeaderActions key={sessionId} sessionId={sessionId} />
         : session && deviceType === 'phone' && Platform.OS !== 'web'

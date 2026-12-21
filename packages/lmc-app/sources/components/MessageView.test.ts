@@ -27,6 +27,7 @@ vi.mock('./ChatWidthContext', () => ({ useChatMaxWidth: () => 800 }));
 vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown }: any) => React.createElement('Markdown', null, markdown) }));
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
+vi.mock('./lmc/InlineBrowserPreviewCard', () => ({ InlineBrowserPreviewCard: 'BrowserCard', useBrowserRun: () => null }));
 vi.mock('./lmc/SmoothCollapsible', () => ({ SmoothChevron: 'Chevron', SmoothCollapsible: 'Collapsible' }));
 vi.mock('./lmc/settings/settingsPrimitives', () => ({
     useSettingsTokens: () => ({ tones: { warning: { fg: '#b45309', bg: '#fffbeb' }, danger: { fg: '#dc2626', bg: '#fef2f2' } } }),

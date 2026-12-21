@@ -33,6 +33,7 @@ import { EnvelopeCard, MailBlock, WorkerPlumbingLine } from './lmc/Orchestration
 import { isMailDelivery } from '@/sync/orchestrationTasks';
 import { parseEnvelope, type Envelope } from '@/sync/orchestrationEnvelope';
 import { resolveOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
+import { InlineBrowserPreviewCard, useBrowserRun } from './lmc/InlineBrowserPreviewCard';
 import { useSessionMessages, storage } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { spawnFollowupSession } from '@/sync/ops';
@@ -530,8 +531,16 @@ function ToolCallBlock(props: {
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
 }) {
+  const browser = useBrowserRun(props.message.id);
   if (!props.message.tool) {
     return null;
+  }
+  if (browser) {
+    return (
+      <View style={styles.toolContainer}>
+        <InlineBrowserPreviewCard run={browser.run} live={browser.live} sessionId={props.sessionId} />
+      </View>
+    );
   }
   const orchestration = resolveOrchestrationToolCall(props.message.tool.name, props.message.tool.input);
   // Compact 1-line plumbing rows for spawn_worker and await_report inside a Hub stream.

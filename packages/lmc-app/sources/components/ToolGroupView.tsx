@@ -20,6 +20,7 @@ import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
 import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
 import { getTimelineStatus, isTimelineExpanded } from '@/utils/turnTimeline';
+import { isBrowserRunMessage } from '@/utils/lmc/browserToolRuns';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { SessionStatusRing } from '@/components/lmc/SessionStatusRing';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
@@ -146,7 +147,7 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     const isCompleted = group.completedAt !== null;
     const expanded = isTimelineExpanded(props.expanded, isCompleted);
     const handleAnchoredToggle = useAnchoredToggle(expanded, onToggle, onAnchorLayoutChange);
-    const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m));
+    const tools = group.messages.filter((m): m is ToolCallMessage => m.kind === 'tool-call' && !isStandaloneOrchestrationToolCall(m) && !isBrowserRunMessage(m));
     const statuses = tools.map(m => getTimelineStatus(m.tool, !isCompleted));
     const status = statuses.includes('waiting') ? 'waiting' : statuses.includes('error') ? 'error'
         : !isCompleted ? 'running' : statuses.includes('unknown') ? 'unknown'
