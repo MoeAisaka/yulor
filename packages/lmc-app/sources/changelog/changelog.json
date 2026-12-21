@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.85 — 文件操作弹窗路径与目录外提示结构化规范排版及产品反馈主按钮质感升级",
+  "latestTitle": "Yulor 2.10.86 — 产品反馈主按钮 1:1 对齐侧栏「新建会话」无边框纯净胶囊样式",
   "entries": [
+    {
+      "title": "Yulor 2.10.86 — 产品反馈主按钮 1:1 对齐侧栏「新建会话」无边框纯净胶囊样式",
+      "summary": "2026-12-21 · 纯前端细节微调（零后端与数据库变更）：移除 `FeedbackCta` 的外描边、顶部高光内阴影与渐变叠加，将其 1:1 对齐侧边栏「新建会话」按钮的无边框全圆角胶囊造型（`borderRadius: height / 2`、纯净品牌底色、`lmcElevation(theme, 2)` 柔和投影与 `lmcAccentAction` 终端预设兼容），让产品反馈的「提反馈」「提交」「保存」按钮与整站主按钮视觉语言完全统一。",
+      "markdown": "- **产品反馈主按钮样式统一（`components/lmc/FeedbackPanel.tsx` + `FeedbackDialog.test.ts`）**：\n  - 将 `FeedbackCta` 调整为与 `DeviceEngineSessionList.tsx` 中「新建会话」按钮一致的无描边全圆角胶囊（`height: 34`、`borderRadius: 17`、纯 `colors.brand` 底色 + `lmcElevation(theme, 2)`），去除双层描边与内高光带来的厚重边框感，保留 `sparkles`/`paper-plane` 图标与终端主题兼容。\n- **验证**：`lmc-app` `tsc --noEmit` 与 `FeedbackDialog` / `hoverRadiusGuard` / `dialogTiers` 单测全绿。"
+    },
     {
       "title": "Yulor 2.10.85 — 文件操作弹窗路径与目录外提示结构化规范排版及产品反馈主按钮质感升级",
       "summary": "2026-12-21 · 纯前端视觉与排版精修（零后端与数据库变更）：（1）规范化文件操作弹窗头部与路径信息层级（`FileActionSheet.tsx` + `sessionFileActions.ts` + 12 语种文案）：将文件路径收进独立的等宽内嵌路径卡片并右侧集成复制按钮，Web 端在路径分隔符后注入零宽度 `<wbr>` 换行点（保持完整选中复制同时杜绝长文件名被硬切为半截），把「项目目录之外的文件」与「会话项目」拆为独立警示色结构化提示块并补齐头部底部分隔线与小屏滚动防溢出约束；（2）升级产品反馈面板主操作按钮质感（`FeedbackPanel.tsx`）：将原平铺黑白反转样式的「提反馈」「提交」「保存」按钮统一重构为贴合用户主题色的立体质感主按钮 `FeedbackCta`，融合保证全 5 色阶 >=5.2:1 对比度的顺色微渐变、顶部内高光描边、半透明边框、悬停柔和光晕与星芒/纸飞机图标，并完整兼容终端无阴影预设。",

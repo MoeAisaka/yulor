@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.85 — Structured File Action Sheet Path & Outside-Project Layout and Elevated Feedback CTA Craft",
+  "latestTitle": "Yulor 2.10.86 — Align Feedback Primary CTA 1:1 with Sidebar Borderless Full-Pill New Session Style",
   "entries": [
+    {
+      "title": "Yulor 2.10.86 — Align Feedback Primary CTA 1:1 with Sidebar Borderless Full-Pill New Session Style",
+      "summary": "2026-12-21 · Frontend micro-polish (zero server or schema changes): removes the outer rim, top inset highlight, and gradient bevel on `FeedbackCta` and aligns it 1:1 with Yulor's flagship sidebar New Session button—clean borderless full pill (`borderRadius: 17`), solid brand fill, `lmcElevation(theme, 2)`, and `lmcAccentAction` terminal-chrome compatibility across New Feedback, Submit, and Save.",
+      "markdown": "- **Unified borderless full-pill `FeedbackCta` (`components/lmc/FeedbackPanel.tsx`, `FeedbackDialog.test.ts`)**:\n  - Matches `DeviceEngineSessionList.tsx`'s `composePrimary` New Session button: removes `borderWidth`, inset bevel, and gradient overlay in favor of a clean full pill (`height: 34`, `borderRadius: 17`), solid `colors.brand` fill, and `lmcElevation(theme, 2)` while keeping `sparkles`/`paper-plane` icons and `lmcAccentAction` terminal support.\n- **Verification**: `lmc-app` `tsc --noEmit` and `FeedbackDialog`, `hoverRadiusGuard`, and `dialogTiers` tests pass cleanly."
+    },
     {
       "title": "Yulor 2.10.85 — Structured File Action Sheet Path & Outside-Project Layout and Elevated Feedback CTA Craft",
       "summary": "2026-12-21 · Frontend-only typography and button craft polish (zero server or schema changes): (1) Structured File Action Sheet metadata (`FileActionSheet.tsx`, `sessionFileActions.ts`, 12 locales)—places file paths inside a dedicated recessed monospace card with a docked Copy Path button, inserts `<wbr>` break hints after path separators on Web so filenames stay intact while copied text remains exact, separates outside-project warnings into a dedicated warning-toned notice block showing the session project root in selectable monospace, and clamps modal/path heights so Cancel stays visible on small phones; (2) Elevated Feedback CTA (`FeedbackPanel.tsx`)—replaces the flat inverted New Feedback, Submit, and Save pills with a cohesive brand-accent `FeedbackCta` featuring contrast-preserving subtle gradients (>=5.2:1 across all 5 accents light & dark), top inner highlight, translucent rim, ambient hover glow, sparkles/paper-plane icons, and clean terminal-chrome flat fallback.",

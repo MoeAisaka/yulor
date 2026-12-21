@@ -8,11 +8,11 @@ import { Text } from '@/components/StyledText';
 import { openImagePreview } from '@/components/ImagePreviewModal';
 import { Modal } from '@/modal';
 import { getCurrentLanguage, t } from '@/text';
-import { uiTones } from '@/components/ui/tokens';
+import { lmcElevation, uiTones } from '@/components/ui/tokens';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { useTactilePop } from '@/hooks/useTactilePop';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
-import { lmcColors, withAlpha } from './lmcColors';
+import { lmcColors } from './lmcColors';
 import {
     FEEDBACK_CATEGORIES,
     FEEDBACK_IMAGE_TYPES,
@@ -343,8 +343,8 @@ function VoteButton({ item, onVote, large }: { item: FeedbackItemView; onVote: (
 }
 
 /**
- * The panel's one primary action, in the reader's accent colour. The shading only ever moves the
- * fill away from the label's ink, so the label is at least as readable as on the flat colour.
+ * The panel's primary CTA, aligned 1:1 with the sidebar New Session pill:
+ * borderless full-pill brand fill + level-2 elevation + `lmcAccentAction` terminal fallback.
  */
 function FeedbackCta({ testID, label, accessibilityLabel = label, icon, disabled, dimmed, onPress }: {
     testID: string;
@@ -358,15 +358,6 @@ function FeedbackCta({ testID, label, accessibilityLabel = label, icon, disabled
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const shade = colors.onBrand === '#FFFFFF'
-        ? 'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.18) 100%)'
-        : 'linear-gradient(180deg, rgba(255,255,255,0.30) 0%, rgba(255,255,255,0) 100%)';
-    const web = (lifted: boolean) => Platform.OS === 'web' ? ({
-        // The terminal style sets --lmc-elevation to `none`, which flattens the shading as well.
-        backgroundImage: `var(--lmc-elevation, ${shade})`,
-        backgroundOrigin: 'border-box',
-        boxShadow: `var(--lmc-elevation, inset 0 1px 0 rgba(255,255,255,0.32), 0 1px 2px rgba(0,0,0,0.16), ${lifted ? '0 6px 18px' : '0 3px 12px'} ${withAlpha(colors.brand, theme.dark ? 0.42 : 0.30)})`,
-    } as object) : null;
     return (
         <Pressable
             testID={testID}
@@ -376,10 +367,10 @@ function FeedbackCta({ testID, label, accessibilityLabel = label, icon, disabled
             disabled={disabled}
             onPress={onPress}
             {...(Platform.OS === 'web' ? { dataSet: { lmcAccentAction: 'true' } } : {})}
-            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+            style={({ pressed }) => [
                 styles.cta,
-                { backgroundColor: colors.brand, borderColor: theme.dark ? 'rgba(255,255,255,0.20)' : 'rgba(0,0,0,0.14)', opacity: dimmed ? 0.5 : pressed ? 0.88 : 1 },
-                web(Boolean(hovered) && !pressed && !dimmed),
+                lmcElevation(theme, 2),
+                { backgroundColor: colors.brand, opacity: dimmed ? 0.5 : pressed ? 0.85 : 1 },
             ]}
         >
             {icon ? <Ionicons name={icon} size={14} color={colors.onBrand} /> : null}
@@ -985,7 +976,7 @@ const styles = StyleSheet.create((theme) => ({
     chipThumb: { top: 0, height: 30, borderRadius: 8, borderWidth: 1 },
     chip: { minWidth: 56, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chipText: { fontSize: 13 },
-    cta: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 34, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1 },
+    cta: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 34, paddingHorizontal: 16, borderRadius: 17 },
     ctaText: { fontSize: 13, fontWeight: '600' },
     secondaryButton: { height: 32, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     secondaryButtonText: { fontSize: 13, color: theme.colors.text },

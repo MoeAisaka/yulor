@@ -61,6 +61,7 @@ vi.mock('@/components/ui/tokens', () => {
     return {
         uiDialog: { workspaceWidth: 1100, workspaceHeight: 840, compactWidth: 640, splitWidth: 1420 },
         uiTones: () => ({ neutral: tone, accent: tone, success: tone, warning: tone, danger: tone }),
+        lmcElevation: () => ({ boxShadow: 'var(--lmc-elevation, 0 2px 6px rgba(0,0,0,0.45))' }),
     };
 });
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: (at: number) => (Number.isFinite(at) ? `rel:${at}` : 'NaN') }));
@@ -299,15 +300,16 @@ describe('FeedbackDialog', () => {
         await act(async () => tree.unmount());
     });
 
-    it('offers feedback in the accent colour, flat where the style turns elevation off', async () => {
+    it('offers feedback as a borderless full-pill brand CTA aligned with New Session', async () => {
         mocks.fetchFeedbackList.mockResolvedValue(list([item('a')]));
         const tree = await mountPanel();
         const button = byTestId(tree, 'feedback-compose').find((node: any) => node.type === 'Pressable')!;
         expect(button.props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'lmc.feedback.newFeedback', dataSet: { lmcAccentAction: 'true' } });
         const look = (state: object) => Object.assign({}, ...button.props.style({ pressed: false, ...state }).flat().filter(Boolean));
-        expect(look({})).toMatchObject({ backgroundColor: '#0060F0', borderWidth: 1, opacity: 1 });
-        for (const key of ['backgroundImage', 'boxShadow']) expect(look({})[key]).toMatch(/^var\(--lmc-elevation, /);
-        expect(look({ hovered: true }).boxShadow).not.toBe(look({}).boxShadow);
+        expect(look({})).toMatchObject({ backgroundColor: '#0060F0', borderRadius: 17, opacity: 1 });
+        expect(look({}).borderWidth).toBeUndefined();
+        expect(look({}).backgroundImage).toBeUndefined();
+        expect(look({}).boxShadow).toMatch(/^var\(--lmc-elevation, /);
         expect(look({ pressed: true }).opacity).toBeLessThan(1);
         expect(button.findByType('Ionicons').props).toMatchObject({ name: 'sparkles', color: '#FFFFFF' });
         await act(async () => tree.unmount());
