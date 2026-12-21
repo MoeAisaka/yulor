@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { modalShow, modalAlert, sessionRPC, readResource, openSaved, published, session, platform } = vi.hoisted(() => ({
+const { modalShow, modalAlert, sessionRPC, readResource, openSaved, published, session, platform, inside } = vi.hoisted(() => ({
     modalShow: vi.fn(),
     modalAlert: vi.fn(),
     sessionRPC: vi.fn(),
@@ -9,6 +9,7 @@ const { modalShow, modalAlert, sessionRPC, readResource, openSaved, published, s
     published: { id: null as string | null },
     session: { current: { metadata: { path: '/repo', os: 'darwin' } } as any },
     platform: { OS: 'web' as string },
+    inside: { current: true },
 }));
 
 vi.mock('react-native', () => ({ Platform: platform }));
@@ -17,7 +18,7 @@ vi.mock('@/sync/apiSocket', () => ({ apiSocket: { sessionRPC } }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: { s1: session.current } }) } }));
 vi.mock('@/sync/sessionCapabilities', () => ({ sessionCapabilities: () => ({ resourceFiles: true, persistentFiles: true }) }));
 vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: vi.fn() }));
-vi.mock('@/utils/resourceFileScope', () => ({ isInsideSessionProject: () => true }));
+vi.mock('@/utils/resourceFileScope', () => ({ isInsideSessionProject: () => inside.current }));
 vi.mock('@/components/FileActionSheet', () => ({ FileActionSheet: 'FileActionSheet' }));
 vi.mock('./openFileReference', () => ({ openFileReference: vi.fn() }));
 vi.mock('./fileKinds', () => ({ fileName: (p: string) => p.split(/[\\/]/).pop() }));
@@ -82,6 +83,24 @@ describe('chooseSessionFile local editor actions', () => {
         platform.OS = 'web';
         chooseSessionFile({ sessionId: 's1', path: 'src/foo.ts' });
         expect(keys()).toEqual(['save', 'preview', 'host', 'download', 'share']);
+    });
+});
+
+describe('chooseSessionFile outside the project', () => {
+    const props = () => modalShow.mock.calls.at(-1)![0].props;
+    afterEach(() => { inside.current = true; });
+
+    it('names the session project, and only for a file outside it', () => {
+        session.current = { metadata: { path: '/repo', os: 'darwin' } };
+        chooseSessionFile({ sessionId: 's1', path: '/repo/a.ts' });
+        expect(props().outsideProject).toBeUndefined();
+        inside.current = false;
+        chooseSessionFile({ sessionId: 's1', path: '/elsewhere/a.ts' });
+        expect(props()).toMatchObject({ path: '/elsewhere/a.ts', outsideProject: { root: '/repo' } });
+        session.current = { metadata: { os: 'darwin' } };
+        chooseSessionFile({ sessionId: 's1', path: '/elsewhere/a.ts' });
+        expect(props().outsideProject).toBeUndefined();
+        session.current = { metadata: { path: '/repo', os: 'darwin' } };
     });
 });
 

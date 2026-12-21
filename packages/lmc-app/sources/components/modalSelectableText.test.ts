@@ -21,7 +21,7 @@ vi.mock('react-native', () => {
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { text: 'text', textSecondary: 'muted', textLink: 'link', surface: 'surface', divider: 'divider' } } }) }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: io.copy }));
-vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({ fontFamily: 'mono' }) } }));
 vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => 'off' }));
 vi.mock('@/sync/personalization', () => ({ motionDuration: () => 0, accentColors: { blue: { light: 'a', dark: 'b' } } }));
 vi.mock('@/components/AnimatedOverlay', () => ({ AnimatedBlurBackdrop: 'Backdrop' }));
@@ -89,16 +89,42 @@ describe('FileActionSheet path', () => {
     const open = () => selectable(h(FileActionSheet, { name: 'report.final.md', path: PATH, note: 'note', actions: [{ key: 'a', title: 'Save', subtitle: 'here', icon: 'save-outline' }] }));
     const byId = (testID: string) => tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === testID)[0];
     const press = () => act(async () => { byId('file-action-copy-path').props.onPress(); });
+    const textOf = (node: any): string => (typeof node === 'string' ? node : node.children.map(textOf).join(''));
     const icon = () => byId('file-action-copy-path').findByType('Ionicons').props.name;
 
     it('shows the whole path, wrapped and selectable, with name and note', () => {
         open();
         const path = byId('file-action-path');
-        expect(path.props).toMatchObject({ selectable: true, children: PATH, style: expect.anything() });
+        expect(path.props).toMatchObject({ selectable: true, style: expect.anything() });
+        expect(textOf(path)).toBe(PATH);
+        // A break point after each separator but the leading one, and none inside a name.
+        expect(path.findAllByType('wbr')).toHaveLength(PATH.split('/').length - 2);
         expect(path.props.numberOfLines).toBeUndefined();
-        expect(JSON.stringify(path.props.style)).toContain('"wordBreak":"break-all"');
+        const style = JSON.stringify(path.props.style);
+        // Names stay whole where the line can break elsewhere.
+        expect(style).toContain('"overflowWrap":"anywhere"');
+        expect(style).not.toContain('break-all');
+        expect(style).toContain('"fontFamily":"mono"');
         const texts = tree.root.findAll((node: any) => node.type === 'RNText').map((node: any) => [node.props.children, node.props.selectable]);
         expect(texts).toEqual(expect.arrayContaining([['report.final.md', true], ['note', true], ['Save', false], ['here', false], ['common.cancel', false]]));
+    });
+
+    it('sets a file outside the project apart from its path', () => {
+        const root = '/workspace/project';
+        const sheet = (props: object) => selectable(h(FileActionSheet, { name: 'a.md', path: '/elsewhere/a.md', actions: [], ...props }));
+        sheet({ outsideProject: { root } });
+        const notice = byId('file-action-outside-project');
+        expect(notice.findAll((node: any) => node.type === 'RNText').map((node: any) => [textOf(node), node.props.selectable])).toEqual([
+            ['lmc.resources.outsideProject', true], ['lmc.resources.sessionProject', true], [root, true],
+        ]);
+        expect(JSON.stringify(byId('file-action-project-root').props.style)).toContain('"fontFamily":"mono"');
+        // The card holds the path and its copy button, nothing of the notice.
+        const card = byId('file-action-path-card');
+        expect(card.findAll((node: any) => node.type === 'RNText')).toHaveLength(1);
+        expect(card.findAll((node: any) => node.type === 'Pressable' && node.props.testID === 'file-action-copy-path')).toHaveLength(1);
+        act(() => tree.unmount());
+        sheet({ note: 'plain' });
+        expect(byId('file-action-outside-project')).toBeUndefined();
     });
 
     it('stays inside a phone screen', () => {

@@ -52,7 +52,10 @@ vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'en',
 }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
-vi.mock('./lmcColors', () => ({ lmcColors: () => ({ rowSelected: 'selected', border: 'border', subtle: 'subtle' }) }));
+vi.mock('./lmcColors', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./lmcColors')>()),
+    lmcColors: () => ({ rowSelected: 'selected', border: 'border', subtle: 'subtle', brand: '#0060F0', onBrand: '#FFFFFF' }),
+}));
 vi.mock('@/components/ui/tokens', () => {
     const tone = { fg: 'fg', bg: 'bg', border: 'border' };
     return {
@@ -293,6 +296,20 @@ describe('FeedbackDialog', () => {
         await flush();
         expect(mocks.deleteFeedback).toHaveBeenCalledWith('a');
         expect(byTestId(tree, 'feedback-card-a')).toHaveLength(0);
+        await act(async () => tree.unmount());
+    });
+
+    it('offers feedback in the accent colour, flat where the style turns elevation off', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([item('a')]));
+        const tree = await mountPanel();
+        const button = byTestId(tree, 'feedback-compose').find((node: any) => node.type === 'Pressable')!;
+        expect(button.props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'lmc.feedback.newFeedback', dataSet: { lmcAccentAction: 'true' } });
+        const look = (state: object) => Object.assign({}, ...button.props.style({ pressed: false, ...state }).flat().filter(Boolean));
+        expect(look({})).toMatchObject({ backgroundColor: '#0060F0', borderWidth: 1, opacity: 1 });
+        for (const key of ['backgroundImage', 'boxShadow']) expect(look({})[key]).toMatch(/^var\(--lmc-elevation, /);
+        expect(look({ hovered: true }).boxShadow).not.toBe(look({}).boxShadow);
+        expect(look({ pressed: true }).opacity).toBeLessThan(1);
+        expect(button.findByType('Ionicons').props).toMatchObject({ name: 'sparkles', color: '#FFFFFF' });
         await act(async () => tree.unmount());
     });
 

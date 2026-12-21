@@ -12,7 +12,7 @@ import { uiTones } from '@/components/ui/tokens';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { useTactilePop } from '@/hooks/useTactilePop';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
-import { lmcColors } from './lmcColors';
+import { lmcColors, withAlpha } from './lmcColors';
 import {
     FEEDBACK_CATEGORIES,
     FEEDBACK_IMAGE_TYPES,
@@ -342,6 +342,52 @@ function VoteButton({ item, onVote, large }: { item: FeedbackItemView; onVote: (
     );
 }
 
+/**
+ * The panel's one primary action, in the reader's accent colour. The shading only ever moves the
+ * fill away from the label's ink, so the label is at least as readable as on the flat colour.
+ */
+function FeedbackCta({ testID, label, accessibilityLabel = label, icon, disabled, dimmed, onPress }: {
+    testID: string;
+    label: string;
+    accessibilityLabel?: string;
+    icon?: keyof typeof Ionicons.glyphMap;
+    disabled?: boolean;
+    /** Looks unavailable; a dimmed button may still accept a press and explain what is missing. */
+    dimmed?: boolean;
+    onPress: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const shade = colors.onBrand === '#FFFFFF'
+        ? 'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.18) 100%)'
+        : 'linear-gradient(180deg, rgba(255,255,255,0.30) 0%, rgba(255,255,255,0) 100%)';
+    const web = (lifted: boolean) => Platform.OS === 'web' ? ({
+        // The terminal style sets --lmc-elevation to `none`, which flattens the shading as well.
+        backgroundImage: `var(--lmc-elevation, ${shade})`,
+        backgroundOrigin: 'border-box',
+        boxShadow: `var(--lmc-elevation, inset 0 1px 0 rgba(255,255,255,0.32), 0 1px 2px rgba(0,0,0,0.16), ${lifted ? '0 6px 18px' : '0 3px 12px'} ${withAlpha(colors.brand, theme.dark ? 0.42 : 0.30)})`,
+    } as object) : null;
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            accessibilityState={{ disabled: Boolean(disabled) }}
+            disabled={disabled}
+            onPress={onPress}
+            {...(Platform.OS === 'web' ? { dataSet: { lmcAccentAction: 'true' } } : {})}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                styles.cta,
+                { backgroundColor: colors.brand, borderColor: theme.dark ? 'rgba(255,255,255,0.20)' : 'rgba(0,0,0,0.14)', opacity: dimmed ? 0.5 : pressed ? 0.88 : 1 },
+                web(Boolean(hovered) && !pressed && !dimmed),
+            ]}
+        >
+            {icon ? <Ionicons name={icon} size={14} color={colors.onBrand} /> : null}
+            <Text numberOfLines={1} style={[styles.ctaText, { color: colors.onBrand }]}>{label}</Text>
+        </Pressable>
+    );
+}
+
 function FeedbackHeader(props: {
     filter: FeedbackFilter;
     onFilter: (filter: FeedbackFilter) => void;
@@ -367,10 +413,7 @@ function FeedbackHeader(props: {
                         <Chip key={key} testID={`feedback-filter-${key}`} label={filterLabels[index]} active={props.filter === key} onPress={() => props.onFilter(key)} segment={filterThumb.segmentProps(key)} thumbed={filterThumb.box !== null} />
                     ))}
                 </ScrollView>
-                <Pressable testID="feedback-compose" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.newFeedback')} onPress={props.onCompose} style={[styles.primaryButton, { backgroundColor: theme.colors.text }]}>
-                    <Ionicons name="add" size={16} color={theme.colors.surface} />
-                    <Text style={[styles.primaryButtonText, { color: theme.colors.surface }]}>{t('lmc.feedback.newFeedback')}</Text>
-                </Pressable>
+                <FeedbackCta testID="feedback-compose" icon="sparkles" label={t('lmc.feedback.newFeedback')} onPress={props.onCompose} />
             </View>
             <View style={styles.headerRow}>
                 <View style={[styles.searchBox, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
@@ -717,16 +760,9 @@ function TriageBar({ item, onUpdated }: { item: FeedbackItemView; onUpdated: (it
                 multiline
                 style={[styles.input, styles.commentInput, { color: theme.colors.text, borderColor: colors.border }]}
             />
-            <Pressable
-                testID="feedback-triage-save"
-                accessibilityRole="button"
-                accessibilityLabel={t('lmc.feedback.triageSave')}
-                disabled={saving || versionInvalid}
-                onPress={save}
-                style={[styles.primaryButton, styles.alignEnd, { backgroundColor: theme.colors.text, opacity: saving || versionInvalid ? 0.5 : 1 }]}
-            >
-                <Text style={[styles.primaryButtonText, { color: theme.colors.surface }]}>{t('lmc.feedback.triageSave')}</Text>
-            </Pressable>
+            <View style={styles.alignEnd}>
+                <FeedbackCta testID="feedback-triage-save" label={t('lmc.feedback.triageSave')} disabled={saving || versionInvalid} dimmed={saving || versionInvalid} onPress={save} />
+            </View>
         </View>
     );
 }
@@ -918,16 +954,15 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                     <Pressable testID="feedback-cancel" accessibilityRole="button" accessibilityLabel={t('common.cancel')} onPress={onCancel} style={[styles.secondaryButton, { borderColor: colors.border }]}>
                         <Text style={styles.secondaryButtonText}>{t('common.cancel')}</Text>
                     </Pressable>
-                    <Pressable
+                    <FeedbackCta
                         testID="feedback-submit"
-                        accessibilityRole="button"
+                        icon="paper-plane"
+                        label={submitting ? t('lmc.feedback.submitting') : t('lmc.feedback.submit')}
                         accessibilityLabel={t('lmc.feedback.submit')}
                         disabled={submitting}
+                        dimmed={submitting || !titleValid}
                         onPress={submit}
-                        style={[styles.primaryButton, { backgroundColor: theme.colors.text, opacity: submitting || !titleValid ? 0.5 : 1 }]}
-                    >
-                        <Text style={[styles.primaryButtonText, { color: theme.colors.surface }]}>{submitting ? t('lmc.feedback.submitting') : t('lmc.feedback.submit')}</Text>
-                    </Pressable>
+                    />
                 </View>
             </View>
         </ScrollView>
@@ -950,8 +985,8 @@ const styles = StyleSheet.create((theme) => ({
     chipThumb: { top: 0, height: 30, borderRadius: 8, borderWidth: 1 },
     chip: { minWidth: 56, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chipText: { fontSize: 13 },
-    primaryButton: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 32, paddingHorizontal: 12, borderRadius: 8 },
-    primaryButtonText: { fontSize: 13, fontWeight: '600' },
+    cta: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 34, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1 },
+    ctaText: { fontSize: 13, fontWeight: '600' },
     secondaryButton: { height: 32, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     secondaryButtonText: { fontSize: 13, color: theme.colors.text },
     searchBox: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1 },

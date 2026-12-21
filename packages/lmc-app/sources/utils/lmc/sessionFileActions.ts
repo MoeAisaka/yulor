@@ -182,7 +182,7 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
         props: {
             name: fileName(path) || t('lmc.resources.unnamedFile'),
             path,
-            note: supported && !isInsideSessionProject(path, root) && root ? t('lmc.resources.outsideProject', { root }) : undefined,
+            outsideProject: supported && root && !isInsideSessionProject(path, root) ? { root } : undefined,
             actions,
         },
     });
