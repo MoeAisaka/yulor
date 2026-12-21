@@ -4,8 +4,9 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import { QuotaEfficiencyCard } from './QuotaEfficiencyCard';
 import * as React from 'react';
-import { ActivityIndicator, Platform, ScrollView, View, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import Svg, { Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
@@ -724,9 +725,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                             onPress={props.onRefresh}
                             style={({ pressed }) => [styles.chip, { paddingHorizontal: 9 }, pressed && { opacity: 0.75 }]}
                         >
-                            {props.loading
-                                ? <ActivityIndicator size="small" color={theme.colors.text} />
-                                : <Ionicons name="refresh-outline" size={16} color={theme.colors.text} />}
+                            <BusySlot busy={props.loading} color={theme.colors.text}><Ionicons name="refresh-outline" size={16} color={theme.colors.text} /></BusySlot>
                         </Pressable>
                     </View>
                 </View>
@@ -1146,6 +1145,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
                                 sessions={props.projectSessions}
                                 pinnedProjects={props.pinnedProjects}
                                 secretBase64={props.projectSecretBase64}
+                                style={styles.card}
                             />
 
                             {/* Hourly Concurrency Distribution Card */}

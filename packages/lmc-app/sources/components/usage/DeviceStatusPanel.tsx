@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeviceMetricsSnapshot } from 'lmc-wire';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
@@ -248,9 +249,7 @@ export const DeviceStatusPanel = React.memo(function DeviceStatusPanel({
                     disabled={refreshing}
                     style={({ pressed }) => [styles.refreshBtn, pressed && { opacity: 0.72 }]}
                 >
-                    {refreshing
-                        ? <ActivityIndicator size="small" color={colors.brandInk} />
-                        : <Ionicons name="refresh-outline" size={14} color={theme.colors.text} />}
+                    <BusySlot busy={refreshing} color={colors.brandInk}><Ionicons name="refresh-outline" size={14} color={theme.colors.text} /></BusySlot>
                     <Text style={[styles.pillText, { color: theme.colors.text }]}>{zh ? '刷新' : 'Refresh'}</Text>
                 </Pressable>
             </View>

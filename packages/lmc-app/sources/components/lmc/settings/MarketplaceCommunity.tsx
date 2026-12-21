@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
@@ -268,11 +269,9 @@ export function CommunityReviewActions({ item, zh }: { item: MarketplaceItemView
                             backgroundColor: primary ? colors.brand : 'transparent', opacity: busy !== null && busy !== action ? 0.5 : 1,
                         }}
                     >
-                        {busy === action ? <ActivityIndicator size="small" color={primary ? colors.onBrand : theme.colors.textSecondary} /> : (
-                            <Text style={{ fontSize: 12, lineHeight: 16, color: primary ? colors.onBrand : destructive ? theme.colors.textDestructive : theme.colors.text, ...Typography.default('semiBold') }}>
+                        <BusySlot busy={busy === action} color={primary ? colors.onBrand : theme.colors.textSecondary}><Text style={{ fontSize: 12, lineHeight: 16, color: primary ? colors.onBrand : destructive ? theme.colors.textDestructive : theme.colors.text, ...Typography.default('semiBold') }}>
                                 {reviewActionLabel(action, zh)}
-                            </Text>
-                        )}
+                            </Text></BusySlot>
                     </Pressable>
                 );
             })}
@@ -398,15 +397,13 @@ export function CommunityDetailSection({ item, zh, canReview }: { item: Marketpl
                         opacity: lockedByAdmin ? 0.5 : 1,
                     }}
                 >
-                    {busy ? <ActivityIndicator size="small" color={share ? theme.colors.textSecondary : colors.onBrand} /> : (
-                        <Text style={{ fontSize: 13, lineHeight: 18, color: share ? theme.colors.text : colors.onBrand, ...Typography.default('semiBold') }}>
+                    <BusySlot busy={busy} color={share ? theme.colors.textSecondary : colors.onBrand}><Text style={{ fontSize: 13, lineHeight: 18, color: share ? theme.colors.text : colors.onBrand, ...Typography.default('semiBold') }}>
                             {lockedByAdmin
                                 ? (zh ? '已下架锁定' : 'Locked')
                                 : share
                                     ? (zh ? '取消共享' : 'Stop sharing')
                                     : (zh ? '共享' : 'Share')}
-                        </Text>
-                    )}
+                        </Text></BusySlot>
                 </Pressable>
             </View>
             {share?.rejectReason ? (

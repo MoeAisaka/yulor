@@ -1,6 +1,7 @@
 import React from 'react';
-import { ActivityIndicator, Platform, useWindowDimensions, View } from 'react-native';
+import { Platform, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Image } from 'expo-image';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -240,14 +241,7 @@ export function ProjectAvatarCropModal({ asset, onSave, onClose }: ProjectAvatar
                         saving && styles.buttonDisabled,
                     ]}
                 >
-                    {saving ? (
-                        <View style={styles.savingRow}>
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                            <Text numberOfLines={1} style={styles.saveText}>{t('projectAvatar.saving')}</Text>
-                        </View>
-                    ) : (
-                        <Text numberOfLines={1} style={styles.saveText}>{t('common.save')}</Text>
-                    )}
+                    <BusySlot busy={saving} color="#FFFFFF"><Text numberOfLines={1} style={styles.saveText}>{t('common.save')}</Text></BusySlot>
                 </Pressable>
             </View>
         </View>
@@ -369,10 +363,5 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 18,
         ...Typography.default('semiBold'),
         ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
-    },
-    savingRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
     },
 }));

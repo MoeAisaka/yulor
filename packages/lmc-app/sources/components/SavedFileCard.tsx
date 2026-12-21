@@ -1,6 +1,7 @@
 import React from 'react';
-import { ActivityIndicator, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Ionicons } from '@expo/vector-icons';
 import { openSavedFile } from '@/components/SavedFileDialog';
@@ -254,10 +255,9 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                             opacity: pressed || busy ? 0.65 : 1,
                         })}
                     >
-                        {busy && <ActivityIndicator size="small" color={theme.colors.text} />}
-                        <Text style={{ color: theme.colors.text, fontSize: 13, lineHeight: 16, fontWeight: '500' }}>
+                        <BusySlot busy={busy} color={theme.colors.text}><Text style={{ color: theme.colors.text, fontSize: 13, lineHeight: 16, fontWeight: '500' }}>
                             {zh ? '打开' : 'Open'}
-                        </Text>
+                        </Text></BusySlot>
                     </Pressable>
                     <View style={{ width: 1, height: 16, backgroundColor: theme.colors.divider }} />
                     <Pressable

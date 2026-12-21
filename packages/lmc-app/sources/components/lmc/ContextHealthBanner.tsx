@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
@@ -293,9 +294,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                                     opacity: pressed || busy !== null ? 0.8 : 1,
                                 })}
                             >
-                                {busy === 'compact'
-                                    ? <ActivityIndicator size="small" color={colors.onBrand} />
-                                    : <Ionicons name="contract-outline" size={15} color={colors.onBrand} />}
+                                <BusySlot busy={busy === 'compact'} color={colors.onBrand}><Ionicons name="contract-outline" size={15} color={colors.onBrand} /></BusySlot>
                                 <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: colors.onBrand, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                     {t('lmc.workspace.contextCompactNow')}
                                 </Text>
@@ -320,9 +319,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                                     opacity: pressed || busy !== null ? 0.8 : 1,
                                 })}
                             >
-                                {busy === 'handoff'
-                                    ? <ActivityIndicator size="small" color={theme.colors.text} />
-                                    : <Ionicons name="sparkles-outline" size={15} color={theme.colors.text} />}
+                                <BusySlot busy={busy === 'handoff'} color={theme.colors.text}><Ionicons name="sparkles-outline" size={15} color={theme.colors.text} /></BusySlot>
                                 <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 13.5, color: theme.colors.text, ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}) }}>
                                     {t('lmc.workspace.contextNewHandoff')}
                                 </Text>

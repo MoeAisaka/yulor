@@ -2,6 +2,7 @@ import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { View, ScrollView, Platform, TextInput, ActivityIndicator } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Octicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import Animated, {
@@ -371,9 +372,7 @@ export const FilesSidebar = React.memo<FilesSidebarProps>(({
                             (creatingSideChat || !canCreateSideChat) && { opacity: 0.5 },
                         ]}
                     >
-                        {creatingSideChat
-                            ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                            : <Octicons name={SIDE_CHAT_ICON} size={15} color={theme.colors.textSecondary} />}
+                        <BusySlot busy={creatingSideChat} color={theme.colors.textSecondary}><Octicons name={SIDE_CHAT_ICON} size={15} color={theme.colors.textSecondary} /></BusySlot>
                         <Text style={styles.pickerCardText} numberOfLines={1}>{t('sideChat.newChat')}</Text>
                         <Text style={styles.pickerShortcut}>
                             {formatShortcutChord(preferredModifier, SIDEBAR_PICKER_SHORTCUTS.newSideChat)}
@@ -414,9 +413,7 @@ export const FilesSidebar = React.memo<FilesSidebarProps>(({
                     (creatingSideChat || !canCreateSideChat) && { opacity: 0.5 },
                 ]}
             >
-                {creatingSideChat
-                    ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                    : <Octicons name={SIDE_CHAT_ICON} size={13} color={theme.colors.textSecondary} />}
+                <BusySlot busy={creatingSideChat} color={theme.colors.textSecondary}><Octicons name={SIDE_CHAT_ICON} size={13} color={theme.colors.textSecondary} /></BusySlot>
                 <Text style={styles.menuRowText} numberOfLines={1}>{t('sideChat.newChat')}</Text>
                 <Text style={styles.menuShortcut}>
                     {formatShortcutChord(preferredModifier, SIDEBAR_PICKER_SHORTCUTS.newSideChat)}

@@ -1,15 +1,26 @@
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MarketplaceItemView } from '@/sync/apiMarketplace';
 import {
     WIKI_ACTION_LABELS,
     WIKI_ARTICLES,
     WIKI_CATEGORIES,
+    WIKI_OS_OPTIONS,
+    arrangeWikiCategory,
+    detectWikiOs,
     filterWikiArticles,
     groupWikiCapabilities,
+    isWikiOsAware,
+    resolveWikiArticle,
+    resolveWikiKeys,
     resolveWikiPermissions,
     searchWikiArticles,
     type WikiArticle,
+    type WikiCategory,
+    type WikiOs,
 } from './wikiCatalog';
+import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 
 const account = (patch: object = {}) => resolveWikiPermissions({ loaded: true, accountId: 'acc', role: 'member', isAdmin: false, ...patch });
 const visible = (permissions: ReturnType<typeof account>) => filterWikiArticles(WIKI_ARTICLES, permissions).map((article) => article.id);
@@ -74,6 +85,18 @@ describe('the catalog', () => {
         }
     });
 
+    it('covers every system in both languages, with text that differs between them', () => {
+        for (const article of WIKI_ARTICLES) {
+            for (const part of [article.desktopTips, ...Object.values(article.byOs ?? {}).flatMap((own) => [own.steps, own.tips])]) {
+                if (!part) continue;
+                expect(part.en, article.id).toHaveLength(part.zh.length);
+                for (const text of part.en) expect(text, article.id).not.toMatch(/[\u3000-\u9fff\uff00-\uffef]/);
+                for (const text of [...part.en, ...part.zh]) expect((text.match(/`/g) ?? []).length % 2, text).toBe(0);
+            }
+            if (article.byOs) expect(new Set(Object.values(article.byOs).map((own) => own.steps.zh.join())).size, article.id).toBe(3);
+        }
+    });
+
     it('offers no button that the reader’s role cannot use', () => {
         const actions = (patch: object) => new Set(filterWikiArticles(WIKI_ARTICLES, account(patch)).map((article) => article.action));
         for (const action of ['usage', 'members', 'devices'] as const) expect(actions({}).has(action), action).toBe(false);
@@ -115,5 +138,137 @@ describe('my capabilities', () => {
         expect(mcp.available.map(({ id }) => id)).toEqual(['off']);
         expect([skill.enabled, skill.available]).toEqual([[], []]);
         expect(context.enabled.map(({ id }) => id)).toEqual(['style']);
+    });
+});
+
+const byId = (id: string) => WIKI_ARTICLES.find((article) => article.id === id)!;
+const read = (id: string, os: WikiOs, zh = true, phone = false) => { const { steps, tips } = resolveWikiArticle(byId(id), { zh, os, phone }); return [...steps, ...tips].join('\n'); };
+
+describe('the first article', () => {
+    it('is about binding a PC, in the words of the editions themselves', () => {
+        const [first] = arrangeWikiCategory(WIKI_ARTICLES, 'quickstart', false).main;
+        expect(first.id).toBe('capability-tier');
+        for (const [zh, copy] of [[true, getYulorTierCopy('zh-Hans')], [false, getYulorTierCopy('en')]] as const) {
+            const text = zh ? first.summary.zh : first.summary.en;
+            for (const tier of ['basic', 'plus', 'pro'] as const) expect(text).toContain(copy.tiers[tier].badge);
+        }
+        for (const bullet of getYulorTierCopy('zh-Hans').tiers.pro.bullets) expect(first.steps.zh[0]).toContain(bullet);
+        // The other article is for afterwards, so neither repeats the other.
+        expect(byId('personal-computer').title.zh).toContain('管理');
+        expect(read('personal-computer', 'macos')).not.toMatch(/PowerShell|远程登录|sshd/);
+    });
+});
+
+describe('the reader’s system', () => {
+    const agent = (os: string) => `Mozilla/5.0 (${os}) AppleWebKit/537.36 Chrome/140.0 Safari/537.36`;
+
+    it('is recognised on computers, and left open elsewhere', () => {
+        expect(detectWikiOs({ userAgentData: { platform: 'macOS' }, userAgent: agent('Macintosh') })).toBe('macos');
+        expect(detectWikiOs({ userAgent: agent('Macintosh; Intel Mac OS X 10_15_7'), platform: 'MacIntel', maxTouchPoints: 0 })).toBe('macos');
+        expect(detectWikiOs({ userAgentData: { platform: 'Windows' } })).toBe('windows');
+        expect(detectWikiOs({ userAgent: agent('Windows NT 10.0; Win64; x64'), platform: 'Win32' })).toBe('windows');
+        expect(detectWikiOs({ userAgent: agent('X11; Linux x86_64'), platform: 'Linux x86_64' })).toBe('linux');
+        expect(detectWikiOs({ userAgent: agent('X11; Linux x86_64') })).toBe('linux');
+        expect(detectWikiOs({ userAgent: agent('Linux; Android 16; Pixel'), platform: 'Linux armv8l' })).toBeNull();
+        expect(detectWikiOs({ userAgent: agent('iPhone; CPU iPhone OS 19_0 like Mac OS X'), platform: 'iPhone' })).toBeNull();
+        expect(detectWikiOs({ userAgent: agent('Macintosh; Intel Mac OS X 10_15_7'), platform: 'MacIntel', maxTouchPoints: 5 })).toBeNull();
+        for (const nav of [undefined, {}, { platform: 'PlayStation' }]) expect(detectWikiOs(nav)).toBeNull();
+        expect(WIKI_OS_OPTIONS.map(({ label }) => label)).toEqual(['macOS', 'Windows', 'Linux']);
+    });
+
+    it('decides which keys are shown', () => {
+        expect(resolveWikiKeys('`Mod+P` `Mod+Shift+F` `Mod+Alt+K`', 'macos')).toBe('`⌘P` `⇧⌘F` `⌥⌘K`');
+        for (const os of ['windows', 'linux'] as const) expect(resolveWikiKeys('`Mod+P` `Mod+Shift+F` `Mod+Alt+K`', os)).toBe('`Ctrl+P` `Ctrl+Shift+F` `Ctrl+Alt+K`');
+        for (const zh of [true, false]) for (const id of ['shortcuts', 'files-review']) {
+            expect(read(id, 'macos', zh)).toContain('⇧⌘F');
+            expect(read(id, 'macos', zh)).not.toMatch(/Ctrl|Cmd/);
+            expect(read(id, 'windows', zh)).toContain('Ctrl+Shift+F');
+            expect(read(id, 'linux', zh)).not.toMatch(/⌘|⌥|⇧/);
+        }
+        for (const article of WIKI_ARTICLES) for (const { value } of WIKI_OS_OPTIONS) expect(read(article.id, value) + read(article.id, value, false), article.id).not.toMatch(/Mod\+|Cmd/);
+    });
+
+    it('decides the steps for binding a PC and for checking a host', () => {
+        expect(read('capability-tier', 'macos')).toMatch(/远程登录[\s\S]*终端[\s\S]*辅助功能[\s\S]*\/Users\/you\/projects/);
+        expect(read('capability-tier', 'windows')).toMatch(/PowerShell[\s\S]*管理员[\s\S]*OpenSSH[\s\S]*C:\\Users\\you\\projects/);
+        expect(read('capability-tier', 'linux')).toMatch(/sshd[\s\S]*systemd[\s\S]*xdotool[\s\S]*\/home\/you\/projects/);
+        for (const { value } of WIKI_OS_OPTIONS) expect(read('capability-tier', value, false)).toContain('Yulor Companion');
+        expect(read('hosts', 'macos')).toContain('launchd');
+        expect(read('hosts', 'windows', false)).toContain('scheduled task');
+        expect(read('hosts', 'linux')).toContain('systemd');
+        for (const word of ['Safari', 'Chrome', 'macOS', 'Windows', 'Linux']) expect(read('push', 'macos')).toContain(word);
+    });
+
+    it('is only asked for where it matters, and never limits the search', () => {
+        expect(WIKI_ARTICLES.filter((article) => isWikiOsAware(article, false)).map(({ id }) => id)).toEqual(['capability-tier', 'files-review', 'shortcuts', 'hosts']);
+        expect(isWikiOsAware(byId('files-review'), true)).toBe(false);
+        for (const query of ['systemctl', 'launchctl', 'powershell', 'ctrl+p']) expect(searchWikiArticles(WIKI_ARTICLES, query, false), query).not.toHaveLength(0);
+    });
+});
+
+describe('on a phone', () => {
+    const layout = (category: WikiCategory, phone: boolean, articles: readonly WikiArticle[] = WIKI_ARTICLES) => {
+        const { first, main, folded } = arrangeWikiCategory(articles, category, phone);
+        return [first, main, folded].map((part) => part.map(({ id }) => id));
+    };
+
+    it('opens with what a phone is good for, and folds what needs a computer', () => {
+        expect(layout('quickstart', true)).toEqual([
+            ['push', 'review-queue', 'autopilot'],
+            ['new-session', 'projects', 'prompt-assistant', 'search-copy', 'files-review'],
+            ['capability-tier', 'shortcuts'],
+        ]);
+        expect(layout('devices', true)).toEqual([['push'], ['marketplace', 'memory'], ['personal-computer']]);
+        expect(layout('autonomy', true)[0]).toEqual(['review-queue', 'autopilot']);
+    });
+
+    it('loses no article, and leaves a computer’s order alone', () => {
+        for (const { key } of WIKI_CATEGORIES) {
+            const own = WIKI_ARTICLES.filter((article) => article.category === key).map(({ id }) => id);
+            expect(layout(key, false)).toEqual([[], own, []]);
+            expect(layout(key, true).flat()).toEqual(expect.arrayContaining(own));
+        }
+    });
+
+    it('still follows the reader’s role', () => {
+        expect(layout('governance', true, filterWikiArticles(WIKI_ARTICLES, account()))).toEqual([[], [], []]);
+    });
+
+    it('leaves out keyboard tips', () => {
+        expect(read('new-session', 'macos')).toContain('Shift+Tab');
+        expect(read('new-session', 'macos', true, true)).not.toContain('Shift+Tab');
+    });
+});
+
+describe('pictures', () => {
+    const root = resolve(__dirname, '../../..');
+    const map = readFileSync(resolve(__dirname, 'wikiShots.ts'), 'utf8');
+    const ids = [...map.matchAll(/^    '?([a-z-]+)'?: \{$/gm)].map(([, id]) => id);
+
+    it('exist for six articles, in both themes, and stay small', () => {
+        expect(ids).toEqual(['capability-tier', 'new-session', 'projects', 'autopilot', 'marketplace-policy', 'team-usage']);
+        const files = ids.flatMap((id) => ['light', 'dark'].map((theme) => `${id}-${theme}.png`));
+        for (const id of ids) expect(byId(id), id).toBeDefined();
+        for (const file of files) {
+            expect(map).toContain(`assets/images/wiki/${file}`);
+            const png = readFileSync(resolve(root, 'assets/images/wiki', file));
+            expect(png.readUInt32BE(16) / png.readUInt32BE(20), file).toBeCloseTo(1.6, 2);
+        }
+        expect(readdirSync(resolve(root, 'assets/images/wiki')).sort()).toEqual([...files].sort());
+        expect(files.reduce((sum, file) => sum + statSync(resolve(root, 'assets/images/wiki', file)).size, 0)).toBeLessThan(500 * 1024);
+        expect(existsSync(resolve(root, 'scripts/captureWikiShots.mjs'))).toBe(true);
+    });
+
+    it('only load with the guide', () => {
+        for (const file of ['WikiDialog.tsx', 'wikiCatalog.ts']) expect(readFileSync(resolve(__dirname, file), 'utf8')).not.toContain('wikiShots');
+    });
+});
+
+describe('my capabilities section', () => {
+    it('puts the way to the Marketplace above the list', () => {
+        const source = readFileSync(resolve(__dirname, 'WikiPanel.tsx'), 'utf8');
+        const section = source.slice(source.indexOf('testID="wiki-capabilities"'), source.indexOf('export function WikiPanel'));
+        expect(section.indexOf('wiki-open-marketplace')).toBeGreaterThan(0);
+        expect(section.indexOf('wiki-open-marketplace')).toBeLessThan(section.indexOf('groups.map'));
     });
 });

@@ -1,8 +1,9 @@
 import { contrastTextColor } from '@/components/lmc/lmcColors';
 import { textActionFrame } from '@/components/interactionGeometry';
 import * as React from 'react';
-import { ActivityIndicator, Modal, Platform, ScrollView, TextInput, View } from 'react-native';
+import { Modal, Platform, ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -194,11 +195,7 @@ export function AgentQuestionModal({ pending, sessionId, visible, onClose }: Age
                         onPress={handleSubmit}
                         disabled={!ready || submitting}
                     >
-                        {submitting ? (
-                            <ActivityIndicator color={contrastTextColor(theme.colors.textLink)} />
-                        ) : (
-                            <Text numberOfLines={1} style={styles.submitText}>{t('agentQuestion.submit')}</Text>
-                        )}
+                        <BusySlot busy={submitting} color={contrastTextColor(theme.colors.textLink)}><Text numberOfLines={1} style={styles.submitText}>{t('agentQuestion.submit')}</Text></BusySlot>
                     </Pressable>
                 </View>
             </View>

@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, ScrollView, TextInput, View, useWindowDime
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
@@ -143,6 +144,11 @@ function DialogButton({
     const colors = lmcColors(theme);
     const primary = variant === 'primary';
     const ink = primary ? colors.onBrand : theme.colors.text;
+    const text = (
+        <Text style={{ flexShrink: 1, textAlign: 'center', fontSize: 13.5, lineHeight: 18, color: ink, ...Typography.default('semiBold') }}>
+            {label}
+        </Text>
+    );
     return (
         <Pressable
             testID={testID}
@@ -168,12 +174,8 @@ function DialogButton({
                 opacity: disabled || loading ? 0.5 : pressed ? 0.78 : 1,
             })}
         >
-            {loading
-                ? <ActivityIndicator size="small" color={ink} />
-                : icon ? <Ionicons name={icon} size={15} color={ink} /> : null}
-            <Text style={{ flexShrink: 1, textAlign: 'center', fontSize: 13.5, lineHeight: 18, color: ink, ...Typography.default('semiBold') }}>
-                {label}
-            </Text>
+            {icon ? <BusySlot busy={Boolean(loading)} color={ink}><Ionicons name={icon} size={15} color={ink} /></BusySlot> : null}
+            {icon ? text : <BusySlot busy={Boolean(loading)} color={ink} style={{ flexShrink: 1, minWidth: 0 }}>{text}</BusySlot>}
         </Pressable>
     );
 }
@@ -434,9 +436,7 @@ function RemoteSshDirectoryBrowser({
                         onPress={() => void browse(targetPath.trim() || undefined)}
                         style={({ pressed }) => toolButton(pressed)}
                     >
-                        {loading
-                            ? <ActivityIndicator size="small" color={tokens.accentInk} />
-                            : <Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} />}
+                        <BusySlot busy={loading} color={tokens.accentInk}><Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} /></BusySlot>
                     </Pressable>
                 </View>
 

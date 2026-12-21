@@ -4,6 +4,7 @@
  *
  * Hiding an article only keeps the guide relevant. The server decides what an account may do.
  */
+import { formatShortcutChord } from '@/keyboard/shortcuts';
 import type { MarketplaceItemView, MarketplaceKind } from '@/sync/apiMarketplace';
 
 export interface WikiText { zh: string; en: string }
@@ -12,17 +13,18 @@ interface WikiSteps { zh: string[]; en: string[] }
 export type WikiCategory = 'quickstart' | 'autonomy' | 'devices' | 'team' | 'governance';
 export type WikiAudience = 'all' | 'multi_account' | 'co_admin_plus' | 'admin_only';
 export type WikiEngine = 'claude' | 'codex' | 'agy';
+export type WikiOs = 'macos' | 'windows' | 'linux';
 /** Names from the app's icon set, kept as text so the catalog needs no UI code. */
 export type WikiIcon =
     | 'rocket-outline' | 'folder-open-outline' | 'sparkles-outline' | 'search-outline' | 'document-text-outline' | 'keypad-outline'
     | 'git-network-outline' | 'paper-plane-outline' | 'time-outline' | 'file-tray-full-outline' | 'stats-chart-outline'
-    | 'laptop-outline' | 'storefront-outline' | 'library-outline' | 'notifications-outline'
+    | 'laptop-outline' | 'ribbon-outline' | 'storefront-outline' | 'library-outline' | 'notifications-outline'
     | 'trophy-outline' | 'chatbox-ellipses-outline' | 'newspaper-outline' | 'share-social-outline'
     | 'people-outline' | 'analytics-outline' | 'checkmark-done-outline' | 'shield-checkmark-outline' | 'git-branch-outline' | 'server-outline';
 
 export type WikiActionKey =
     | 'new_session' | 'marketplace' | 'feedback' | 'changelog' | 'leaderboard' | 'routines' | 'missions' | 'review_queue'
-    | 'reflect' | 'connect_pc' | 'usage' | 'members' | 'devices' | 'memory' | 'notifications';
+    | 'reflect' | 'tier' | 'connect_pc' | 'usage' | 'members' | 'devices' | 'memory' | 'notifications';
 
 export interface WikiArticle {
     id: string;
@@ -34,9 +36,18 @@ export interface WikiArticle {
     icon: WikiIcon;
     title: WikiText;
     summary: WikiText;
-    /** Text in backticks is shown as something to type or press. */
+    /**
+     * Text in backticks is shown as something to type or press. A shortcut written `Mod+Shift+F`
+     * is shown with the keys of the reader's system.
+     */
     steps: WikiSteps;
     tips?: WikiSteps;
+    /** Follows `steps` and `tips`, for the system the reader picked. */
+    byOs?: Record<WikiOs, { steps: WikiSteps; tips?: WikiSteps }>;
+    /** Tips that need a keyboard; left out on phones. */
+    desktopTips?: WikiSteps;
+    /** `desktop`: folded away on phones. `phone`: shown first there. */
+    formFactor?: 'desktop' | 'phone';
     action?: WikiActionKey;
 }
 
@@ -58,7 +69,8 @@ export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
     missions: { zh: '打开自主任务', en: 'Open missions' },
     review_queue: { zh: '打开审查队列', en: 'Open review queue' },
     reflect: { zh: '打开工作复盘', en: 'Open Reflect' },
-    connect_pc: { zh: '连接个人电脑', en: 'Connect a computer' },
+    tier: { zh: '绑定电脑并升级', en: 'Bind a PC and upgrade' },
+    connect_pc: { zh: '管理已绑定的电脑', en: 'Manage bound PCs' },
     usage: { zh: '打开仪表盘', en: 'Open dashboard' },
     members: { zh: '打开成员管理', en: 'Open members' },
     devices: { zh: '打开设备设置', en: 'Open device settings' },
@@ -69,6 +81,40 @@ export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
 export const WIKI_ARTICLES: readonly WikiArticle[] = [
     // ── Getting started ──────────────────────────────────────────────────────
     {
+        // Edition names and what each unlocks follow utils/lmc/yulorTierCopy.ts; the steps follow LanSshGuideDialog.
+        id: 'capability-tier', category: 'quickstart', audience: 'all', formFactor: 'desktop', icon: 'ribbon-outline', action: 'tier',
+        title: { zh: '绑定个人电脑，升级能力版本', en: 'Bind your PC and upgrade your edition' },
+        summary: { zh: '基础版 · 进阶版 · 专业版：绑定电脑升到进阶版，装上增强组件升到专业版。', en: 'Basic · Plus · Pro: binding a PC gives you Plus, and adding Companion gives you Pro.' },
+        steps: {
+            zh: ['基础版开箱即用。进阶版让 Agent 在你的电脑上执行命令、读写项目文件；专业版再加上原生极速文件与 Git 操作、本地服务预览、桌面与浏览器协作。', '点下方按钮打开绑定向导，给电脑起个名字，例如 `my-pc`，并选择它的系统。'],
+            en: ['Basic works out of the box. Plus lets agents run commands and edit projects on your PC. Pro adds fast native file and Git operations, local previews, and desktop and browser collaboration.', 'Press the button below to open the guide, name the PC, for example `my-pc`, and choose its system.'],
+        },
+        byOs: {
+            macos: {
+                steps: {
+                    zh: ['在「系统设置 → 通用 → 共享」开启「远程登录」。', '复制向导里的命令，在「终端」运行一次；用户名和局域网 IP 会自动回填，没有回填就照输出填写。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。', '需要桌面操作时，按提示在「系统设置 → 隐私与安全性 → 辅助功能」里授权。'],
+                    en: ['Turn on Remote Login in System Settings → General → Sharing.', 'Copy the command from the guide and run it once in Terminal. The username and LAN IP fill in by themselves; if not, copy them from the output.', 'Save and test. The guide also installs Yulor Companion by default, which gives you Pro.', 'For desktop control, allow it under System Settings → Privacy & Security → Accessibility when asked.'],
+                },
+                tips: { zh: ['项目目录写成 `/Users/you/projects`。'], en: ['A project folder looks like `/Users/you/projects`.'] },
+            },
+            windows: {
+                steps: {
+                    zh: ['在开始菜单找到 PowerShell，选「以管理员身份运行」。', '粘贴向导里的命令。它会安装并启动 OpenSSH 服务、放行防火墙，再自动回填用户名和局域网 IP。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，装好即为专业版。'],
+                    en: ['Find PowerShell in the Start menu and choose Run as administrator.', 'Paste the command from the guide. It installs and starts OpenSSH Server, opens the firewall, then fills in the username and LAN IP.', 'Save and test. The guide also installs Yulor Companion by default, which gives you Pro.'],
+                },
+                tips: { zh: ['项目目录写成 `C:\\Users\\you\\projects`。', '提示 sshd 没有装上时，到「设置 → 系统 → 可选功能」添加 OpenSSH 服务器后重试。'], en: ['A project folder looks like `C:\\Users\\you\\projects`.', 'If sshd could not be installed, add OpenSSH Server in Settings → System → Optional features and try again.'] },
+            },
+            linux: {
+                steps: {
+                    zh: ['确认已安装并启动 OpenSSH 服务（`sshd`）。', '复制向导里的命令，在终端运行一次；用户名和局域网 IP 会自动回填，没有回填就照输出填写。', '保存并测试。向导默认会同时安装 Yulor Companion 增强组件，它以 `systemd` 用户服务运行，装好即为专业版。', '需要桌面操作时，安装 `xdotool` 和 `wmctrl`。'],
+                    en: ['Make sure OpenSSH Server (`sshd`) is installed and running.', 'Copy the command from the guide and run it once in a terminal. The username and LAN IP fill in by themselves; if not, copy them from the output.', 'Save and test. The guide also installs Yulor Companion by default, as a `systemd` user service, which gives you Pro.', 'For desktop control, install `xdotool` and `wmctrl`.'],
+                },
+                tips: { zh: ['项目目录写成 `/home/you/projects`。'], en: ['A project folder looks like `/home/you/projects`.'] },
+            },
+        },
+        tips: { zh: ['只绑定你自己的电脑，它要和宿主机在同一局域网。'], en: ['Only bind PCs of your own, on the same local network as the host.'] },
+    },
+    {
         id: 'new-session', category: 'quickstart', audience: 'all', icon: 'rocket-outline', action: 'new_session',
         title: { zh: '新建会话与选择引擎', en: 'Start a session and pick an engine' },
         summary: { zh: '选好设备、目录和引擎，用一句话说明要做的事，Agent 就会在那台设备上开始工作。', en: 'Choose a device, a folder and an engine, describe the work, and the agent starts on that device.' },
@@ -77,9 +123,10 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Press New session at the top of the sidebar, then choose the device and folder.', 'Below the message box, pick Claude, Codex or Antigravity, then a model and how hard it should think.', 'Pick a permission mode: it decides whether the agent asks before editing files or running commands.', 'Say what you want and when it counts as done, then send.'],
         },
         tips: {
-            zh: ['列表里只会出现已安装、并且对你开放的引擎和模型。', '会话开始后仍可在输入框下方切换模型、思考强度和权限。', '电脑上可按 `Shift+Tab` 快速切换权限模式。'],
-            en: ['You only see engines and models that are installed and open to you.', 'Model, thinking effort and permissions can be changed later, below the message box.', 'On a computer, `Shift+Tab` cycles through the permission modes.'],
+            zh: ['列表里只会出现已安装、并且对你开放的引擎和模型。', '会话开始后仍可在输入框下方切换模型、思考强度和权限。'],
+            en: ['You only see engines and models that are installed and open to you.', 'Model, thinking effort and permissions can be changed later, below the message box.'],
         },
+        desktopTips: { zh: ['按 `Shift+Tab` 快速切换权限模式。'], en: ['`Shift+Tab` cycles through the permission modes.'] },
     },
     {
         id: 'projects', category: 'quickstart', audience: 'all', icon: 'folder-open-outline',
@@ -114,20 +161,20 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '文件交付、代码阅读与改动审查', en: 'Files, code reading and reviewing changes' },
         summary: { zh: '生成的文件以卡片交付，改动可以逐个文件查看，不用离开会话。', en: 'Finished files arrive as cards and every change can be read without leaving the session.' },
         steps: {
-            zh: ['点消息里的文件名，选择预览、下载、分享或保存到 Yulor。', '在会话的文件面板浏览目录，按 `Cmd+P` 快速打开文件。', '打开「改动」查看逐文件对比，确认后再继续。', '需要长期保留的成果，让 Agent 直接交付文件，会得到可下载的卡片。'],
-            en: ['Press a file name in a message to preview, download, share or save it to Yulor.', 'Browse folders in the file panel, or press `Cmd+P` to open a file by name.', 'Open Changes to compare each file before you go on.', 'Ask the agent to deliver a file and you get a card you can download later.'],
+            zh: ['点消息里的文件名，选择预览、下载、分享或保存到 Yulor。', '在会话的文件面板浏览目录，点开就能阅读。', '打开「改动」查看逐文件对比，确认后再继续。', '需要长期保留的成果，让 Agent 直接交付文件，会得到可下载的卡片。'],
+            en: ['Press a file name in a message to preview, download, share or save it to Yulor.', 'Browse folders in the file panel and open any file to read it.', 'Open Changes to compare each file before you go on.', 'Ask the agent to deliver a file and you get a card you can download later.'],
         },
         tips: { zh: ['保存到 Yulor 的文件，在原电脑关机后仍可打开。'], en: ['Files saved to Yulor stay available when the original computer is off.'] },
+        desktopTips: { zh: ['按 `Mod+P` 按名称打开文件，按 `Mod+Shift+F` 搜索整个仓库。'], en: ['`Mod+P` opens a file by name, and `Mod+Shift+F` searches the repository.'] },
     },
     {
-        id: 'shortcuts', category: 'quickstart', audience: 'all', icon: 'keypad-outline',
+        id: 'shortcuts', category: 'quickstart', audience: 'all', formFactor: 'desktop', icon: 'keypad-outline',
         title: { zh: '斜杠命令与键盘快捷键', en: 'Slash commands and shortcuts' },
         summary: { zh: '在输入框里键入 `/` 或 `@`，常用操作不用找菜单。', en: 'Type `/` or `@` in the message box to reach common actions without menus.' },
         steps: {
-            zh: ['键入 `/` 列出命令、技能和已启用的工作流，例如 `/compact` 压缩上下文、`/goal` 设定会话目标。', '键入 `@` 按名称引用项目里的文件。', '在代码阅读器里按 `Cmd+F` 查找、`Cmd+G` 跳转到行、`Cmd+Shift+F` 搜索整个仓库。', '在「设置 → 常规」启用命令面板后，按 `⌘K` 打开。'],
-            en: ['Type `/` for commands, skills and enabled workflows, such as `/compact` to shorten the context or `/goal` to set a goal.', 'Type `@` to mention a project file by name.', 'In the code reader, `Cmd+F` finds, `Cmd+G` goes to a line and `Cmd+Shift+F` searches the repository.', 'Turn on the command palette in Settings → General, then press `⌘K`.'],
+            zh: ['键入 `/` 列出命令、技能和已启用的工作流，例如 `/compact` 压缩上下文、`/goal` 设定会话目标。', '键入 `@` 按名称引用项目里的文件。', '在会话里按 `Mod+F` 搜索消息、`Mod+P` 打开文件、`Mod+Shift+F` 搜索整个仓库。', '在代码阅读器里按 `Mod+F` 查找、`Mod+G` 跳转到行。', '在「设置 → 常规」启用命令面板后，浏览器里按 `Mod+Alt+K`，桌面应用里按 `Mod+K`。'],
+            en: ['Type `/` for commands, skills and enabled workflows, such as `/compact` to shorten the context or `/goal` to set a goal.', 'Type `@` to mention a project file by name.', 'In a session, `Mod+F` searches messages, `Mod+P` opens a file and `Mod+Shift+F` searches the repository.', 'In the code reader, `Mod+F` finds and `Mod+G` goes to a line.', 'Turn on the command palette in Settings → General, then press `Mod+Alt+K` in a browser or `Mod+K` in the desktop app.'],
         },
-        tips: { zh: ['Windows 和 Linux 上用 `Ctrl` 代替 `Cmd`。'], en: ['On Windows and Linux, use `Ctrl` instead of `Cmd`.'] },
     },
     // ── Teamwork & autonomy ──────────────────────────────────────────────────
     {
@@ -141,7 +188,7 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         tips: { zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。'], en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.'] },
     },
     {
-        id: 'autopilot', category: 'autonomy', audience: 'all', icon: 'paper-plane-outline', action: 'missions',
+        id: 'autopilot', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'paper-plane-outline', action: 'missions',
         title: { zh: '自主推进（Autopilot）', en: 'Autopilot' },
         summary: { zh: '给出目标和预算，Agent 会在当前会话里一轮轮推进，遇到高风险操作会停下来等你批准。', en: 'Give a goal and a budget. The agent keeps going in this session and stops for your approval before risky actions.' },
         steps: {
@@ -164,12 +211,12 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.'] },
     },
     {
-        id: 'review-queue', category: 'autonomy', audience: 'all', icon: 'file-tray-full-outline', action: 'review_queue',
-        title: { zh: '跨会话审查队列', en: 'Review queue' },
-        summary: { zh: '把各个会话里等你决定的事集中到一处。', en: 'One place for everything that waits for your decision across sessions.' },
+        id: 'review-queue', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'file-tray-full-outline', action: 'review_queue',
+        title: { zh: '随时审查与审批', en: 'Review and approve anywhere' },
+        summary: { zh: '审查队列把各个会话里等你决定的事集中到一处，手机上也能处理。', en: 'The review queue gathers everything that waits for your decision, on your phone too.' },
         steps: {
-            zh: ['点侧栏顶部的收件箱按钮，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
-            en: ['Press the tray at the top of the sidebar. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
+            zh: ['点侧栏或手机会话抽屉顶部的收件箱按钮，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
+            en: ['Press the tray at the top of the sidebar, or of the session drawer on a phone. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
         },
     },
     {
@@ -183,14 +230,14 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
     },
     // ── Devices & extensions ─────────────────────────────────────────────────
     {
-        id: 'personal-computer', category: 'devices', audience: 'all', icon: 'laptop-outline', action: 'connect_pc',
-        title: { zh: '连接个人电脑与增强组件', en: 'Connect your computer and Companion' },
-        summary: { zh: '绑定自己的电脑后，会话可以在那里读写文件、装软件、跑命令，不影响共用主机。', en: 'Link your own computer so sessions can work with its files and tools without touching the shared host.' },
+        id: 'personal-computer', category: 'devices', audience: 'all', formFactor: 'desktop', icon: 'laptop-outline', action: 'connect_pc',
+        title: { zh: '管理已绑定的电脑', en: 'Manage your bound PCs' },
+        summary: { zh: '绑定之后，在这里检查连接、更新增强组件，并决定 Agent 在你的电脑上能做什么。', en: 'Once a PC is bound, check its connection, update Companion and decide what agents may do on it.' },
         steps: {
-            zh: ['打开连接向导，给电脑起一个名字，例如 `my-pc`。', '复制向导给出的命令，在那台电脑上运行一次。', '回到向导点测试，通过后就能在会话里按名字使用。', '需要更快的文件访问或桌面操作时，再安装 Yulor Companion 增强组件。'],
-            en: ['Open the guide and name the computer, for example `my-pc`.', 'Copy the command it shows and run it once on that computer.', 'Return and press test. Sessions can then use the computer by name.', 'For faster file access or desktop control, also install Yulor Companion.'],
+            zh: ['打开已绑电脑列表，点检测查看 SSH 和增强组件是否正常。', '在安全策略里选择严格防护、只读审阅或自由模式，也可以逐项开关命令、写文件、桌面和剪贴板。', '在操作审计里查看最近执行和被拦截的动作。', '增强组件有新版本时，在同一处升级。'],
+            en: ['Open the list of bound PCs and run a check to see whether SSH and Companion work.', 'Choose Strict guard, Read-only or Unrestricted, or switch commands, file writes, desktop and clipboard one by one.', 'Read the audit log for recent and blocked actions.', 'Update Companion in the same place when a new version is out.'],
         },
-        tips: { zh: ['只连接你自己的电脑，两台设备需要在同一局域网。', '可以绑定多台电脑，用名字区分。'], en: ['Only link computers of your own, on the same local network.', 'You can link several and tell them apart by name.'] },
+        tips: { zh: ['可以绑定多台电脑，用名字区分。', '想先停一下，在那台电脑上新建 `~/.yulor-companion/paused` 文件，删除后恢复。'], en: ['You can bind several PCs and tell them apart by name.', 'To pause, create the file `~/.yulor-companion/paused` on that PC. Delete it to resume.'] },
     },
     {
         id: 'marketplace', category: 'devices', audience: 'all', icon: 'storefront-outline', action: 'marketplace',
@@ -213,12 +260,12 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         tips: { zh: ['不要让 Agent 记住密码、令牌等敏感信息。'], en: ['Never ask the agent to remember passwords or tokens.'] },
     },
     {
-        id: 'push', category: 'devices', audience: 'all', icon: 'notifications-outline', action: 'notifications',
+        id: 'push', category: 'devices', audience: 'all', formFactor: 'phone', icon: 'notifications-outline', action: 'notifications',
         title: { zh: '手机推送通知', en: 'Phone notifications' },
-        summary: { zh: '需要审批或回答问题时，手机会收到系统通知。', en: 'Your phone tells you when a session needs an approval or an answer.' },
+        summary: { zh: '需要审批或回答问题时，手机和电脑都能收到系统通知。', en: 'Your phone or computer tells you when a session needs an approval or an answer.' },
         steps: {
-            zh: ['iPhone 用 Safari 打开 Yulor，点分享，选「添加到主屏幕」。', '从主屏幕图标打开，进入「设置 → 常规」，开启本设备通知并允许系统权限。', '点「发送测试通知」，确认能收到。'],
-            en: ['On an iPhone, open Yulor in Safari, press Share and choose Add to Home Screen.', 'Open it from the Home Screen, go to Settings → General, turn on notifications for this device and allow them.', 'Send a test notification to make sure it arrives.'],
+            zh: ['iPhone：用 Safari 打开 Yulor，点分享，选「添加到主屏幕」，再从主屏幕图标打开。', '安卓：用 Chrome 打开 Yulor，在菜单里选「添加到主屏幕」或「安装应用」。', '电脑：macOS、Windows 和 Linux 上，用 Chrome、Edge 等浏览器打开即可。', '进入「设置 → 常规」开启本设备通知并允许系统权限，再点「发送测试通知」确认。'],
+            en: ['iPhone: open Yulor in Safari, press Share, choose Add to Home Screen, then open it from there.', 'Android: open Yulor in Chrome and choose Add to Home screen or Install app from the menu.', 'Computer: on macOS, Windows and Linux, open it in a browser such as Chrome or Edge.', 'Go to Settings → General, turn on notifications for this device, allow them, and send a test.'],
         },
         tips: { zh: ['iPhone 需要 iOS 16.4 或更高版本，并且必须从主屏幕图标打开。', '推送需要受信任的 HTTPS 地址。', '之前拒绝过权限的，要到系统设置里重新允许。'], en: ['iPhones need iOS 16.4 or later, and Yulor must be opened from the Home Screen.', 'Notifications need a trusted HTTPS address.', 'If you once refused permission, allow it again in the system settings.'] },
     },
@@ -313,11 +360,65 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '宿主机与在线升级', en: 'Hosts and updates' },
         summary: { zh: '查看每台主机的状态，在线升级 Agent 和引擎。', en: 'Check each host and update its agent and engines online.' },
         steps: {
-            zh: ['在「设置 → 设备与 Agent 升级」查看主机是否在线、版本和资源余量。', '有新版本时点「一键升级」，按提示完成。', '运行中的会话会平稳交接，不需要手动停止。', '主机离线时，到那台机器上确认后台服务是否在运行。'],
-            en: ['Settings → Devices and agent upgrades shows whether each host is online, its version and free resources.', 'When an update is available, press Upgrade and follow the steps.', 'Running sessions are handed over. You do not need to stop them.', 'If a host is offline, check on that machine that the background service is running.'],
+            zh: ['在「设置 → 设备与 Agent 升级」查看主机是否在线、版本和资源余量。', '有新版本时点「一键升级」，按提示完成。', '运行中的会话会平稳交接，不需要手动停止。'],
+            en: ['Settings → Devices and agent upgrades shows whether each host is online, its version and free resources.', 'When an update is available, press Upgrade and follow the steps.', 'Running sessions are handed over. You do not need to stop them.'],
+        },
+        byOs: {
+            macos: { steps: { zh: ['主机离线时，在那台机器上检查 `launchd` 服务：`launchctl list | grep com.yulor.agent`。'], en: ['If a host is offline, check its `launchd` service: `launchctl list | grep com.yulor.agent`.'] } },
+            windows: { steps: { zh: ['主机离线时，在那台机器的「任务计划程序」里检查 `YulorAgentDaemon` 任务是否在运行。'], en: ['If a host is offline, check in its Task Scheduler that the scheduled task `YulorAgentDaemon` is running.'] } },
+            linux: { steps: { zh: ['主机离线时，在那台机器上检查 `systemd` 服务：`systemctl --user status yulor-agent`。'], en: ['If a host is offline, check its `systemd` service: `systemctl --user status yulor-agent`.'] } },
         },
     },
 ];
+
+/** The reader's desktop system; null on phones, tablets and anything unknown. */
+export function detectWikiOs(nav: { userAgent?: string; platform?: string; maxTouchPoints?: number; userAgentData?: { platform?: string } } | undefined): WikiOs | null {
+    const agent = nav?.userAgent ?? '';
+    // Android calls itself Linux, and an iPad calls itself a Mac.
+    if (/Android|iPhone|iPad|iPod/i.test(agent) || (/^Mac/.test(nav?.platform ?? '') && (nav?.maxTouchPoints ?? 0) > 1)) return null;
+    const platform = nav?.userAgentData?.platform || nav?.platform || agent;
+    return /mac/i.test(platform) ? 'macos' : /win/i.test(platform) ? 'windows' : /linux|x11/i.test(platform) ? 'linux' : null;
+}
+
+export const WIKI_OS_OPTIONS: ReadonlyArray<{ value: WikiOs; label: string }> = [
+    { value: 'macos', label: 'macOS' },
+    { value: 'windows', label: 'Windows' },
+    { value: 'linux', label: 'Linux' },
+];
+
+/** Writes `Mod+Shift+F` the way the rest of the app does: ⇧⌘F on a Mac, Ctrl+Shift+F elsewhere. */
+export const resolveWikiKeys = (text: string, os: WikiOs): string =>
+    text.replace(/Mod\+((?:(?:Alt|Shift)\+)*)([A-Z])/g, (_, extra: string, key: string) => formatShortcutChord(os === 'macos' ? 'meta' : 'control', {
+        key: key.toLowerCase(), code: `Key${key}`, keyLabel: key, altKey: extra.includes('Alt'), shiftKey: extra.includes('Shift'),
+    }));
+
+/** The steps and tips one reader sees. */
+export function resolveWikiArticle(article: WikiArticle, { zh, os, phone }: { zh: boolean; os: WikiOs; phone: boolean }): { steps: string[]; tips: string[] } {
+    const read = (...parts: Array<WikiSteps | undefined>) => parts.flatMap((part) => (zh ? part?.zh : part?.en) ?? []).map((text) => resolveWikiKeys(text, os));
+    const own = article.byOs?.[os];
+    return { steps: read(article.steps, own?.steps), tips: read(own?.tips, article.tips, phone ? undefined : article.desktopTips) };
+}
+
+/** Whether the article reads differently on another system. */
+export function isWikiOsAware(article: WikiArticle, phone: boolean): boolean {
+    return Boolean(article.byOs) || [article.steps, article.tips, phone ? undefined : article.desktopTips].some((part) => part?.en.some((text) => text.includes('Mod+')));
+}
+
+/**
+ * One category as it is laid out. On a phone, what a phone is good for comes first (and all of it
+ * opens the guide), and what needs a computer is folded at the end.
+ */
+export function arrangeWikiCategory(articles: readonly WikiArticle[], category: WikiCategory, phone: boolean): { first: WikiArticle[]; main: WikiArticle[]; folded: WikiArticle[] } {
+    const own = articles.filter((article) => article.category === category);
+    if (!phone) return { first: [], main: own, folded: [] };
+    const forPhone = articles.filter((article) => article.formFactor === 'phone' && (category === 'quickstart' || article.category === category));
+    return {
+        // Notifications first: without them nobody knows that something waits.
+        first: [...forPhone].sort((a, b) => Number(b.id === 'push') - Number(a.id === 'push') || Number(b.id === 'review-queue') - Number(a.id === 'review-queue')),
+        main: own.filter((article) => !article.formFactor),
+        folded: own.filter((article) => article.formFactor === 'desktop'),
+    };
+}
 
 export type WikiRole = 'member' | 'co_admin' | 'admin' | 'owner';
 
@@ -365,7 +466,8 @@ export function searchWikiArticles(articles: readonly WikiArticle[], query: stri
     const pick = (text: WikiText) => (zh ? text.zh : text.en).toLowerCase();
     const hits = articles.map((article) => {
         const title = pick(article.title);
-        const steps = [...(zh ? article.steps.zh : article.steps.en), ...((zh ? article.tips?.zh : article.tips?.en) ?? [])];
+        // Whatever system is showing, `systemctl` or `Ctrl+P` finds its article.
+        const steps = WIKI_OS_OPTIONS.flatMap(({ value }) => Object.values(resolveWikiArticle(article, { zh, os: value, phone: false })).flat());
         const all = [title, pick(article.summary), ...steps].join('\n').toLowerCase();
         return { article, found: words.every((word) => all.includes(word)), inTitle: words.every((word) => title.includes(word)) };
     }).filter((hit) => hit.found);

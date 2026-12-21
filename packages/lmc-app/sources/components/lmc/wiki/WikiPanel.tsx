@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
+import { openImagePreview } from '@/components/ImagePreviewModal';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
@@ -19,22 +20,31 @@ import { openReflectDialog } from '../ReflectDialog';
 import { openReviewQueueDialog } from '../ReviewQueueDialog';
 import { openMissionsHub, openScheduledRoutines } from '../ScheduledRoutinesDialog';
 import { openLmcSettings } from '../settings/LmcSettingsDialog';
+import { SettingsSegmentedControl } from '../settings/settingsPrimitives';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { openUsage } from '../UsageDialog';
+import { openYulorTierDialog } from '../YulorTierDialog';
 import {
     WIKI_ACTION_LABELS,
     WIKI_ARTICLES,
     WIKI_CATEGORIES,
+    WIKI_OS_OPTIONS,
+    arrangeWikiCategory,
+    detectWikiOs,
     filterWikiArticles,
     groupWikiCapabilities,
+    isWikiOsAware,
+    resolveWikiArticle,
     resolveWikiPermissions,
     searchWikiArticles,
     type WikiActionKey,
     type WikiArticle,
     type WikiCategory,
+    type WikiOs,
     type WikiRole,
     type WikiText,
 } from './wikiCatalog';
+import { WIKI_SHOTS, type WikiShot } from './wikiShots';
 
 /** Below this the categories move from a side column to a row of chips. */
 const WIDE_BREAKPOINT = 720;
@@ -108,8 +118,45 @@ function JumpButton({ label, onPress, testID }: { label: string; onPress: () => 
     );
 }
 
-function ArticleCard({ article, expanded, onToggle, onAction, onLayoutY }: {
+/** Remembered while the app is open, so the guide does not forget a choice when it is closed. */
+let pickedOs: WikiOs | null = null;
+
+function shotUri(image: WikiShot['light']): string {
+    if (typeof image === 'string') return image;
+    return typeof image === 'object' ? image.uri : Image.resolveAssetSource(image)?.uri ?? '';
+}
+
+/** A small picture beside the text; pressing it opens the full size. */
+function ShotThumbnail({ id, shot, wide }: { id: string; shot: WikiShot; wide: boolean }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const zh = useZh();
+    const caption = zh ? shot.caption.zh : shot.caption.en;
+    const uri = shotUri(theme.dark ? shot.dark : shot.light);
+    return (
+        <Pressable
+            testID={`wiki-shot-${id}`}
+            accessibilityRole="imagebutton"
+            accessibilityLabel={zh ? `查看大图：${caption}` : `View larger: ${caption}`}
+            onPress={() => openImagePreview(uri, caption)}
+            style={({ pressed }) => ({ width: wide ? 248 : 216, maxWidth: '100%', flexShrink: 0, alignSelf: 'flex-start', gap: 6, borderRadius: uiRadius.control, opacity: pressed ? 0.8 : 1 })}
+        >
+            <View style={{ width: '100%', aspectRatio: 16 / 10, borderRadius: uiRadius.control, borderWidth: 1, borderColor: colors.border, overflow: 'hidden', backgroundColor: colors.subtle }}>
+                <Image source={{ uri }} accessibilityIgnoresInvertColors resizeMode="cover" style={{ width: '100%', height: '100%' }} />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Ionicons name="expand-outline" size={12} color={theme.colors.textSecondary} />
+                <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{caption}</Text>
+            </View>
+        </Pressable>
+    );
+}
+
+function ArticleCard({ article, os, wide, phone, expanded, onToggle, onAction, onLayoutY }: {
     article: WikiArticle;
+    os: WikiOs;
+    wide: boolean;
+    phone: boolean;
     expanded: boolean;
     /** Absent where every card is open anyway. */
     onToggle?: () => void;
@@ -120,22 +167,32 @@ function ArticleCard({ article, expanded, onToggle, onAction, onLayoutY }: {
     const colors = lmcColors(theme);
     const zh = useZh();
     const pick = (text: WikiText) => (zh ? text.zh : text.en);
-    const tips = (zh ? article.tips?.zh : article.tips?.en) ?? [];
+    const { steps, tips } = resolveWikiArticle(article, { zh, os, phone });
+    const shot = WIKI_SHOTS[article.id];
+    const thumbnail = shot ? <ShotThumbnail id={article.id} shot={shot} wide={wide} /> : null;
     const heading = (
         <>
             <View style={{ width: 32, height: 32, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.subtle }}>
                 <Ionicons name={article.icon} size={17} color={colors.brandInk} />
             </View>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text accessibilityRole="header" style={{ ...uiFont.chat, color: theme.colors.text, ...Typography.default('semiBold') }}>{pick(article.title)}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: uiSpace.sm }}>
+                    <Text accessibilityRole="header" style={{ ...uiFont.chat, color: theme.colors.text, ...Typography.default('semiBold') }}>{pick(article.title)}</Text>
+                    {phone && article.formFactor === 'desktop' ? (
+                        <View testID={`wiki-desktop-badge-${article.id}`} style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: uiRadius.pill, backgroundColor: colors.subtle }}>
+                            <Text style={{ ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{zh ? '电脑端' : 'Computer'}</Text>
+                        </View>
+                    ) : null}
+                </View>
                 <Text style={{ ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>{pick(article.summary).replace(/`/g, '')}</Text>
             </View>
         </>
     );
-    const body = (
-        <View style={{ gap: uiSpace.md, paddingHorizontal: uiSpace.lg, paddingBottom: uiSpace.lg }}>
+    const text = (
+        <View style={{ gap: uiSpace.md, ...(wide ? { flex: 1, minWidth: 0 } : {}) }}>
+            {wide ? null : thumbnail}
             <View style={{ gap: uiSpace.sm }}>
-                {(zh ? article.steps.zh : article.steps.en).map((step, index) => (
+                {steps.map((step, index) => (
                     <View key={index} style={{ flexDirection: 'row', gap: 10 }}>
                         <Text style={{ width: 16, textAlign: 'right', ...uiFont.body, color: colors.tertiary, ...Typography.mono() }}>{index + 1}</Text>
                         <GuideText text={step} color={theme.colors.text} />
@@ -153,6 +210,12 @@ function ArticleCard({ article, expanded, onToggle, onAction, onLayoutY }: {
                 </View>
             ) : null}
             {article.action ? <JumpButton testID={`wiki-action-${article.id}`} label={pick(WIKI_ACTION_LABELS[article.action])} onPress={() => onAction(article.action!)} /> : null}
+        </View>
+    );
+    const body = (
+        <View style={{ flexDirection: wide ? 'row' : 'column', gap: uiSpace.xl, paddingHorizontal: uiSpace.lg, paddingBottom: uiSpace.lg }}>
+            {text}
+            {wide ? thumbnail : null}
         </View>
     );
     const row = { flexDirection: 'row', alignItems: 'flex-start', gap: uiSpace.md, padding: uiSpace.lg } as const;
@@ -205,6 +268,7 @@ function MyCapabilities({ onOpenMarketplace }: { onOpenMarketplace: () => void }
     return (
         <View testID="wiki-capabilities" style={{ gap: uiSpace.md }}>
             <Text style={secondary}>{zh ? '根据你的账号和所在部门实时显示。已开启的会在会话中直接可用，其余可以在能力市场里开启。' : 'Live for your account and department. What is on works in your sessions right away; turn on the rest in the Marketplace.'}</Text>
+            <JumpButton testID="wiki-open-marketplace" label={zh ? WIKI_ACTION_LABELS.marketplace.zh : WIKI_ACTION_LABELS.marketplace.en} onPress={onOpenMarketplace} />
             {!data ? (
                 <Text testID="wiki-capabilities-status" style={secondary}>{error ? (zh ? '暂时读不到能力列表，可以直接打开能力市场查看。' : 'The list is not available right now. Open the Marketplace instead.') : (zh ? '正在读取…' : 'Loading…')}</Text>
             ) : groups.map((group) => (
@@ -218,7 +282,6 @@ function MyCapabilities({ onOpenMarketplace }: { onOpenMarketplace: () => void }
                     {group.enabled.length + group.available.length === 0 ? <Text style={secondary}>{zh ? '暂时没有对你开放的项目' : 'Nothing is open to you here yet'}</Text> : null}
                 </View>
             ))}
-            <JumpButton testID="wiki-open-marketplace" label={zh ? WIKI_ACTION_LABELS.marketplace.zh : WIKI_ACTION_LABELS.marketplace.en} onPress={onOpenMarketplace} />
         </View>
     );
 }
@@ -230,6 +293,9 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     const router = useRouter();
     const permissions = useWikiPermissions();
     const wide = useWindowDimensions().width >= WIDE_BREAKPOINT;
+    const phone = !wide || Platform.OS !== 'web';
+    const [os, setOs] = React.useState<WikiOs>(() => pickedOs ?? detectWikiOs(typeof navigator === 'undefined' ? undefined : navigator) ?? 'windows');
+    const [unfolded, setUnfolded] = React.useState<Partial<Record<Section, boolean>>>({});
     const articles = React.useMemo(() => filterWikiArticles(WIKI_ARTICLES, permissions), [permissions]);
     const initial = React.useMemo(() => articles.find((article) => article.id === initialArticleId), [articles, initialArticleId]);
     const [chosen, setChosen] = React.useState<Section | null>(null);
@@ -249,7 +315,12 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     const wanted = chosen ?? initial?.category ?? 'quickstart';
     const section = sections.some(({ key }) => key === wanted) ? wanted : 'quickstart';
     const searching = query.trim().length > 0;
-    const shown = searching ? searchWikiArticles(articles, query, zh) : articles.filter((article) => article.category === section);
+    const { first, main, folded } = searching ? { first: [], main: searchWikiArticles(articles, query, zh), folded: [] }
+        : section === 'capabilities' ? { first: [], main: [], folded: [] }
+            : arrangeWikiCategory(articles, section, phone);
+    // Someone sent straight to a folded article finds it open.
+    const unfold = unfolded[section] ?? folded.some((article) => article.id === initial?.id);
+    const osAware = [...first, ...main, ...(unfold ? folded : [])].some((article) => isWikiOsAware(article, phone));
     const label = (text: WikiText) => (zh ? text.zh : text.en);
 
     const chipX = React.useRef<Partial<Record<Section, number>>>({});
@@ -274,6 +345,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             missions: openMissionsHub,
             review_queue: openReviewQueueDialog,
             reflect: openReflectDialog,
+            tier: openYulorTierDialog,
             connect_pc: () => openLanSshGuide(),
             usage: openUsage,
             members: () => openLmcSettings('members'),
@@ -329,6 +401,24 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     });
 
     const current = sections.find(({ key }) => key === section)!;
+    const card = (article: WikiArticle) => (
+        <ArticleCard
+            key={article.id}
+            article={article}
+            os={os}
+            wide={wide}
+            phone={phone}
+            expanded={wide || (open[article.id] ?? article.id === initial?.id)}
+            onToggle={wide ? undefined : () => setOpen((state) => ({ ...state, [article.id]: !(state[article.id] ?? article.id === initial?.id) }))}
+            onAction={jump}
+            onLayoutY={article.id === initial?.id ? (y) => {
+                if (jumped.current) return;
+                jumped.current = true;
+                scrollRef.current?.scrollTo({ y: Math.max(0, y - uiSpace.md), animated: false });
+            } : undefined}
+        />
+    );
+    const groupLabel = (text: string) => <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{text}</Text>;
     return (
         <View testID="wiki-panel" style={{ flex: 1, minHeight: 0, flexDirection: wide ? 'row' : 'column' }}>
             {wide ? (
@@ -349,24 +439,35 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                 style={[{ flex: 1, minWidth: 0, minHeight: 0 }, Platform.OS === 'web' && uiStableGutter]}
                 contentContainerStyle={{ gap: uiSpace.md, padding: wide ? uiSpace.xl : uiSpace.md, paddingBottom: uiSpace.xl }}
             >
-                <Text accessibilityRole="header" style={{ ...uiFont.title, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                    {searching ? (zh ? `找到 ${shown.length} 篇` : `${shown.length} ${shown.length === 1 ? 'result' : 'results'}`) : label(current.label)}
-                </Text>
-                {!searching && section === 'capabilities' ? <MyCapabilities onOpenMarketplace={() => jump('marketplace')} /> : shown.map((article) => (
-                    <ArticleCard
-                        key={article.id}
-                        article={article}
-                        expanded={wide || (open[article.id] ?? article.id === initial?.id)}
-                        onToggle={wide ? undefined : () => setOpen((state) => ({ ...state, [article.id]: !(state[article.id] ?? article.id === initial?.id) }))}
-                        onAction={jump}
-                        onLayoutY={article.id === initial?.id ? (y) => {
-                            if (jumped.current) return;
-                            jumped.current = true;
-                            scrollRef.current?.scrollTo({ y: Math.max(0, y - uiSpace.md), animated: false });
-                        } : undefined}
-                    />
-                ))}
-                {searching && shown.length === 0 ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: uiSpace.sm, minHeight: uiHeight.md }}>
+                    <Text accessibilityRole="header" style={{ ...uiFont.title, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        {searching ? (zh ? `找到 ${main.length} 篇` : `${main.length} ${main.length === 1 ? 'result' : 'results'}`) : label(current.label)}
+                    </Text>
+                    {osAware ? <SettingsSegmentedControl testID="wiki-os" testIDPrefix="wiki-os" size="sm" value={os} options={WIKI_OS_OPTIONS} onChange={(next) => { pickedOs = next; setOs(next); }} /> : null}
+                </View>
+                {!searching && section === 'capabilities' ? <MyCapabilities onOpenMarketplace={() => jump('marketplace')} /> : null}
+                {first.length > 0 && main.length > 0 ? groupLabel(zh ? '手机上常用' : 'Best on your phone') : null}
+                {first.map(card)}
+                {first.length > 0 && main.length > 0 ? groupLabel(zh ? '其他功能' : 'Everything else') : null}
+                {main.map(card)}
+                {folded.length > 0 ? (
+                    <Pressable
+                        testID="wiki-desktop-fold"
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: unfold }}
+                        aria-expanded={unfold}
+                        onPress={() => setUnfolded((state) => ({ ...state, [section]: !unfold }))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: uiHeight.lg, paddingHorizontal: uiSpace.lg, borderRadius: uiRadius.control, backgroundColor: colors.subtle }}
+                    >
+                        <Ionicons name="desktop-outline" size={15} color={theme.colors.textSecondary} />
+                        <Text style={{ flex: 1, ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            {zh ? `${unfold ? '收起' : '展开'}电脑端操作指引（${folded.length} 篇）` : `${unfold ? 'Hide' : 'Show'} guides for a computer (${folded.length})`}
+                        </Text>
+                        <SmoothChevron expanded={unfold} mode="forward-down" size={16} color={theme.colors.textSecondary} />
+                    </Pressable>
+                ) : null}
+                {unfold ? folded.map(card) : null}
+                {searching && main.length === 0 ? (
                     <Text testID="wiki-no-results" style={{ ...uiFont.bodySm, color: theme.colors.textSecondary }}>{zh ? '没有找到相关内容，换个词试试。' : 'Nothing matches. Try another word.'}</Text>
                 ) : null}
             </ScrollView>

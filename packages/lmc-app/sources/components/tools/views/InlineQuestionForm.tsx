@@ -1,7 +1,8 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { InteractionTouchableOpacity as TouchableOpacity } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -189,14 +190,7 @@ export const InlineQuestionForm = React.memo<InlineQuestionFormProps>((props) =>
                             disabled={!allQuestionsAnswered || isSubmitting}
                             activeOpacity={0.7}
                         >
-                            {isSubmitting ? (
-                                <ActivityIndicator
-                                    size="small"
-                                    color={Platform.select({ web: theme.colors.button.primary.tint, default: theme.colors.text })}
-                                />
-                            ) : (
-                                <Text style={styles.submitButtonText}>{t('tools.askUserQuestion.submit')}</Text>
-                            )}
+                            <BusySlot busy={isSubmitting} color={Platform.select({ web: theme.colors.button.primary.tint, default: theme.colors.text })}><Text style={styles.submitButtonText}>{t('tools.askUserQuestion.submit')}</Text></BusySlot>
                         </TouchableOpacity>
                     </View>
                 )}

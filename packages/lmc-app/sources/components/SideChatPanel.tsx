@@ -1,7 +1,8 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { View, Platform, ActivityIndicator, ScrollView, useWindowDimensions } from 'react-native';
+import { View, Platform, ScrollView, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -197,17 +198,8 @@ const SideChatEmptyState = React.memo(function SideChatEmptyState({
                     (creating || !canStart) && styles.startButtonDisabled,
                 ]}
             >
-                {creating ? (
-                    <>
-                        <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
-                        <Text style={styles.startButtonText}>{t('sideChat.creating')}</Text>
-                    </>
-                ) : (
-                    <>
-                        <Octicons name="plus" size={14} color={theme.colors.button.primary.tint} />
-                        <Text style={styles.startButtonText}>{t('sideChat.startButton')}</Text>
-                    </>
-                )}
+                <BusySlot busy={creating} color={theme.colors.button.primary.tint}><Octicons name="plus" size={14} color={theme.colors.button.primary.tint} /></BusySlot>
+                <Text style={styles.startButtonText}>{t('sideChat.startButton')}</Text>
             </Pressable>
             {!canStart && (
                 <Text style={styles.unavailableHint}>{t('sideChat.unavailable')}</Text>

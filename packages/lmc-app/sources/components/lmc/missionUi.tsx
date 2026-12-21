@@ -1,9 +1,10 @@
 /** Small presentational pieces shared by the mission dashboard, approval card and voice settings. */
 import * as React from 'react';
-import { ActivityIndicator, Platform, TextInput, View, type TextInputProps } from 'react-native';
+import { Platform, TextInput, View, type TextInputProps } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors, touchTarget, uiFont, uiRadius, uiTones, type UiTone } from '@/components/ui/tokens';
@@ -30,6 +31,7 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, disabl
             : kind === 'danger' ? danger.fg : theme.colors.text;
     const border = kind === 'secondary' ? colors.border : kind === 'danger' ? danger.border : fill;
     const blocked = Boolean(disabled || busy);
+    const text = <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: ink, ...Typography.default('semiBold') }}>{label}</Text>;
     return (
         <Pressable
             testID={testID}
@@ -54,10 +56,8 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, disabl
                 opacity: blocked ? 0.45 : pressed ? 0.82 : 1,
             })}
         >
-            {busy
-                ? <ActivityIndicator size="small" color={ink} />
-                : icon ? <Ionicons name={icon} size={15} color={ink} /> : null}
-            <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: ink, ...Typography.default('semiBold') }}>{label}</Text>
+            {icon ? <BusySlot busy={Boolean(busy)} color={ink}><Ionicons name={icon} size={15} color={ink} /></BusySlot> : null}
+            {icon ? text : <BusySlot busy={Boolean(busy)} color={ink}>{text}</BusySlot>}
         </Pressable>
     );
 }

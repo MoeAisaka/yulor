@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, ActivityIndicator, Platform, ScrollView, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
@@ -637,16 +638,12 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                                 opacity: sendingComments ? 0.6 : 1,
                             }}
                         >
-                            {sendingComments ? (
-                                <ActivityIndicator size="small" color={colors.onBrand} />
-                            ) : (
-                                <>
-                                    <Ionicons name="send-outline" size={14} color={colors.onBrand} />
-                                    <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: colors.onBrand }}>
-                                        {t('lmc.workspace.diffSendDirect', { count: comments.length })}
-                                    </Text>
-                                </>
-                            )}
+                            <BusySlot busy={sendingComments} color={colors.onBrand} gap={6}>
+                                <Ionicons name="send-outline" size={14} color={colors.onBrand} />
+                                <Text style={{ ...Typography.default('semiBold'), fontSize: 13, color: colors.onBrand }}>
+                                    {t('lmc.workspace.diffSendDirect', { count: comments.length })}
+                                </Text>
+                            </BusySlot>
                         </Pressable>
                     </View>
                 </View>

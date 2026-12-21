@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, ScrollView, TextInput, View } from 'react-
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
@@ -197,9 +198,7 @@ export function MarketplaceAudienceModal({ visible, itemName, audience, options,
                             onPress={() => void save()}
                             style={({ pressed }) => ({ minWidth: 72, height: uiHeight.md, paddingHorizontal: uiSpace.lg, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: !canSave ? 0.45 : pressed ? 0.85 : 1 })}
                         >
-                            {saving
-                                ? <ActivityIndicator size="small" color={colors.onBrand} />
-                                : <Text style={{ ...uiFont.bodySm, color: colors.onBrand, ...Typography.default('semiBold') }}>{zh ? '保存' : 'Save'}</Text>}
+                            <BusySlot busy={saving} color={colors.onBrand}><Text style={{ ...uiFont.bodySm, color: colors.onBrand, ...Typography.default('semiBold') }}>{zh ? '保存' : 'Save'}</Text></BusySlot>
                         </Pressable>
                     </View>
                 </>

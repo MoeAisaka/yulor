@@ -1,7 +1,8 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSettingMutable, useSession, useSessionMessages } from '@/sync/storage';
@@ -184,9 +185,7 @@ function SwitchCard({ sessionId, progress, active, host, onDismissFailed }: { se
                         onPress={cancel}
                         style={({ pressed }) => [styles.cancel, { borderColor: colors.border, opacity: cancelling ? 0.6 : pressed ? 0.7 : 1 }]}
                     >
-                        {cancelling
-                            ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                            : <Text style={[styles.cancelLabel, { color: theme.colors.text }]}>{t('lmc.engineSwitch.cancel')}</Text>}
+                        <BusySlot busy={cancelling} color={theme.colors.textSecondary}><Text style={[styles.cancelLabel, { color: theme.colors.text }]}>{t('lmc.engineSwitch.cancel')}</Text></BusySlot>
                     </Pressable>
                 </View>
             )}
@@ -213,9 +212,7 @@ function SwitchCard({ sessionId, progress, active, host, onDismissFailed }: { se
                         onPress={retry}
                         style={({ pressed }) => [styles.retry, { backgroundColor: colors.brand, opacity: retrying ? 0.6 : pressed ? 0.85 : 1 }]}
                     >
-                        {retrying
-                            ? <ActivityIndicator size="small" color={colors.onBrand} />
-                            : <Text style={[styles.retryLabel, { color: colors.onBrand }]}>{t('lmc.engineSwitch.retry')}</Text>}
+                        <BusySlot busy={retrying} color={colors.onBrand}><Text style={[styles.retryLabel, { color: colors.onBrand }]}>{t('lmc.engineSwitch.retry')}</Text></BusySlot>
                     </Pressable>
                 </View>
             )}

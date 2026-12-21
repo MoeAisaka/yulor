@@ -2,6 +2,7 @@ import { textActionFrame } from '@/components/interactionGeometry';
 import React from 'react';
 import { Platform, View, ScrollView, ActivityIndicator } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { useUnistyles } from 'react-native-unistyles';
 import { randomUUID } from 'expo-crypto';
 import { Text } from '@/components/StyledText';
@@ -75,7 +76,7 @@ function SharedDevicesDialog({ onCreated, onClose }: { onCreated: (id: string) =
                     <Text numberOfLines={1} style={{ ...dialogButtonTokens(theme).text, fontWeight: '600' }}>{t('common.cancel')}</Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" disabled={!selected || busy} onPress={() => void create()} style={({ pressed }) => ({ ...dialogButtonTokens(theme).baseButton, ...dialogButtonTokens(theme).primaryButton, opacity: !selected || busy ? 0.45 : pressed ? 0.84 : 1 })}>
-                    {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text numberOfLines={1} style={{ ...dialogButtonTokens(theme).text, fontWeight: '600' }}>{t('lmc.sharing.createPrivateSession')}</Text>}
+                    <BusySlot busy={busy} color="#FFFFFF"><Text numberOfLines={1} style={{ ...dialogButtonTokens(theme).text, fontWeight: '600' }}>{t('lmc.sharing.createPrivateSession')}</Text></BusySlot>
                 </Pressable>
             </View>
         </ScrollView>

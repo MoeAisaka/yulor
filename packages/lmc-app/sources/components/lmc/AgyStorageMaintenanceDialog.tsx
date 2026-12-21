@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -478,20 +479,18 @@ export function AgyStorageMaintenanceDialog({
                                     onPress={handlePreviewCompact}
                                     style={({ pressed }) => [actionButtonStyle('secondary', isBusy), { opacity: isBusy ? 0.5 : pressed ? 0.72 : 1 }]}
                                 >
-                                    {busyAction === 'compact-preview' && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <BusySlot busy={busyAction === 'compact-preview'} color={theme.colors.textSecondary}><Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {zh ? '预览可压缩项' : 'Preview'}
-                                    </Text>
+                                    </Text></BusySlot>
                                 </Pressable>
                                 <Pressable
                                     disabled={isBusy}
                                     onPress={handleRunCompact}
                                     style={({ pressed }) => [actionButtonStyle('primary', isBusy), { opacity: isBusy ? 0.5 : pressed ? 0.8 : 1 }]}
                                 >
-                                    {busyAction === 'compact-run' && <ActivityIndicator size="small" color="#FFFFFF" />}
-                                    <Text style={{ fontSize: 12.5, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                    <BusySlot busy={busyAction === 'compact-run'} color="#FFFFFF"><Text style={{ fontSize: 12.5, color: '#FFFFFF', ...Typography.default('semiBold') }}>
                                         {zh ? '执行无损压缩' : 'Compact Now'}
-                                    </Text>
+                                    </Text></BusySlot>
                                 </Pressable>
                                 {backupStats.count > 0 && (
                                     <Pressable
@@ -499,10 +498,9 @@ export function AgyStorageMaintenanceDialog({
                                         onPress={handleDeleteBackups}
                                         style={({ pressed }) => [actionButtonStyle('destructive', isBusy), { opacity: isBusy ? 0.5 : pressed ? 0.72 : 1 }]}
                                     >
-                                        {busyAction === 'delete-backups' && <ActivityIndicator size="small" color={theme.colors.textDestructive} />}
-                                        <Text style={{ fontSize: 12.5, color: theme.colors.textDestructive, ...Typography.default('semiBold') }}>
+                                        <BusySlot busy={busyAction === 'delete-backups'} color={theme.colors.textDestructive}><Text style={{ fontSize: 12.5, color: theme.colors.textDestructive, ...Typography.default('semiBold') }}>
                                             {zh ? `清理备份 (${backupStats.totalSizeText})` : `Delete Backups (${backupStats.totalSizeText})`}
-                                        </Text>
+                                        </Text></BusySlot>
                                     </Pressable>
                                 )}
                             </View>
@@ -550,10 +548,9 @@ export function AgyStorageMaintenanceDialog({
                                     onPress={handlePreviewClean}
                                     style={({ pressed }) => [actionButtonStyle('secondary', isBusy), { opacity: isBusy ? 0.5 : pressed ? 0.72 : 1 }]}
                                 >
-                                    {busyAction === 'clean-preview' && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
-                                    <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    <BusySlot busy={busyAction === 'clean-preview'} color={theme.colors.textSecondary}><Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                         {zh ? '预览待清理项' : 'Preview Cleanup'}
-                                    </Text>
+                                    </Text></BusySlot>
                                 </Pressable>
                                 {activeCleanPreviewMatchesFilter && cleanPreview && (
                                     <Pressable
@@ -561,12 +558,11 @@ export function AgyStorageMaintenanceDialog({
                                         onPress={handleRunClean}
                                         style={({ pressed }) => [actionButtonStyle('destructive', isBusy), { opacity: isBusy ? 0.5 : pressed ? 0.72 : 1 }]}
                                     >
-                                        {busyAction === 'clean-run' && <ActivityIndicator size="small" color={theme.colors.textDestructive} />}
-                                        <Text style={{ fontSize: 12.5, color: theme.colors.textDestructive, ...Typography.default('semiBold') }}>
+                                        <BusySlot busy={busyAction === 'clean-run'} color={theme.colors.textDestructive}><Text style={{ fontSize: 12.5, color: theme.colors.textDestructive, ...Typography.default('semiBold') }}>
                                             {zh
                                                 ? `确认清理 (${cleanPreview.matchedCount} 个)`
                                                 : `Confirm Delete (${cleanPreview.matchedCount})`}
-                                        </Text>
+                                        </Text></BusySlot>
                                     </Pressable>
                                 )}
                             </View>

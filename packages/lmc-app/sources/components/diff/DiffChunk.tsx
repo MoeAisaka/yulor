@@ -13,8 +13,9 @@
  */
 
 import * as React from 'react';
-import { ActivityIndicator, TextInput, View, type ViewStyle } from 'react-native';
+import { TextInput, View, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -321,16 +322,12 @@ export const DiffChunk = React.memo(function DiffChunk({
                                         opacity: sending ? 0.6 : 1,
                                     }}
                                 >
-                                    {sending ? (
-                                        <ActivityIndicator size="small" color="#FFFFFF" />
-                                    ) : (
-                                        <>
-                                            <Ionicons name="send-outline" size={12} color="#FFFFFF" />
-                                            <Text style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
-                                                {t('lmc.workspace.diffSendDirect', { count: comments.length })}
-                                            </Text>
-                                        </>
-                                    )}
+                                    <BusySlot busy={sending} color="#FFFFFF" gap={4}>
+                                        <Ionicons name="send-outline" size={12} color="#FFFFFF" />
+                                        <Text style={{ ...Typography.default('semiBold'), fontSize: 12, color: '#FFFFFF' }}>
+                                            {t('lmc.workspace.diffSendDirect', { count: comments.length })}
+                                        </Text>
+                                    </BusySlot>
                                 </Pressable>
                             </View>
                         </View>

@@ -1,7 +1,8 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSettingMutable, useSession, useSessionMessages } from '@/sync/storage';
@@ -231,7 +232,7 @@ function RefreshCard({ sessionId, steps, frame, engine, host, isSharedDevice, on
                     {notice ? <Text style={[styles.notice, { color: failed ? theme.colors.status.error : theme.colors.textSecondary }]}>{notice}</Text> : heldByWork ? null : <View style={{ flex: 1 }} />}
                     {!failed && steps.cancellable && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={cancel} style={({ pressed }) => [styles.secondary, { borderColor: colors.border, opacity: busy ? 0.6 : pressed ? 0.7 : 1 }]}>
-                            {busy === 'cancel' ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.cancel')}</Text>}
+                            <BusySlot busy={busy === 'cancel'} color={theme.colors.textSecondary}><Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.cancel')}</Text></BusySlot>
                         </Pressable>
                     )}
                     {failed && (
@@ -241,17 +242,17 @@ function RefreshCard({ sessionId, steps, frame, engine, host, isSharedDevice, on
                     )}
                     {failed && heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={() => retry('wait')} style={({ pressed }) => [styles.secondary, { borderColor: colors.border, opacity: busy ? 0.6 : pressed ? 0.7 : 1 }]}>
-                            {busy === 'wait' ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.waitForWork')}</Text>}
+                            <BusySlot busy={busy === 'wait'} color={theme.colors.textSecondary}><Text style={[styles.buttonLabel, { color: theme.colors.text }]}>{t('lmc.refresh.waitForWork')}</Text></BusySlot>
                         </Pressable>
                     )}
                     {heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={stop} style={({ pressed }) => [styles.primary, { backgroundColor: confirmStop ? theme.colors.status.error : colors.brand, opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
-                            {busy === 'stop' ? <ActivityIndicator size="small" color={confirmStop ? '#FFFFFF' : colors.onBrand} /> : <Text style={[styles.buttonLabel, { color: confirmStop ? '#FFFFFF' : colors.onBrand }]}>{confirmStop ? t('lmc.refresh.stopWorkConfirm') : t('lmc.refresh.stopWork')}</Text>}
+                            <BusySlot busy={busy === 'stop'} color={confirmStop ? '#FFFFFF' : colors.onBrand}><Text style={[styles.buttonLabel, { color: confirmStop ? '#FFFFFF' : colors.onBrand }]}>{confirmStop ? t('lmc.refresh.stopWorkConfirm') : t('lmc.refresh.stopWork')}</Text></BusySlot>
                         </Pressable>
                     )}
                     {failed && !heldByWork && (
                         <Pressable accessibilityRole="button" disabled={busy !== null} onPress={() => retry()} style={({ pressed }) => [styles.primary, { backgroundColor: colors.brand, opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
-                            {busy === 'retry' ? <ActivityIndicator size="small" color={colors.onBrand} /> : <Text style={[styles.buttonLabel, { color: colors.onBrand }]}>{t('lmc.refresh.retry')}</Text>}
+                            <BusySlot busy={busy === 'retry'} color={colors.onBrand}><Text style={[styles.buttonLabel, { color: colors.onBrand }]}>{t('lmc.refresh.retry')}</Text></BusySlot>
                         </Pressable>
                     )}
                 </View>

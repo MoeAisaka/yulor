@@ -3,8 +3,9 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import * as React from 'react';
-import { View, ActivityIndicator, TextInput, Platform, type ViewStyle } from 'react-native';
+import { View, TextInput, Platform, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { fableWeeklyShare, quotaDailyPace, type AccountQuotaSnapshot, type AccountQuotaWindow } from 'lmc-wire';
@@ -370,7 +371,7 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     </Pressable>
                 )}
                 <Pressable accessibilityRole="button" accessibilityLabel={t('localFeatures.quotaRefresh')} disabled={loading || !available} onPress={onRefresh} style={({ pressed }) => [styles.refresh, pressed && { backgroundColor: theme.colors.surfacePressed }]}>
-                    {loading ? <ActivityIndicator size="small" color={colors.brandInk} /> : <Ionicons name="refresh-outline" size={16} color={available ? theme.colors.textSecondary : colors.placeholder} />}
+                    <BusySlot busy={loading} color={colors.brandInk}><Ionicons name="refresh-outline" size={16} color={available ? theme.colors.textSecondary : colors.placeholder} /></BusySlot>
                 </Pressable>
             </View>
         </View>

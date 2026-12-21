@@ -368,13 +368,19 @@ export function staticHtmlPreview(source: string): string {
 /**
  * Opaque-origin CSP for interactive HTML previews. Inline/blob scripts and
  * styles run, while subresource/network/form exfiltration paths (fetch, XHR,
- * WebSocket, remote images, frames, forms) stay closed. External anchor hrefs
- * and link tags are stripped below; note that browser `allow-scripts` iframes
- * inherently retain JS `location.href` self-navigation within the opaque frame.
+ * WebSocket, remote images, frames, forms) stay closed. `base-uri about:`
+ * permits only our injected `<base href="about:srcdoc">` (author `<base>` tags
+ * are stripped below), preventing `#fragment` anchors and relative `location`
+ * updates from resolving against the parent app URL and hitting
+ * `X-Frame-Options: DENY` / `frame-ancestors 'none'`. Note that browser
+ * `allow-scripts` iframes inherently retain script-driven `location.href`
+ * self-navigation within the opaque frame.
  */
-export const INTERACTIVE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+export const INTERACTIVE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:";
 
 const INTERACTIVE_STRIPPED_SELECTOR = 'base, link, meta[http-equiv], iframe, frame, frameset, object, embed, portal, fencedframe';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const INTERACTIVE_FORM_SUBMIT_GUARD = "document.addEventListener('submit',function(e){if(e.defaultPrevented)return;var s=e.submitter,t=e.target;var m=(s&&s.getAttribute&&s.getAttribute('formmethod'))||(t&&t.getAttribute&&t.getAttribute('method'))||'';if(String(m).toLowerCase()==='dialog')return;e.preventDefault();},false);";
 const DARK_CANVAS_STYLE = ':root{color-scheme:dark}html,body{background:#111111;color:#EDEDED}';
 
 /** True when the markup requests a script from a remote URL (`http(s):` or protocol-relative). Pure text scan, nothing is executed. */
@@ -397,21 +403,36 @@ function isSafeFragmentHref(raw: string | null): boolean {
 /**
  * Builds a self-contained interactive document for a sandboxed iframe
  * (`sandbox="allow-scripts allow-forms"`, no same-origin). Framing, `<link>`,
- * document-policy tags and non-fragment anchor URLs are removed; scripts,
- * styles, inline handlers, `#fragment` TOC anchors, SVG, canvas and forms are
- * kept. Works for full documents and bare fragments.
+ * document-policy tags, navigation targets, form action URLs and non-fragment
+ * anchor URLs are removed; `<base href="about:srcdoc">` pins `#fragment` links
+ * to the srcdoc frame instead of the parent app URL; scripts, styles, inline
+ * handlers, `#fragment` TOC anchors, SVG, canvas and forms are kept. Works for
+ * full documents and bare fragments.
  */
 export function interactiveHtmlPreview(source: string, opts: { dark?: boolean } = {}): string {
     // DOMParser keeps parsed scripts inert, so nothing runs while sanitising.
     const parsed = new DOMParser().parseFromString(source, 'text/html');
     parsed.querySelectorAll(INTERACTIVE_STRIPPED_SELECTOR).forEach(node => node.remove());
-    parsed.querySelectorAll('a[href], a[xlink\\:href], area[href], area[xlink\\:href]').forEach(node => {
-        if (!isSafeFragmentHref(node.getAttribute('href'))) {
+    parsed.querySelectorAll('a, area').forEach(node => {
+        if (node.hasAttribute('href') && !isSafeFragmentHref(node.getAttribute('href'))) {
             node.removeAttribute('href');
         }
-        if (!isSafeFragmentHref(node.getAttribute('xlink:href'))) {
+        if (node.hasAttribute('xlink:href') && !isSafeFragmentHref(node.getAttribute('xlink:href'))) {
             node.removeAttribute('xlink:href');
         }
+        if (node.hasAttributeNS?.(XLINK_NS, 'href') && !isSafeFragmentHref(node.getAttributeNS(XLINK_NS, 'href'))) {
+            node.removeAttributeNS(XLINK_NS, 'href');
+        }
+    });
+    parsed.querySelectorAll('a[target], area[target], form[target]').forEach(node => {
+        node.removeAttribute('target');
+    });
+    parsed.querySelectorAll('form[action]').forEach(node => {
+        node.removeAttribute('action');
+    });
+    parsed.querySelectorAll('button[formaction], input[formaction], button[formtarget], input[formtarget]').forEach(node => {
+        node.removeAttribute('formaction');
+        node.removeAttribute('formtarget');
     });
     const head = parsed.head;
     const policy = parsed.createElement('meta');
@@ -419,14 +440,26 @@ export function interactiveHtmlPreview(source: string, opts: { dark?: boolean } 
     policy.setAttribute('content', INTERACTIVE_HTML_CSP);
     const charset = parsed.createElement('meta');
     charset.setAttribute('charset', 'utf-8');
+    // Pin base URI to about:srcdoc so #fragment links and relative location
+    // updates stay inside the preview document instead of inheriting the parent
+    // Yulor URL (which refuses framing via X-Frame-Options: DENY).
+    const base = parsed.createElement('base');
+    base.setAttribute('href', 'about:srcdoc');
+    // Keep bare form submits from reloading about:srcdoc? while still running
+    // any author onsubmit listeners first (bubble phase).
+    const guard = parsed.createElement('script');
+    guard.setAttribute('data-yulor-preview-guard', 'true');
+    guard.textContent = INTERACTIVE_FORM_SUBMIT_GUARD;
     // The policy must come first so it covers every script that follows.
     head.insertBefore(charset, head.firstChild);
     head.insertBefore(policy, charset.nextSibling);
+    head.insertBefore(base, policy.nextSibling);
+    head.insertBefore(guard, base.nextSibling);
     if (!head.querySelector('meta[name="viewport"]')) {
         const viewport = parsed.createElement('meta');
         viewport.setAttribute('name', 'viewport');
         viewport.setAttribute('content', 'width=device-width,initial-scale=1');
-        head.insertBefore(viewport, policy.nextSibling);
+        head.insertBefore(viewport, guard.nextSibling);
     }
     if (opts.dark) {
         const style = parsed.createElement('style');

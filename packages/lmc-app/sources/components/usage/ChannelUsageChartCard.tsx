@@ -8,6 +8,7 @@ import { Text } from '@/components/StyledText';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { DashboardCard } from '@/components/usage/DashboardCard';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { uiSegmented } from '@/components/ui/tokens';
 import { compactTokens, type UsageBucket, type UsageChannelTotals, type UsagePeriod } from '@/sync/usageAnalytics';
 import { getDateLocale, t } from '@/text';
@@ -102,7 +103,7 @@ export function ChannelUsageChartCard(props: ChannelUsageChartCardProps) {
                                 onPress={() => setMetric(m.id)}
                                 style={[styles.segment, active && { backgroundColor: theme.colors.surface }]}
                             >
-                                <Text style={[styles.segmentText, active && { color: theme.colors.text, fontWeight: '600' }]}>{m.label}</Text>
+                                <StableTabLabel label={m.label} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.segmentText} inactiveWeight="medium" />
                             </Pressable>
                         );
                     })}
@@ -293,7 +294,7 @@ const styles = StyleSheet.create(theme => ({
         backgroundColor: lmcColors(theme).subtle,
     },
     segment: { minHeight: 28, minWidth: 72, borderRadius: uiSegmented.thumbRadius, paddingHorizontal: 11, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
-    segmentText: { fontSize: 12, color: theme.colors.textSecondary, fontWeight: '500' },
+    segmentText: { fontSize: 12, lineHeight: 16 },
     pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     pill: {
         flexDirection: 'row',

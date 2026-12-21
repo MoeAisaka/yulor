@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ActivityIndicator, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -133,11 +134,7 @@ export const ProblemsTab = React.memo(function ProblemsTab({
                     onPress={() => void runCheck(preset)}
                     style={[styles.runBtn, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface }, loading && { opacity: 0.6 }]}
                 >
-                    {loading ? (
-                        <ActivityIndicator size="small" color={colors.brandInk} />
-                    ) : (
-                        <Ionicons name="refresh" size={14} color={colors.brandInk} />
-                    )}
+                    <BusySlot busy={loading} color={colors.brandInk}><Ionicons name="refresh" size={14} color={colors.brandInk} /></BusySlot>
                 </Pressable>
             </View>
 

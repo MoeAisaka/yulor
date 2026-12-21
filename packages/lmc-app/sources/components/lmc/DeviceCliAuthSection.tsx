@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { uiTones } from '@/components/ui/tokens';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/Item';
@@ -8,6 +8,7 @@ import { ItemGroup } from '@/components/ItemGroup';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Modal } from '@/modal';
 import type { DeviceEngineAuthStatus, DeviceEngineLoginStatusReply, LoginEngine } from 'lmc-wire';
 import { t } from '@/text';
@@ -99,11 +100,7 @@ export function DeviceCliAuthRows({
                 opacity: loading ? 0.5 : pressed ? 0.7 : 1,
             })}
         >
-            {loading ? (
-                <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-            ) : (
-                <Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} />
-            )}
+            <BusySlot busy={loading} color={theme.colors.textSecondary}><Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} /></BusySlot>
         </Pressable>
     ) : undefined;
 

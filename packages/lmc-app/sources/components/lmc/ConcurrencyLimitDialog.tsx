@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { uiTones } from '@/components/ui/tokens';
-import { ActivityIndicator, ScrollView, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -314,16 +315,12 @@ export const ConcurrencyLimitDialog = React.memo(function ConcurrencyLimitDialog
                                             },
                                         ]}
                                     >
-                                        {busy ? (
-                                            <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                                        ) : (
-                                            <>
-                                                <Ionicons name="archive-outline" size={14} color={theme.colors.text} />
-                                                <Text style={[styles.archiveBtnText, { color: theme.colors.text }]}>
-                                                    {t('lmc.concurrency.archiveToFree')}
-                                                </Text>
-                                            </>
-                                        )}
+                                        <BusySlot busy={busy} color={theme.colors.textSecondary} gap={5}>
+                                            <Ionicons name="archive-outline" size={14} color={theme.colors.text} />
+                                            <Text style={[styles.archiveBtnText, { color: theme.colors.text }]}>
+                                                {t('lmc.concurrency.archiveToFree')}
+                                            </Text>
+                                        </BusySlot>
                                     </Pressable>
                                 </View>
                             );

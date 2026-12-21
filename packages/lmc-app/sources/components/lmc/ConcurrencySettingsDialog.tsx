@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -543,13 +544,9 @@ export const ConcurrencySettingsDialog = React.memo(function ConcurrencySettings
                             opacity: !online || saving || unchanged ? 0.45 : pressed ? 0.85 : 1,
                         })}
                     >
-                        {saving ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                            <Text numberOfLines={1} style={{ ...dialogButtonTokens(theme).text, color: '#FFFFFF', fontWeight: '600' }}>
+                        <BusySlot busy={saving} color="#FFFFFF"><Text numberOfLines={1} style={{ ...dialogButtonTokens(theme).text, color: '#FFFFFF', fontWeight: '600' }}>
                                 {t('common.save')}
-                            </Text>
-                        )}
+                            </Text></BusySlot>
                     </Pressable>
                 </View>
             </View>

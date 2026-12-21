@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { DashboardCard } from './DashboardCard';
@@ -26,6 +26,7 @@ interface ProjectUsageSectionProps {
     sessions?: Readonly<Record<string, ProjectUsageSessionLike>>;
     pinnedProjects?: readonly ProjectUsagePinnedItem[];
     secretBase64?: string | null;
+    style?: StyleProp<ViewStyle>;
 }
 
 /** Opaque client-side aggregation: only HMAC project keys ever reach the server; names resolve strictly locally from decrypted session metadata & pinned projects. */
@@ -34,6 +35,7 @@ export function ProjectUsageSection({
     sessions = {},
     pinnedProjects = [],
     secretBase64 = null,
+    style,
 }: ProjectUsageSectionProps) {
     const { theme } = useUnistyles();
     const [hmacLookup, setHmacLookup] = React.useState<Record<string, string>>({});
@@ -94,7 +96,11 @@ export function ProjectUsageSection({
     }, [rows]);
 
     return (
-        <DashboardCard testID="usage-project-card" style={{ padding: 16, gap: 10, borderColor: theme.colors.divider }}>
+        <DashboardCard
+            testID="usage-project-card"
+            {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})}
+            style={[{ borderRadius: 14, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, padding: 16, gap: 10 }, style]}
+        >
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Text style={{ fontSize: 15, fontWeight: '600', color: theme.colors.text }}>
                     {t('lmc.usage.projects')}

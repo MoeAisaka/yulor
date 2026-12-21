@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { MachineDeviceRole } from '@/sync/apiAccounts';
@@ -397,6 +398,20 @@ export const SettingsButton = React.memo(function SettingsButton({
             ? tokens.tones.danger.fg
             : tokens.theme.colors.textSecondary;
 
+    const text = (
+        <Text
+            numberOfLines={1}
+            style={{
+                ...(size === 'sm' ? uiSettingsFont.meta : uiSettingsFont.body),
+                color: textColor,
+                ...Typography.default('semiBold'),
+                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+            }}
+        >
+            {label}
+        </Text>
+    );
+
     return (
         <Pressable
             testID={testID}
@@ -421,22 +436,8 @@ export const SettingsButton = React.memo(function SettingsButton({
                 flexShrink: 0,
             })}
         >
-            {loading ? (
-                <ActivityIndicator size="small" color={textColor} />
-            ) : icon ? (
-                <Ionicons name={icon} size={size === 'sm' ? 13 : 14} color={iconColor} />
-            ) : null}
-            <Text
-                numberOfLines={1}
-                style={{
-                    ...(size === 'sm' ? uiSettingsFont.meta : uiSettingsFont.body),
-                    color: textColor,
-                    ...Typography.default('semiBold'),
-                    ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
-                }}
-            >
-                {label}
-            </Text>
+            {icon ? <BusySlot busy={Boolean(loading)} color={textColor}><Ionicons name={icon} size={size === 'sm' ? 13 : 14} color={iconColor} /></BusySlot> : null}
+            {icon ? text : <BusySlot busy={Boolean(loading)} color={textColor}>{text}</BusySlot>}
         </Pressable>
     );
 });

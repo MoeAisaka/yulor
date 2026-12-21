@@ -3,6 +3,7 @@ import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSession, useMachine } from '@/sync/storage';
 import { checkSessionAuthentication } from '@/sync/engineAuthentication';
@@ -73,8 +74,7 @@ export function EngineAuthBanner({ sessionId, maxWidth, minHeight }: { sessionId
         {!sessionCapabilities(metadata).authentication && <Text style={{ color: theme.colors.textSecondary }}>{t('localFeatures.loginErrorUpgrade')}</Text>}
         {!!error && <Text style={{ color: theme.colors.status.error, ...wrapText }}>{error}</Text>}
         <Pressable accessibilityRole="button" disabled={checking || !canCheck} onPress={recheck} style={{ borderRadius: 8, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, opacity: canCheck ? 1 : 0.45 }}>
-            {checking && <ActivityIndicator size="small" />}
-            <Text style={{ color: theme.colors.text }}>{t(checking ? 'localFeatures.engineAuthChecking' : 'localFeatures.engineAuthCheck')}</Text>
+            <BusySlot busy={checking}><Text style={{ color: theme.colors.text }}>{t('localFeatures.engineAuthCheck')}</Text></BusySlot>
         </Pressable>
     </View>;
     if (supported) return <View accessibilityLiveRegion="polite" style={{ width: '100%', maxWidth: maxWidth as any, padding: 16, gap: 10, backgroundColor: theme.colors.surface, borderRadius: 16, ...lmcSurfaceBorder(theme) }}>
@@ -98,8 +98,7 @@ export function EngineAuthBanner({ sessionId, maxWidth, minHeight }: { sessionId
         <Text selectable style={{ color:theme.colors.text }}>{fallbackCommand}</Text>
         {!!error && <Text style={{color:theme.colors.status.error}}>{error}</Text>}
         <Pressable accessibilityRole="button" disabled={checking || !canCheck} onPress={recheck} style={{ borderRadius: 8, minHeight:44, flexDirection:'row', alignItems:'center', gap:8 }}>
-            {checking && <ActivityIndicator size="small" />}
-            <Text style={{color:theme.colors.text}}>{t(checking ? 'localFeatures.engineAuthChecking' : 'localFeatures.engineAuthCheck')}</Text>
+            <BusySlot busy={checking}><Text style={{color:theme.colors.text}}>{t('localFeatures.engineAuthCheck')}</Text></BusySlot>
         </Pressable>
     </View>;
 }

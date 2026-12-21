@@ -3,6 +3,7 @@ import { ActivityIndicator, ScrollView, TextInput, View, type StyleProp, type Vi
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -340,9 +341,7 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose, t
                     onPress={confirm}
                     style={[styles.primaryButton, { backgroundColor: colors.brand, opacity: saving || !activeAlias || !path.trim() ? 0.45 : 1 }]}
                 >
-                    {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : (
-                        <Text style={[styles.buttonText, { color: colors.onBrand }]}>{t('lmc.boundFolder.useThisFolder')}</Text>
-                    )}
+                    <BusySlot busy={saving} color={colors.onBrand}><Text style={[styles.buttonText, { color: colors.onBrand }]}>{t('lmc.boundFolder.useThisFolder')}</Text></BusySlot>
                 </Pressable>
             </View>
         </UtilityDialog>

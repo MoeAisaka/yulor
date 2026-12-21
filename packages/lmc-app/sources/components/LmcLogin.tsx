@@ -3,9 +3,10 @@ import { uiTones } from '@/components/ui/tokens';
 import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, TextInput, ActivityIndicator, ScrollView } from 'react-native';
+import { View, TextInput, ScrollView } from 'react-native';
 import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
 import { DEFAULT_LOGIN_METHODS, lmcCompleteSetup, lmcLogin, lmcSetupStatus, type LmcSetupStatus } from '@/auth/lmcAuth';
@@ -415,9 +416,7 @@ export function LmcLogin() {
                             onPress={() => void signInWithOidc()}
                             style={{ borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: oidcBusy ? 0.6 : 1 }}
                         >
-                            {oidcBusy
-                                ? <ActivityIndicator color={theme.colors.surface} />
-                                : <Text numberOfLines={2} style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16, textAlign: 'center', flexShrink: 1 }}>{currentOidcCopy().login.signIn(oidcProvider.displayName)}</Text>}
+                            <BusySlot busy={oidcBusy} color={theme.colors.surface} style={{ flexShrink: 1, minWidth: 0 }}><Text numberOfLines={2} style={{ color: theme.colors.surface, fontWeight: '600', fontSize: 16, textAlign: 'center', flexShrink: 1 }}>{currentOidcCopy().login.signIn(oidcProvider.displayName)}</Text></BusySlot>
                         </Pressable>
                     )}
                     {dingtalkMode && (
@@ -433,9 +432,7 @@ export function LmcLogin() {
                                 ? { marginTop: 10, borderRadius: 24, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }
                                 : { borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, opacity: dingtalkBusy ? 0.6 : 1 }}
                         >
-                            {dingtalkBusy
-                                ? <ActivityIndicator color={oidcProvider ? theme.colors.text : theme.colors.surface} />
-                                : <Text style={{ color: oidcProvider ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{t('dingtalk.login.signIn')}</Text>}
+                            <BusySlot busy={dingtalkBusy} color={oidcProvider ? theme.colors.text : theme.colors.surface}><Text style={{ color: oidcProvider ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{t('dingtalk.login.signIn')}</Text></BusySlot>
                         </Pressable>
                     )}
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 18 }}>
@@ -616,9 +613,7 @@ export function LmcLogin() {
                     ? { marginTop: 20, borderRadius: 24, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: 'transparent', padding: 14, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }
                     : { marginTop: 20, borderRadius: 24, backgroundColor: theme.colors.text, padding: 15, alignItems: 'center', opacity: submitDisabled ? 0.5 : 1 }}
             >
-                {busy
-                    ? <ActivityIndicator color={dingtalkMode ? theme.colors.text : theme.colors.surface} />
-                    : <Text style={{ color: dingtalkMode ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}</Text>}
+                <BusySlot busy={busy} color={dingtalkMode ? theme.colors.text : theme.colors.surface}><Text style={{ color: dingtalkMode ? theme.colors.text : theme.colors.surface, fontWeight: '600', fontSize: 16 }}>{isFirstRunSetup ? t('lmc.login.createAdmin') : (invitation ? t('lmc.sharing.createAccountAndJoin') : t('lmc.login.signIn'))}</Text></BusySlot>
             </Pressable>}
             <Text style={{ marginTop: 18, color: theme.colors.textSecondary, lineHeight: 21 }}>{t('lmc.empty.loginFooter')}</Text>
         </View>

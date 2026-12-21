@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { ScrollView, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -371,9 +372,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                         style={[styles.footerBtn, { borderColor: colors.border, backgroundColor: theme.colors.surface }]}
                         testID="plan-request-changes-button"
                     >
-                        {submitting === 'changes_requested'
-                            ? <ActivityIndicator size="small" color={theme.colors.text} />
-                            : <Ionicons name="create-outline" size={15} color={theme.colors.text} />}
+                        <BusySlot busy={submitting === 'changes_requested'} color={theme.colors.text}><Ionicons name="create-outline" size={15} color={theme.colors.text} /></BusySlot>
                         <Text style={[styles.footerBtnText, { color: theme.colors.text }]}>
                             {t('lmc.workspace.planRequestChanges', { count: draftAnnotations.length })}
                         </Text>
@@ -385,9 +384,7 @@ export function PlanReviewPane({ sessionId, onDone }: { sessionId: string; onDon
                         style={[styles.footerBtn, { borderColor: colors.brand, backgroundColor: colors.brand }]}
                         testID="plan-approve-button"
                     >
-                        {submitting === 'approved'
-                            ? <ActivityIndicator size="small" color={colors.onBrand} />
-                            : <Ionicons name="checkmark-done-outline" size={15} color={colors.onBrand} />}
+                        <BusySlot busy={submitting === 'approved'} color={colors.onBrand}><Ionicons name="checkmark-done-outline" size={15} color={colors.onBrand} /></BusySlot>
                         <Text style={[styles.footerBtnText, { color: colors.onBrand }]}>{t('lmc.workspace.planApprove')}</Text>
                     </Pressable>
                 </View>

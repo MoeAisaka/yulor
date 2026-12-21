@@ -147,22 +147,28 @@ describe('HTML preview helpers (DOM)', () => {
 
     it('preserves scripts, styles, inline handlers, SVG, canvas and forms', () => {
         const out = parse(interactiveHtmlPreview(fullDoc));
-        expect(out.querySelectorAll('script')).toHaveLength(1);
-        expect(out.querySelector('script')!.textContent).toContain("dataset.ready");
+        const authorScripts = [...out.querySelectorAll('script')].filter(s => !s.hasAttribute('data-yulor-preview-guard'));
+        expect(authorScripts).toHaveLength(1);
+        expect(authorScripts[0].textContent).toContain("dataset.ready");
+        expect(out.querySelector('script[data-yulor-preview-guard="true"]')).toBeTruthy();
         expect(out.querySelector('style')!.textContent).toContain('.a{color:red}');
         expect(out.getElementById('b')!.getAttribute('onclick')).toContain('document.title');
         expect(out.querySelector('svg circle')).toBeTruthy();
         expect(out.querySelector('canvas#c')).toBeTruthy();
         expect(out.querySelector('form input[name="q"]')).toBeTruthy();
+        expect(out.querySelector('form')!.hasAttribute('action')).toBe(false);
         expect(out.querySelector('title')!.textContent).toBe('T');
         expect(out.documentElement.getAttribute('lang')).toBe('en');
     });
 
-    it('strips framing, base and http-equiv meta tags', () => {
+    it('strips framing, author base, navigation targets and http-equiv meta tags while pinning base to about:srcdoc', () => {
         const out = parse(interactiveHtmlPreview(fullDoc));
-        for (const selector of ['base', 'iframe', 'frame', 'object', 'embed', 'portal', 'fencedframe']) {
+        for (const selector of ['iframe', 'frame', 'object', 'embed', 'portal', 'fencedframe']) {
             expect(out.querySelector(selector), selector).toBeNull();
         }
+        const bases = [...out.querySelectorAll('base')];
+        expect(bases).toHaveLength(1);
+        expect(bases[0].getAttribute('href')).toBe('about:srcdoc');
         // Only our own policy meta remains; the page's CSP and refresh metas are gone.
         const httpEquiv = [...out.querySelectorAll('meta[http-equiv]')];
         expect(httpEquiv).toHaveLength(1);
@@ -172,13 +178,14 @@ describe('HTML preview helpers (DOM)', () => {
 
     it('injects the strict CSP first in head, ahead of any page script', () => {
         const html = interactiveHtmlPreview('<script>window.x=1</script><p>hi</p>');
-        expect(INTERACTIVE_HTML_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'");
+        expect(INTERACTIVE_HTML_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:");
         expect(INTERACTIVE_HTML_CSP).toContain("connect-src 'none'");
-        expect(html.indexOf('Content-Security-Policy')).toBeLessThan(html.indexOf('<script>'));
+        expect(html.indexOf('Content-Security-Policy')).toBeLessThan(html.indexOf('<script'));
         const head = parse(html).head;
         const metas = [...head.children].filter(n => n.tagName === 'META');
         expect(metas.some(m => m.getAttribute('http-equiv') === 'Content-Security-Policy')).toBe(true);
         expect(head.querySelector('meta[charset]')).toBeTruthy();
+        expect(head.querySelector('base')?.getAttribute('href')).toBe('about:srcdoc');
         expect(html.startsWith('<!doctype html>')).toBe(true);
     });
 
@@ -215,6 +222,52 @@ describe('HTML preview helpers (DOM)', () => {
         expect(doc.querySelector('#js')!.hasAttribute('href')).toBe(false);
         expect(doc.querySelector('#area-ext')!.hasAttribute('href')).toBe(false);
         expect(doc.querySelector('#area-frag')!.getAttribute('href')).toBe('#top');
+    });
+
+    it('strips navigation targets, SVG external links and form action URLs so clicks never escape the srcdoc frame', () => {
+        const html = [
+            '<!doctype html><html><body>',
+            '<a id="toc" href="#slide-2" target="_top">Slide 2</a>',
+            '<map><area id="area-t" href="#s3" target="_blank"></map>',
+            '<svg xmlns:xlink="http://www.w3.org/1999/xlink">',
+            '<a id="svg-ext" xlink:href="https://evil.example/svg"><rect width="10" height="10"/></a>',
+            '<a id="svg-frag" xlink:href="#s2"><rect width="10" height="10"/></a>',
+            '</svg>',
+            '<form id="fm" action="https://evil.example/post" target="_blank">',
+            '<button id="btn" formaction="https://evil.example/alt" formtarget="_parent">Go</button>',
+            '</form></body></html>',
+        ].join('');
+        const doc = parse(interactiveHtmlPreview(html));
+        expect(doc.querySelector('#toc')!.getAttribute('href')).toBe('#slide-2');
+        expect(doc.querySelector('#toc')!.hasAttribute('target')).toBe(false);
+        expect(doc.querySelector('#area-t')!.getAttribute('href')).toBe('#s3');
+        expect(doc.querySelector('#area-t')!.hasAttribute('target')).toBe(false);
+        expect(doc.querySelector('#svg-ext')!.getAttribute('xlink:href')).toBeNull();
+        expect(doc.querySelector('#svg-ext')!.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBeNull();
+        expect(doc.querySelector('#svg-frag')!.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? doc.querySelector('#svg-frag')!.getAttribute('xlink:href')).toBe('#s2');
+        expect(doc.querySelector('#fm')!.hasAttribute('action')).toBe(false);
+        expect(doc.querySelector('#fm')!.hasAttribute('target')).toBe(false);
+        expect(doc.querySelector('#btn')!.hasAttribute('formaction')).toBe(false);
+        expect(doc.querySelector('#btn')!.hasAttribute('formtarget')).toBe(false);
+        expect(doc.querySelector('base')!.getAttribute('href')).toBe('about:srcdoc');
+    });
+
+    it('cancels ordinary form submits in the guard script while preserving method="dialog" and formmethod="dialog"', () => {
+        const doc = parse(interactiveHtmlPreview('<form id="f1"></form><form id="f2" method="dialog"></form><form id="f3"><button id="b3" formmethod="DIALOG"></button></form>'));
+        const guard = doc.querySelector('script[data-yulor-preview-guard="true"]')!.textContent!;
+        const fn = new Function('document', guard);
+        const listeners: Array<(e: any) => void> = [];
+        const fakeDoc = { addEventListener: (_type: string, cb: (e: any) => void) => listeners.push(cb) };
+        fn(fakeDoc);
+        expect(listeners).toHaveLength(1);
+        const fire = (target: Element, submitter?: Element) => {
+            let prevented = false;
+            listeners[0]({ target, submitter, get defaultPrevented() { return prevented; }, preventDefault() { prevented = true; } });
+            return prevented;
+        };
+        expect(fire(doc.querySelector('#f1')!)).toBe(true);
+        expect(fire(doc.querySelector('#f2')!)).toBe(false);
+        expect(fire(doc.querySelector('#f3')!, doc.querySelector('#b3')!)).toBe(false);
     });
 
     it('leaves staticHtmlPreview stripping scripts and handlers-free output', () => {

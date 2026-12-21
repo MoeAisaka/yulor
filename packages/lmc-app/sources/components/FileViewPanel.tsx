@@ -8,6 +8,7 @@ import { iconActionFrame } from '@/components/interactionGeometry';
 import * as React from 'react';
 import { View, ScrollView, ActivityIndicator, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { Text } from '@/components/StyledText';
@@ -1039,16 +1040,12 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
                         },
                     ]}
                 >
-                    {isSaving ? (
-                        <ActivityIndicator size="small" color="white" />
-                    ) : (
-                        <Text style={[
+                    <BusySlot busy={isSaving} color="white"><Text style={[
                             hasChanges ? styles.actionButtonText : styles.actionButtonTextSecondary,
                             !hasChanges && { color: theme.colors.textSecondary },
                         ]}>
                             {t('files.saveFile')}
-                        </Text>
-                    )}
+                        </Text></BusySlot>
                 </Pressable>
             )}
         </>

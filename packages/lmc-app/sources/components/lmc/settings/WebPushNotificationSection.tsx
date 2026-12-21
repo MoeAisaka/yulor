@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -186,6 +187,21 @@ function TouchActionButton({
             ? tokens.tones.danger.fg
             : tokens.theme.colors.textSecondary;
 
+    const text = (
+        <Text
+            numberOfLines={1}
+            style={{
+                fontSize: 13,
+                lineHeight: 18,
+                color: textColor,
+                ...Typography.default('semiBold'),
+                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+            }}
+        >
+            {label}
+        </Text>
+    );
+
     return (
         <Pressable
             testID={testID}
@@ -210,23 +226,8 @@ function TouchActionButton({
                 flexShrink: 0,
             })}
         >
-            {loading ? (
-                <ActivityIndicator size="small" color={textColor} />
-            ) : icon ? (
-                <Ionicons name={icon} size={15} color={iconColor} />
-            ) : null}
-            <Text
-                numberOfLines={1}
-                style={{
-                    fontSize: 13,
-                    lineHeight: 18,
-                    color: textColor,
-                    ...Typography.default('semiBold'),
-                    ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
-                }}
-            >
-                {label}
-            </Text>
+            {icon ? <BusySlot busy={Boolean(loading)} color={textColor}><Ionicons name={icon} size={15} color={iconColor} /></BusySlot> : null}
+            {icon ? text : <BusySlot busy={Boolean(loading)} color={textColor}>{text}</BusySlot>}
         </Pressable>
     );
 }

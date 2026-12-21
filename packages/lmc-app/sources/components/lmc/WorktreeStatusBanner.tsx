@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -154,8 +155,7 @@ export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(pro
                 style={[styles.btn, { borderColor: colors.brandInk, backgroundColor: theme.colors.surface }]}
                 testID="worktree-merge-button"
             >
-                {busy === 'merge' ? <ActivityIndicator size="small" color={colors.brandInk} /> : null}
-                <Text style={[styles.btnText, { color: colors.brandInk }]}>{t('lmc.workspace.worktreeMergeAction')}</Text>
+                <BusySlot busy={busy === 'merge'} color={colors.brandInk}><Text style={[styles.btnText, { color: colors.brandInk }]}>{t('lmc.workspace.worktreeMergeAction')}</Text></BusySlot>
             </Pressable>
             <Pressable
                 accessibilityRole="button"
@@ -164,8 +164,7 @@ export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(pro
                 style={[styles.btn, { borderColor: colors.border, backgroundColor: theme.colors.surface }]}
                 testID="worktree-cleanup-button"
             >
-                {busy === 'cleanup' ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
-                <Text style={[styles.btnText, { color: theme.colors.textSecondary }]}>{t('lmc.workspace.worktreeCleanupAction')}</Text>
+                <BusySlot busy={busy === 'cleanup'} color={theme.colors.textSecondary}><Text style={[styles.btnText, { color: theme.colors.textSecondary }]}>{t('lmc.workspace.worktreeCleanupAction')}</Text></BusySlot>
             </Pressable>
         </View>
     );

@@ -9,6 +9,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { YulorIcon, type YulorIconName } from './YulorIcon';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -908,9 +909,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                     opacity: optimizing || !draftInput.trim() ? 0.42 : 1,
                                 })}
                             >
-                                {optimizing
-                                    ? <ActivityIndicator size="small" color={colors.brandInk} />
-                                    : <YulorIcon name="refresh" size={13.5} color={theme.colors.textSecondary} />}
+                                <BusySlot busy={optimizing} color={colors.brandInk}><YulorIcon name="refresh" size={13.5} color={theme.colors.textSecondary} /></BusySlot>
                                 <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                                     {zh ? '重写' : 'Rewrite'}
                                 </Text>

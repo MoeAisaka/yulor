@@ -12,6 +12,7 @@ import {
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { YulorIcon } from '../YulorIcon';
 import { SmoothCollapsible } from '../SmoothCollapsible';
 import { useUnistyles } from 'react-native-unistyles';
@@ -819,13 +820,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 opacity: pressed ? 0.65 : 1,
                             })}
                         >
-                            {state.loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
-                            <Text
+                            <BusySlot busy={state.loading} color={theme.colors.textSecondary}><Text
                                 numberOfLines={1}
                                 style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}
                             >
                                 {zh ? '检测连接' : 'Test'}
-                            </Text>
+                            </Text></BusySlot>
                         </Pressable>
                     ) : null}
                     {described && tone ? (
@@ -879,7 +879,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         ellipsizeMode="tail"
                         {...(Platform.OS === 'web' ? ({ title: hint } as any) : {})}
                         style={{
-                            fontSize: 11.5,
+                            fontSize: 12,
                             lineHeight: 16,
                             color: described?.tone === 'danger' ? probeToneStyle('danger').fg : theme.colors.textSecondary,
                             ...Typography.default(),
@@ -1742,10 +1742,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         opacity: pressed ? 0.65 : 1,
                                     })}
                                 >
-                                    {probingAll ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : null}
-                                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                    <BusySlot busy={probingAll} color={theme.colors.textSecondary}><Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                         {zh ? '检测全部 MCP' : 'Test MCPs'}
-                                    </Text>
+                                    </Text></BusySlot>
                                 </Pressable>
                             ) : null}
                         </View>

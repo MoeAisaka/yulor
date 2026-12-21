@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcSurfaceBorder } from '@/components/lmc/elevation';
@@ -237,10 +238,9 @@ export function WorkspaceDirDialog({ machineId, onClose }: { machineId: string; 
                                 opacity: (!online || submitting || !targetPath.trim() || unchanged) ? 0.45 : pressed ? 0.84 : 1,
                             })}
                         >
-                            {submitting && <ActivityIndicator size="small" color={contrastTextColor(brand)} />}
-                            <Text style={{ color: contrastTextColor(brand), fontSize: 13.5, ...Typography.default('semiBold') }}>
+                            <BusySlot busy={submitting} color={contrastTextColor(brand)}><Text style={{ color: contrastTextColor(brand), fontSize: 13.5, ...Typography.default('semiBold') }}>
                                 {t('common.save')}
-                            </Text>
+                            </Text></BusySlot>
                         </Pressable>
                     </View>
                 </ScrollView>

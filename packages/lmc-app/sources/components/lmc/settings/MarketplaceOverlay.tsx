@@ -9,6 +9,7 @@ import {
     View,
 } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -211,7 +212,7 @@ export function ItemConfigOverlay({
                     })}
                 >
                     <Ionicons name="open-outline" size={13} color={colors.brandInk} />
-                    <Text style={{ fontSize: 12.5, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>
                         {zh
                             ? (safeDocsUrl.includes('dingtalk.com') ? '前往钉钉开放平台获取或续期 MCP 地址' : '打开对应开放平台 / 凭据管理页')
                             : (safeDocsUrl.includes('dingtalk.com') ? 'Open DingTalk MCP Console' : 'Open platform console')}
@@ -430,10 +431,9 @@ export function ItemConfigOverlay({
                         opacity: saving || item.locked ? 0.55 : 1,
                     }}
                 >
-                    {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                    <BusySlot busy={saving} color={colors.onBrand}><Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {zh ? '保存并启用' : 'Save & Enable'}
-                    </Text>
+                    </Text></BusySlot>
                 </Pressable>
             </View>
         </FloatingBlurShell>
@@ -1278,12 +1278,11 @@ export function CustomExtensionOverlay({
                     disabled={saving}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: saving ? 0.55 : 1 }}
                 >
-                    {saving ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                    <BusySlot busy={saving} color={colors.onBrand}><Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {publishScope === 'team' && isAdmin
                             ? (zh ? '发布到市场' : 'Publish to Team')
                             : (zh ? '创建并启用' : 'Create & Enable')}
-                    </Text>
+                    </Text></BusySlot>
                 </Pressable>
             </View>
         </FloatingBlurShell>
@@ -1393,7 +1392,7 @@ export function WorkflowRunOverlay({
                     disabled={running}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.brand, opacity: running ? 0.6 : 1 }}
                 >
-                    {running ? <ActivityIndicator size="small" color={colors.onBrand} /> : <Ionicons name="play" size={14} color={colors.onBrand} />}
+                    <BusySlot busy={running} color={colors.onBrand}><Ionicons name="play" size={14} color={colors.onBrand} /></BusySlot>
                     <Text style={{ fontSize: 13, lineHeight: 18, color: colors.onBrand, ...Typography.default('semiBold') }}>
                         {zh ? '填入输入框执行' : 'Insert Into Composer'}
                     </Text>

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -1070,16 +1071,12 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                                         opacity: sendingDesignPrompt ? 0.55 : pressed ? 0.82 : 1,
                                     })}
                                 >
-                                    {sendingDesignPrompt ? (
-                                        <ActivityIndicator size="small" color={colors.onBrand} />
-                                    ) : (
-                                        <>
-                                            <Ionicons name="send-outline" size={12} color={colors.onBrand} />
-                                            <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
-                                                {t('lmc.workspace.browserDesignModeSend')}
-                                            </Text>
-                                        </>
-                                    )}
+                                    <BusySlot busy={sendingDesignPrompt} color={colors.onBrand} gap={4}>
+                                        <Ionicons name="send-outline" size={12} color={colors.onBrand} />
+                                        <Text numberOfLines={1} style={{ ...Typography.default('semiBold'), fontSize: 12, color: colors.onBrand }}>
+                                            {t('lmc.workspace.browserDesignModeSend')}
+                                        </Text>
+                                    </BusySlot>
                                 </Pressable>
                             </View>
                         )}
@@ -1219,13 +1216,9 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                             opacity: completing ? 0.5 : pressed ? 0.85 : 1,
                         })}
                     >
-                        {completing ? (
-                            <ActivityIndicator size="small" color={handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand} />
-                        ) : (
-                            <Text numberOfLines={1} style={{ fontSize: 12, color: handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand, ...Typography.default('semiBold') }}>
+                        <BusySlot busy={completing} color={handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand}><Text numberOfLines={1} style={{ fontSize: 12, color: handoffMeta?.status === 'awaiting_handoff' ? '#FFFFFF' : colors.onBrand, ...Typography.default('semiBold') }}>
                                 {t('lmc.workspace.browserHandbackButton')}
-                            </Text>
-                        )}
+                            </Text></BusySlot>
                     </Pressable>
                 </View>
             )}

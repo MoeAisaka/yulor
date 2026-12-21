@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -20,7 +21,7 @@ export function PoeBalanceCard() {
         <View style={styles.heading}>
             <Text style={styles.name}>Poe</Text>
             <Pressable accessibilityRole="button" accessibilityLabel={t('localFeatures.poeRefresh')} onPress={refresh} disabled={loading || !available} style={[{ borderRadius: 8 }, styles.refresh]}>
-                {loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} />}
+                <BusySlot busy={loading} color={theme.colors.textSecondary}><Ionicons name="refresh-outline" size={16} color={theme.colors.textSecondary} /></BusySlot>
             </Pressable>
         </View>
         <Text style={styles.label}>{t('localFeatures.poePoints')}</Text>

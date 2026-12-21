@@ -3,6 +3,7 @@ import { uiTones } from '@/components/ui/tokens';
 import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
 import { Switch } from '@/components/Switch';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -629,10 +630,9 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                         opacity: savingItem ? 0.6 : 1,
                                     }}
                                 >
-                                    {savingItem ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                                    <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                    <BusySlot busy={savingItem} color={colors.onBrand}><Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                         {zh ? '保存托管配置' : 'Save Provisioning'}
-                                    </Text>
+                                    </Text></BusySlot>
                                 </Pressable>
                             </View>
                         </View>
@@ -1182,10 +1182,9 @@ export const MemberManagedSecretsSection = React.memo(function MemberManagedSecr
                                     opacity: savingSecret ? 0.6 : 1,
                                 }}
                             >
-                                {savingSecret ? <ActivityIndicator size="small" color={colors.onBrand} /> : null}
-                                <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                <BusySlot busy={savingSecret} color={colors.onBrand}><Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
                                     {isRotatingKey ? (zh ? '保存轮换' : 'Save Rotation') : (zh ? '加密保存凭据' : 'Save Secret')}
-                                </Text>
+                                </Text></BusySlot>
                             </Pressable>
                         </View>
                     </View>
