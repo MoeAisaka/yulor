@@ -35,6 +35,8 @@ import { t } from '@/text';
 import { buildHubWorkerCardIndex, HubWorkerCardIndexProvider } from './lmc/hubWorkerCardIndex';
 import { useWorkspaceBus } from './lmc/workspaceBusStore';
 import { findMatchingDisplayItemIndices } from '@/utils/lmc/chatSearch';
+import { ChatSearchActiveRowContext, ChatSearchQueryContext } from './ChatSearchHighlightContext';
+import { useSearchHitCentering } from './useSearchHitCentering';
 import { shouldShowStoppedByUserFooter } from '@/utils/stoppedByUserNotice';
 
 const SCROLL_THRESHOLD = 300;
@@ -267,6 +269,20 @@ const ChatListInternal = React.memo((props: {
             // Handled by onScrollToIndexFailed.
         }
     }, [searchOpen, activeSearchItemIndex]);
+    const highlightQuery = searchOpen ? searchQuery.trim() : '';
+    // Declared after the row scroll above, so it takes over from it.
+    useSearchHitCentering(
+        () => (flatListRef.current as any)?.getScrollableNode?.(),
+        activeSearchItemId === null ? null : { id: activeSearchItemId, index: activeSearchItemIndex, query: highlightQuery },
+        { top: props.topContentInset ?? 0, bottom: props.bottomContentInset ?? 0 },
+        (index) => {
+            try {
+                flatListRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+            } catch {
+                // Handled by onScrollToIndexFailed or skipped if displayItems shrank mid-retry.
+            }
+        },
+    );
     const handleSearchNext = React.useCallback(() => {
         if (searchMatchIndices.length === 0) return;
         setSearchCursor((prev) => (prev + 1) % searchMatchIndices.length);
@@ -513,7 +529,10 @@ const ChatListInternal = React.memo((props: {
                     borderRadius: 12,
                 } : undefined}
             >
-                {renderRow(item)}
+                {/* Always present, so becoming the active match never remounts a row. */}
+                <ChatSearchActiveRowContext.Provider value={isActiveMatch}>
+                    {renderRow(item)}
+                </ChatSearchActiveRowContext.Provider>
             </View>
         );
     }, [renderRow, showPromptNavigation, activeSearchItemId, theme.dark]);
@@ -615,6 +634,7 @@ const ChatListInternal = React.memo((props: {
                     ? previous : { width, height });
             } : undefined}
         >
+            <ChatSearchQueryContext.Provider value={highlightQuery}>
             <FlatList
                 style={[listMargin ? { marginHorizontal: listMargin } : null, Platform.OS === 'web' && uiStableGutter]}
                 key={`${props.sessionId}:${handoffListRevision}`}
@@ -658,7 +678,8 @@ const ChatListInternal = React.memo((props: {
                     if (searchOpen && info.averageItemLength > 0) {
                         flatListRef.current?.scrollToOffset({
                             offset: Math.max(0, info.averageItemLength * info.index),
-                            animated: true,
+                            // On web useSearchHitCentering repeats this until the row is there.
+                            animated: Platform.OS !== 'web',
                         });
                     }
                 }}
@@ -685,6 +706,7 @@ const ChatListInternal = React.memo((props: {
                 onEndReached={handleLoadOlder}
                 onEndReachedThreshold={0.5}
             />
+            </ChatSearchQueryContext.Provider>
             <ChatSearchBar
                 open={searchOpen}
                 query={searchQuery}

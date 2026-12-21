@@ -3,6 +3,9 @@ import React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
+import { highlightTextSegments } from '@/utils/lmc/searchHighlight';
+import { useChatSearchHighlight } from './ChatSearchHighlightContext';
+import { SearchHighlightParts } from './ChatSearchHighlightText';
 
 interface SimpleSyntaxHighlighterProps {
   code: string;
@@ -255,7 +258,10 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = (
 }) => {
   const { theme } = useUnistyles();
   const colors = getColors(theme);
-  const tokens = tokenizeCode(code, language);
+  const tokens = React.useMemo(() => tokenizeCode(code, language), [code, language]);
+  const { query, activeRow } = useChatSearchHighlight();
+  // Matched over the whole code, so `foo.bar` is found across its three tokens.
+  const highlighted = React.useMemo(() => (query ? highlightTextSegments(tokens, query) : null), [tokens, query]);
 
   const getColorForType = (type: string, nestLevel?: number): string => {
     switch (type) {
@@ -314,7 +320,9 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = (
               fontWeight: ['keyword', 'controlFlow', 'type', 'function'].includes(token.type) ? '600' : '400',
             }}
           >
-            {token.text}
+            {highlighted?.[index].some((part) => part.match)
+              ? <SearchHighlightParts parts={highlighted[index]} activeRow={activeRow} selectable={selectable} />
+              : token.text}
           </Text>
         ))}
       </Text>

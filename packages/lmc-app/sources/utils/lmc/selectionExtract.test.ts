@@ -98,4 +98,17 @@ const version = 467;</div>
         expect(res!.richHtml).toContain('<strong>100</strong>');
         host.remove();
     });
+
+    it('copies the same text whether or not search has marked part of it', () => {
+        const host = document.createElement('div');
+        host.innerHTML = '<div data-lmc-block="paragraph"><span data-lmc-bold="true">big <span data-lmc-search-hit="active">key</span> news</span> <span data-lmc-inline-code="true">a.<span data-lmc-search-hit="match">key</span></span></div>';
+        document.body.appendChild(host);
+        const range = document.createRange();
+        range.selectNodeContents(host);
+        const res = extractMessageSelection(range, host)!;
+        expect(res.markdown).toBe('**big key news** `a.key`');
+        expect(res.plainText).toBe('big key news a.key');
+        expect(host.querySelectorAll('[data-lmc-search-hit]')).toHaveLength(2);
+        host.remove();
+    });
 });

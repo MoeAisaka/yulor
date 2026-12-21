@@ -14,6 +14,7 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import { thumbhashToDataUri } from '@/utils/thumbhash';
 import { t } from '@/text';
+import { openImagePreview } from './ImagePreviewModal';
 
 const THUMB_SIZE = 64;
 const BORDER_RADIUS = 8;
@@ -130,36 +131,49 @@ function AttachmentThumbnail({
                     <Text numberOfLines={1} style={styles.fileName}>{image.name}</Text>
                     <Text numberOfLines={1} style={styles.fileStatus}>{kb || t('lmc.common.attachedFile')} · {t('lmc.newSessionBar.sendToSessionMac')}</Text>
                 </View>
-                {onRemove && <Pressable onPress={() => onRemove(image.id)} hitSlop={4} style={(p) => [styles.removeButton, { backgroundColor: theme.colors.surfaceHigh, opacity: p.pressed ? 0.7 : 1 }]}>
-                    <Ionicons name="close" size={10} color={theme.colors.text} />
-                </Pressable>}
+                {onRemove && <RemoveButton image={image} onRemove={onRemove} theme={theme} />}
             </View>
         );
     }
+    const label = image.name || t('lmc.workspace.selectionCopyImage');
     return (
         <View testID="agent-input-attachment" style={[
             styles.thumbContainer,
             { borderColor: theme.colors.divider }
         ]}>
-            <Image
-                source={{ uri: image.uri }}
-                placeholder={placeholder}
-                style={[{ width: THUMB_SIZE, height: THUMB_SIZE }, styles.thumb]}
-                contentFit="cover"
-                transition={150}
-            />
-            {/* Remove button */}
-            {onRemove && <Pressable
-                onPress={() => onRemove(image.id)}
-                hitSlop={4}
-                style={(p) => [
-                    styles.removeButton,
-                    { backgroundColor: theme.colors.surfaceHigh, opacity: p.pressed ? 0.7 : 1 }
-                ]}
+            <Pressable
+                testID="agent-input-attachment-preview"
+                accessibilityRole="imagebutton"
+                accessibilityLabel={label}
+                onPress={() => { if (image.uri) openImagePreview(image.uri, label); }}
+                style={(p) => [styles.thumbPress, Platform.OS === 'web' && styles.thumbPressWeb, p.pressed && styles.thumbPressed]}
             >
-                <Ionicons name="close" size={10} color={theme.colors.text} />
-            </Pressable>}
+                <Image
+                    source={{ uri: image.uri }}
+                    placeholder={placeholder}
+                    style={[{ width: THUMB_SIZE, height: THUMB_SIZE }, styles.thumb]}
+                    contentFit="cover"
+                    transition={150}
+                />
+            </Pressable>
+            {/* A sibling, not a child, of the preview: removing must never open the picture. */}
+            {onRemove && <RemoveButton image={image} onRemove={onRemove} theme={theme} />}
         </View>
+    );
+}
+
+function RemoveButton({ image, onRemove, theme }: { image: AttachmentPreview; onRemove: (id: string) => void; theme: any }) {
+    return (
+        <Pressable
+            testID="agent-input-attachment-remove"
+            accessibilityRole="button"
+            accessibilityLabel={[t('common.delete'), image.name].filter(Boolean).join(' ')}
+            onPress={(event) => { event?.stopPropagation?.(); onRemove(image.id); }}
+            hitSlop={4}
+            style={(p) => [styles.removeButton, { backgroundColor: theme.colors.surfaceHigh, opacity: p.pressed ? 0.7 : 1 }]}
+        >
+            <Ionicons name="close" size={10} color={theme.colors.text} />
+        </Pressable>
     );
 }
 
@@ -186,6 +200,14 @@ const styles = StyleSheet.create(theme => ({
     thumb: {
         borderRadius: BORDER_RADIUS,
     },
+    thumbPress: {
+        width: '100%',
+        height: '100%',
+        borderRadius: BORDER_RADIUS,
+        overflow: 'hidden',
+    },
+    thumbPressWeb: { cursor: 'zoom-in' as any },
+    thumbPressed: { opacity: 0.8 },
     fileCard: {
         height: THUMB_SIZE,
         width: FILE_CARD_WIDTH,

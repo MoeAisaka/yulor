@@ -221,12 +221,15 @@ export async function copyTableImage(image: Promise<Blob>): Promise<void> {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]);
 }
 
-/** The system share sheet where there is one (a phone: save to Photos, send on); a download otherwise. */
-export async function saveTableImage(image: Promise<Blob>): Promise<void> {
-    const file = new File([await image], 'table.png', { type: 'image/png' });
+/**
+ * The system share sheet where there is one (a phone: save to Photos, send on); a download otherwise.
+ * False when the reader closed the share sheet, so nothing claims the picture was saved.
+ */
+export async function saveImageFile(image: Promise<Blob>, filename: string): Promise<boolean> {
+    const file = new File([await image], filename, { type: 'image/png' });
     if (navigator.canShare?.({ files: [file] })) {
-        try { await navigator.share({ files: [file] }); return; }
-        catch (error) { if ((error as Error)?.name === 'AbortError') return; }
+        try { await navigator.share({ files: [file] }); return true; }
+        catch (error) { if ((error as Error)?.name === 'AbortError') return false; }
     }
     const url = URL.createObjectURL(file), link = document.createElement('a');
     link.href = url;
@@ -235,4 +238,9 @@ export async function saveTableImage(image: Promise<Blob>): Promise<void> {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    return true;
+}
+
+export async function saveTableImage(image: Promise<Blob>): Promise<void> {
+    await saveImageFile(image, 'table.png');
 }

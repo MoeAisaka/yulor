@@ -125,15 +125,15 @@ export const readingStyles = `
 
 /* Lists, blockquotes, tables & callouts */
 [data-lmc-list-text="marker"] { font-variant-numeric: tabular-nums; user-select: none; }
-[data-lmc-prose] > [data-lmc-block="quote"] {
+[data-lmc-prose] > [data-lmc-quote-wrap="quote"] { margin: 14px 0; }
+[data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] {
   border-left: 3px solid color-mix(in srgb, var(--lmc-prose-accent, #666) 55%, var(--lmc-prose-divider));
   background: color-mix(in srgb, var(--lmc-prose-tint, transparent) 55%, transparent);
   border-radius: 0 8px 8px 0;
   padding: 10px 16px;
-  margin: 14px 0;
 }
-[data-lmc-prose] > [data-lmc-block="quote"] > [data-lmc-prose] > :first-child { margin-top: 0; }
-[data-lmc-prose] > [data-lmc-block="quote"] > [data-lmc-prose] > :last-child { margin-bottom: 0; }
+[data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] > [data-lmc-prose] > :first-child { margin-top: 0; }
+[data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] > [data-lmc-prose] > :last-child { margin-bottom: 0; }
 [data-lmc-table-row="odd"] { background: color-mix(in srgb, var(--lmc-prose-tint, transparent) 42%, transparent); }
 [data-lmc-prose="prose"] > [data-lmc-heading="1"] {
   padding-bottom: 8px;
@@ -164,13 +164,15 @@ html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-he
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-heading="1"]::before { content: ""; display: block; width: 32px; height: 3px; margin-bottom: 12px; border-radius: 2px; background: var(--lmc-prose-accent); }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-heading="2"] { font-size: calc(22px * var(--lmc-text-scale, 1)); line-height: calc(31px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-heading="3"] { font-size: calc(18.5px * var(--lmc-text-scale, 1)); line-height: calc(27px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); }
-html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-block="quote"] { border-color: var(--lmc-prose-accent); background: var(--lmc-prose-tint); border-radius: 0 10px 10px 0; padding: 14px 18px; margin: 18px 0; }
+html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap="quote"] { margin: 18px 0; }
+html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] { border-color: var(--lmc-prose-accent); background: var(--lmc-prose-tint); border-radius: 0 10px 10px 0; padding: 14px 18px; }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-block="rule"] { width: 56px; height: 2px; border-radius: 2px; background: var(--lmc-prose-accent); margin: 22px 0; opacity: 0.75; }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading] { margin-top: 24px; margin-bottom: 10px; }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading="1"] { font-size: calc(25px * var(--lmc-text-scale, 1)); line-height: calc(35px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); font-weight: 700; padding-bottom: 10px; border-bottom: 1px solid var(--lmc-prose-divider); }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading="2"] { font-size: calc(20px * var(--lmc-text-scale, 1)); line-height: calc(29px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); padding-bottom: 6px; border-bottom: 1px solid var(--lmc-prose-divider); }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading="3"] { font-size: calc(17px * var(--lmc-text-scale, 1)); line-height: calc(26px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); }
-html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-block="quote"] { border-left-width: 2px; padding: 10px 18px; margin: 16px 0; }
+html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap="quote"] { margin: 16px 0; }
+html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] { border-left-width: 2px; padding: 10px 18px; }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-block="rule"] { margin: 20px 0; }
 @media (min-width: 900px) {
   html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] { max-width: 760px; }

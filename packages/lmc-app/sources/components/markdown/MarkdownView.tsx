@@ -21,6 +21,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '../StyledText';
 import { Typography } from '@/constants/Typography';
 import { SimpleSyntaxHighlighter } from '../SimpleSyntaxHighlighter';
+import { ChatSearchHighlightResetProvider, useChatSearchHighlight } from '../ChatSearchHighlightContext';
+import { ChatSearchHighlightText, SearchHighlightParts } from '../ChatSearchHighlightText';
+import { highlightTextSegments } from '@/utils/lmc/searchHighlight';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Modal } from '@/modal';
 import { useSetting } from '@/sync/storage';
@@ -40,6 +43,8 @@ import { useMarkdownImage } from '@/hooks/useMarkdownImage';
 import { openImagePreview } from '../ImagePreviewModal';
 import { parseMarkdownImageSource } from '@/utils/markdownImage';
 import { canCopyImage, copyTable, copyTableImage, renderTableImage, saveTableImage } from './tableCopy';
+import type { CopyAction, QuoteSource } from './quoteCopy';
+import { useQuoteActions } from './useQuoteActions';
 import { showToast } from '../lmc/Toast';
 import { currentSavedFileId } from '@/utils/lmc/savedFileLink';
 import { openSavedFile } from '@/components/SavedFileDialog';
@@ -66,6 +71,8 @@ export const MarkdownView = React.memo((props: {
      * selection and the built-in copy gesture so only one of them fires.
      */
     externalCopyHandler?: boolean;
+    /** Set on the body of a quote or callout: only the outermost card offers the copy bar. */
+    insideQuoteCard?: boolean;
 }) => {
     const blocks = React.useMemo(() => {
         const parsed = parseMarkdown(props.markdown, {
@@ -121,15 +128,12 @@ export const MarkdownView = React.memo((props: {
                     } else if (block.type === 'horizontal-rule') {
                         return <View {...{ dataSet: { lmcBlock: 'rule' } }} style={[style.horizontalRule, first && style.first, last && style.last]} key={index} />;
                     } else if (block.type === 'quote') {
-                        return <View {...{ dataSet: { lmcBlock: 'quote' } }} style={[style.quote, first && style.first, last && style.last]} key={index}>
-                            <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />
-                        </View>;
+                        return <RenderQuoteCard key={index} first={first} last={last} source={{ kind: 'quote', content: block.content }}
+                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />;
                     } else if (block.type === 'callout') {
-                        return <RenderCalloutBlock kind={block.kind} title={block.title} key={index} first={first} last={last}>
-                            {block.content ? (
-                                <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />
-                            ) : null}
-                        </RenderCalloutBlock>;
+                        return <RenderQuoteCard key={index} first={first} last={last}
+                            source={{ kind: 'callout', callout: block.kind, title: block.title, label: block.title || CALLOUT_PALETTE[block.kind].defaultLabel, content: block.content }}
+                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />;
                     } else if (block.type === 'list') {
                         return <RenderListBlock items={block.items} sessionId={props.sessionId} key={index} first={first} last={last} selectable={selectable} onLinkPress={handleLinkPress} />;
                     } else if (block.type === 'numbered-list') {
@@ -150,7 +154,7 @@ export const MarkdownView = React.memo((props: {
                         return <RenderImageBlock url={block.url} alt={block.alt} fromLink={block.fromLink} selectable={selectable} onLinkPress={handleLinkPress} sessionId={props.sessionId} key={index} first={first} last={last} />;
                     } else if (block.type === 'details') {
                         return <RenderDetailsBlock block={block} forceExpanded={props.imageExport} key={index} first={first} last={last} selectable={selectable} onLinkPress={handleLinkPress}>
-                            <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} inferOptions={props.inferOptions} onOptionPress={props.onOptionPress} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />
+                            <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} inferOptions={props.inferOptions} onOptionPress={props.onOptionPress} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} insideQuoteCard={props.insideQuoteCard} />
                         </RenderDetailsBlock>;
                     } else {
                         return null;
@@ -159,6 +163,10 @@ export const MarkdownView = React.memo((props: {
             </View>
         );
     };
+
+    if (props.imageExport) {
+        return <ChatSearchHighlightResetProvider>{renderContent()}</ChatSearchHighlightResetProvider>;
+    }
 
     if (props.externalCopyHandler || !markdownCopyV2 || Platform.OS === 'web') {
         return renderContent();
@@ -237,13 +245,53 @@ const CALLOUT_PALETTE: Record<CalloutKind, {
     },
 };
 
-function RenderCalloutBlock(props: {
-    kind: CalloutKind;
-    title: string | null;
+/**
+ * A quote or callout. The wrapper carries the block's margins and the copy bar, so the bar can hang
+ * above the card; the card inside has none and is what an exported picture shows.
+ */
+function RenderQuoteCard(props: {
+    source: QuoteSource;
     first: boolean;
     last: boolean;
-    children: React.ReactNode;
+    sessionId?: string;
+    presentation?: 'prose' | 'plain';
+    imageExport?: boolean;
+    /** Inside another card, whose bar already covers this one. */
+    nested?: boolean;
+    externalCopyHandler?: boolean;
 }) {
+    const { source, sessionId, presentation } = props;
+    const card = (imageExport: boolean) => {
+        const body = source.content ? (
+            <MarkdownView insideQuoteCard imageExport={imageExport} markdown={source.content} sessionId={sessionId} presentation={presentation} externalCopyHandler={props.externalCopyHandler} />
+        ) : null;
+        return source.kind === 'quote'
+            ? <View {...{ dataSet: { lmcBlock: 'quote' } }} style={style.quote}>{body}</View>
+            : <CalloutCard kind={source.callout} label={source.label}>{body}</CalloutCard>;
+    };
+    // The picture is drawn inside the same prose scope, so it follows the reader's reading style.
+    const actions = useQuoteActions(source, !props.imageExport && !props.nested, () => (
+        <ChatSearchHighlightResetProvider>
+            <View {...{ dataSet: { lmcProse: presentation ?? 'prose' } }}>
+                <View {...{ dataSet: { lmcQuoteWrap: source.kind } }}>{card(true)}</View>
+            </View>
+        </ChatSearchHighlightResetProvider>
+    ));
+    return (
+        <View
+            ref={actions.ref}
+            {...{ dataSet: { lmcQuoteWrap: source.kind } }}
+            style={[style.quoteWrap, props.first && style.first, props.last && style.last]}
+            {...actions.wrapProps}
+        >
+            {card(Boolean(props.imageExport))}
+            {actions.shown && <CopyActionBar items={actions.items} touch={actions.touch} wrap />}
+            {actions.portal}
+        </View>
+    );
+}
+
+function CalloutCard(props: { kind: CalloutKind; label: string; children: React.ReactNode }) {
     const { theme } = useUnistyles();
     const spec = CALLOUT_PALETTE[props.kind];
     const accent = theme.dark ? spec.darkColor : spec.lightColor;
@@ -254,13 +302,11 @@ function RenderCalloutBlock(props: {
             style={[
                 style.callout,
                 { borderLeftColor: accent, backgroundColor: bg },
-                props.first && style.first,
-                props.last && style.last,
             ]}
         >
             <View style={style.calloutHeader}>
                 <Ionicons accessible={false} name={spec.icon} size={17} color={accent} />
-                <Text style={[style.calloutTitle, { color: accent }]}>{props.title || spec.defaultLabel}</Text>
+                <Text style={[style.calloutTitle, { color: accent }]}><ChatSearchHighlightText text={props.label} /></Text>
             </View>
             {props.children ? <View style={style.calloutBody}>{props.children}</View> : null}
         </View>
@@ -596,7 +642,7 @@ function RenderImageBlock(props: { url: string, alt: string, sessionId?: string,
                     : <Text style={[style.imageCaption, { padding: 16 }]}>{t('lmc.resources.unsupported')}</Text>)}
             </View>
             {props.alt ? (
-                <Text style={style.imageCaption}>{props.alt}</Text>
+                <Text style={style.imageCaption}><ChatSearchHighlightText text={props.alt} /></Text>
             ) : null}
         </View>
     );
@@ -627,15 +673,15 @@ function RenderOptionsBlock(props: {
                             ]}
                             onPress={() => props.onOptionPress?.(option)}
                         >
-                            <Text selectable={props.selectable} style={style.optionButtonText}>{option.title}</Text>
-                            {option.prompt && <Text selectable={props.selectable} style={style.optionDescription}>{option.prompt}</Text>}
+                            <Text selectable={props.selectable} style={style.optionButtonText}><ChatSearchHighlightText text={option.title} selectable={props.selectable} /></Text>
+                            {option.prompt && <Text selectable={props.selectable} style={style.optionDescription}><ChatSearchHighlightText text={option.prompt} selectable={props.selectable} /></Text>}
                         </Pressable>
                     );
                 } else {
                     return (
                         <View key={index} style={style.optionItem}>
-                            <Text selectable={props.selectable} style={style.optionText}>{option.title}</Text>
-                            {option.prompt && <Text selectable={props.selectable} style={style.optionDescription}>{option.prompt}</Text>}
+                            <Text selectable={props.selectable} style={style.optionText}><ChatSearchHighlightText text={option.title} selectable={props.selectable} /></Text>
+                            {option.prompt && <Text selectable={props.selectable} style={style.optionDescription}><ChatSearchHighlightText text={option.prompt} selectable={props.selectable} /></Text>}
                         </View>
                     );
                 }
@@ -647,6 +693,10 @@ function RenderOptionsBlock(props: {
 const TONE_STYLE = { accent: 'toneAccent', success: 'toneSuccess', warning: 'toneWarning', danger: 'toneDanger', muted: 'toneMuted' } as const;
 
 function RenderSpans(props: RenderSpanProps) {
+    const { query, activeRow } = useChatSearchHighlight();
+    const highlighted = query
+        ? highlightTextSegments(props.spans.map((span) => ({ text: span.text, searchable: !span.math })), query)
+        : null;
     return (<>
         {props.spans.map((span, index) => {
             const isCode = span.styles.includes('code');
@@ -675,6 +725,9 @@ function RenderSpans(props: RenderSpanProps) {
                 ...(isSup ? { lmcSup: 'true' } : {}),
                 ...(isSub ? { lmcSub: 'true' } : {}),
             };
+            const text = highlighted?.[index].some((part) => part.match)
+                ? <SearchHighlightParts parts={highlighted[index]} activeRow={activeRow} selectable={props.selectable} />
+                : span.text;
             const contentNode = span.math ? (
                 <MathInline
                     content={span.text}
@@ -683,7 +736,7 @@ function RenderSpans(props: RenderSpanProps) {
                     extraStyles={resolvedSpanStyles}
                     selectable={props.selectable}
                 />
-            ) : span.text;
+            ) : text;
 
             if (span.url) {
                 const imageSource = parseMarkdownImageSource(span.url);
@@ -728,7 +781,7 @@ function RenderSpans(props: RenderSpanProps) {
                         selectable={props.selectable}
                         style={[Platform.OS !== 'web' && props.baseStyle, resolvedSpanStyles]}
                     >
-                        {span.text}
+                        {text}
                     </Text>
                 );
             }
@@ -853,18 +906,27 @@ function RenderTableBlock(props: {
                 </View>
             </HorizontalScrollView>
         </View>
-        {actions.shown && (
-            <View style={[style.tableActions, actions.touch && style.tableActionsTouch]}>
-                {actions.items.map((item, index) => (
-                    <React.Fragment key={item.key}>
-                        {index > 0 && <View style={style.tableActionDivider} />}
-                        <Pressable accessibilityRole="button" onPress={item.run} style={[style.tableAction, actions.touch && style.tableActionTouch, item.state === 'done' && style.tableActionDone]}>
-                            <Text selectable={false} style={[style.tableActionText, actions.touch && style.tableActionTextTouch, item.state === 'done' && style.tableActionTextDone, item.state === 'failed' && style.tableActionTextFailed]}>{item.label}</Text>
-                        </Pressable>
-                    </React.Fragment>
-                ))}
-            </View>
-        )}
+        {actions.shown && <CopyActionBar items={actions.items} touch={actions.touch} />}
+        </View>
+    );
+}
+
+/** The floating copy bar of a table, quote or callout. Neither a text selection nor an exported picture may pick it up. */
+function CopyActionBar({ items, touch, wrap }: { items: CopyAction[]; touch: boolean; wrap?: boolean }) {
+    return (
+        <View
+            {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}
+            style={[style.tableActions, touch && style.tableActionsTouch, wrap && style.tableActionsWrap]}
+        >
+            {items.map((item, index) => (
+                <React.Fragment key={item.key}>
+                    {/* A bar that wraps would leave a divider dangling at the end of a row. */}
+                    {index > 0 && !(wrap && touch) && <View style={style.tableActionDivider} />}
+                    <Pressable accessibilityRole="button" accessibilityState={{ busy: item.state === 'busy' }} disabled={item.state === 'busy'} onPress={item.run} style={[style.tableAction, touch && style.tableActionTouch, item.state === 'done' && style.tableActionDone, item.state === 'busy' && style.tableActionBusy]}>
+                        <Text selectable={false} style={[style.tableActionText, touch && style.tableActionTextTouch, item.state === 'done' && style.tableActionTextDone, item.state === 'failed' && style.tableActionTextFailed]}>{item.label}</Text>
+                    </Pressable>
+                </React.Fragment>
+            ))}
         </View>
     );
 }
@@ -932,7 +994,7 @@ function useTableActions(headers: MarkdownSpan[][], rows: MarkdownSpan[][][]) {
             run: () => { saveTableImage(image()).then(() => { if (touch) setShown(false); }, () => report('image', false, '')); },
         },
     ].map((item) => {
-        const state = result?.key === item.key ? result.state : null;
+        const state: CopyAction['state'] = result?.key === item.key ? result.state : null;
         return { ...item, state, label: state === 'done' ? t('markdown.copiedMark') : state === 'failed' ? t('markdown.copyFailed') : item.label };
     });
 
@@ -1114,12 +1176,17 @@ const style = StyleSheet.create((theme) => ({
     },
 
     // Quotes & Callouts
+    quoteWrap: {
+        marginVertical: 12,
+        width: '100%',
+        maxWidth: '100%',
+    },
     quote: {
         borderLeftWidth: 3,
         borderLeftColor: theme.colors.divider,
         paddingHorizontal: 16,
         paddingVertical: 8,
-        marginVertical: 12,
+        marginVertical: 0,
         borderTopRightRadius: 8,
         borderBottomRightRadius: 8,
         backgroundColor: theme.colors.surfaceHigh,
@@ -1129,7 +1196,7 @@ const style = StyleSheet.create((theme) => ({
         borderRadius: 10,
         paddingHorizontal: 16,
         paddingVertical: 12,
-        marginVertical: 12,
+        marginVertical: 0,
         gap: 6,
     },
     calloutHeader: {
@@ -1363,6 +1430,15 @@ const style = StyleSheet.create((theme) => ({
     tableActionsTouch: {
         padding: 3,
         borderRadius: 8,
+    },
+    // Four labels do not fit a phone in one row; whole buttons move to the next one.
+    tableActionsWrap: {
+        maxWidth: '100%',
+        flexWrap: 'wrap',
+        justifyContent: 'flex-end',
+    },
+    tableActionBusy: {
+        opacity: 0.5,
     },
     tableAction: {
         paddingHorizontal: 8,

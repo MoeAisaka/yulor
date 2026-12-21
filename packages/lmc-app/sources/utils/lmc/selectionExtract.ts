@@ -457,6 +457,9 @@ export function extractMessageSelection(range: Range, container: HTMLElement): E
     const fragment = range.cloneContents();
     const wrapper = container.ownerDocument.createElement('div');
     wrapper.appendChild(fragment);
+    // Search marks cut a bold or code run into pieces, and each piece would get its own markers.
+    wrapper.querySelectorAll('[data-lmc-search-hit]').forEach((hit) => hit.replaceWith(...Array.from(hit.childNodes)));
+    wrapper.normalize();
 
     const ancestor = collectAncestorContext(range.commonAncestorContainer, container);
     const hasChildBlocks = Boolean(
