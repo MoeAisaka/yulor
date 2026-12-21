@@ -116,7 +116,9 @@ export interface RuntimeMcpServerSpec {
     adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
-    /** Unix timestamp (seconds) when an embedded `${yulor:identityToken}` expires. */
+    /** True when authenticated via server-managed remote MCP OAuth 2.0 Bearer token. */
+    oauthAuth?: boolean;
+    /** Unix timestamp (seconds) when an embedded `${yulor:identityToken}` or OAuth token expires. */
     identityTokenExpiresAt?: number;
     url?: string;
     headers?: Record<string, string>;
@@ -1364,7 +1366,7 @@ export interface MarketplaceRuntimeFetchResult {
 
 export async function fetchMarketplaceRuntimeBundleWithStatus(
     authToken: string | null | undefined,
-    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number } = {},
+    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number; forceRefreshOAuth?: string } = {},
 ): Promise<MarketplaceRuntimeFetchResult> {
     if (!authToken || typeof authToken !== 'string' || !authToken.trim()) {
         return { bundle: null, fetchFailed: false };
@@ -1373,11 +1375,14 @@ export async function fetchMarketplaceRuntimeBundleWithStatus(
         return { bundle: null, fetchFailed: false };
     }
     const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
+    const forceParam = opts.forceRefreshOAuth?.trim()
+        ? `?forceRefreshOAuth=${encodeURIComponent(opts.forceRefreshOAuth.trim())}`
+        : '';
     const maxAttempts = Math.max(1, Math.min(5, opts.maxAttempts ?? 3));
     const baseDelayMs = Math.max(0, opts.retryDelayMs ?? 500);
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
-            const res = await axios.get<MarketplaceRuntimeBundle>(`${base}/v1/lmc/marketplace/runtime`, {
+            const res = await axios.get<MarketplaceRuntimeBundle>(`${base}/v1/lmc/marketplace/runtime${forceParam}`, {
                 headers: { Authorization: `Bearer ${authToken}` },
                 timeout: opts.timeoutMs ?? 4500,
             });
@@ -1403,7 +1408,7 @@ export async function fetchMarketplaceRuntimeBundleWithStatus(
 
 export async function fetchMarketplaceRuntimeBundle(
     authToken: string | null | undefined,
-    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number } = {},
+    opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number; forceRefreshOAuth?: string } = {},
 ): Promise<MarketplaceRuntimeBundle | null> {
     const res = await fetchMarketplaceRuntimeBundleWithStatus(authToken, opts);
     return res.bundle;

@@ -1721,11 +1721,26 @@ export async function runListMarketplace(
 export async function runManageExtensions(
     port: YulorToolPort,
     args: {
-        action: 'enable' | 'disable' | 'configure' | 'probe' | 'create_custom' | 'update_custom' | 'delete_custom';
+        action:
+            | 'enable'
+            | 'disable'
+            | 'configure'
+            | 'probe'
+            | 'create_custom'
+            | 'update_custom'
+            | 'delete_custom'
+            | 'list_versions'
+            | 'rollback'
+            | 'oauth_status'
+            | 'oauth_start'
+            | 'oauth_disconnect';
         item_id?: string;
         config?: Record<string, string>;
         secrets?: Record<string, string>;
         payload?: Record<string, unknown>;
+        version?: number;
+        change_note?: string;
+        source?: 'custom' | 'community';
     },
 ): Promise<YulorToolResponse> {
     try {
@@ -1780,10 +1795,14 @@ export async function runManageExtensions(
             }
             case 'update_custom': {
                 if (!args.item_id || !args.payload) return { isError: true, text: 'update_custom requires item_id and payload.' };
+                const body: Record<string, unknown> = { ...args.payload };
+                if (typeof args.change_note === 'string' && args.change_note.trim() && body.changeNote === undefined) {
+                    body.changeNote = args.change_note.trim();
+                }
                 const res = await port.marketplaceRequest(
                     'PATCH',
                     `/v1/lmc/marketplace/custom/${encodeURIComponent(args.item_id)}`,
-                    args.payload,
+                    body,
                 );
                 return { isError: false, text: compactJson(res) };
             }
@@ -1792,6 +1811,71 @@ export async function runManageExtensions(
                 const res = await port.marketplaceRequest(
                     'DELETE',
                     `/v1/lmc/marketplace/custom/${encodeURIComponent(args.item_id)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'list_versions': {
+                if (!args.item_id) return { isError: true, text: 'list_versions requires item_id.' };
+                const idEnc = encodeURIComponent(args.item_id);
+                if (args.source === 'community') {
+                    const res = await port.marketplaceRequest('GET', `/v1/lmc/marketplace/community/${idEnc}/versions`);
+                    return { isError: false, text: compactJson(res) };
+                }
+                try {
+                    const res = await port.marketplaceRequest('GET', `/v1/lmc/marketplace/custom/${idEnc}/versions`);
+                    return { isError: false, text: compactJson(res) };
+                } catch (err) {
+                    if (axios.isAxiosError(err) && err.response?.status === 404 && args.source !== 'custom') {
+                        const res = await port.marketplaceRequest('GET', `/v1/lmc/marketplace/community/${idEnc}/versions`);
+                        return { isError: false, text: compactJson(res) };
+                    }
+                    throw err;
+                }
+            }
+            case 'rollback': {
+                if (!args.item_id || typeof args.version !== 'number') {
+                    return { isError: true, text: 'rollback requires item_id and numeric version.' };
+                }
+                const body: Record<string, unknown> = { targetVersion: args.version };
+                if (typeof args.change_note === 'string' && args.change_note.trim()) {
+                    body.changeNote = args.change_note.trim();
+                }
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/marketplace/custom/${encodeURIComponent(args.item_id)}/rollback`,
+                    body,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'oauth_status': {
+                if (!args.item_id) return { isError: true, text: 'oauth_status requires item_id.' };
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    `/v1/lmc/marketplace/items/${encodeURIComponent(args.item_id)}/oauth/status`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'oauth_start': {
+                if (!args.item_id) return { isError: true, text: 'oauth_start requires item_id.' };
+                const body = args.payload && typeof args.payload === 'object' ? args.payload : {};
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/marketplace/items/${encodeURIComponent(args.item_id)}/oauth/start`,
+                    body,
+                );
+                return {
+                    isError: false,
+                    text: compactJson({
+                        ...(res as Record<string, unknown>),
+                        note: 'Open authorizeUrl in the user\'s browser to complete OAuth 2.0 consent; once authorized, tokens are stored encrypted server-side and refreshed automatically.',
+                    }),
+                };
+            }
+            case 'oauth_disconnect': {
+                if (!args.item_id) return { isError: true, text: 'oauth_disconnect requires item_id.' };
+                const res = await port.marketplaceRequest(
+                    'DELETE',
+                    `/v1/lmc/marketplace/items/${encodeURIComponent(args.item_id)}/oauth`,
                 );
                 return { isError: false, text: compactJson(res) };
             }
@@ -1963,13 +2047,22 @@ export async function runManageLanSsh(
                     : offlineScript;
                 const localMsiAvailable = ticket?.localMsiAvailable === true;
                 const localNodeZipAvailable = ticket?.localNodeZipAvailable === true;
-                const instructions = targetOs === 'windows'
+                const pairingCode = typeof ticket?.pairingCode === 'string' && ticket.pairingCode.trim() ? ticket.pairingCode.trim() : undefined;
+                const pairingUri = typeof ticket?.pairingUri === 'string' && ticket.pairingUri.trim() ? ticket.pairingUri.trim() : undefined;
+                const connectApps = ticket?.connectApps && typeof ticket.connectApps === 'object' ? ticket.connectApps : undefined;
+                const targetApp = connectApps && typeof (connectApps as Record<string, any>)[targetOs] === 'object'
+                    ? (connectApps as Record<string, any>)[targetOs]
+                    : undefined;
+                const connectAppHint = pairingCode && targetApp?.available && typeof targetApp?.downloadUrl === 'string'
+                    ? `Recommended (no terminal needed): ask the user to download Yulor Connect for ${targetOs} (${targetApp.downloadUrl}), open it, and enter pairing code ${pairingCode} (or paste ${pairingUri ?? pairingCode}). Once paired, call manage_lan_ssh(action="test_and_save"). Fallback CLI command is also included below. `
+                    : '';
+                const instructions = connectAppHint + (targetOs === 'windows'
                     ? (ticket
                         ? `Ask the user to open PowerShell or CMD as Administrator on their Windows computer, paste and run this single-line command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). ${localMsiAvailable ? 'It downloads & SHA-256 verifies OpenSSH directly from the local Yulor LAN server (~3s, no Windows Update wait).' : 'It configures OpenSSH automatically.'} After SSH is verified, offer one-click manage_lan_ssh(action="install_companion")${localNodeZipAvailable ? ' (Node.js portable runtime is also LAN-accelerated on the server).' : '.'}`
                         : 'Ask the user to open PowerShell as Administrator on their Windows computer, paste and run this command, then reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). The script automatically checks admin privileges, installs OpenSSH Server via Add-WindowsCapability with winget (Microsoft.OpenSSH.Beta) fallback if WSUS/Windows Update blocks optional features, and prints exact GUI Optional Features / Win32-OpenSSH MSI steps if sshd cannot be installed offline. After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion") for native file/preview/desktop control.')
                     : targetOs === 'macos'
                         ? 'Ask the user to enable System Settings -> General -> Sharing -> Remote Login on their Mac, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").'
-                        : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").';
+                        : 'Ask the user to ensure openssh-server is running on their Linux computer, run this command in Terminal, and reply with the printed Username and LAN IP so you can call manage_lan_ssh(action="test_and_save"). After SSH is verified, you may optionally offer one-click manage_lan_ssh(action="install_companion").');
                 return {
                     isError: false,
                     text: compactJson({
@@ -1980,6 +2073,9 @@ export async function runManageLanSsh(
                         suggestedNextAlias: suggestNextLanSshAlias(devices),
                         localMsiAvailable,
                         localNodeZipAvailable,
+                        ...(pairingCode ? { pairingCode } : {}),
+                        ...(pairingUri ? { pairingUri } : {}),
+                        ...(connectApps ? { connectApps } : {}),
                         ...(ticket?.oneLiner ? { powershellOneLiner: ticket.oneLiner } : {}),
                         ...(ticket?.expiresAt ? { expiresAt: ticket.expiresAt } : {}),
                         instructions,
@@ -2153,7 +2249,9 @@ export async function runAdminManageMarketplace(
             | 'list_audience_options'
             | 'create_team_item'
             | 'update_team_item'
-            | 'delete_team_item';
+            | 'delete_team_item'
+            | 'list_versions'
+            | 'rollback';
         item_id?: string;
         policy?: 'required' | 'default_on' | 'optional' | 'disabled';
         audience?: {
@@ -2163,6 +2261,8 @@ export async function runAdminManageMarketplace(
             excludeAccountIds?: string[];
         };
         payload?: Record<string, unknown>;
+        version?: number;
+        change_note?: string;
     },
 ): Promise<YulorToolResponse> {
     const blocked = assertAdminGovernance(port, 'admin_manage_marketplace');
@@ -2219,10 +2319,14 @@ export async function runAdminManageMarketplace(
                 if (!args.item_id || !args.payload) {
                     return { isError: true, text: 'update_team_item requires item_id and payload.' };
                 }
+                const body: Record<string, unknown> = { ...args.payload };
+                if (typeof args.change_note === 'string' && args.change_note.trim() && body.changeNote === undefined) {
+                    body.changeNote = args.change_note.trim();
+                }
                 const res = await port.marketplaceRequest(
                     'PATCH',
                     `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}`,
-                    args.payload,
+                    body,
                 );
                 return { isError: false, text: compactJson(res) };
             }
@@ -2233,6 +2337,31 @@ export async function runAdminManageMarketplace(
                 const res = await port.marketplaceRequest(
                     'DELETE',
                     `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'list_versions': {
+                if (!args.item_id) {
+                    return { isError: true, text: 'list_versions requires item_id.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}/versions`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'rollback': {
+                if (!args.item_id || typeof args.version !== 'number') {
+                    return { isError: true, text: 'rollback requires item_id and numeric version.' };
+                }
+                const body: Record<string, unknown> = { targetVersion: args.version };
+                if (typeof args.change_note === 'string' && args.change_note.trim()) {
+                    body.changeNote = args.change_note.trim();
+                }
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/marketplace/admin/items/${encodeURIComponent(args.item_id)}/rollback`,
+                    body,
                 );
                 return { isError: false, text: compactJson(res) };
             }
@@ -2333,5 +2462,202 @@ export async function runAdminManageMembers(
         }
     } catch (error) {
         return { isError: true, text: `admin_manage_members failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runManageMissions(
+    port: YulorToolPort,
+    args: {
+        action: 'list' | 'get' | 'morning_brief' | 'propose_draft';
+        mission_id?: string;
+        session_id?: string;
+        window_hours?: number;
+        title?: string;
+        goal?: string;
+        workspace_mode?: 'current_session' | 'isolated_worktree';
+        autonomy_level?: 'conservative' | 'balanced';
+        max_turns?: number;
+        max_active_wall_minutes?: number;
+        require_cross_model_review?: boolean;
+    },
+): Promise<YulorToolResponse> {
+    try {
+        switch (args.action) {
+            case 'list': {
+                const targetSessionId = args.session_id?.trim() || port.sessionId?.trim();
+                if (port.isSharedRuntime && targetSessionId) {
+                    const res = await port.marketplaceRequest(
+                        'GET',
+                        `/v1/lmc/missions/by-session/${encodeURIComponent(targetSessionId)}`,
+                    );
+                    return { isError: false, text: compactJson(res) };
+                }
+                try {
+                    const res = await port.marketplaceRequest('GET', '/v1/lmc/missions');
+                    return { isError: false, text: compactJson(res) };
+                } catch (err) {
+                    if (axios.isAxiosError(err) && err.response?.status === 403 && targetSessionId) {
+                        const res = await port.marketplaceRequest(
+                            'GET',
+                            `/v1/lmc/missions/by-session/${encodeURIComponent(targetSessionId)}`,
+                        );
+                        return { isError: false, text: compactJson(res) };
+                    }
+                    throw err;
+                }
+            }
+            case 'get': {
+                if (!args.mission_id) return { isError: true, text: 'get requires mission_id.' };
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    `/v1/lmc/missions/${encodeURIComponent(args.mission_id)}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'morning_brief': {
+                const hours = typeof args.window_hours === 'number' ? Math.max(1, Math.min(168, Math.floor(args.window_hours))) : 24;
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/missions/morning-brief?windowHours=${hours}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'propose_draft': {
+                if (!args.title?.trim() || !args.goal?.trim()) {
+                    return { isError: true, text: 'propose_draft requires title and goal.' };
+                }
+                const mode = args.workspace_mode ?? 'current_session';
+                const budget: Record<string, number> = {};
+                if (typeof args.max_turns === 'number') budget.maxTurns = args.max_turns;
+                if (typeof args.max_active_wall_minutes === 'number') budget.maxActiveWallMinutes = args.max_active_wall_minutes;
+                if (mode === 'current_session') {
+                    const targetSessionId = args.session_id?.trim() || port.sessionId?.trim();
+                    const body: Record<string, unknown> = {
+                        title: args.title.trim(),
+                        goal: args.goal.trim(),
+                        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+                        ...(port.machineId?.() ? { machineId: port.machineId() } : {}),
+                        ...(args.autonomy_level ? { autonomyLevel: args.autonomy_level } : {}),
+                        ...(Object.keys(budget).length > 0 ? { budget } : {}),
+                        ...(typeof args.require_cross_model_review === 'boolean' ? { requireCrossModelReview: args.require_cross_model_review } : {}),
+                    };
+                    const res = await port.marketplaceRequest('POST', '/v1/lmc/missions/session-draft', body);
+                    return {
+                        isError: false,
+                        text: compactJson({
+                            ...(res as Record<string, unknown>),
+                            note: 'Draft created for this chat. The user can start Autopilot with one click in the Web UI (start and Red-Gate approval remain human-controlled).',
+                        }),
+                    };
+                }
+                const body: Record<string, unknown> = {
+                    title: args.title.trim(),
+                    goal: args.goal.trim(),
+                    workspaceMode: 'isolated_worktree',
+                    ...(port.machineId?.() ? { machineId: port.machineId() } : {}),
+                    ...(args.autonomy_level ? { autonomyLevel: args.autonomy_level } : {}),
+                    ...(Object.keys(budget).length > 0 ? { budget } : {}),
+                    ...(typeof args.require_cross_model_review === 'boolean' ? { requireCrossModelReview: args.require_cross_model_review } : {}),
+                };
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/missions', body);
+                return {
+                    isError: false,
+                    text: compactJson({
+                        ...(res as Record<string, unknown>),
+                        note: 'Isolated worktree mission draft created. The user can review and start it from the Autopilot Missions overview in Web UI.',
+                    }),
+                };
+            }
+            default:
+                return { isError: true, text: `Unsupported manage_missions action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `manage_missions failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runManageFeedback(
+    port: YulorToolPort,
+    args: {
+        action: 'list' | 'summary' | 'submit' | 'vote' | 'comment' | 'triage';
+        feedback_id?: string;
+        status?: 'open' | 'confirmed' | 'planned' | 'resolved' | 'wont_fix';
+        category?: 'bug' | 'ux' | 'feature' | 'other';
+        mine?: boolean;
+        query?: string;
+        sort?: 'newest' | 'votes' | 'updated';
+        limit?: number;
+        title?: string;
+        description?: string;
+        body?: string;
+        fixed_in_version?: string | null;
+        admin_note?: string | null;
+    },
+): Promise<YulorToolResponse> {
+    try {
+        switch (args.action) {
+            case 'summary': {
+                const res = await port.marketplaceRequest('GET', '/v1/lmc/feedback/summary');
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'list': {
+                const params = new URLSearchParams();
+                if (args.status) params.set('status', args.status);
+                if (args.category) params.set('category', args.category);
+                if (args.mine) params.set('mine', '1');
+                if (args.query?.trim()) params.set('q', args.query.trim());
+                if (args.sort) params.set('sort', args.sort);
+                if (typeof args.limit === 'number') params.set('limit', String(args.limit));
+                const qs = params.toString();
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/feedback${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'submit': {
+                if (!args.title?.trim()) return { isError: true, text: 'submit requires title.' };
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/feedback', {
+                    category: args.category ?? 'ux',
+                    title: args.title.trim(),
+                    description: args.description?.trim() ?? '',
+                });
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'vote': {
+                if (!args.feedback_id) return { isError: true, text: 'vote requires feedback_id.' };
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/feedback/${encodeURIComponent(args.feedback_id)}/vote`,
+                    {},
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'comment': {
+                if (!args.feedback_id || !args.body?.trim()) {
+                    return { isError: true, text: 'comment requires feedback_id and body.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/feedback/${encodeURIComponent(args.feedback_id)}/comments`,
+                    { body: args.body.trim() },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'triage': {
+                if (!args.feedback_id) return { isError: true, text: 'triage requires feedback_id.' };
+                const patch: Record<string, unknown> = {};
+                if (args.status !== undefined) patch.status = args.status;
+                if (args.fixed_in_version !== undefined) patch.fixedInVersion = args.fixed_in_version;
+                if (args.admin_note !== undefined) patch.adminNote = args.admin_note;
+                if (Object.keys(patch).length === 0) {
+                    return { isError: true, text: 'triage requires at least one of status, fixed_in_version, or admin_note.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PATCH',
+                    `/v1/lmc/feedback/${encodeURIComponent(args.feedback_id)}/triage`,
+                    patch,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported manage_feedback action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `manage_feedback failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }

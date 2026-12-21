@@ -52,7 +52,7 @@ export function shouldSyncPortableSshForRun(botContext?: SharedRunBotContext | n
 function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string): boolean {
     const transcript = pathname.match(/^\/v3\/sessions\/([^/]+)\/messages$/) ?? pathname.match(/^\/v1\/lmc\/sessions\/([^/]+)\/transcript$/);
     if (transcript && transcript[1] !== encodeURIComponent(scope.sessionId)) return true;
-    if (pathname === '/v1/lmc/ssh/profile' || /^\/v1\/lmc\/machines\/[^/]+\/ssh(?:\/|$)/.test(pathname)) return true;
+    if (pathname === '/v1/lmc/ssh/profile' || pathname === '/v1/lmc/ssh/setup-ticket' || /^\/v1\/lmc\/machines\/[^/]+\/ssh(?:\/|$)/.test(pathname)) return true;
     if (pathname === '/v1/kv' || pathname.startsWith('/v1/kv/')) return true;
     if (pathname === '/v1/usage/query') return true;
     if (
@@ -142,6 +142,11 @@ export async function allowsRuntimeHttp(
     if (method === 'PUT' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/subscription$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/probe$/.test(pathname)) return true;
     if (['PATCH', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/custom\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+    if (method === 'GET' && /^\/v1\/lmc\/marketplace\/(?:custom|community)\/[A-Za-z0-9._-]{1,64}\/versions$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/custom\/[A-Za-z0-9._-]{1,64}\/rollback$/.test(pathname)) return true;
+    if (method === 'GET' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/status$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/start$/.test(pathname)) return true;
+    if (method === 'DELETE' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
     // Usage counting for team-shared capabilities, and the read-only team contribution leaderboard.
     // Sharing, likes and reviews stay browser-only.
@@ -172,6 +177,7 @@ export async function allowsRuntimeHttp(
 
     // Shared machines directory (sanitized), plus same-host worker spawn & personal LAN SSH.
     if (method === 'GET' && (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles' || pathname === '/v1/lmc/ssh/profile')) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/ssh/setup-ticket') return true;
     if (method === 'POST' && pathname === `/v1/lmc/machines/${mid}/runs`) {
         if (body?.hubSessionId !== undefined && body.hubSessionId !== scope.sessionId) return false;
         return true;
@@ -203,6 +209,8 @@ export async function allowsRuntimeHttp(
     }
 
     if (method === 'GET' && (pathname === '/v1/lmc/feedback' || pathname === '/v1/lmc/feedback/summary' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname))) return true;
+    if (method === 'POST' && (pathname === '/v1/lmc/feedback' || /^\/v1\/lmc\/feedback\/[A-Za-z0-9._-]{1,64}\/(?:vote|comments)$/.test(pathname))) return true;
+    if (method === 'PATCH' && /^\/v1\/lmc\/feedback\/[A-Za-z0-9._-]{1,64}\/triage$/.test(pathname)) return true;
     if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
     if (method === 'POST' && pathname === '/v1/files') {
         if (typeof body?.id !== 'string') return false;

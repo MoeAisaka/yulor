@@ -1711,6 +1711,10 @@ export function syncSharedUserRulesFiles(opts: {
     omitExtraTargetPinnedContexts?: boolean;
     /** Omit inline catalog digest on `extraManagedTargets` when offloaded to plugin rules to stay <24KB. */
     omitExtraTargetCatalog?: boolean;
+    /** Omit inline pinned contexts on `<userRoot>/AGENTS.md` & `CLAUDE.md` when engine-level rules/plugins already carry them (prevents >24KB truncation & duplication). */
+    omitUserRootPinnedContexts?: boolean;
+    /** Omit inline catalog digest on `<userRoot>/AGENTS.md` & `CLAUDE.md` when engine-level rules/plugins already carry it. */
+    omitUserRootCatalog?: boolean;
     extraManagedTargets?: string[];
     workspaceAgentsPath?: string;
 }): { agentsMdPath: string; claudeMdPath: string } {
@@ -1732,7 +1736,13 @@ export function syncSharedUserRulesFiles(opts: {
         ? opts.marketplaceCatalogBlock.trim()
         : '';
 
-    const updateUserOwnedDoc = (filePath: string, title: string, includePersonalBlocks: boolean) => {
+    const updateUserOwnedDoc = (
+        filePath: string,
+        title: string,
+        includePersonalBlocks: boolean,
+        includePinned = includePersonalBlocks,
+        includeCatalog = includePersonalBlocks,
+    ) => {
         mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
         let content = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
         if (!content.trim()) {
@@ -1742,8 +1752,8 @@ export function syncSharedUserRulesFiles(opts: {
                 rulesBlock,
                 ...(includePersonalBlocks && personalizationBlock ? ['', personalizationBlock] : []),
                 ...(includePersonalBlocks ? ['', lanBlock] : []),
-                ...(includePersonalBlocks && pinnedBlock ? ['', pinnedBlock] : []),
-                ...(includePersonalBlocks && catalogBlock ? ['', catalogBlock] : []),
+                ...(includePersonalBlocks && includePinned && pinnedBlock ? ['', pinnedBlock] : []),
+                ...(includePersonalBlocks && includeCatalog && catalogBlock ? ['', catalogBlock] : []),
                 '',
                 '## Personal Notes & Custom Rules',
                 '<!-- Add your own workspace instructions below; Yulor preserves everything outside the managed blocks above. -->',
@@ -1758,14 +1768,14 @@ export function syncSharedUserRulesFiles(opts: {
                     content = removeManagedMarkdownBlock(content, AI_PERSONALIZATION_BEGIN, AI_PERSONALIZATION_END);
                 }
                 content = upsertManagedMarkdownBlock(content, SHARED_LAN_DEVICES_BEGIN, SHARED_LAN_DEVICES_END, lanBlock);
-                if (pinnedBlock) {
+                if (includePinned && pinnedBlock) {
                     content = upsertManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END, pinnedBlock);
-                } else if (opts.pinnedContextsBlock !== undefined) {
+                } else if (!includePinned || opts.pinnedContextsBlock !== undefined) {
                     content = removeManagedMarkdownBlock(content, PINNED_CONTEXTS_BEGIN, PINNED_CONTEXTS_END);
                 }
-                if (catalogBlock) {
+                if (includeCatalog && catalogBlock) {
                     content = upsertManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END, catalogBlock);
-                } else if (opts.marketplaceCatalogBlock !== undefined) {
+                } else if (!includeCatalog || opts.marketplaceCatalogBlock !== undefined) {
                     content = removeManagedMarkdownBlock(content, MARKETPLACE_CATALOG_BEGIN, MARKETPLACE_CATALOG_END);
                 }
             } else {
@@ -1785,8 +1795,10 @@ export function syncSharedUserRulesFiles(opts: {
 
     const agentsMdPath = join(opts.userRoot, 'AGENTS.md');
     const claudeMdPath = join(opts.userRoot, 'CLAUDE.md');
-    updateUserOwnedDoc(agentsMdPath, 'Workspace Guidelines', true);
-    updateUserOwnedDoc(claudeMdPath, 'Claude Workspace Guidelines', true);
+    const userRootIncludePinned = !opts.omitUserRootPinnedContexts;
+    const userRootIncludeCatalog = !opts.omitUserRootCatalog;
+    updateUserOwnedDoc(agentsMdPath, 'Workspace Guidelines', true, userRootIncludePinned, userRootIncludeCatalog);
+    updateUserOwnedDoc(claudeMdPath, 'Claude Workspace Guidelines', true, userRootIncludePinned, userRootIncludeCatalog);
 
     if (opts.workspaceAgentsPath && resolve(opts.workspaceAgentsPath) !== resolve(agentsMdPath)) {
         updateUserOwnedDoc(opts.workspaceAgentsPath, 'Workspace Guidelines', false);

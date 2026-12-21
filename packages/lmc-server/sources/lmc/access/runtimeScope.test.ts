@@ -226,16 +226,29 @@ describe('group-chat robot session isolation', () => {
         expect(created[1].extras).toEqual({ sessionId: 'session-two', machineId: 'machine-one' });
     });
 
-    it('keeps the feedback board read-only for non-group sessions and completely blocked for group bots', async () => {
+    it('allows non-group sessions to interact with feedback/OAuth/versions/setup-ticket while denying DELETE and blocking group bots completely', async () => {
         const plain = { sessionId: 'session-one', machineId: 'machine-one' };
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback')).toBe(true);
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/summary')).toBe(true);
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(true);
-        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/feedback')).toBe(false);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/feedback')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/feedback/fb-1/vote')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/feedback/fb-1/comments')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'PATCH', '/v1/lmc/feedback/fb-1/triage')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'DELETE', '/v1/lmc/feedback/fb-1')).toBe(false);
         expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/feedback/attachments/../secret.png')).toBe(false);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/ssh/setup-ticket')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/marketplace/items/my-mcp/oauth/status')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/marketplace/items/my-mcp/oauth/start')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'DELETE', '/v1/lmc/marketplace/items/my-mcp/oauth')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'GET', '/v1/lmc/marketplace/custom/my-skill/versions')).toBe(true);
+        expect(await allowsRuntimeHttp(plain, 'POST', '/v1/lmc/marketplace/custom/my-skill/rollback')).toBe(true);
         expect(await allowsRuntimeHttp(dm, 'GET', '/v1/lmc/feedback')).toBe(true);
         expect(await allowsRuntimeHttp(dm, 'GET', '/v1/lmc/feedback/summary')).toBe(true);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/feedback')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/ssh/setup-ticket')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/marketplace/items/my-mcp/oauth/start')).toBe(false);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/summary')).toBe(false);
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(false);
         expect(await allowsRuntimeHttp(dm, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);

@@ -23,6 +23,77 @@ export type MarketplaceCategory = (typeof MARKETPLACE_CATEGORIES)[number];
 export const MCP_TRANSPORTS = ['builtin', 'http', 'sse', 'stdio'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
+export const MCP_OAUTH_MODES = ['none', 'auto', 'oauth2'] as const;
+export type McpOAuthMode = (typeof MCP_OAUTH_MODES)[number];
+
+export const McpOAuthConfigSchema = z.object({
+    mode: z.enum(MCP_OAUTH_MODES).default('auto'),
+    scopes: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    clientId: z.string().trim().min(1).max(256).optional(),
+    /** Optional explicit OAuth 2.0 Authorization Server issuer URL (HTTPS required for non-admin items). */
+    authorizationServer: z.string().trim().max(512).optional(),
+}).strict();
+export type McpOAuthConfig = z.infer<typeof McpOAuthConfigSchema>;
+
+export type McpOAuthConnectionState = 'none' | 'disconnected' | 'connected' | 'expired' | 'error';
+
+export interface McpOAuthStatusView {
+    supported: boolean;
+    mode: McpOAuthMode;
+    status: McpOAuthConnectionState;
+    connected: boolean;
+    issuer?: string;
+    scopes?: string[];
+    connectedAt?: number;
+    refreshedAt?: number;
+    /** Unix timestamp (seconds) when current access token expires, if provided by the IdP. */
+    expiresAt?: number | null;
+    hasRefreshToken: boolean;
+    lastError?: string | null;
+    /** True when the saved OAuth grant was bound to a different MCP resource URL than the current config. */
+    urlMismatch?: boolean;
+}
+
+export interface StoredMcpOAuthState {
+    itemId: string;
+    /** Canonical MCP resource URL (fragment stripped) bound when authorized; token is refused if URL changes. */
+    resourceUrl: string;
+    /** RFC 8707 resource identifier advertised by PRM (or canonical resourceUrl). */
+    resource: string;
+    issuer: string;
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    registrationEndpoint?: string;
+    redirectUri?: string;
+    /** True ONLY when the auth server endpoints were admin-controlled/trusted at grant time (allows RFC1918/HTTP refresh). */
+    allowPrivateEndpoints?: boolean;
+    tokenEndpointAuthMethod: 'none' | 'client_secret_post' | 'client_secret_basic';
+    clientId: string;
+    /** Sealed client secret (AES-256-GCM with per-account/item AAD); never returned to clients. */
+    sealedClientSecret?: string;
+    dynamicallyRegistered?: boolean;
+    scopes: string[];
+    /** Sealed access token (AES-256-GCM with per-account/item AAD); never returned to Web clients. */
+    sealedAccessToken?: string;
+    /** Sealed refresh token (AES-256-GCM with per-account/item AAD); never returned to Web clients or CLI. */
+    sealedRefreshToken?: string;
+    tokenType?: string;
+    /** Unix timestamp (seconds) when access token expires. */
+    expiresAt?: number | null;
+    connectedAt?: number;
+    refreshedAt?: number;
+    lastError?: string | null;
+    updatedAt: number;
+}
+
+export const McpOAuthStartInputSchema = z.object({
+    scopes: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+    clientId: z.string().trim().min(1).max(256).optional(),
+    clientSecret: z.string().trim().min(1).max(2048).optional(),
+    authorizationServer: z.string().trim().max(512).optional(),
+}).strict();
+export type McpOAuthStartInput = z.infer<typeof McpOAuthStartInputSchema>;
+
 export const SAFE_ITEM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -90,6 +161,8 @@ export const McpSpecSchema = z.object({
     requireDirectoryBinding: z.boolean().optional(),
     /** Optional per-MCP signed identity token lifetime in seconds (admin-only team MCPs; 60..604800). */
     identityTokenTtlSeconds: z.number().int().min(60).max(7 * 24 * 60 * 60).optional(),
+    /** Optional remote MCP OAuth 2.0 configuration (mode: none/auto/oauth2, optional scopes/clientId/authorizationServer). */
+    oauth: McpOAuthConfigSchema.optional(),
 }).strict();
 export type McpSpec = z.infer<typeof McpSpecSchema>;
 
@@ -516,6 +589,8 @@ export interface StoredAccountMarketplaceState {
     localInventories?: Record<string, StoredLocalInventory>;
     /** Per-account AI assistant style, tone, and custom instructions (zero secrets). */
     aiPersonalization?: StoredAiPersonalization;
+    /** Per-account remote MCP OAuth 2.0 registrations & sealed tokens (strictly per-account, never shared). */
+    oauthCredentials?: Record<string, StoredMcpOAuthState>;
 }
 
 export interface StoredHostSharedItem {
@@ -684,6 +759,8 @@ export interface ResolvedMarketplaceItemView {
     canEdit?: boolean;
     editableItemId?: string;
     editableScope?: 'personal' | 'team';
+    /** Sanitized per-account OAuth 2.0 connection state for remote HTTP/SSE MCPs (zero tokens/secrets). */
+    oauthStatus?: McpOAuthStatusView;
     updatedAt: number | null;
 }
 
@@ -741,7 +818,9 @@ export interface RuntimeMcpServerSpec {
     adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
-    /** Unix timestamp (seconds) when the embedded `${yulor:identityToken}` expires; used by host blind proxies for proactive silent refresh. */
+    /** True when this MCP server is authenticated with a server-managed OAuth 2.0 Bearer token. */
+    oauthAuth?: boolean;
+    /** Unix timestamp (seconds) when the embedded `${yulor:identityToken}` or OAuth access token expires; used by host blind proxies for proactive silent refresh. */
     identityTokenExpiresAt?: number;
     url?: string;
     headers?: Record<string, string>;

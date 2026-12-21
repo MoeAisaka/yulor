@@ -56,6 +56,8 @@ import {
 } from './MarketplaceOverlay';
 import { VersionPill } from './MarketplaceEditOverlay';
 import { MarketplaceVersionHistoryModal } from './MarketplaceVersionHistoryModal';
+import { useMcpOAuth } from './McpOAuth';
+import { canAuthorize, describeOAuth } from './marketplaceOAuth';
 import { hasVersionHistory, resolveEditSource } from './marketplaceVersions';
 import { SettingsSegmentedControl } from './settingsPrimitives';
 import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
@@ -92,6 +94,8 @@ function describeProbe(state: ProbeState, zh: boolean): { label: string; tone: P
             return { label: zh ? '宿主机就绪' : 'Host ready', tone: 'neutral' };
         case 'not_configured':
             return { label: zh ? '待配置' : 'Needs config', tone: 'warn' };
+        case 'oauth_required':
+            return { label: zh ? '需要 OAuth 授权' : 'OAuth required', tone: 'warn' };
         case 'auth_failed':
             return { label: `${zh ? '鉴权失败' : 'Auth failed'}${http}`, tone: 'danger' };
         case 'bad_request':
@@ -103,10 +107,12 @@ function describeProbe(state: ProbeState, zh: boolean): { label: string; tone: P
     }
 }
 
-function probeHintText(state: ProbeState): string | null {
+function probeHintText(state: ProbeState, zh: boolean): string | null {
     const result = state.result;
     if (!result) return state.error ?? null;
     if (result.ok && result.status === 'healthy') return null;
+    // The server writes this hint in Chinese only.
+    if (result.status === 'oauth_required' && !zh) return 'This MCP signs in with OAuth 2.0. Authorize once to connect.';
     if (result.hint) return result.hint;
     return result.missingFields?.length ? result.missingFields.join(', ') : null;
 }
@@ -333,6 +339,23 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         probeInflightRef.current[itemId] = job;
         return job;
     }, []);
+
+    const oauth = useMcpOAuth({
+        zh,
+        // A new grant changes what the server can reach, so the old probe says nothing now.
+        onConnected: async (itemId) => {
+            clearProbe(itemId);
+            noteChange('mcp');
+            await refresh(true);
+            void runProbe(itemId);
+        },
+        onDisconnected: async (itemId) => {
+            clearProbe(itemId);
+            noteChange('mcp');
+            await refresh(true);
+        },
+        onNeedsAttention: setDetailItemId,
+    });
 
     const isCompact = width < 680;
     const items = data?.items ?? [];
@@ -796,10 +819,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const renderProbeRow = (item: MarketplaceItemView) => {
         const canProbe = canProbeMcp(item);
         const docsUrl = safeExternalDocsUrl(item.docsUrl);
-        if (!canProbe && !docsUrl) return null;
+        if (!canProbe && !docsUrl && !describeOAuth(item, undefined, zh)) return null;
         const state = canProbe ? (probes[item.id] ?? { loading: false }) : { loading: false };
         const described = canProbe ? describeProbe(state, zh) : null;
-        const hint = canProbe ? probeHintText(state) : null;
+        const hint = canProbe ? probeHintText(state, zh) : null;
+        const probeStatus = canProbe ? state.result?.status : undefined;
+        const signIn = describeOAuth(item, probeStatus, zh);
+        const signInTone = signIn ? probeToneStyle(signIn.tone) : null;
+        const refused = probeStatus === 'oauth_required';
         const tone = described ? probeToneStyle(described.tone) : null;
         const indent = isCompact ? 59 : 65;
         return (
@@ -836,7 +863,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text></BusySlot>
                         </Pressable>
                     ) : null}
-                    {described && tone ? (
+                    {/* A refusal for lack of sign-in is said once, by the OAuth badge. */}
+                    {described && tone && !(refused && signIn) ? (
                         <View
                             testID={`marketplace-probe-pill-${item.id}`}
                             accessibilityLabel={hint ? `${described.label}: ${hint}` : described.label}
@@ -847,6 +875,29 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                 {described.label}
                             </Text>
                         </View>
+                    ) : null}
+                    {signIn && signInTone ? (
+                        <View testID={`marketplace-oauth-badge-${item.id}`} style={{ height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', flexShrink: 1, backgroundColor: signInTone.bg }}>
+                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: signInTone.fg, ...Typography.default('semiBold') }}>{signIn.label}</Text>
+                        </View>
+                    ) : null}
+                    {refused && signIn && canAuthorize(item) ? (
+                        <Pressable
+                            testID={`marketplace-oauth-authorize-${item.id}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={signIn.action === 'reconnect' ? (zh ? '重新授权' : 'Authorize again') : (zh ? '去授权' : 'Authorize')}
+                            disabled={oauth.busyId !== null}
+                            {...touchTarget(22, 6)}
+                            onPress={(e: any) => {
+                                e?.stopPropagation?.();
+                                void oauth.connect(item.id);
+                            }}
+                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', height: 22, paddingHorizontal: 10, borderRadius: 11, flexShrink: 0, backgroundColor: colors.brand, opacity: pressed ? 0.75 : 1 })}
+                        >
+                            <BusySlot busy={oauth.busyId === item.id} color={colors.onBrand}><Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                {signIn.action === 'reconnect' ? (zh ? '重新授权' : 'Authorize again') : (zh ? '去授权' : 'Authorize')}
+                            </Text></BusySlot>
+                        </Pressable>
                     ) : null}
                     {docsUrl ? (
                         <Pressable
@@ -1989,6 +2040,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 onPolicyChange={handlePolicyChange}
                 onEdit={startEditing}
                 onShowVersions={(it) => setVersionsItemId(it.id)}
+                oauth={oauth}
+                probeStatus={detailItem ? probes[detailItem.id]?.result?.status : undefined}
             />
             {versionsItem ? (
                 <MarketplaceVersionHistoryModal

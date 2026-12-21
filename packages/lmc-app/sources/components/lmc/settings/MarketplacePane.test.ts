@@ -358,9 +358,13 @@ vi.mock('@/sync/apiMarketplace', () => ({
     probeMarketplaceMcp: probeMock,
     fetchAdminMarketplaceAudienceOptions: fetchAudienceOptionsMock,
     setAdminMarketplaceAudience: setAudienceMock,
+    startMarketplaceItemOAuth: vi.fn(),
+    fetchMarketplaceItemOAuthStatus: vi.fn(),
+    disconnectMarketplaceItemOAuth: vi.fn(),
 }));
 
 import { MarketplacePane } from './MarketplacePane';
+import { startMarketplaceItemOAuth } from '@/sync/apiMarketplace';
 import { ItemConfigOverlay, ItemDetailOverlay } from './MarketplaceOverlay';
 
 function textOf(node: any): string {
@@ -752,6 +756,50 @@ describe('MarketplacePane', () => {
                 expect(textOf(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')[0])).toBe('无法连接');
                 expect(textOf(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')[0])).toBe('network down');
             } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('offers one-click authorization when a probe says OAuth is required', async () => {
+            probeMock.mockResolvedValue(probeResult({ ok: false, status: 'oauth_required', httpStatus: 401, hint: '需要授权' }));
+            const start = vi.mocked(startMarketplaceItemOAuth);
+            start.mockReset().mockRejectedValue(Object.assign(new Error('need client'), { status: 400, code: 'oauth_client_id_required' }));
+            const tree = await mount();
+            try {
+                expect(byTestId(tree, 'marketplace-oauth-badge-dingtalk-docs')).toHaveLength(0);
+                await act(async () => { byTestId(tree, 'marketplace-probe-dingtalk-docs')[0].props.onPress({}); });
+                expect(textOf(byTestId(tree, 'marketplace-oauth-badge-dingtalk-docs')[0])).toBe('OAuth 待授权');
+                // Said once: the badge stands in for the probe pill.
+                expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
+                await act(async () => { byTestId(tree, 'marketplace-oauth-authorize-dingtalk-docs')[0].props.onPress({ stopPropagation() {} }); });
+                expect(start).toHaveBeenCalledWith('dingtalk-docs', {});
+                // A server without automatic registration asks for a client in the details.
+                expect(byTestId(tree, 'marketplace-oauth-client-form')).toHaveLength(1);
+            } finally {
+                await act(async () => tree.unmount());
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('badges OAuth MCPs that are connected or declared, and leaves plain ones alone', async () => {
+            const prevItems = mockMarketplaceState.data.items;
+            const base: any = prevItems.find((i: any) => i.id === 'dingtalk-docs');
+            const make = (id: string, over: object) => ({ ...base, id, name: id, nameEn: id, locked: false, lockReason: null, mcp: { serverName: id, transport: 'http', fields: [] }, ...over });
+            const grant = (status: string, connected: boolean) => ({ supported: true, mode: 'auto', status, connected, hasRefreshToken: true });
+            mockMarketplaceState.data.items = [...prevItems,
+                make('oauth-on', { oauthStatus: grant('connected', true) }),
+                make('oauth-declared', { oauthStatus: { ...grant('disconnected', false), mode: 'oauth2' } }),
+                make('oauth-plain', { oauthStatus: grant('none', false) }),
+            ] as any;
+            const tree = await mount();
+            try {
+                expect(textOf(byTestId(tree, 'marketplace-oauth-badge-oauth-on')[0])).toBe('OAuth 已连接');
+                expect(textOf(byTestId(tree, 'marketplace-oauth-badge-oauth-declared')[0])).toBe('OAuth 待授权');
+                expect(byTestId(tree, 'marketplace-oauth-badge-oauth-plain')).toHaveLength(0);
+                expect(byTestId(tree, 'marketplace-oauth-authorize-oauth-declared')).toHaveLength(0);
+            } finally {
+                mockMarketplaceState.data.items = prevItems;
                 await act(async () => tree.unmount());
                 vi.unstubAllGlobals();
             }

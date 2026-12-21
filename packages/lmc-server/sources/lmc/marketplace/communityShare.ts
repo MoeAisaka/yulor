@@ -73,11 +73,19 @@ export function sanitizeMcpSpecForCommunity(spec: McpSpec): McpSpec {
     };
     const headers = keepPlaceholders(spec.headers);
     const env = keepPlaceholders(spec.env);
-    const { headers: _h, env: _e, cwd: _cwd, ...rest } = spec;
+    const { headers: _h, env: _e, cwd: _cwd, oauth: rawOauth, ...rest } = spec;
+    const safeOauth = rawOauth
+        ? {
+            mode: rawOauth.mode,
+            ...(rawOauth.scopes?.length ? { scopes: rawOauth.scopes } : {}),
+            ...(rawOauth.authorizationServer ? { authorizationServer: rawOauth.authorizationServer } : {}),
+        }
+        : undefined;
     return {
         ...rest,
         ...(headers ? { headers } : {}),
         ...(env ? { env } : {}),
+        ...(safeOauth ? { oauth: safeOauth } : {}),
         fields: spec.fields.map((field) => {
             if (!field.secret) return field;
             const { defaultValue: _d, ...safe } = field;
@@ -109,6 +117,7 @@ export function scanCommunityShareSecrets(item: Pick<
     if (item.mcp) {
         const shared = sanitizeMcpSpecForCommunity(item.mcp);
         scanText('mcp.url', shared.url, out);
+        scanText('mcp.oauth.authorizationServer', shared.oauth?.authorizationServer, out);
         scanText('mcp.command', shared.command, out);
         scanText('mcp.args', (shared.args ?? []).join('\n'), out);
         // The working directory is dropped from the shared copy; a home path in it is not a leak.

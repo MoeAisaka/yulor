@@ -29,6 +29,7 @@ import {
     isUrlHidden,
     type EditDraft,
 } from './marketplaceVersions';
+import type { OAuthDraft } from './marketplaceOAuth';
 
 /** The server's limits; the longest text a pinned context may have is half of the others. */
 const contentLimit = (kind: MarketplaceItemView['kind']) => (kind === 'context' ? 32_768 : 65_536);
@@ -120,6 +121,65 @@ export function FieldInput({ label, hint, style, ...props }: TextInputProps & { 
 }
 
 const plainText = { autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off' } as const;
+
+/** How a remote MCP signs in. The optional client settings stay folded until wanted. */
+export function McpOAuthFields({ value, onChange, zh, testID }: { value: OAuthDraft; onChange: (next: OAuthDraft) => void; zh: boolean; testID: string }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const [advanced, setAdvanced] = React.useState(() => Boolean(value.scopes || value.clientId || value.authorizationServer));
+    const set = (patch: Partial<OAuthDraft>) => onChange({ ...value, ...patch });
+    const options = [
+        { mode: 'auto' as const, label: zh ? '自动' : 'Auto' },
+        { mode: 'oauth2' as const, label: 'OAuth 2.0' },
+        { mode: 'none' as const, label: zh ? '关闭' : 'Off' },
+    ];
+    return (
+        <View testID={testID} style={{ gap: uiSpace.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: uiSpace.sm }}>
+                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? 'OAuth 授权' : 'OAuth sign-in'}</Text>
+                {options.map(({ mode, label }) => {
+                    const active = value.mode === mode;
+                    return (
+                        <Pressable
+                            key={mode}
+                            testID={`${testID}-mode-${mode}`}
+                            accessibilityRole="radio"
+                            accessibilityState={{ checked: active }}
+                            onPress={() => set({ mode })}
+                            style={{ paddingHorizontal: uiSpace.md, paddingVertical: 5, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: active ? colors.brand : theme.colors.divider }}
+                        >
+                            <StableTabLabel label={label} active={active} color={active ? colors.brandInk : theme.colors.text} style={uiFont.caption} />
+                        </Pressable>
+                    );
+                })}
+            </View>
+            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
+                {value.mode === 'none'
+                    ? (zh ? '不使用 OAuth，仅按请求头访问。' : 'No OAuth. Only the headers are used.')
+                    : (zh ? '服务要求登录时，一键授权即可，令牌由服务端加密保存并自动续签。' : 'When the server asks you to sign in, authorize once. The server keeps the token encrypted and renews it.')}
+            </Text>
+            {value.mode !== 'none' ? (
+                <Pressable
+                    testID={`${testID}-advanced-toggle`}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: advanced }}
+                    onPress={() => setAdvanced((open) => !open)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', paddingVertical: 2, borderRadius: uiRadius.tag }}
+                >
+                    <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '高级选项（可选）' : 'Advanced (optional)'}</Text>
+                    <Ionicons name={advanced ? 'chevron-up' : 'chevron-down'} size={13} color={theme.colors.textSecondary} />
+                </Pressable>
+            ) : null}
+            {value.mode !== 'none' && advanced ? (
+                <>
+                    <FieldInput {...plainText} testID={`${testID}-scopes`} label={zh ? '授权范围 Scopes' : 'Scopes'} value={value.scopes} onChangeText={(scopes) => set({ scopes })} placeholder="read write" />
+                    <FieldInput {...plainText} testID={`${testID}-client-id`} label="Client ID" value={value.clientId} onChangeText={(clientId) => set({ clientId })} placeholder={zh ? '授权服务器不支持自动注册时填写' : 'Only without automatic registration'} />
+                    <FieldInput {...plainText} testID={`${testID}-server`} label={zh ? '授权服务器地址' : 'Authorization server'} value={value.authorizationServer} onChangeText={(authorizationServer) => set({ authorizationServer })} placeholder="https://auth.example.com" />
+                </>
+            ) : null}
+        </View>
+    );
+}
 
 /**
  * Changes an existing capability and publishes the result as its next version. Its kind and
@@ -283,6 +343,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved }: {
                             </View>
                         );
                     })}
+                    {remote ? <McpOAuthFields testID="marketplace-edit-oauth" zh={zh} value={draft.oauth} onChange={(oauth) => set({ oauth })} /> : null}
                     <FieldInput
                         {...plainText}
                         testID="marketplace-edit-added"

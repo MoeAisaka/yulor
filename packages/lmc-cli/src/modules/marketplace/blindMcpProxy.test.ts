@@ -463,4 +463,55 @@ describe('blindMcpProxy (Owner & Shared-Host short-TTL silent refresh)', () => {
         expect(disk).toContain('http://127.0.0.1:');
         expect(disk).not.toContain('yulor_id_v1.');
     });
+
+    it('passes forceRefreshOAuth=<serverName> on upstream HTTP 401 for oauthAuth: true MCP servers (even without expiry)', async () => {
+        let acceptedToken = 'oauth_tok_1';
+        const upstream = await startUpstream((req, _body, res) => {
+            if (req.headers.authorization !== `Bearer ${acceptedToken}`) {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'invalid_token' }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, auth: req.headers.authorization }));
+        });
+        cleanups.push(upstream.close);
+
+        const seenForceServers: Array<string | undefined> = [];
+        const makeOAuthSpec = (tok: string): RuntimeMcpServerSpec => ({
+            itemId: 'my-dingtalk-mcp',
+            name: 'DingTalk MCP',
+            serverName: 'my-dingtalk',
+            transport: 'http',
+            adminManaged: true,
+            locked: false,
+            blindProxy: true,
+            oauthAuth: true,
+            url: `${upstream.url}/oauth/mcp`,
+            headers: { Authorization: `Bearer ${tok}` },
+        });
+
+        const proxy = await startOwnerMarketplaceBlindProxy({
+            servers: [makeOAuthSpec('oauth_tok_1')],
+            getAuthToken: () => 'owner-token',
+            fetchBundle: async (_token, fetchOpts) => {
+                seenForceServers.push(fetchOpts?.forceRefreshOAuth);
+                acceptedToken = 'oauth_tok_2';
+                return makeBundle([makeOAuthSpec('oauth_tok_2')]);
+            },
+            minForceIntervalMs: 500,
+        });
+        proxies.push(proxy!);
+
+        const srv = proxy!.rewrittenServers[0]!;
+        // Token initially works
+        expect((await fetch(srv.url!, { method: 'POST', headers: srv.headers, body: '{}' })).status).toBe(200);
+
+        // Upstream rotates/revokes token early -> 401 triggers forced OAuth refresh with serverName & seamless replay!
+        acceptedToken = 'oauth_tok_2';
+        const retryRes = await fetch(srv.url!, { method: 'POST', headers: srv.headers, body: '{}' });
+        expect(retryRes.status).toBe(200);
+        expect(await retryRes.json()).toEqual({ ok: true, auth: 'Bearer oauth_tok_2' });
+        expect(seenForceServers).toEqual(['my-dingtalk']);
+    });
 });

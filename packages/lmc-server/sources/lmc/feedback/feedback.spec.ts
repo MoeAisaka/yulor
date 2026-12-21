@@ -273,14 +273,49 @@ describe('feedback board store and Fastify routes', () => {
             expect(feedbackStore.readAttachmentFile('aaaaaaaaaaaaaaaa.png')).toBeNull();
             expect(feedbackStore.readAttachmentFile('../lmc-feedback.json')).toBeNull();
 
-            // Session token cannot POST new feedback
+            // Non-group session token can POST/vote/comment via manage_feedback, while group-bot session & DELETE stay 403 blocked
             const sessionPost = await app.inject({
                 method: 'POST',
                 url: '/v1/lmc/feedback',
                 headers: { authorization: 'Bearer member-a-session' },
-                payload: { category: 'ux', title: 'Session post blocked' },
+                payload: { category: 'ux', title: 'Session feedback submission allowed' },
             });
-            expect(sessionPost.statusCode).toBe(403);
+            expect(sessionPost.statusCode).toBe(201);
+            const sessionItemId = sessionPost.json().item.id;
+            const sessionDelete = await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${sessionItemId}`,
+                headers: { authorization: 'Bearer member-a-session' },
+            });
+            expect(sessionDelete.statusCode).toBe(403);
+            const sessionTriage = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${sessionItemId}/triage`,
+                headers: { authorization: 'Bearer member-a-session' },
+                payload: { status: 'resolved' },
+            });
+            expect(sessionTriage.statusCode).toBe(403);
+            const groupPost = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer group-bot-session' },
+                payload: { category: 'ux', title: 'Group bot blocked' },
+            });
+            expect(groupPost.statusCode).toBe(403);
+            const groupVote = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${sessionItemId}/vote`,
+                headers: { authorization: 'Bearer group-bot-session' },
+                payload: {},
+            });
+            expect(groupVote.statusCode).toBe(403);
+            const groupComment = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${sessionItemId}/comments`,
+                headers: { authorization: 'Bearer group-bot-session' },
+                payload: { body: 'Group bot blocked' },
+            });
+            expect(groupComment.statusCode).toBe(403);
 
             // Rate limit: 20 creates/hour succeed, 21st returns 429
             for (let i = 0; i < 20; i++) {

@@ -717,6 +717,8 @@ export function prepareCodexSharedAccountHome(
         aiPersonalizationBlock: opts.aiPersonalizationBlock,
         pinnedContextsBlock: opts.pinnedContextsBlock,
         marketplaceCatalogBlock: opts.marketplaceCatalogBlock,
+        omitUserRootPinnedContexts: true,
+        omitUserRootCatalog: true,
         extraManagedTargets: [agentsMdPath],
     });
 
@@ -1739,6 +1741,8 @@ export function prepareAgySharedAccountIsolation(
             marketplaceCatalogBlock,
             omitExtraTargetPinnedContexts: pluginMaterialized,
             omitExtraTargetCatalog: pluginMaterialized,
+            omitUserRootPinnedContexts: pluginMaterialized,
+            omitUserRootCatalog: pluginMaterialized,
             extraManagedTargets: [rulesTargetPath],
         });
     };

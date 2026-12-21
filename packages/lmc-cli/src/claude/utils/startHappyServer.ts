@@ -70,8 +70,10 @@ import {
     runListMarketplace,
     runListPublishedFiles,
     runManageExtensions,
+    runManageFeedback,
     runManageLanSsh,
     runLanCompanion,
+    runManageMissions,
     runManageRoutines,
     runSearchSessions,
     runSendNotification,
@@ -114,6 +116,8 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'configure_worker',
     'manage_lan_ssh',
     'lan_companion',
+    'manage_missions',
+    'manage_feedback',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
     // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
     'admin_manage_marketplace',
@@ -413,6 +417,8 @@ export function createMcpServer(
             if (offered('run_workflow')) mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
             if (offered('manage_lan_ssh')) mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
             if (offered('lan_companion')) mcp.registerTool('lan_companion', YULOR_PLATFORM_TOOL_DEFS.lan_companion, (args) => wrapYulor(() => runLanCompanion(yulor, args as any))());
+            if (offered('manage_missions')) mcp.registerTool('manage_missions', YULOR_PLATFORM_TOOL_DEFS.manage_missions, (args) => wrapYulor(() => runManageMissions(yulor, args as any))());
+            if (offered('manage_feedback')) mcp.registerTool('manage_feedback', YULOR_PLATFORM_TOOL_DEFS.manage_feedback, (args) => wrapYulor(() => runManageFeedback(yulor, args as any))());
         }
         if (includeAdmin) {
             mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());

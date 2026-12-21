@@ -129,6 +129,7 @@ export interface RefreshableUpstreamTarget {
     strippedHeaderNames: Set<string>;
     adminManaged: boolean;
     managedByMarketplace: boolean;
+    oauthAuth?: boolean;
     identityTokenExpiresAt: number | null;
     refreshable: boolean;
     revoked: boolean;
@@ -176,7 +177,9 @@ export function applyRefreshedBundleToTargets(
         target.url = parsedFreshUrl;
         target.lockedHeaders = nextHeaders;
         target.adminManaged = fresh.adminManaged === true;
+        target.oauthAuth = fresh.oauthAuth === true;
         target.identityTokenExpiresAt = extractIdentityTokenExpirySeconds(nextHeaders, fresh.identityTokenExpiresAt);
+        target.refreshable = target.refreshable || target.oauthAuth || target.identityTokenExpiresAt !== null || headersContainIdentityToken(nextHeaders);
         target.revoked = false;
         const nextStripped = new Set(alwaysStrippedHeaders);
         for (const key of Object.keys(nextHeaders)) {
@@ -188,14 +191,14 @@ export function applyRefreshedBundleToTargets(
 
 export interface MarketplaceIdentityRefresher {
     /** Refreshes headers proactively when near expiry (< leadSeconds) or reactively when `force` is true (e.g. HTTP 401). */
-    ensureFresh: (opts?: { force?: boolean; currentExpiresAt?: number | null }) => Promise<{ refreshed: boolean; attempted: boolean }>;
+    ensureFresh: (opts?: { force?: boolean; currentExpiresAt?: number | null; forceRefreshOAuthServer?: string }) => Promise<{ refreshed: boolean; attempted: boolean }>;
     /** Directly applies an externally fetched runtime bundle (e.g. from turn freshness tracker). */
     applyBundle: (bundle: MarketplaceRuntimeBundle) => void;
 }
 
 export function createMarketplaceIdentityRefresher(opts: {
     getAuthToken?: () => string | null | undefined;
-    fetchBundle?: (authToken: string) => Promise<MarketplaceRuntimeBundle | null>;
+    fetchBundle?: (authToken: string, fetchOpts?: { forceRefreshOAuth?: string }) => Promise<MarketplaceRuntimeBundle | null>;
     onBundleRefreshed: (bundle: MarketplaceRuntimeBundle) => void;
     leadSeconds?: number;
     minForceIntervalMs?: number;
@@ -206,13 +209,14 @@ export function createMarketplaceIdentityRefresher(opts: {
     const minForceIntervalMs = opts.minForceIntervalMs ?? DEFAULT_MIN_FORCE_REFRESH_INTERVAL_MS;
     const failureBackoffMs = opts.failureBackoffMs ?? DEFAULT_PROACTIVE_FAILURE_BACKOFF_MS;
     const nowMs = opts.nowMs ?? (() => Date.now());
-    const fetcher = opts.fetchBundle ?? ((token: string) => fetchMarketplaceRuntimeBundle(token, { timeoutMs: 5000, maxAttempts: 2 }));
+    const fetcher = opts.fetchBundle ?? ((token: string, fetchOpts?: { forceRefreshOAuth?: string }) =>
+        fetchMarketplaceRuntimeBundle(token, { timeoutMs: 5000, maxAttempts: 2, ...(fetchOpts?.forceRefreshOAuth ? { forceRefreshOAuth: fetchOpts.forceRefreshOAuth } : {}) }));
 
     let inFlight: Promise<boolean> | null = null;
     let lastSuccessMs = 0;
     let lastFailureMs = 0;
 
-    const runSingleFlightRefresh = (): Promise<boolean> => {
+    const runSingleFlightRefresh = (forceRefreshOAuth?: string): Promise<boolean> => {
         if (inFlight) return inFlight;
         inFlight = (async () => {
             const token = opts.getAuthToken?.()?.trim();
@@ -221,7 +225,7 @@ export function createMarketplaceIdentityRefresher(opts: {
                 return false;
             }
             try {
-                const bundle = await fetcher(token);
+                const bundle = await fetcher(token, forceRefreshOAuth ? { forceRefreshOAuth } : undefined);
                 if (!bundle) {
                     lastFailureMs = nowMs();
                     return false;
@@ -265,7 +269,7 @@ export function createMarketplaceIdentityRefresher(opts: {
                 // Another concurrent request just refreshed moments ago; reuse the updated in-memory headers.
                 return { refreshed: true, attempted: false };
             }
-            const ok = await runSingleFlightRefresh();
+            const ok = await runSingleFlightRefresh(force ? refreshOpts?.forceRefreshOAuthServer : undefined);
             return { refreshed: ok, attempted: true };
         },
         applyBundle(bundle) {
@@ -335,7 +339,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
     servers: readonly RuntimeMcpServerSpec[] | undefined;
     engine?: 'claude' | 'codex' | 'agy';
     getAuthToken?: () => string | null | undefined;
-    fetchBundle?: (authToken: string) => Promise<MarketplaceRuntimeBundle | null>;
+    fetchBundle?: (authToken: string, fetchOpts?: { forceRefreshOAuth?: string }) => Promise<MarketplaceRuntimeBundle | null>;
     upstreamHostLookup?: HostLookup;
     leadSeconds?: number;
     minForceIntervalMs?: number;
@@ -365,7 +369,8 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
             strippedHeaderNames.add(k.toLowerCase());
         }
         const identityTokenExpiresAt = extractIdentityTokenExpirySeconds(lockedHeaders, srv.identityTokenExpiresAt);
-        const refreshable = identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
+        const oauthAuth = srv.oauthAuth === true;
+        const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
         targets.set(srv.serverName, {
             serverName: srv.serverName,
             url: parsedUrl,
@@ -373,6 +378,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
             strippedHeaderNames,
             adminManaged: srv.adminManaged === true,
             managedByMarketplace: true,
+            oauthAuth,
             identityTokenExpiresAt,
             refreshable,
             revoked: false,
@@ -487,7 +493,11 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                     const status = upstreamRes.statusCode ?? 502;
                     if (status === 401 && allowRetryOn401 && target.refreshable && !res.destroyed) {
                         upstreamRes.resume();
-                        void refresher.ensureFresh({ force: true, currentExpiresAt: target.identityTokenExpiresAt }).then(async ({ refreshed }) => {
+                        void refresher.ensureFresh({
+                            force: true,
+                            currentExpiresAt: target.identityTokenExpiresAt,
+                            ...(target.oauthAuth ? { forceRefreshOAuthServer: target.serverName } : {}),
+                        }).then(async ({ refreshed }) => {
                             if (res.destroyed) {
                                 done();
                                 return;

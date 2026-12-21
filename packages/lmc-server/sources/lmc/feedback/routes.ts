@@ -359,7 +359,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             bodyLimit: FEEDBACK_CREATE_BODY_LIMIT,
             onRequest: async (req, reply) => {
                 // Authenticate and cap concurrency BEFORE Fastify reads or JSON-parses up to 90 MiB.
-                const actor = await requireAuth(req, ['web', 'device']);
+                const actor = await requireAuth(req, ['web', 'device', 'session']);
+                if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                    throw new AccessError(403, 'forbidden', '群聊机器人会话不可提交产品反馈');
+                }
                 const slot = feedbackCreateAdmission.acquire(req, reply);
                 if (!slot.ok) {
                     throw slot.reason === 'closed'
@@ -371,7 +374,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         }, async (req, reply) => {
             const admitted = feedbackCreateAdmissions.get(req);
             try {
-                const actor = admitted?.actor ?? await requireAuth(req, ['web', 'device']);
+                const actor = admitted?.actor ?? await requireAuth(req, ['web', 'device', 'session']);
+                if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                    throw new AccessError(403, 'forbidden', '群聊机器人会话不可提交产品反馈');
+                }
                 const body = createFeedbackSchema.parse(req.body ?? {});
                 const decodedAttachments = decodeAndValidateAttachments(body.attachments);
                 const nowMs = now();
@@ -444,7 +450,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         });
 
         scope.post<{ Params: { id: string } }>('/v1/lmc/feedback/:id/vote', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可顶帖反馈');
+            }
             const items = feedbackStore.list();
             const item = items.find((entry) => entry.id === req.params.id);
             if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
@@ -461,7 +470,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         });
 
         scope.post<{ Params: { id: string } }>('/v1/lmc/feedback/:id/comments', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req, reply) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可评论产品反馈');
+            }
             const body = createCommentSchema.parse(req.body ?? {});
             // Load member metadata BEFORE reading the store so read-modify-write stays strictly synchronous.
             const memberMap = await loadMemberMap();
@@ -492,7 +504,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         });
 
         scope.patch<{ Params: { id: string } }>('/v1/lmc/feedback/:id/triage', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {
-            const actor = await requireAuth(req, ['web', 'device']);
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可分诊产品反馈');
+            }
             if (!canManageFeedback(actor.role)) {
                 throw new AccessError(403, 'admin_required', '仅管理员或协管员可更新反馈状态');
             }

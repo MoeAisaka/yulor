@@ -2,16 +2,26 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import type { McpTransport, RuntimeMcpServerSpec } from './types';
+import type { McpOAuthMode, McpTransport, RuntimeMcpServerSpec } from './types';
+import { discoverMcpOAuthMetadata, parseWwwAuthenticateBearer } from './oauth';
 
 export type MarketplaceMcpProbeStatus =
     | 'healthy'
     | 'auth_failed'
+    | 'oauth_required'
     | 'bad_request'
     | 'timeout'
     | 'unreachable'
     | 'not_configured'
     | 'configured_local';
+
+export interface MarketplaceMcpOAuthDiscoveryHint {
+    resource?: string;
+    issuer?: string;
+    authorizationServers?: string[];
+    scopesSupported?: string[];
+    supportsDcr?: boolean;
+}
 
 export interface MarketplaceMcpProbeResult {
     itemId: string;
@@ -24,6 +34,7 @@ export interface MarketplaceMcpProbeResult {
     toolsCount?: number;
     serverInfo?: { name?: string; version?: string };
     missingFields?: string[];
+    oauthDiscovery?: MarketplaceMcpOAuthDiscoveryHint;
     hint: string;
     checkedAt: number;
 }
@@ -56,6 +67,12 @@ export type MarketplaceProbeTarget =
         spec: RuntimeMcpServerSpec;
         /** True only when the URL itself comes from admin/team config or an admin caller. */
         isAdminControlled: boolean;
+        /** Configured OAuth mode for this MCP item (defaults to 'auto'). */
+        oauthMode?: McpOAuthMode;
+        /** Optional explicit authorization server URL configured on this MCP item. */
+        oauthAuthorizationServer?: string;
+        /** True when this account currently has a stored OAuth grant for this MCP item. */
+        hasOAuthGrant?: boolean;
     };
 
 export interface PinnedProbeHttpRequest {
@@ -236,20 +253,20 @@ export function isProbeAddressAllowed(address: string, isAdminControlled: boolea
     return false;
 }
 
-function isBlockedHostnameLiteral(hostname: string): boolean {
+export function isBlockedHostnameLiteral(hostname: string): boolean {
     const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
     if (!h) return true;
     return BLOCKED_HOSTNAMES.has(h) || h.endsWith('.localhost') || h.endsWith('.local');
 }
 
-class ProbeInvalidHeaderError extends Error {
+export class ProbeInvalidHeaderError extends Error {
     constructor(message: string) {
         super(message);
         this.name = 'ProbeInvalidHeaderError';
     }
 }
 
-function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> {
+export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> {
     return new Promise((resolveReq, rejectReq) => {
         const isHttps = req.url.protocol === 'https:';
         const mod = isHttps ? https : http;
@@ -707,7 +724,73 @@ export async function probeMarketplaceMcpItem(
         const latencyMs = Math.max(0, now() - startedAt);
         const httpStatus = initRes.status;
 
+        const maybeBuildOAuthRequiredResult = async (
+            challengeHeader: string | undefined,
+            statusCode: number,
+            currentLatencyMs: number,
+        ): Promise<MarketplaceMcpProbeResult | null> => {
+            if (statusCode !== 401) return null;
+            const oauthMode = target.oauthMode ?? 'auto';
+            if (oauthMode === 'none') return null;
+            const parsedChallenge = parseWwwAuthenticateBearer(challengeHeader);
+            let discovered: Awaited<ReturnType<typeof discoverMcpOAuthMetadata>> = null;
+            if (parsedChallenge?.resourceMetadataUrl || parsedChallenge || oauthMode === 'oauth2' || target.hasOAuthGrant) {
+                try {
+                    discovered = await discoverMcpOAuthMetadata(
+                        {
+                            mcpUrl: url,
+                            isAdminControlled,
+                            explicitAuthorizationServer: target.oauthAuthorizationServer,
+                            wwwAuthenticateHeader: challengeHeader,
+                            allowProbeChallenge: false,
+                        },
+                        {
+                            ...deps,
+                            discoveryTimeoutMs: Math.min(initTimeoutMs, 4_000),
+                        },
+                    );
+                } catch {
+                    discovered = null;
+                }
+            }
+            if (!discovered && !parsedChallenge?.resourceMetadataUrl && oauthMode !== 'oauth2' && !target.hasOAuthGrant) {
+                return null;
+            }
+            const oauthDiscovery: MarketplaceMcpOAuthDiscoveryHint = discovered
+                ? {
+                    resource: discovered.resource,
+                    issuer: discovered.issuer,
+                    authorizationServers: [discovered.issuer],
+                    ...(discovered.scopesSupported.length > 0 ? { scopesSupported: discovered.scopesSupported } : {}),
+                    supportsDcr: discovered.supportsDcr,
+                }
+                : {
+                    resource: url,
+                    ...(parsedChallenge?.scope ? { scopesSupported: parsedChallenge.scope.split(/\s+/).filter(Boolean) } : {}),
+                };
+            return {
+                itemId: target.itemId,
+                serverName: spec.serverName,
+                transport: spec.transport,
+                ok: false,
+                status: 'oauth_required',
+                httpStatus: statusCode,
+                latencyMs: currentLatencyMs,
+                oauthDiscovery,
+                hint: target.hasOAuthGrant
+                    ? 'OAuth 2.0 授权令牌已被服务端拒绝或已失效，请点击「重新授权」恢复连接'
+                    : '该远程 MCP 采用标准 OAuth 2.0 授权，请点击「去授权」完成登录，Yulor 将自动托管并续签令牌',
+                checkedAt,
+            };
+        };
+
         if (httpStatus === 401 || httpStatus === 403) {
+            const oauthResult = await maybeBuildOAuthRequiredResult(
+                initRes.headers['www-authenticate'],
+                httpStatus,
+                latencyMs,
+            );
+            if (oauthResult) return oauthResult;
             return {
                 itemId: target.itemId,
                 serverName: spec.serverName,
@@ -755,6 +838,12 @@ export async function probeMarketplaceMcpItem(
                 const ct = (sseRes.headers['content-type'] || '').toLowerCase();
                 const sseLatency = Math.max(0, now() - startedAt);
                 if (sseStatus === 401 || sseStatus === 403) {
+                    const oauthResult = await maybeBuildOAuthRequiredResult(
+                        sseRes.headers['www-authenticate'],
+                        sseStatus,
+                        sseLatency,
+                    );
+                    if (oauthResult) return oauthResult;
                     return {
                         itemId: target.itemId,
                         serverName: spec.serverName,

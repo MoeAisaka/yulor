@@ -551,9 +551,13 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         });
         try {
             expect(rtWithCtx.userRoot).toBeTruthy();
-            const rulesWithCtx = readFileSync(join(rtWithCtx.userRoot!, 'AGENTS.md'), 'utf8');
-            expect(rulesWithCtx).toContain('YULOR-PINNED-CONTEXTS BEGIN');
-            expect(rulesWithCtx).toContain('Use BIGINT PK.');
+            // Engine-level isolated CLAUDE.md carries full pinned contexts & catalog without duplicating them into userRoot AGENTS.md (keeps userRoot <24KB for Antigravity).
+            const claudeHomeRules = readFileSync(join(rtWithCtx.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8');
+            expect(claudeHomeRules).toContain('YULOR-PINNED-CONTEXTS BEGIN');
+            expect(claudeHomeRules).toContain('Use BIGINT PK.');
+            const userRootAgents = readFileSync(join(rtWithCtx.userRoot!, 'AGENTS.md'), 'utf8');
+            expect(userRootAgents).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
+            expect(userRootAgents).not.toContain('YULOR-MARKETPLACE-CATALOG BEGIN');
             // External shared workspace AGENTS.md gets clean shared rules ONLY (personal blocks scrubbed!)
             const sharedRepoAgents = readFileSync(join(sharedExternalWs, 'AGENTS.md'), 'utf8');
             expect(sharedRepoAgents).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
@@ -575,6 +579,9 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         });
         try {
             expect(rtNoCtx.userRoot).toBeTruthy();
+            const claudeNoCtx = readFileSync(join(rtNoCtx.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8');
+            expect(claudeNoCtx).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
+            expect(claudeNoCtx).not.toContain('Use BIGINT PK.');
             const rulesNoCtx = readFileSync(join(rtNoCtx.userRoot!, 'AGENTS.md'), 'utf8');
             expect(rulesNoCtx).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
             expect(rulesNoCtx).not.toContain('Use BIGINT PK.');
@@ -891,7 +898,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             expect(await tracker.checkForTurnDelta({ allowPromptNotice: false })).toBeNull();
             expect(fetchCount).toBe(2);
             expect(updates).toHaveLength(1);
-            expect(readFileSync(join(rt.userRoot!, 'AGENTS.md'), 'utf8')).toContain('Team Analytics');
+            expect(readFileSync(join(rt.userRoot!, 'AGENTS.md'), 'utf8')).not.toContain('YULOR-MARKETPLACE-CATALOG BEGIN');
             expect(readFileSync(join(rt.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8')).toContain('Team Analytics');
             expect(readFileSync(agyCatalogRulePath, 'utf8')).toContain('Team Analytics');
 
@@ -1257,6 +1264,10 @@ describe('pinned contexts full-budget render and changed-only hot-sync delta', (
             });
             const agyAgentsBytes = Buffer.byteLength(readFileSync(join(agyIso.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8'), 'utf8');
             expect(agyAgentsBytes).toBeLessThan(24_000);
+            const userRootPath = join(agyIso.profileHomeDir, '..', 'AGENTS.md');
+            const userRootAgentsBytes = Buffer.byteLength(readFileSync(userRootPath, 'utf8'), 'utf8');
+            expect(userRootAgentsBytes).toBeLessThan(24_000);
+            expect(readFileSync(userRootPath, 'utf8')).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
             expect(Buffer.byteLength(ALL_MEMBER_GLOBAL_RULES_MD, 'utf8')).toBeLessThan(7_000);
 
             const pluginRulesDir = join(agyIso.profileHomeDir, '.gemini', 'config', 'plugins', AGY_PINNED_CONTEXT_PLUGIN_NAME, 'rules');

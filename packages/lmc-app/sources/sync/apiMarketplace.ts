@@ -69,7 +69,44 @@ export interface MarketplaceFieldSpec {
     valuePrefix?: string;
 }
 
+export type McpOAuthMode = 'none' | 'auto' | 'oauth2';
+
+export interface McpOAuthConfig {
+    mode: McpOAuthMode;
+    scopes?: string[];
+    /** Pre-registered client, for authorization servers without dynamic registration. */
+    clientId?: string;
+    authorizationServer?: string;
+}
+
+/** The signed-in account's OAuth connection to one remote MCP. Tokens never reach the app. */
+export interface McpOAuthStatusView {
+    supported: boolean;
+    mode: McpOAuthMode;
+    status: 'none' | 'disconnected' | 'connected' | 'expired' | 'error';
+    connected: boolean;
+    issuer?: string;
+    scopes?: string[];
+    connectedAt?: number;
+    refreshedAt?: number;
+    /** Unix seconds. */
+    expiresAt?: number | null;
+    hasRefreshToken: boolean;
+    lastError?: string | null;
+    /** The saved grant belongs to an address this MCP no longer has. */
+    urlMismatch?: boolean;
+}
+
+export interface MarketplaceMcpOAuthDiscoveryHint {
+    resource?: string;
+    issuer?: string;
+    authorizationServers?: string[];
+    scopesSupported?: string[];
+    supportsDcr?: boolean;
+}
+
 export interface MarketplaceMcpSpec {
+    oauth?: McpOAuthConfig;
     serverName: string;
     transport: McpTransport;
     url?: string;
@@ -211,6 +248,8 @@ export interface MarketplaceItemView {
     canEdit?: boolean;
     editableItemId?: string;
     editableScope?: MarketplaceEditableScope;
+    /** Remote HTTP/SSE MCPs only; missing on servers without OAuth. */
+    oauthStatus?: McpOAuthStatusView;
 }
 
 export type MarketplaceEditableScope = 'personal' | 'team';
@@ -544,6 +583,7 @@ export async function fetchMarketplaceRevisions(minAgeMs = 0): Promise<void> {
 export type MarketplaceMcpProbeStatus =
     | 'healthy'
     | 'auth_failed'
+    | 'oauth_required'
     | 'bad_request'
     | 'timeout'
     | 'unreachable'
@@ -561,9 +601,28 @@ export interface MarketplaceMcpProbeResult {
     toolsCount?: number;
     serverInfo?: { name?: string; version?: string };
     missingFields?: string[];
+    oauthDiscovery?: MarketplaceMcpOAuthDiscoveryHint;
     hint: string;
     checkedAt: number;
 }
+
+const oauthPath = (itemId: string) => `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/oauth`;
+
+export const fetchMarketplaceItemOAuthStatus = (itemId: string) =>
+    accountRequest<{ itemId: string; oauthStatus: McpOAuthStatusView }>(`${oauthPath(itemId)}/status`);
+
+/**
+ * Begins authorization and returns the page to send the person to. The response also sets the
+ * cookie the callback checks, so the request must keep same-origin cookies.
+ */
+export const startMarketplaceItemOAuth = (itemId: string, input: { clientId?: string; clientSecret?: string; scopes?: string[] } = {}) =>
+    accountRequest<{ itemId: string; authorizeUrl: string; stateExpiresAt?: number; issuer?: string; resource?: string; scopes?: string[]; supportsDcr?: boolean }>(
+        `${oauthPath(itemId)}/start`,
+        { method: 'POST', credentials: 'same-origin', body: JSON.stringify(input), signal: AbortSignal.timeout(30_000) },
+    );
+
+export const disconnectMarketplaceItemOAuth = (itemId: string) =>
+    tracked(accountRequest<{ success: boolean } & MarketplaceRevisions>(oauthPath(itemId), { method: 'DELETE' }), true);
 
 /** Live connectivity probe of one enabled MCP (initialize + tools/list on the server side). */
 export const probeMarketplaceMcp = (itemId: string) =>

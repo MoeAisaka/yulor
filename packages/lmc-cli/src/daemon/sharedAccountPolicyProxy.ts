@@ -1686,7 +1686,11 @@ async function forwardMcpRequest(
                         const status = upstreamRes.statusCode ?? 502;
                         if (status === 401 && allowRetryOn401 && useBufferedRefresh && refreshCtx && !res.destroyed) {
                             upstreamRes.resume();
-                            void refreshCtx.refresher.ensureFresh({ force: true, currentExpiresAt: target.identityTokenExpiresAt }).then(async ({ refreshed }) => {
+                            void refreshCtx.refresher.ensureFresh({
+                                force: true,
+                                currentExpiresAt: target.identityTokenExpiresAt,
+                                ...(target.oauthAuth ? { forceRefreshOAuthServer: target.serverName } : {}),
+                            }).then(async ({ refreshed }) => {
                                 if (res.destroyed) {
                                     finish();
                                     return;
@@ -2132,6 +2136,7 @@ export async function startSharedAccountPolicyRuntime(
                 : undefined;
         let isolatedCodexAgentsPath: string | undefined;
         let isolatedClaudeMdPath: string | undefined;
+        const agyWillMaterializePlugin = opts.engine === 'agy';
         try {
             syncSharedUserRulesFiles({
                 userRoot: wsPaths.userRoot,
@@ -2144,6 +2149,9 @@ export async function startSharedAccountPolicyRuntime(
                 aiPersonalizationBlock,
                 pinnedContextsBlock,
                 marketplaceCatalogBlock,
+                // Engine-level isolated rules/plugins carry pinned contexts & catalog; keep userRoot AGENTS.md/CLAUDE.md lean (<24KB).
+                omitUserRootPinnedContexts: agyWillMaterializePlugin,
+                omitUserRootCatalog: agyWillMaterializePlugin,
                 workspaceAgentsPath: extraWorkspaceAgents,
             });
         } catch (rulesErr) {
@@ -2224,6 +2232,8 @@ export async function startSharedAccountPolicyRuntime(
                     aiPersonalizationBlock,
                     pinnedContextsBlock,
                     marketplaceCatalogBlock,
+                    omitUserRootPinnedContexts: true,
+                    omitUserRootCatalog: true,
                     extraManagedTargets: [isolatedClaudeMdPath],
                 });
                 ensureSharedSkillsDirLinks(
@@ -2261,6 +2271,7 @@ export async function startSharedAccountPolicyRuntime(
                 const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
                     (p): p is string => Boolean(p),
                 );
+                const engineCarriesInlineContexts = extraTargets.length > 0 || opts.engine === 'agy';
                 syncSharedUserRulesFiles({
                     userRoot: wsPaths.userRoot,
                     spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
@@ -2277,6 +2288,8 @@ export async function startSharedAccountPolicyRuntime(
                             actorUsername: opts.accountUsername,
                         })
                         : undefined,
+                    omitUserRootPinnedContexts: engineCarriesInlineContexts,
+                    omitUserRootCatalog: engineCarriesInlineContexts,
                     workspaceAgentsPath: extraWorkspaceAgents,
                     ...(extraTargets.length > 0 ? { extraManagedTargets: extraTargets } : {}),
                 });
@@ -2496,7 +2509,8 @@ export async function startSharedAccountPolicyRuntime(
                     strippedHeaderNames.add(key.toLowerCase());
                 }
                 const identityTokenExpiresAt = extractIdentityTokenExpirySeconds(lockedHeaders, srv.identityTokenExpiresAt);
-                const refreshable = identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
+                const oauthAuth = srv.oauthAuth === true;
+                const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
                 upstreamMcpTargets.set(srv.serverName, {
                     serverName: srv.serverName,
                     url: parsedUrl,
@@ -2505,6 +2519,7 @@ export async function startSharedAccountPolicyRuntime(
                     ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
                     adminManaged: srv.adminManaged === true,
                     managedByMarketplace: true,
+                    oauthAuth,
                     identityTokenExpiresAt,
                     refreshable,
                     revoked: false,

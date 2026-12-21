@@ -2415,16 +2415,16 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         });
 
         scope.post('/v1/lmc/ssh/setup-ticket', { bodyLimit: 4096 }, async (req) => {
-            const actor = await identity(req.headers.authorization, ['web', 'session']);
+            const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
             const input = z.object({
                 targetOs: z.enum(['windows', 'macos', 'linux']).default('windows'),
                 publicKey: z.string().trim().regex(STRICT_SSH_PUBLIC_KEY_RE).optional(),
             }).strict().parse(req.body ?? {});
             const portableKey = portableSshStore.getSanitizedProfile(actor.userId)?.publicKey?.trim();
-            // Session tokens are strictly bound to the server-recorded account public key (never arbitrary caller input).
-            const resolvedPublicKey = actor.kind === 'session'
-                ? portableKey
-                : (input.publicKey ?? portableKey);
+            // Device and session tokens are strictly bound to the server-recorded account public key (never arbitrary caller input).
+            const resolvedPublicKey = actor.kind === 'web'
+                ? (input.publicKey ?? portableKey)
+                : portableKey;
             if (!resolvedPublicKey || !STRICT_SSH_PUBLIC_KEY_RE.test(resolvedPublicKey)) {
                 throw new AccessError(400, 'ssh_public_key_required', '当前账号尚未初始化免密公钥，请刷新页面后重试');
             }

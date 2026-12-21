@@ -1,9 +1,21 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { readSessionCookies } from '../sessionCookies';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
+import {
+    discoverMcpOAuthMetadata,
+    exchangeOAuthAuthorizationCode,
+    marketplaceOAuthTransactions,
+    registerOAuthClient,
+    renderOAuthCallbackHtml,
+    renderOAuthHandoffConfirmHtml,
+    type OAuthHttpDeps,
+    type OAuthTokenEndpointAuthMethod,
+} from './oauth';
 import { probeMarketplaceMcpItem } from './probe';
 import {
     buildPromptSuggestions,
@@ -24,9 +36,11 @@ import {
     LocalInventoryReportSchema,
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
+    McpOAuthStartInputSchema,
     SAFE_ACCOUNT_ID_RE,
     SAFE_ITEM_ID_RE,
     SAFE_SECRET_KEY_RE,
+    SAFE_SLUG_RE,
     SubscriptionPatchSchema,
     WorkflowRenderInputSchema,
     type AccountAudienceContext,
@@ -80,6 +94,8 @@ export interface MarketplaceRouteDeps {
         action: string;
         detail?: Record<string, unknown>;
     }) => Promise<void> | void;
+    /** Optional HTTP/DNS dependency injection for remote MCP OAuth 2.0 tests. */
+    oauthHttpDeps?: OAuthHttpDeps;
 }
 
 const itemParamsSchema = z.object({ id: z.string().regex(SAFE_ITEM_ID_RE) }).strict();
@@ -155,6 +171,32 @@ function bearerToken(req: FastifyRequest): string {
     return header?.startsWith('Bearer ') ? header.slice(7) : '';
 }
 
+const OAUTH_BIND_COOKIE_NAME = 'lmc_mcp_oauth_bind';
+const OAUTH_BIND_COOKIE_RE = /^[A-Za-z0-9_-]{32,128}$/;
+
+function readNamedCookie(cookieHeader: unknown, name: string): string | null {
+    if (typeof cookieHeader !== 'string' || !cookieHeader) return null;
+    const prefix = `${name}=`;
+    for (const part of cookieHeader.split(';')) {
+        const trimmed = part.trim();
+        if (!trimmed.startsWith(prefix)) continue;
+        const val = trimmed.slice(prefix.length).trim();
+        if (OAUTH_BIND_COOKIE_RE.test(val)) return val;
+    }
+    return null;
+}
+
+function hashOAuthBindToken(token: string): string {
+    return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function verifyOAuthBindHash(cookieToken: string | null, expectedHash: string): boolean {
+    if (!cookieToken) return false;
+    const actual = Buffer.from(hashOAuthBindToken(cookieToken), 'utf8');
+    const expected = Buffer.from(expectedHash, 'utf8');
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 export function registerMarketplaceRoutes(app: FastifyInstance, deps: MarketplaceRouteDeps): void {
     app.register(async (scope) => {
         scope.removeContentTypeParser('application/json');
@@ -167,7 +209,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         scope.addHook('onRequest', async (req, reply) => {
             reply.header('Cache-Control', 'no-store');
-            if (req.headers.origin && req.headers.origin !== deps.origin) {
+            const pathname = req.url.split('?')[0];
+            const isOAuthBrowserFlow = req.method === 'GET'
+                && (pathname === '/v1/lmc/marketplace/oauth/callback' || pathname === '/v1/lmc/marketplace/oauth/handoff');
+            if (!isOAuthBrowserFlow && req.headers.origin && req.headers.origin !== deps.origin) {
                 return reply.code(403).send({ error: '请求来源无效', code: 'invalid_origin' });
             }
         });
@@ -339,8 +384,440 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = await loadAudienceCtx(actor.id);
+            if (!isGroupBotSession(actor)) {
+                await marketplaceStore.ensureAccountMcpOAuthFresh(actor.id, actor.role, {
+                    itemId: id,
+                    identity,
+                    audienceCtx,
+                    httpDeps: deps.oauthHttpDeps,
+                }).catch(() => undefined);
+            }
             const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity, audienceCtx);
-            return probeMarketplaceMcpItem(target);
+            return probeMarketplaceMcpItem(target, deps.oauthHttpDeps);
+        });
+
+        // ── Remote MCP Standard OAuth 2.0 Authorization (RFC 9728 / 8414 / 7591 / PKCE S256) ──
+
+        scope.get('/v1/lmc/marketplace/items/:id/oauth/status', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取个人 OAuth 授权状态');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return marketplaceStore.getMcpOAuthStatus(actor.id, actor.role, id, identity, audienceCtx);
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/oauth/start', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可发起 OAuth 2.0 授权');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            assertProbeRateLimit(actor.id);
+            const body = parse(McpOAuthStartInputSchema, req.body ?? {});
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveMcpOAuthTarget(actor.id, actor.role, id, identity, audienceCtx);
+
+            const bodyOverrideAs = body.authorizationServer?.trim();
+            if (bodyOverrideAs && target.isAdminControlled && actor.role !== 'admin') {
+                throw new AccessError(403, 'admin_required', '非管理员不可覆盖团队 MCP 的授权服务器地址');
+            }
+            const explicitAs = bodyOverrideAs || target.oauthConfig?.authorizationServer?.trim();
+            // Only trust authorization-server endpoints for RFC1918/HTTP when the caller is an admin
+            // OR the server came strictly from admin-controlled item metadata/PRM (never member request body).
+            const allowPrivateAuthEndpoints = actor.role === 'admin' || (target.isAdminControlled && !bodyOverrideAs);
+
+            const discovered = await discoverMcpOAuthMetadata(
+                {
+                    mcpUrl: target.resourceUrl,
+                    isAdminControlled: target.isAdminControlled,
+                    allowPrivateAuthEndpoints,
+                    ...(explicitAs ? { explicitAuthorizationServer: explicitAs } : {}),
+                },
+                deps.oauthHttpDeps,
+            );
+            if (!discovered) {
+                throw new AccessError(
+                    400,
+                    'oauth_discovery_failed',
+                    '未能从该远程 MCP 自动发现 OAuth 2.0 授权元数据，请确认服务端支持标准 MCP OAuth 2.0 或在高级选项中指定授权服务器地址',
+                );
+            }
+
+            const redirectUri = `${deps.origin.replace(/\/+$/, '')}/v1/lmc/marketplace/oauth/callback`;
+            let clientId = body.clientId?.trim() || target.oauthConfig?.clientId?.trim();
+            let clientSecret = body.clientSecret?.trim();
+            let tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod = 'none';
+            let dynamicallyRegistered = false;
+
+            if (clientId) {
+                if (!clientSecret && target.existingOAuth?.clientId === clientId && target.existingClientSecret) {
+                    clientSecret = target.existingClientSecret;
+                }
+                if (clientSecret) {
+                    tokenEndpointAuthMethod = discovered.tokenEndpointAuthMethodsSupported.includes('client_secret_basic')
+                        && !discovered.tokenEndpointAuthMethodsSupported.includes('client_secret_post')
+                        ? 'client_secret_basic'
+                        : 'client_secret_post';
+                } else {
+                    tokenEndpointAuthMethod = 'none';
+                }
+            } else if (
+                target.existingOAuth?.clientId
+                && target.existingOAuth.issuer === discovered.issuer
+                && target.existingOAuth.tokenEndpoint === discovered.tokenEndpoint
+                && target.existingOAuth.redirectUri === redirectUri
+                && target.existingOAuth.dynamicallyRegistered
+            ) {
+                clientId = target.existingOAuth.clientId;
+                clientSecret = target.existingClientSecret;
+                tokenEndpointAuthMethod = target.existingOAuth.tokenEndpointAuthMethod;
+                dynamicallyRegistered = true;
+            } else if (discovered.registrationEndpoint) {
+                const reg = await registerOAuthClient(
+                    {
+                        registrationEndpoint: discovered.registrationEndpoint,
+                        redirectUri,
+                        tokenEndpointAuthMethodsSupported: discovered.tokenEndpointAuthMethodsSupported,
+                        isAdminControlled: allowPrivateAuthEndpoints,
+                    },
+                    deps.oauthHttpDeps,
+                );
+                clientId = reg.clientId;
+                clientSecret = reg.clientSecret;
+                tokenEndpointAuthMethod = reg.tokenEndpointAuthMethod;
+                dynamicallyRegistered = true;
+            } else {
+                throw new AccessError(
+                    400,
+                    'oauth_client_id_required',
+                    '该 OAuth 授权服务器未开启 RFC 7591 动态注册，请填写预注册的 Client ID 与 Client Secret',
+                );
+            }
+
+            const requestedScopes = body.scopes?.length
+                ? body.scopes
+                : (target.oauthConfig?.scopes?.length ? target.oauthConfig.scopes : discovered.scopesSupported);
+
+            let browserBindHash: string | undefined;
+            const requiresHandoff = actor.tokenKind !== 'web';
+            if (!requiresHandoff) {
+                const bindToken = randomBytes(32).toString('base64url');
+                browserBindHash = hashOAuthBindToken(bindToken);
+                const secureFlag = deps.origin.startsWith('https:') ? '; Secure' : '';
+                reply.header(
+                    'Set-Cookie',
+                    `${OAUTH_BIND_COOKIE_NAME}=${bindToken}; Path=/v1/lmc/marketplace/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=600${secureFlag}`,
+                );
+            }
+
+            const { tx, authorizeUrl: upstreamAuthorizeUrl } = marketplaceOAuthTransactions.create({
+                accountId: actor.id,
+                itemId: target.itemId,
+                isAdminControlled: target.isAdminControlled,
+                allowPrivateAuthEndpoints,
+                resourceUrl: target.resourceUrl,
+                resource: discovered.resource,
+                issuer: discovered.issuer,
+                authorizationEndpoint: discovered.authorizationEndpoint,
+                tokenEndpoint: discovered.tokenEndpoint,
+                ...(discovered.registrationEndpoint ? { registrationEndpoint: discovered.registrationEndpoint } : {}),
+                tokenEndpointAuthMethod,
+                clientId,
+                ...(clientSecret ? { clientSecret } : {}),
+                dynamicallyRegistered,
+                scopes: requestedScopes,
+                redirectUri,
+                ...(requiresHandoff ? { requiresHandoff: true } : {}),
+                ...(browserBindHash ? { browserBindHash } : {}),
+            });
+
+            // Non-web starts (device/session tokens) route through a same-origin authenticated handoff
+            // endpoint that verifies the browser's `lmc_session` belongs to `tx.accountId` and mints the
+            // HttpOnly `lmc_mcp_oauth_bind` cookie before redirecting to the IdP (eliminates Login CSRF).
+            const authorizeUrl = requiresHandoff
+                ? `${deps.origin.replace(/\/+$/, '')}/v1/lmc/marketplace/oauth/handoff?state=${encodeURIComponent(tx.state)}`
+                : upstreamAuthorizeUrl;
+
+            return {
+                itemId: target.itemId,
+                authorizeUrl,
+                stateExpiresAt: tx.expiresAt,
+                issuer: discovered.issuer,
+                resource: discovered.resource,
+                scopes: requestedScopes,
+                supportsDcr: discovered.supportsDcr,
+            };
+        });
+
+        scope.get('/v1/lmc/marketplace/oauth/handoff', async (req, reply) => {
+            const q = (req.query ?? {}) as Record<string, unknown>;
+            const rawState = typeof q.state === 'string' ? q.state.trim() : '';
+            const confirmFlag = q.confirm === '1';
+
+            const sendHandoffError = (opts: { title: string; message: string; errorCode: string; statusCode?: number; itemId?: string }) => {
+                const { html, cspHeader } = renderOAuthCallbackHtml({
+                    ok: false,
+                    itemId: opts.itemId,
+                    title: opts.title,
+                    message: opts.message,
+                    errorCode: opts.errorCode,
+                    targetOrigin: deps.origin,
+                });
+                return reply
+                    .code(opts.statusCode ?? 400)
+                    .header('Content-Type', 'text/html; charset=utf-8')
+                    .header('Content-Security-Policy', cspHeader)
+                    .header('Referrer-Policy', 'no-referrer')
+                    .header('X-Content-Type-Options', 'nosniff')
+                    .send(html);
+            };
+
+            const tx = marketplaceOAuthTransactions.peek(rawState);
+            if (!tx || !tx.requiresHandoff) {
+                return sendHandoffError({
+                    title: '授权链接已失效',
+                    message: '本次 OAuth 授权发起链接已过期或已被使用，请重新发起授权。',
+                    errorCode: 'invalid_state',
+                });
+            }
+
+            const sessionCookies = readSessionCookies(req.headers.cookie);
+            if (sessionCookies.length === 0 && !confirmFlag) {
+                // Cross-site links from external apps omit SameSite=Strict `lmc_session` on the first hop;
+                // present a clean same-origin confirmation button whose click carries `lmc_session`.
+                const { html, cspHeader } = renderOAuthHandoffConfirmHtml({
+                    confirmPath: `/v1/lmc/marketplace/oauth/handoff?state=${encodeURIComponent(tx.state)}&confirm=1`,
+                    issuer: tx.issuer,
+                });
+                return reply
+                    .code(200)
+                    .header('Content-Type', 'text/html; charset=utf-8')
+                    .header('Content-Security-Policy', cspHeader)
+                    .header('Referrer-Policy', 'no-referrer')
+                    .header('X-Content-Type-Options', 'nosniff')
+                    .send(html);
+            }
+
+            let matchedAccountId: string | null = null;
+            for (const tok of sessionCookies) {
+                const verified = await deps.verifyToken(tok);
+                if (verified && verified.kind === 'web' && verified.userId === tx.accountId) {
+                    const acct = await deps.loadAccountRole(verified.userId);
+                    if (acct && acct.enabled) {
+                        matchedAccountId = acct.id;
+                        break;
+                    }
+                }
+            }
+            if (!matchedAccountId) {
+                return sendHandoffError({
+                    itemId: tx.itemId,
+                    title: '需要登录本人 Yulor 账号',
+                    message: '请先在当前浏览器登录发起本次授权的同一个 Yulor 账号，然后再打开此链接继续授权。',
+                    errorCode: 'account_mismatch',
+                    statusCode: 403,
+                });
+            }
+
+            const bindToken = randomBytes(32).toString('base64url');
+            const boundTx = marketplaceOAuthTransactions.completeHandoff(tx.state, hashOAuthBindToken(bindToken));
+            if (!boundTx) {
+                return sendHandoffError({
+                    itemId: tx.itemId,
+                    title: '授权链接已使用',
+                    message: '该授权链接已被消费，请重新发起授权。',
+                    errorCode: 'invalid_state',
+                });
+            }
+            const secureFlag = deps.origin.startsWith('https:') ? '; Secure' : '';
+            return reply
+                .code(302)
+                .header(
+                    'Set-Cookie',
+                    `${OAUTH_BIND_COOKIE_NAME}=${bindToken}; Path=/v1/lmc/marketplace/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=600${secureFlag}`,
+                )
+                .header('Referrer-Policy', 'no-referrer')
+                .header('Location', boundTx.upstreamAuthorizeUrl)
+                .send();
+        });
+
+        scope.get('/v1/lmc/marketplace/oauth/callback', async (req, reply) => {
+            const q = (req.query ?? {}) as Record<string, unknown>;
+            const rawState = typeof q.state === 'string' ? q.state : '';
+            const rawCode = typeof q.code === 'string' ? q.code.trim() : '';
+            const rawError = typeof q.error === 'string' ? q.error.trim() : '';
+            const rawIss = typeof q.iss === 'string' ? q.iss.trim() : '';
+
+            const sendHtml = (opts: { ok: boolean; itemId?: string; title: string; message: string; errorCode?: string; statusCode?: number }) => {
+                const { html, cspHeader } = renderOAuthCallbackHtml({
+                    ok: opts.ok,
+                    itemId: opts.itemId,
+                    title: opts.title,
+                    message: opts.message,
+                    errorCode: opts.errorCode,
+                    targetOrigin: deps.origin,
+                });
+                const secureFlag = deps.origin.startsWith('https:') ? '; Secure' : '';
+                return reply
+                    .code(opts.statusCode ?? (opts.ok ? 200 : 400))
+                    .header('Set-Cookie', `${OAUTH_BIND_COOKIE_NAME}=; Path=/v1/lmc/marketplace/oauth/callback; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`)
+                    .header('Content-Type', 'text/html; charset=utf-8')
+                    .header('Content-Security-Policy', cspHeader)
+                    .header('Referrer-Policy', 'no-referrer')
+                    .header('X-Content-Type-Options', 'nosniff')
+                    .send(html);
+            };
+
+            const tx = marketplaceOAuthTransactions.consume(rawState);
+            if (!tx) {
+                return sendHtml({
+                    ok: false,
+                    title: '授权会话已失效',
+                    message: '本次 OAuth 授权状态已过期或已被使用，请返回 Yulor 能力市场重新点击授权。',
+                    errorCode: 'invalid_state',
+                });
+            }
+
+            const bindCookie = readNamedCookie(req.headers.cookie, OAUTH_BIND_COOKIE_NAME);
+            if (!tx.browserBindHash || !verifyOAuthBindHash(bindCookie, tx.browserBindHash)) {
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '浏览器会话校验失败',
+                    message: '请在发起授权的同一个已登录浏览器窗口中完成 OAuth 登录。',
+                    errorCode: 'browser_session_mismatch',
+                    statusCode: 403,
+                });
+            }
+
+            if (rawError) {
+                const safeErr = rawError.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64) || 'access_denied';
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '授权未完成',
+                    message: `授权服务器返回取消或拒绝 (${safeErr})，请返回 Yulor 按需重试。`,
+                    errorCode: safeErr,
+                });
+            }
+
+            if (rawIss && rawIss.replace(/\/+$/, '') !== tx.issuer.replace(/\/+$/, '')) {
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '授权来源校验失败',
+                    message: '回调中的授权服务器标识与发起方不一致，已拒绝保存令牌。',
+                    errorCode: 'issuer_mismatch',
+                });
+            }
+
+            if (!rawCode || rawCode.length > 4096) {
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '缺少授权码',
+                    message: '回调未包含有效的授权码，请返回 Yulor 重新发起授权。',
+                    errorCode: 'missing_code',
+                });
+            }
+
+            const account = await deps.loadAccountRole(tx.accountId);
+            if (!account || !account.enabled) {
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '账号不可用',
+                    message: '发起授权的 Yulor 账号当前已停用或不可用。',
+                    errorCode: 'account_unavailable',
+                    statusCode: 403,
+                });
+            }
+
+            try {
+                const token = await exchangeOAuthAuthorizationCode({ tx, code: rawCode }, deps.oauthHttpDeps);
+                let identity: MarketplaceRuntimeIdentity | null = null;
+                if (deps.loadAccountIdentity) {
+                    try {
+                        identity = await deps.loadAccountIdentity(account.id);
+                    } catch {
+                        identity = null;
+                    }
+                }
+                const audienceCtx = await loadAudienceCtx(account.id);
+                marketplaceStore.saveAccountMcpOAuthGrant(
+                    account.id,
+                    account.role,
+                    tx.itemId,
+                    {
+                        resourceUrl: tx.resourceUrl,
+                        resource: tx.resource,
+                        issuer: tx.issuer,
+                        authorizationEndpoint: tx.authorizationEndpoint,
+                        tokenEndpoint: tx.tokenEndpoint,
+                        registrationEndpoint: tx.registrationEndpoint,
+                        redirectUri: tx.redirectUri,
+                        allowPrivateEndpoints: tx.allowPrivateAuthEndpoints,
+                        tokenEndpointAuthMethod: tx.tokenEndpointAuthMethod,
+                        clientId: tx.clientId,
+                        clientSecret: tx.clientSecret,
+                        dynamicallyRegistered: tx.dynamicallyRegistered,
+                        scopes: token.scopes?.length ? token.scopes : tx.scopes,
+                        accessToken: token.accessToken,
+                        refreshToken: token.refreshToken,
+                        tokenType: token.tokenType,
+                        expiresAt: token.expiresAt,
+                    },
+                    identity,
+                    audienceCtx,
+                );
+                return sendHtml({
+                    ok: true,
+                    itemId: tx.itemId,
+                    title: 'OAuth 2.0 授权成功',
+                    message: token.refreshToken
+                        ? '已安全加密保存访问令牌与自动续签凭据，正在返回 Yulor…'
+                        : '已安全加密保存访问令牌，正在返回 Yulor…',
+                });
+            } catch (err) {
+                const code = err instanceof AccessError ? err.code : 'token_exchange_failed';
+                const message = err instanceof AccessError ? err.message : '换取 OAuth 访问令牌失败，请稍后重试。';
+                return sendHtml({
+                    ok: false,
+                    itemId: tx.itemId,
+                    title: '授权换取令牌失败',
+                    message,
+                    errorCode: code,
+                    statusCode: 502,
+                });
+            }
+        });
+
+        scope.delete('/v1/lmc/marketplace/items/:id/oauth', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可断开个人 OAuth 授权');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            const result = marketplaceStore.deleteAccountMcpOAuthGrant(actor.id, id);
+            return { success: true, ...result };
         });
 
         scope.post('/v1/lmc/marketplace/custom', { bodyLimit: 512 * 1024 }, async (req) => {
@@ -735,6 +1212,25 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
+            if (!groupSafeOnly) {
+                const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
+                    ? String((req.query as Record<string, unknown>).forceRefreshOAuth).trim()
+                    : '';
+                const forceServerName = rawForce && rawForce !== '1' && rawForce !== 'true' && SAFE_SLUG_RE.test(rawForce)
+                    ? rawForce
+                    : undefined;
+                const forceFlag = rawForce === '1' || rawForce === 'true' || Boolean(forceServerName);
+                await marketplaceStore.ensureAccountMcpOAuthFresh(actor.id, actor.role, {
+                    ...(forceServerName ? { serverName: forceServerName } : {}),
+                    ...(forceFlag ? { force: true } : {}),
+                    identity,
+                    audienceCtx,
+                    httpDeps: {
+                        ...(deps.oauthHttpDeps ?? {}),
+                        tokenTimeoutMs: deps.oauthHttpDeps?.tokenTimeoutMs ?? 3_500,
+                    },
+                }).catch(() => undefined);
+            }
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),

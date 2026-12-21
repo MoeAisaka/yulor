@@ -22,7 +22,9 @@ import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
-import { DialogButton, MarketplaceEditOverlay, VersionPill } from './MarketplaceEditOverlay';
+import { DialogButton, MarketplaceEditOverlay, McpOAuthFields, VersionPill } from './MarketplaceEditOverlay';
+import { buildOAuthConfig, createOAuthDraft } from './marketplaceOAuth';
+import { McpOAuthSection, type McpOAuthController } from './McpOAuth';
 import { editTarget, hasVersionHistory } from './marketplaceVersions';
 import { DEFAULT_MARKETPLACE_AUDIENCE, formatAudienceBadge, isOutsideAudience } from './marketplaceAudience';
 import {
@@ -489,6 +491,7 @@ function CreateExtensionOverlay({
     const [command, setCommand] = React.useState('');
     const [argsText, setArgsText] = React.useState('');
     const [envText, setEnvText] = React.useState('');
+    const [oauthDraft, setOauthDraft] = React.useState(createOAuthDraft);
     // Skill / Workflow fields
     const [slug, setSlug] = React.useState('');
     const [content, setContent] = React.useState('');
@@ -529,6 +532,7 @@ function CreateExtensionOverlay({
         setCommand('');
         setArgsText('');
         setEnvText('');
+        setOauthDraft(createOAuthDraft());
         setSlug('');
         setContent('');
         resetTransientQuickStart();
@@ -771,6 +775,7 @@ function CreateExtensionOverlay({
                         transport,
                         url: url.trim(),
                         ...(Object.keys(headers).length > 0 ? { headers } : {}),
+                        ...(buildOAuthConfig(oauthDraft) ? { oauth: buildOAuthConfig(oauthDraft) } : {}),
                         fields: [],
                     };
                 } else {
@@ -1123,6 +1128,8 @@ function CreateExtensionOverlay({
                             <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder={transport === 'http' ? 'https://example.com/mcp 或 mysql:// / postgresql://' : 'https://example.com/sse'} placeholderTextColor={colors.tertiary} style={inputStyle} />
                         </View>
                     )}
+
+                    {transport !== 'stdio' ? <McpOAuthFields testID="marketplace-custom-oauth" zh={zh} value={oauthDraft} onChange={setOauthDraft} /> : null}
 
                     {/* Collapsible advanced MCP fields (Server Name + Headers/Env) */}
                     <Pressable
@@ -1517,6 +1524,8 @@ export function ItemDetailOverlay({
     onPolicyChange,
     onEdit,
     onShowVersions,
+    oauth,
+    probeStatus,
 }: {
     item: MarketplaceItemView | null;
     isAdmin: boolean;
@@ -1531,6 +1540,8 @@ export function ItemDetailOverlay({
     onPolicyChange: (item: MarketplaceItemView, policy: MarketplacePolicy) => Promise<void> | void;
     onEdit?: (item: MarketplaceItemView) => void;
     onShowVersions?: (item: MarketplaceItemView) => void;
+    oauth?: McpOAuthController;
+    probeStatus?: string;
 }) {
     const { theme } = useUnistyles();
     const zh = isChineseLanguage(getCurrentLanguage());
@@ -1710,6 +1721,8 @@ export function ItemDetailOverlay({
                     </View>
                 </View>
             ) : null}
+
+            {oauth ? <McpOAuthSection item={item} probeStatus={probeStatus} oauth={oauth} zh={zh} /> : null}
 
             {hasVersionHistory(item) ? (
                 <View testID="marketplace-detail-version" style={{ gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.divider }}>

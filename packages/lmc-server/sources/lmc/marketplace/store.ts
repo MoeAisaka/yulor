@@ -3,6 +3,12 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import type { MarketplaceProbeTarget } from './probe';
+import {
+    canonicalizeMcpResourceUrl,
+    refreshOAuthAccessToken,
+    type OAuthHttpDeps,
+    type OAuthTokenEndpointAuthMethod,
+} from './oauth';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import { communityItemIdFor, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
 import { invocationStore, type ItemInvocationSummary } from './invocations';
@@ -57,6 +63,8 @@ import {
     type MarketplaceRevisionsResponse,
     type MarketplaceRuntimeBundle,
     type MarketplaceViewResponse,
+    type McpOAuthConfig,
+    type McpOAuthStatusView,
     type McpSpec,
     type ResolvedMarketplaceItemView,
     type RuntimeContextSpec,
@@ -75,10 +83,24 @@ import {
     type StoredManagedItemOverride,
     type StoredManagedSecretSlot,
     type StoredMarketplaceFile,
+    type StoredMcpOAuthState,
     type StoredMemberCustomItem,
     type StoredSubscription,
     type SubscriptionPatch,
 } from './types';
+
+const OAUTH_REFRESH_LEAD_SECONDS = 300;
+const OAUTH_FORCE_REFRESH_COOLDOWN_MS = 5_000;
+const OAUTH_TRANSIENT_FAILURE_BACKOFF_MS = 30_000;
+const inFlightOAuthRefreshes = new Map<string, Promise<boolean>>();
+const lastForcedOAuthRefreshMs = new Map<string, number>();
+const lastFailedOAuthRefreshMs = new Map<string, number>();
+
+export function resetMarketplaceOAuthRuntimeStateForTests(): void {
+    inFlightOAuthRefreshes.clear();
+    lastForcedOAuthRefreshMs.clear();
+    lastFailedOAuthRefreshMs.clear();
+}
 
 function defaultAiPersonalization(): StoredAiPersonalization {
     return {
@@ -261,6 +283,15 @@ function readState(): StoredMarketplaceFile {
                     localInventories: acctRaw.localInventories && typeof acctRaw.localInventories === 'object' ? acctRaw.localInventories : {},
                     ...(acctRaw.aiPersonalization && typeof acctRaw.aiPersonalization === 'object'
                         ? { aiPersonalization: normalizeAiPersonalization(acctRaw.aiPersonalization) }
+                        : {}),
+                    ...(acctRaw.oauthCredentials && typeof acctRaw.oauthCredentials === 'object' && !Array.isArray(acctRaw.oauthCredentials)
+                        ? {
+                            oauthCredentials: Object.fromEntries(
+                                Object.entries(acctRaw.oauthCredentials as Record<string, any>).filter(
+                                    ([k, v]) => SAFE_ITEM_ID_RE.test(k) && v && typeof v === 'object' && typeof v.resourceUrl === 'string' && typeof v.tokenEndpoint === 'string' && typeof v.clientId === 'string',
+                                ),
+                            ) as Record<string, StoredMcpOAuthState>,
+                        }
                         : {}),
                 };
             }
@@ -1062,6 +1093,7 @@ function removeCommunityItem(state: StoredMarketplaceFile, sharedItemId: string)
     delete state.communityItems[sharedItemId];
     for (const acct of Object.values(state.accounts)) {
         if (acct.subscriptions?.[sharedItemId]) delete acct.subscriptions[sharedItemId];
+        if (acct.oauthCredentials?.[sharedItemId]) delete acct.oauthCredentials[sharedItemId];
     }
     return true;
 }
@@ -1360,6 +1392,115 @@ export function estimateContextTokens(content: string | null | undefined): numbe
     return Math.max(1, Math.ceil(cjkCount * 1.35 + otherCount / 3.8));
 }
 
+function resolveCanonicalMcpUrlForOAuthView(
+    entry: UnifiedCatalogEntry,
+    sub: StoredSubscription | undefined,
+    managed: StoredManagedItemOverride | undefined,
+    accountId?: string,
+): string | null {
+    const spec = entry.mcp;
+    if (!spec || (spec.transport !== 'http' && spec.transport !== 'sse')) return null;
+    let rawUrl = (spec.url ?? '').trim();
+    for (const field of spec.fields) {
+        if (field.target !== 'url') continue;
+        let candidate: string | undefined;
+        if (field.secret && accountId) {
+            try {
+                if (managed?.sealedSecrets?.[field.key]) {
+                    candidate = openMarketplaceSecret(managed.sealedSecrets[field.key], aadFor(accountId, `managed-item:${entry.id}`, field.key));
+                } else if (sub?.sealedSecrets?.[field.key]) {
+                    candidate = openMarketplaceSecret(sub.sealedSecrets[field.key], aadFor(accountId, `sub-item:${entry.id}`, field.key));
+                } else if (entry.sealedSecretFields?.[field.key]) {
+                    const ownerScope = entry.scope === 'team' ? '__team__' : accountId;
+                    candidate = openMarketplaceSecret(entry.sealedSecretFields[field.key], aadFor(ownerScope, `custom-item:${entry.id}`, field.key));
+                }
+            } catch {
+                candidate = undefined;
+            }
+        } else {
+            candidate = (managed?.config?.[field.key]?.trim() || sub?.config?.[field.key]?.trim() || field.defaultValue?.trim());
+        }
+        if (candidate?.trim()) rawUrl = candidate.trim();
+    }
+    if (!rawUrl || rawUrl.includes('${secret:')) return null;
+    if (entrySupportsDirectSqlUrl(entry) && detectDirectSqlDialect(rawUrl)) return null;
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return canonicalizeMcpResourceUrl(rawUrl);
+    } catch {
+        return null;
+    }
+}
+
+function buildMcpOAuthStatusView(
+    entry: UnifiedCatalogEntry,
+    oauthCred: StoredMcpOAuthState | undefined,
+    currentCanonicalUrl: string | null,
+    nowSec = Math.floor(Date.now() / 1000),
+): McpOAuthStatusView | undefined {
+    const spec = entry.mcp;
+    if (entry.kind !== 'mcp' || !spec || (spec.transport !== 'http' && spec.transport !== 'sse')) {
+        return undefined;
+    }
+    if (entrySupportsDirectSqlUrl(entry) && spec.url && detectDirectSqlDialect(spec.url)) {
+        return undefined;
+    }
+    const mode = spec.oauth?.mode ?? 'auto';
+    if (mode === 'none') {
+        return {
+            supported: false,
+            mode: 'none',
+            status: 'none',
+            connected: false,
+            hasRefreshToken: false,
+        };
+    }
+    if (!oauthCred) {
+        return {
+            supported: true,
+            mode,
+            status: 'disconnected',
+            connected: false,
+            hasRefreshToken: false,
+        };
+    }
+    const urlMismatch = Boolean(currentCanonicalUrl && oauthCred.resourceUrl && oauthCred.resourceUrl !== currentCanonicalUrl);
+    const hasRefreshToken = Boolean(oauthCred.sealedRefreshToken);
+    const hasAccessToken = Boolean(oauthCred.sealedAccessToken);
+    let status: McpOAuthStatusView['status'] = 'disconnected';
+    let connected = false;
+    if (urlMismatch) {
+        status = 'disconnected';
+        connected = false;
+    } else if (hasAccessToken) {
+        if (typeof oauthCred.expiresAt === 'number' && oauthCred.expiresAt <= nowSec && !hasRefreshToken) {
+            status = 'expired';
+            connected = false;
+        } else {
+            status = 'connected';
+            connected = true;
+        }
+    } else if (oauthCred.lastError) {
+        status = 'error';
+        connected = false;
+    }
+    return {
+        supported: true,
+        mode,
+        status,
+        connected,
+        ...(oauthCred.issuer ? { issuer: oauthCred.issuer } : {}),
+        ...(oauthCred.scopes?.length ? { scopes: oauthCred.scopes } : {}),
+        ...(oauthCred.connectedAt ? { connectedAt: oauthCred.connectedAt } : {}),
+        ...(oauthCred.refreshedAt ? { refreshedAt: oauthCred.refreshedAt } : {}),
+        ...(oauthCred.expiresAt !== undefined ? { expiresAt: oauthCred.expiresAt } : {}),
+        hasRefreshToken,
+        ...(oauthCred.lastError ? { lastError: oauthCred.lastError } : {}),
+        ...(urlMismatch ? { urlMismatch: true } : {}),
+    };
+}
+
 function buildResolvedItemView(
     entry: UnifiedCatalogEntry,
     sub: StoredSubscription | undefined,
@@ -1367,6 +1508,7 @@ function buildResolvedItemView(
     role: AccountRole = 'member',
     accountId?: string,
     audienceCtx?: AccountAudienceContext | null,
+    oauthCred?: StoredMcpOAuthState,
 ): ResolvedMarketplaceItemView {
     const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
     const normalizedAudience = supportsAudience
@@ -1415,6 +1557,9 @@ function buildResolvedItemView(
     }
 
     const fieldState = resolveFieldsStatus(entry, sub, managed, accountId);
+    const currentCanonicalUrl = resolveCanonicalMcpUrlForOAuthView(entry, sub, managed, accountId);
+    const oauthStatus = buildMcpOAuthStatusView(entry, oauthCred, currentCanonicalUrl);
+    const oauthRequiredMissing = entry.mcp?.oauth?.mode === 'oauth2' && !oauthStatus?.connected;
     const managedByAdmin = Boolean(
         managed && (
             managed.locked
@@ -1442,7 +1587,7 @@ function buildResolvedItemView(
         locked,
         lockReason,
         managedByAdmin,
-        configured: fieldState.configured,
+        configured: fieldState.configured && !oauthRequiredMissing,
         missingRequiredFields: fieldState.missingRequiredFields,
         fields: fieldState.fields,
         mcp: entry.mcp ? sanitizeMcpSpecForView(entry.mcp) : undefined,
@@ -1475,6 +1620,7 @@ function buildResolvedItemView(
             : (entry.canEdit
                 ? { canEdit: true, ...(entry.editableItemId ? { editableItemId: entry.editableItemId } : {}), ...(entry.editableScope ? { editableScope: entry.editableScope } : {}) }
                 : {})),
+        ...(oauthStatus ? { oauthStatus } : {}),
         updatedAt: managed?.updatedAt ?? sub?.updatedAt ?? entry.updatedAt,
     };
 }
@@ -1624,7 +1770,8 @@ function resolveRuntimeMcpServer(
     role: AccountRole = 'member',
     identity?: MarketplaceRuntimeIdentity | null,
     provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; invalidHeaderName?: string },
-    options?: { deterministicIdentitySentinel?: boolean },
+    options?: { deterministicIdentitySentinel?: boolean; forProbe?: boolean },
+    oauthCred?: StoredMcpOAuthState,
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
     if (!spec || spec.transport === 'builtin') return null;
@@ -1887,6 +2034,54 @@ function resolveRuntimeMcpServer(
             return null;
         }
 
+        // Inject server-managed OAuth 2.0 Bearer token strictly when the stored grant's canonical URL
+        // matches the resolved MCP URL (never forwards an OAuth token to a changed/retargeted endpoint).
+        let oauthAuth = false;
+        const canonicalResolvedUrl = canonicalizeMcpResourceUrl(resolvedUrl);
+        if (
+            oauthCred?.sealedAccessToken
+            && spec.oauth?.mode !== 'none'
+            && oauthCred.resourceUrl === canonicalResolvedUrl
+        ) {
+            const setAuthHeader = (value: string) => {
+                for (const key of Object.keys(headers)) {
+                    if (key.toLowerCase() === 'authorization') delete headers[key];
+                }
+                headers.Authorization = value;
+            };
+            if (options?.deterministicIdentitySentinel) {
+                setAuthHeader('Bearer __YULOR_OAUTH_BEARER_TOKEN__');
+                blindProxy = true;
+                oauthAuth = true;
+            } else {
+                try {
+                    const plainAccess = openMarketplaceSecret(
+                        oauthCred.sealedAccessToken,
+                        aadFor(accountId, `oauth-item:${entry.id}`, 'access_token'),
+                    ).trim();
+                    const scheme = oauthCred.tokenType?.trim() || 'Bearer';
+                    const authVal = `${scheme} ${plainAccess}`;
+                    if (plainAccess && isValidMarketplaceHeaderValue(authVal)) {
+                        setAuthHeader(authVal);
+                        blindProxy = true;
+                        oauthAuth = true;
+                        if (typeof oauthCred.expiresAt === 'number' && Number.isFinite(oauthCred.expiresAt) && oauthCred.expiresAt > 0) {
+                            identityTokenExpiresAt = identityTokenExpiresAt !== undefined
+                                ? Math.min(identityTokenExpiresAt, oauthCred.expiresAt)
+                                : oauthCred.expiresAt;
+                        }
+                    }
+                } catch {
+                    // Unreadable ciphertext — treat as disconnected
+                }
+            }
+        }
+        // For explicitly OAuth-only MCPs, skip injecting an unauthenticated server into runtime sessions
+        // until authorized (still allow `probe` to hit the endpoint and return `oauth_required`).
+        if (spec.oauth?.mode === 'oauth2' && !oauthAuth && !options?.forProbe) {
+            return null;
+        }
+
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
         // Emit `adminManaged` with the exact same URL-provenance rule as `sql` so host policy proxies allow
         // admin-authorized intranet team MCPs while enforcing strict public-IP DNS pinning on member/community URLs.
@@ -1898,6 +2093,7 @@ function resolveRuntimeMcpServer(
             adminManaged: urlFromAdmin || role === 'admin',
             locked: isLocked,
             blindProxy: blindProxy || Object.keys(headers).length > 0,
+            ...(oauthAuth ? { oauthAuth: true } : {}),
             ...(identityTokenExpiresAt !== undefined ? { identityTokenExpiresAt } : {}),
             url: resolvedUrl,
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
@@ -2281,7 +2477,8 @@ export const marketplaceStore = {
         const items: ResolvedMarketplaceItemView[] = entries.map((entry) => {
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
-            const view = buildResolvedItemView(entry, sub, managed, role, accountId, audienceCtx);
+            const oauthCred = acct?.oauthCredentials?.[entry.id];
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId, audienceCtx, oauthCred);
 
             if (entry.kind === 'mcp' && entry.mcp?.serverName) {
                 const key = entry.mcp.serverName.toLowerCase();
@@ -2680,7 +2877,7 @@ export const marketplaceStore = {
         state.revision += 1;
         writeState(state);
 
-        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId);
+        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId, audienceCtx, acct.oauthCredentials?.[itemId]);
         decorateCommunityViews(state, accountId, [view]);
         return view;
     },
@@ -2779,7 +2976,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
-        const view = buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId);
+        const view = buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId, undefined, acct.oauthCredentials?.[id]);
         decorateCommunityViews(state, accountId, [view]);
         return view;
     },
@@ -2912,7 +3109,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
         decorateCommunityViews(state, accountId, [view]);
         return view;
     },
@@ -3033,7 +3230,7 @@ export const marketplaceStore = {
 
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
-        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
         decorateCommunityViews(state, accountId, [view]);
         return { item: view, currentVersion: nextVersion, rolledBackFromVersion: targetVersion };
     },
@@ -3044,6 +3241,7 @@ export const marketplaceStore = {
         if (!acct.customItems[itemId]) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
         delete acct.customItems[itemId];
         delete acct.subscriptions[itemId];
+        if (acct.oauthCredentials?.[itemId]) delete acct.oauthCredentials[itemId];
         // Deleting the source withdraws its shared copy from everyone.
         const sharedItemId = communityItemIdFor(accountId, itemId);
         const wasShared = state.communityItems?.[sharedItemId]?.authorAccountId === accountId
@@ -3184,7 +3382,7 @@ export const marketplaceStore = {
         }
 
         const entry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === itemId && e.scope === 'personal')!;
-        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId);
+        const view = buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
         decorateCommunityViews(state, accountId, [view]);
         return view;
     },
@@ -3857,6 +4055,7 @@ export const marketplaceStore = {
         for (const acct of Object.values(state.accounts)) {
             delete acct.subscriptions[itemId];
             delete acct.managedItemOverrides[itemId];
+            if (acct.oauthCredentials?.[itemId]) delete acct.oauthCredentials[itemId];
         }
         state.revision += 1;
         writeState(state);
@@ -4195,8 +4394,9 @@ export const marketplaceStore = {
         }
         const sub = acct?.subscriptions[entry.id];
         const managed = acct?.managedItemOverrides[entry.id];
+        const oauthCred = acct?.oauthCredentials?.[entry.id];
         const resolvedAudienceCtx = audienceContextFromIdentity(audienceCtx, identity);
-        const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx);
+        const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, oauthCred);
         if (!isManager && view.audienceMatched === false) {
             throw new AccessError(403, 'audience_restricted', '该能力仅对指定部门或成员开放');
         }
@@ -4234,6 +4434,8 @@ export const marketplaceStore = {
             role,
             identity,
             provenance,
+            { forProbe: true },
+            oauthCred,
         );
         if (!resolved) {
             const blockedSecretForward = !provenance.urlFromAdmin && role !== 'admin' && provenance.hasAdminSecretHeaders;
@@ -4255,7 +4457,413 @@ export const marketplaceStore = {
             serverName: resolved.serverName,
             spec: resolved,
             isAdminControlled: provenance.urlFromAdmin || role === 'admin',
+            oauthMode: entry.mcp.oauth?.mode ?? 'auto',
+            ...(entry.mcp.oauth?.authorizationServer ? { oauthAuthorizationServer: entry.mcp.oauth.authorizationServer } : {}),
+            hasOAuthGrant: Boolean(resolved.oauthAuth),
         };
+    },
+
+    // ── Remote MCP OAuth 2.0 Authorization & Automatic Server-Side Refresh ───
+
+    resolveMcpOAuthTarget(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        identity?: MarketplaceRuntimeIdentity | null,
+        audienceCtx?: AccountAudienceContext | null,
+    ): {
+        itemId: string;
+        serverName: string;
+        resourceUrl: string;
+        isAdminControlled: boolean;
+        oauthConfig?: McpOAuthConfig;
+        existingOAuth?: StoredMcpOAuthState;
+        existingClientSecret?: string;
+    } {
+        const target = this.resolveMcpItemForProbe(accountId, role, itemId, identity, audienceCtx);
+        if (target.kind === 'missing_fields') {
+            throw new AccessError(400, 'missing_required_fields', `请先完善必填配置：${target.missingFields.join('、')}`);
+        }
+        if (target.kind === 'invalid_config') {
+            throw new AccessError(400, 'invalid_config', target.reason || 'MCP 地址或配置格式无效');
+        }
+        if (target.kind !== 'resolved' || (target.spec.transport !== 'http' && target.spec.transport !== 'sse')) {
+            throw new AccessError(400, 'oauth_unsupported_transport', '仅远程 HTTP / SSE 类型 MCP 支持标准 OAuth 2.0 授权');
+        }
+        if (target.oauthMode === 'none') {
+            throw new AccessError(400, 'oauth_disabled', '该 MCP 已关闭 OAuth 2.0 授权模式');
+        }
+        const rawUrl = target.spec.url?.trim() ?? '';
+        if (!rawUrl) {
+            throw new AccessError(400, 'invalid_url', '尚未配置有效的远程 MCP 地址');
+        }
+        const resourceUrl = canonicalizeMcpResourceUrl(rawUrl);
+        const state = readState();
+        const acct = state.accounts[accountId];
+        const isManager = canManageTeamCapabilities(role);
+        const entry = collectCatalogEntriesForAccount(state, accountId, isManager).find((e) => e.id === itemId);
+        const existingOAuth = acct?.oauthCredentials?.[itemId];
+        let existingClientSecret: string | undefined;
+        if (existingOAuth?.sealedClientSecret) {
+            try {
+                existingClientSecret = openMarketplaceSecret(
+                    existingOAuth.sealedClientSecret,
+                    aadFor(accountId, `oauth-item:${itemId}`, 'client_secret'),
+                );
+            } catch {
+                existingClientSecret = undefined;
+            }
+        }
+        return {
+            itemId,
+            serverName: target.serverName,
+            resourceUrl,
+            isAdminControlled: target.isAdminControlled,
+            oauthConfig: entry?.mcp?.oauth,
+            existingOAuth,
+            existingClientSecret,
+        };
+    },
+
+    getMcpOAuthStatus(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        identity?: MarketplaceRuntimeIdentity | null,
+        audienceCtx?: AccountAudienceContext | null,
+    ): { itemId: string; oauthStatus: McpOAuthStatusView } {
+        const state = readState();
+        const acct = state.accounts[accountId];
+        const isManager = canManageTeamCapabilities(role);
+        const entry = collectCatalogEntriesForAccount(state, accountId, isManager).find((e) => e.id === itemId);
+        if (!entry || entry.policy === 'disabled') {
+            throw new AccessError(404, 'item_not_found', `未找到能力项：${itemId}`);
+        }
+        if (entry.kind !== 'mcp' || !entry.mcp) {
+            throw new AccessError(400, 'not_an_mcp', '仅 MCP 类型能力支持 OAuth 2.0 授权');
+        }
+        const sub = acct?.subscriptions[entry.id];
+        const managed = acct?.managedItemOverrides[entry.id];
+        const resolvedAudienceCtx = audienceContextFromIdentity(audienceCtx, identity);
+        const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, acct?.oauthCredentials?.[entry.id]);
+        if (!isManager && view.audienceMatched === false) {
+            throw new AccessError(403, 'audience_restricted', '该能力仅对指定部门或成员开放');
+        }
+        if (view.lockReason === 'admin_grant_required') {
+            throw new AccessError(403, 'admin_grant_required', '该能力需管理员授权后方可使用');
+        }
+        return {
+            itemId: entry.id,
+            oauthStatus: view.oauthStatus ?? {
+                supported: false,
+                mode: 'none',
+                status: 'none',
+                connected: false,
+                hasRefreshToken: false,
+            },
+        };
+    },
+
+    saveAccountMcpOAuthGrant(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        grant: {
+            resourceUrl: string;
+            resource: string;
+            issuer: string;
+            authorizationEndpoint: string;
+            tokenEndpoint: string;
+            registrationEndpoint?: string;
+            redirectUri?: string;
+            allowPrivateEndpoints?: boolean;
+            tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod;
+            clientId: string;
+            clientSecret?: string;
+            dynamicallyRegistered?: boolean;
+            scopes: string[];
+            accessToken: string;
+            refreshToken?: string;
+            tokenType?: string;
+            expiresAt?: number | null;
+        },
+        identity?: MarketplaceRuntimeIdentity | null,
+        audienceCtx?: AccountAudienceContext | null,
+    ): McpOAuthStatusView {
+        // Re-verify the item still exists, caller still has access, and its URL has not changed mid-flow.
+        const currentTarget = this.resolveMcpOAuthTarget(accountId, role, itemId, identity, audienceCtx);
+        if (currentTarget.resourceUrl !== canonicalizeMcpResourceUrl(grant.resourceUrl)) {
+            throw new AccessError(409, 'oauth_url_changed', '授权期间该 MCP 的连接地址已变更，请重新发起 OAuth 授权');
+        }
+        const state = readState();
+        const acct = ensureAccount(state, accountId);
+        if (!acct.oauthCredentials) acct.oauthCredentials = {};
+        const now = Date.now();
+        const record: StoredMcpOAuthState = {
+            itemId,
+            resourceUrl: currentTarget.resourceUrl,
+            resource: grant.resource,
+            issuer: grant.issuer,
+            authorizationEndpoint: grant.authorizationEndpoint,
+            tokenEndpoint: grant.tokenEndpoint,
+            ...(grant.registrationEndpoint ? { registrationEndpoint: grant.registrationEndpoint } : {}),
+            ...(grant.redirectUri ? { redirectUri: grant.redirectUri } : {}),
+            ...(grant.allowPrivateEndpoints ? { allowPrivateEndpoints: true } : {}),
+            tokenEndpointAuthMethod: grant.tokenEndpointAuthMethod,
+            clientId: grant.clientId,
+            ...(grant.clientSecret
+                ? {
+                    sealedClientSecret: sealMarketplaceSecret(
+                        grant.clientSecret,
+                        aadFor(accountId, `oauth-item:${itemId}`, 'client_secret'),
+                    ),
+                }
+                : {}),
+            ...(grant.dynamicallyRegistered ? { dynamicallyRegistered: true } : {}),
+            scopes: [...grant.scopes],
+            sealedAccessToken: sealMarketplaceSecret(
+                grant.accessToken,
+                aadFor(accountId, `oauth-item:${itemId}`, 'access_token'),
+            ),
+            ...(grant.refreshToken
+                ? {
+                    sealedRefreshToken: sealMarketplaceSecret(
+                        grant.refreshToken,
+                        aadFor(accountId, `oauth-item:${itemId}`, 'refresh_token'),
+                    ),
+                }
+                : {}),
+            tokenType: grant.tokenType || 'Bearer',
+            expiresAt: grant.expiresAt ?? null,
+            connectedAt: now,
+            refreshedAt: now,
+            lastError: null,
+            updatedAt: now,
+        };
+        acct.oauthCredentials[itemId] = record;
+        state.revision += 1;
+        writeState(state);
+
+        const isManager = canManageTeamCapabilities(role);
+        const entry = collectCatalogEntriesForAccount(state, accountId, isManager).find((e) => e.id === itemId)!;
+        return buildMcpOAuthStatusView(entry, record, currentTarget.resourceUrl)!;
+    },
+
+    deleteAccountMcpOAuthGrant(accountId: string, itemId: string): { removed: boolean } {
+        if (!SAFE_ITEM_ID_RE.test(itemId)) {
+            throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');
+        }
+        const state = readState();
+        const acct = state.accounts[accountId];
+        if (!acct?.oauthCredentials?.[itemId]) {
+            return { removed: false };
+        }
+        delete acct.oauthCredentials[itemId];
+        state.revision += 1;
+        writeState(state);
+        return { removed: true };
+    },
+
+    async ensureAccountMcpOAuthFresh(
+        accountId: string,
+        role: AccountRole,
+        opts: {
+            itemId?: string;
+            serverName?: string;
+            force?: boolean;
+            identity?: MarketplaceRuntimeIdentity | null;
+            audienceCtx?: AccountAudienceContext | null;
+            httpDeps?: OAuthHttpDeps;
+        } = {},
+    ): Promise<{ refreshedItemIds: string[] }> {
+        const state = readState();
+        const acct = state.accounts[accountId];
+        if (!acct?.oauthCredentials || Object.keys(acct.oauthCredentials).length === 0) {
+            return { refreshedItemIds: [] };
+        }
+        const isManager = canManageTeamCapabilities(role);
+        const resolvedAudienceCtx = audienceContextFromIdentity(opts.audienceCtx, opts.identity);
+        const entries = collectCatalogEntriesForAccount(state, accountId, isManager);
+        const nowMs = (opts.httpDeps?.now ?? (() => Date.now()))();
+        const nowSec = Math.floor(nowMs / 1000);
+        const candidates: Array<{ itemId: string; isAdminControlled: boolean; resourceUrl: string }> = [];
+
+        for (const entry of entries) {
+            if (entry.policy === 'disabled' || entry.kind !== 'mcp' || !entry.mcp) continue;
+            if (entry.mcp.transport !== 'http' && entry.mcp.transport !== 'sse') continue;
+            if (entry.mcp.oauth?.mode === 'none') continue;
+            if (opts.itemId && entry.id !== opts.itemId) continue;
+            if (opts.serverName && entry.mcp.serverName !== opts.serverName) continue;
+
+            const cred = acct.oauthCredentials[entry.id];
+            if (!cred?.sealedRefreshToken) continue;
+
+            const sub = acct.subscriptions[entry.id];
+            const managed = acct.managedItemOverrides[entry.id];
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, cred);
+            if (!opts.itemId && !view.enabled) continue;
+            if (!isManager && view.audienceMatched === false) continue;
+
+            const currentUrl = resolveCanonicalMcpUrlForOAuthView(entry, sub, managed, accountId);
+            if (!currentUrl || currentUrl !== cred.resourceUrl) continue;
+
+            const exp = cred.expiresAt;
+            const needsProactive = typeof exp === 'number' && Number.isFinite(exp)
+                ? (exp - nowSec <= OAUTH_REFRESH_LEAD_SECONDS)
+                : false;
+            const missingAccess = !cred.sealedAccessToken;
+            if (!opts.force && !needsProactive && !missingAccess) continue;
+
+            // Compute exact URL provenance (matching resolveMcpItemForProbe) so member-overridden URLs
+            // on team items never gain admin RFC1918 privileges during background token refresh.
+            const vault = openSecretVault(accountId, acct);
+            const provenance = { urlFromAdmin: false, hasAdminSecretHeaders: false };
+            resolveRuntimeMcpServer(
+                accountId,
+                entry,
+                sub,
+                managed,
+                vault.lookup,
+                role,
+                opts.identity,
+                provenance,
+                { forProbe: true },
+                cred,
+            );
+
+            candidates.push({
+                itemId: entry.id,
+                isAdminControlled: provenance.urlFromAdmin || role === 'admin',
+                resourceUrl: currentUrl,
+            });
+        }
+
+        const refreshedItemIds: string[] = [];
+        for (const cand of candidates) {
+            const key = `${accountId}:${cand.itemId}`;
+            const existingPromise = inFlightOAuthRefreshes.get(key);
+            if (existingPromise) {
+                if (await existingPromise) refreshedItemIds.push(cand.itemId);
+                continue;
+            }
+            if (opts.force) {
+                const lastForce = lastForcedOAuthRefreshMs.get(key) ?? 0;
+                if (nowMs - lastForce < OAUTH_FORCE_REFRESH_COOLDOWN_MS) {
+                    continue;
+                }
+                lastForcedOAuthRefreshMs.set(key, nowMs);
+            } else {
+                const lastFail = lastFailedOAuthRefreshMs.get(key) ?? 0;
+                if (lastFail > 0 && nowMs - lastFail < OAUTH_TRANSIENT_FAILURE_BACKOFF_MS) {
+                    continue;
+                }
+            }
+
+            const refreshPromise = (async (): Promise<boolean> => {
+                const latestState = readState();
+                const latestCred = latestState.accounts[accountId]?.oauthCredentials?.[cand.itemId];
+                if (!latestCred?.sealedRefreshToken || latestCred.resourceUrl !== cand.resourceUrl) {
+                    return false;
+                }
+                let refreshToken: string;
+                let clientSecret: string | undefined;
+                try {
+                    refreshToken = openMarketplaceSecret(
+                        latestCred.sealedRefreshToken,
+                        aadFor(accountId, `oauth-item:${cand.itemId}`, 'refresh_token'),
+                    ).trim();
+                } catch {
+                    return false;
+                }
+                if (!refreshToken) return false;
+                if (latestCred.sealedClientSecret) {
+                    try {
+                        clientSecret = openMarketplaceSecret(
+                            latestCred.sealedClientSecret,
+                            aadFor(accountId, `oauth-item:${cand.itemId}`, 'client_secret'),
+                        );
+                    } catch {
+                        clientSecret = undefined;
+                    }
+                }
+
+                const allowPrivateRefresh = Boolean(latestCred.allowPrivateEndpoints) && cand.isAdminControlled;
+                const outcome = await refreshOAuthAccessToken(
+                    {
+                        tokenEndpoint: latestCred.tokenEndpoint,
+                        resource: latestCred.resource,
+                        clientId: latestCred.clientId,
+                        ...(clientSecret ? { clientSecret } : {}),
+                        tokenEndpointAuthMethod: latestCred.tokenEndpointAuthMethod,
+                        refreshToken,
+                        scopes: latestCred.scopes,
+                        isAdminControlled: allowPrivateRefresh,
+                    },
+                    opts.httpDeps,
+                );
+
+                // Re-read state right before writing so concurrent edits are never clobbered.
+                const writeBackState = readState();
+                const writeBackAcct = writeBackState.accounts[accountId];
+                const writeBackCred = writeBackAcct?.oauthCredentials?.[cand.itemId];
+                if (!writeBackCred || writeBackCred.resourceUrl !== cand.resourceUrl) {
+                    return false;
+                }
+                const finishNow = (opts.httpDeps?.now ?? (() => Date.now()))();
+                if (outcome.ok && outcome.token) {
+                    lastFailedOAuthRefreshMs.delete(key);
+                    const hadError = Boolean(writeBackCred.lastError) || !writeBackCred.sealedAccessToken;
+                    writeBackCred.sealedAccessToken = sealMarketplaceSecret(
+                        outcome.token.accessToken,
+                        aadFor(accountId, `oauth-item:${cand.itemId}`, 'access_token'),
+                    );
+                    if (outcome.token.refreshToken) {
+                        writeBackCred.sealedRefreshToken = sealMarketplaceSecret(
+                            outcome.token.refreshToken,
+                            aadFor(accountId, `oauth-item:${cand.itemId}`, 'refresh_token'),
+                        );
+                    }
+                    writeBackCred.tokenType = outcome.token.tokenType || writeBackCred.tokenType || 'Bearer';
+                    writeBackCred.expiresAt = outcome.token.expiresAt;
+                    if (outcome.token.scopes?.length) {
+                        writeBackCred.scopes = outcome.token.scopes;
+                    }
+                    writeBackCred.refreshedAt = finishNow;
+                    writeBackCred.lastError = null;
+                    writeBackCred.updatedAt = finishNow;
+                    if (hadError) writeBackState.revision += 1;
+                    writeState(writeBackState);
+                    return true;
+                }
+
+                if (outcome.permanentFailure) {
+                    lastFailedOAuthRefreshMs.delete(key);
+                    delete writeBackCred.sealedAccessToken;
+                    delete writeBackCred.sealedRefreshToken;
+                    writeBackCred.expiresAt = null;
+                    writeBackCred.lastError = outcome.errorMessage || '授权已失效，请重新点击「OAuth 授权」';
+                    writeBackCred.updatedAt = finishNow;
+                    writeBackState.revision += 1;
+                    writeState(writeBackState);
+                } else {
+                    lastFailedOAuthRefreshMs.set(key, finishNow);
+                    writeBackCred.lastError = outcome.errorMessage || '令牌自动续签暂时失败，将稍后重试';
+                    writeBackCred.updatedAt = finishNow;
+                    writeState(writeBackState);
+                }
+                return false;
+            })();
+
+            inFlightOAuthRefreshes.set(key, refreshPromise);
+            try {
+                if (await refreshPromise) refreshedItemIds.push(cand.itemId);
+            } finally {
+                if (inFlightOAuthRefreshes.get(key) === refreshPromise) {
+                    inFlightOAuthRefreshes.delete(key);
+                }
+            }
+        }
+        return { refreshedItemIds };
     },
 
     // ── Agent Runtime Resolution (Strictly Device/Session Tokens ONLY) ───────
@@ -4282,7 +4890,8 @@ export const marketplaceStore = {
         const hasAccountProvidedData = (itemId: string): boolean => {
             const sub = storedAcct?.subscriptions?.[itemId];
             const managed = storedAcct?.managedItemOverrides?.[itemId];
-            return [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
+            const hasOAuth = Boolean(storedAcct?.oauthCredentials?.[itemId]?.sealedAccessToken);
+            return hasOAuth || [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
                 .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
         };
         // Prioritize team/personal contexts ahead of built-in generic contexts so organization specs
@@ -4348,12 +4957,13 @@ export const marketplaceStore = {
             }
             const sub = acct?.subscriptions[entry.id];
             const managed = acct?.managedItemOverrides[entry.id];
+            const oauthCred = acct?.oauthCredentials?.[entry.id];
             const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
             const inAudienceScope = !supportsAudience
                 || matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
                 || managed?.enabled === true;
             if (!inAudienceScope) continue;
-            const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx);
+            const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, oauthCred);
             const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false && view.lockReason !== 'admin_grant_required';
             const digestEnabled = view.enabled || locallyActive;
             const compactDesc = (entry.description || entry.descriptionEn || entry.name)
@@ -4407,6 +5017,7 @@ export const marketplaceStore = {
                         null,
                         undefined,
                         { deterministicIdentitySentinel: !groupSafeOnly },
+                        oauthCred,
                     );
                     if (fpMcp) {
                         mcpFingerprintSpecs.push(fpMcp);
@@ -4428,7 +5039,18 @@ export const marketplaceStore = {
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
                 // Defense-in-depth: never mint host/admin `${yulor:identityToken}` assertions inside a group-safe bundle.
                 const effectiveIdentity = groupSafeOnly ? null : identity;
-                const resolvedMcp = resolveRuntimeMcpServer(accountId, entry, sub, managed, secretLookup, role, effectiveIdentity);
+                const resolvedMcp = resolveRuntimeMcpServer(
+                    accountId,
+                    entry,
+                    sub,
+                    managed,
+                    secretLookup,
+                    role,
+                    effectiveIdentity,
+                    undefined,
+                    undefined,
+                    oauthCred,
+                );
                 if (resolvedMcp) {
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);

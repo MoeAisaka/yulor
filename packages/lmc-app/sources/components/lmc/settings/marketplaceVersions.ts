@@ -11,6 +11,7 @@ import type {
     MarketplaceVersionSnapshot,
 } from '@/sync/apiMarketplace';
 import { extractWorkflowPlaceholders, formatArgsText, tokenizeArgsLine } from '@/utils/lmc/customCapabilityParser';
+import { buildOAuthConfig, createOAuthDraft, type OAuthDraft } from './marketplaceOAuth';
 
 /** Only these keep a history, and only on servers that number versions. */
 export function hasVersionHistory(item: MarketplaceItemView): item is MarketplaceItemView & { scope: 'personal' | 'community' | 'team'; version: number } {
@@ -54,6 +55,7 @@ export interface EditDraft {
     removedHeaders: string[];
     /** Further headers or variables, one per line. */
     addedText: string;
+    oauth: OAuthDraft;
     content: string;
 }
 
@@ -78,6 +80,7 @@ export function createEditDraft(item: MarketplaceItemView): EditDraft {
         secrets: {},
         removedHeaders: [],
         addedText: '',
+        oauth: createOAuthDraft(item.mcp?.oauth),
         content: contentOf(item),
     };
 }
@@ -118,16 +121,19 @@ function mergeSecretRecord(stored: Record<string, string> | undefined, draft: Ed
 }
 
 function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpSpec {
-    const { url, headers, command, args, env, cwd, ...rest } = stored;
+    const { url, headers, command, args, env, cwd, oauth, ...rest } = stored;
     const base = { ...rest, transport: draft.transport };
     if (draft.transport === 'stdio') {
         const unchangedArgs = draft.argsText.trim() === formatArgsText(args ?? []).trim();
         const nextArgs = unchangedArgs ? args : tokenizeArgsLine(draft.argsText.trim());
         const nextEnv = mergeSecretRecord(env, draft, '=');
+        // A local command has no web sign-in.
         return { ...base, command: draft.command.trim(), ...(nextArgs ? { args: nextArgs } : {}), ...(nextEnv ? { env: nextEnv } : {}), ...(cwd ? { cwd } : {}) };
     }
     const nextHeaders = mergeSecretRecord(headers, draft, ':');
-    return { ...base, ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
+    // Untouched settings stay exactly as stored, including an explicit default.
+    const nextOAuth = stable(draft.oauth) === stable(createOAuthDraft(oauth)) ? oauth : buildOAuthConfig(draft.oauth);
+    return { ...base, ...(nextOAuth ? { oauth: nextOAuth } : {}), ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
 }
 
 /** Same JSON whatever the order of the keys. */
@@ -210,6 +216,7 @@ export function describeVersionChanges(older: MarketplaceVersionSnapshot, curren
         add(['请求头', 'headers'], Object.keys(a?.headers ?? {}).sort(), Object.keys(b?.headers ?? {}).sort());
         add(['环境变量', 'variables'], Object.keys(a?.env ?? {}).sort(), Object.keys(b?.env ?? {}).sort());
         add(['配置项', 'settings'], a?.fields ?? [], b?.fields ?? []);
+        add(['OAuth', 'OAuth'], a?.oauth ?? null, b?.oauth ?? null);
     }
     // Something this summary has no name for must not read as "no difference".
     if (out.length === 0 && stable(older) !== stable(current)) out.push(zh ? '其他设置' : 'other settings');

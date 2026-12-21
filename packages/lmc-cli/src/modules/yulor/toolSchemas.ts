@@ -14,6 +14,8 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'run_workflow',
     'manage_lan_ssh',
     'lan_companion',
+    'manage_missions',
+    'manage_feedback',
 ] as const;
 
 export const YULOR_ADMIN_TOOL_NAMES = [
@@ -40,6 +42,8 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'run_workflow',
     'manage_lan_ssh',
     'lan_companion',
+    'manage_missions',
+    'manage_feedback',
 ] as const;
 
 /**
@@ -122,16 +126,34 @@ export const listMarketplaceSchema = {
 };
 
 export const manageExtensionsSchema = {
-    action: z.enum(['enable', 'disable', 'configure', 'probe', 'create_custom', 'update_custom', 'delete_custom'])
-        .describe('Manage this account\'s Marketplace subscriptions or personal custom MCPs (HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts (`kind: "context"`). Use `probe` with `item_id` to run a live MCP connectivity/auth handshake check (returns healthy/auth_failed/bad_request/timeout/unreachable + toolsCount + hint). Prefer offering to run this for the user upon confirmation rather than asking them to configure manually. Admin-locked items cannot be disabled.'),
+    action: z.enum([
+        'enable',
+        'disable',
+        'configure',
+        'probe',
+        'create_custom',
+        'update_custom',
+        'delete_custom',
+        'list_versions',
+        'rollback',
+        'oauth_status',
+        'oauth_start',
+        'oauth_disconnect',
+    ]).describe('Manage this account\'s Marketplace subscriptions or personal custom MCPs (HTTP/SSE or Stdio), Skills, Workflows, and Pinned Contexts (`kind: "context"`). Use `probe` with `item_id` for a live MCP handshake check (also auto-detects OAuth 2.0 servers). Use `list_versions`/`rollback` to inspect or restore capability version history. Use `oauth_status`/`oauth_start`/`oauth_disconnect` to manage standard remote MCP OAuth 2.0 authorization with server-side automatic refresh. Admin-locked items cannot be disabled.'),
     item_id: z.string().min(1).max(64).optional()
-        .describe('Marketplace item ID (required for enable/disable/configure/probe/update_custom/delete_custom).'),
+        .describe('Marketplace item ID (required for all actions except create_custom).'),
     config: z.record(z.string(), z.string()).optional()
         .describe('Non-secret configuration key/value pairs (for enable/configure).'),
     secrets: z.record(z.string(), z.string()).optional()
         .describe('Write-only personal secret field updates (sealed encrypted at rest; never echoed back).'),
     payload: z.record(z.string(), z.unknown()).optional()
-        .describe('Custom item payload for create_custom / update_custom. Strict fields: { kind: "mcp"|"skill"|"workflow"|"context", name, description?, category?, enabled?, mcp?: { serverName (lowercase a-z0-9_-), transport: "http"|"sse"|"stdio", url?, headers?, command?, args?, env?, fields?: [] }, skill?: { slug, content, tags? }, workflow?: { slug, slashCommand, content, inputs?: [], requiredMcps?: [], requiredSkills?: [] }, context?: { slug, content, tags? }, secretValues?: Record<string,string> }.'),
+        .describe('Custom item payload for create_custom / update_custom (or optional OAuth start options { scopes?, clientId?, clientSecret? } for oauth_start). Strict custom fields: { kind: "mcp"|"skill"|"workflow"|"context", name, description?, category?, enabled?, changeNote?, mcp?: { serverName (lowercase a-z0-9_-), transport: "http"|"sse"|"stdio", url?, headers?, command?, args?, env?, fields?: [], oauth?: { mode?: "none"|"auto"|"oauth2", scopes?: string[], clientId?: string } }, skill?: { slug, content, tags? }, workflow?: { slug, slashCommand, content, inputs?: [], requiredMcps?: [], requiredSkills?: [] }, context?: { slug, content, tags? }, secretValues?: Record<string,string> }.'),
+    version: z.number().int().min(1).max(10_000).optional()
+        .describe('Target version number to restore (required for rollback).'),
+    change_note: z.string().trim().max(240).optional()
+        .describe('Optional release/change note recorded when updating or rolling back a capability.'),
+    source: z.enum(['custom', 'community']).optional()
+        .describe('Optional source scope hint for list_versions (defaults to personal custom first, then community).'),
 };
 
 export const runWorkflowSchema = {
@@ -143,7 +165,7 @@ export const runWorkflowSchema = {
 
 export const manageLanSshSchema = {
     action: z.enum(['status', 'get_setup_command', 'test_and_save', 'remove', 'install_companion', 'companion_status', 'uninstall_companion'])
-        .describe('Manage personal multi-PC passwordless SSH devices & optional zero-credential Yulor Companion: status (show public key, saved aliases & Companion state), get_setup_command (copy-paste OS OpenSSH setup script), test_and_save (verify SSH and save alias), remove (delete alias), install_companion (one-click push & start zero-credential Yulor Companion over SSH in the member\'s interactive desktop session; zero AI credentials, zero Yulor reverse-proxy), companion_status (check live Companion health), uninstall_companion (stop & remove Companion cleanly over SSH).'),
+        .describe('Manage personal multi-PC passwordless SSH devices & optional zero-credential Yulor Companion: status (show public key, saved aliases & Companion state), get_setup_command (returns Yulor Connect desktop helper download URLs + pairingCode/pairingUri plus copy-paste OS OpenSSH fallback script), test_and_save (verify SSH and save alias), remove (delete alias), install_companion (one-click push & start zero-credential Yulor Companion over SSH in the member\'s interactive desktop session; zero AI credentials, zero Yulor reverse-proxy), companion_status (check live Companion health), uninstall_companion (stop & remove Companion cleanly over SSH).'),
     machine_id: z.string().regex(/^[\w-]{1,191}$/).optional()
         .describe('Optional host machine ID (defaults to the current session\'s host machine).'),
     os: z.enum(['windows', 'macos', 'linux']).optional()
@@ -206,9 +228,11 @@ export const adminManageMarketplaceSchema = {
         'create_team_item',
         'update_team_item',
         'delete_team_item',
-    ]).describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/default_on/optional/disabled policies, configure department/member audience targeting, list available audience departments/members, or create/update/delete team catalog items.'),
+        'list_versions',
+        'rollback',
+    ]).describe('Admin-only governance over the shared Team Capability Marketplace (MCPs, Skills, Workflows, Pinned Contexts): enforce required/default_on/optional/disabled policies, configure department/member audience targeting, list available audience departments/members, create/update/delete team catalog items, or inspect/rollback team item versions.'),
     item_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional()
-        .describe('Marketplace item ID (required for set_policy, set_audience, update_team_item, delete_team_item).'),
+        .describe('Marketplace item ID (required for set_policy, set_audience, update_team_item, delete_team_item, list_versions, rollback).'),
     policy: z.enum(['required', 'default_on', 'optional', 'disabled']).optional()
         .describe('Policy level for set_policy: required (forced on & locked for matched audience), default_on (enabled by default, matched members can turn off), optional, or disabled.'),
     audience: z.object({
@@ -219,7 +243,65 @@ export const adminManageMarketplaceSchema = {
     }).optional()
         .describe('Optional audience rule for set_audience (required) or set_policy: mode="all" targets all members; mode="targeted" matches directory departments (deptIds, including sub-departments) plus accountIds minus excludeAccountIds.'),
     payload: z.record(z.string(), z.unknown()).optional()
-        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, spec, and optional audience).'),
+        .describe('Team catalog item payload for create_team_item / update_team_item (kind: "mcp"|"skill"|"workflow"|"context", name, description, spec, and optional audience/changeNote).'),
+    version: z.number().int().min(1).max(10_000).optional()
+        .describe('Target version number to restore (required for rollback).'),
+    change_note: z.string().trim().max(240).optional()
+        .describe('Optional release/change note recorded on update_team_item or rollback.'),
+};
+
+export const manageMissionsSchema = {
+    action: z.enum(['list', 'get', 'morning_brief', 'propose_draft'])
+        .describe('Inspect Yulor Autopilot missions or propose a new mission draft for the user to start in the Web UI (start and Red-Gate approvals remain strictly human-controlled in Web UI). Actions: list (list missions or current session mission), get (mission detail by mission_id), morning_brief (recent mission digest), propose_draft (create a current_session or isolated_worktree draft).'),
+    mission_id: z.string().min(1).max(128).optional()
+        .describe('Mission ID (required for get).'),
+    session_id: z.string().min(1).max(128).optional()
+        .describe('Optional target session ID for list or current_session propose_draft (defaults to current session).'),
+    window_hours: z.number().int().min(1).max(168).optional()
+        .describe('Lookback window in hours for morning_brief (default 24, max 168).'),
+    title: z.string().trim().min(1).max(160).optional()
+        .describe('Short mission title (required for propose_draft).'),
+    goal: z.string().trim().min(1).max(4000).optional()
+        .describe('Concrete goal and acceptance criteria (required for propose_draft).'),
+    workspace_mode: z.enum(['current_session', 'isolated_worktree']).optional()
+        .describe('Execution workspace mode for propose_draft (default current_session).'),
+    autonomy_level: z.enum(['conservative', 'balanced']).optional()
+        .describe('Autonomy level for propose_draft (default balanced).'),
+    max_turns: z.number().int().min(1).max(500).optional()
+        .describe('Optional turn budget cap for propose_draft.'),
+    max_active_wall_minutes: z.number().int().min(5).max(1440).optional()
+        .describe('Optional active wall-clock budget in minutes for propose_draft.'),
+    require_cross_model_review: z.boolean().optional()
+        .describe('Whether to require independent cross-model review before finishing.'),
+};
+
+export const manageFeedbackSchema = {
+    action: z.enum(['list', 'summary', 'submit', 'vote', 'comment', 'triage'])
+        .describe('Read and interact with the Yulor Product Feedback board: list (filter/search feedback items), summary (open/in-progress/resolved counts), submit (file a bug/ux/feature request), vote (toggle upvote on feedback_id), comment (post a comment on feedback_id), triage (admin/co-admin only: update status, fixed_in_version, or admin_note).'),
+    feedback_id: z.string().min(1).max(128).optional()
+        .describe('Feedback item ID (required for vote, comment, triage).'),
+    status: z.enum(['open', 'confirmed', 'planned', 'resolved', 'wont_fix']).optional()
+        .describe('Status filter for list, or new status for triage.'),
+    category: z.enum(['bug', 'ux', 'feature', 'other']).optional()
+        .describe('Category filter for list, or category for submit (default ux).'),
+    mine: z.boolean().optional()
+        .describe('When true in list, return only items submitted by this account.'),
+    query: z.string().max(120).optional()
+        .describe('Optional search query for list.'),
+    sort: z.enum(['newest', 'votes', 'updated']).optional()
+        .describe('Sort order for list (default newest).'),
+    limit: z.number().int().min(1).max(200).optional()
+        .describe('Max items returned by list (default 100, max 200).'),
+    title: z.string().trim().min(2).max(120).optional()
+        .describe('Concise feedback title (required for submit).'),
+    description: z.string().trim().max(4000).optional()
+        .describe('Detailed description or reproduction steps for submit.'),
+    body: z.string().trim().min(1).max(2000).optional()
+        .describe('Comment text (required for comment).'),
+    fixed_in_version: z.string().trim().max(32).nullable().optional()
+        .describe('Version string for triage (e.g. "2.10.94", or null/empty to clear).'),
+    admin_note: z.string().trim().max(1000).nullable().optional()
+        .describe('Admin/co-admin triage note (or null to clear).'),
 };
 
 export const adminManageMembersSchema = {
@@ -340,9 +422,19 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         description: 'Run fast authenticated file/edit/search/git/exec, localhost dev-server preview inspection, zero-focus background browser CDP control, zero-focus native UI Automation/AX/AT-SPI2 inspection & actions, background window screenshots, human-safe desktop GUI input (with idle gate & cursor restore), and workspace file sync directly on a Companion-enabled personal LAN computer (zero AI credentials on client PC; zero reverse-proxying).',
         inputSchema: lanCompanionSchema,
     },
+    manage_missions: {
+        title: 'Inspect Autopilot Missions And Propose Drafts',
+        description: 'Inspect account or current-session Autopilot missions, fetch morning briefs, or propose a new current-session / isolated-worktree Autopilot draft. Starting missions and approving Red-Gate actions remain strictly human-controlled in the Yulor Web UI.',
+        inputSchema: manageMissionsSchema,
+    },
+    manage_feedback: {
+        title: 'Read, Submit, Vote, Comment Or Triage Yulor Product Feedback',
+        description: 'List or summarize Yulor Product Feedback items, submit a new feedback report, vote or comment on an existing item, or (admin/co-admin only) triage status, fixed version, and admin note.',
+        inputSchema: manageFeedbackSchema,
+    },
     admin_manage_marketplace: {
         title: 'Admin: Manage Team Capability Marketplace',
-        description: 'Administrator-only tool to govern team-wide Capability Marketplace policies (force-enable/default-on/optional/disable MCPs, Skills, Workflows, or Pinned Contexts) and create, update, or delete team catalog items.',
+        description: 'Administrator-only tool to govern team-wide Capability Marketplace policies (force-enable/default-on/optional/disable MCPs, Skills, Workflows, or Pinned Contexts), audience targeting, create/update/delete team catalog items, and inspect or roll back team capability versions.',
         inputSchema: adminManageMarketplaceSchema,
     },
     admin_manage_members: {

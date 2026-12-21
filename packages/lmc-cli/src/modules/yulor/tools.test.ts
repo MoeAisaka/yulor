@@ -9,7 +9,9 @@ import {
     runListMarketplace,
     runListPublishedFiles,
     runManageExtensions,
+    runManageFeedback,
     runManageLanSsh,
+    runManageMissions,
     runManageRoutines,
     runSearchSessions,
     runSendNotification,
@@ -1109,5 +1111,138 @@ describe('ended sessions in the Yulor tools', () => {
         expect(quota.currentAccountConcurrency.totalActiveSessions).toBe(2);
         expect(machines.currentAccountConcurrency.totalActiveSessions).toBe(2);
         expect(JSON.stringify(machines)).not.toContain('ended');
+    });
+});
+
+describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missions, feedback)', () => {
+    it('supports marketplace version history, rollback with targetVersion, and OAuth actions', async () => {
+        const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+        const port = makePort({
+            marketplaceRequest: vi.fn(async (method, path, body) => {
+                calls.push({ method, path, body });
+                if (path.endsWith('/oauth/start')) {
+                    return { authorizeUrl: 'https://idp.example.com/authorize?state=abc', expiresAt: 1900000000 };
+                }
+                return { ok: true, method, path };
+            }),
+        });
+
+        const verRes = await runManageExtensions(port, { action: 'list_versions', item_id: 'my-skill' });
+        expect(verRes.isError).toBe(false);
+        expect(calls[0]).toEqual({ method: 'GET', path: '/v1/lmc/marketplace/custom/my-skill/versions', body: undefined });
+
+        const rbRes = await runManageExtensions(port, {
+            action: 'rollback',
+            item_id: 'my-skill',
+            version: 2,
+            change_note: 'Restore v2',
+        });
+        expect(rbRes.isError).toBe(false);
+        expect(calls[1]).toEqual({
+            method: 'POST',
+            path: '/v1/lmc/marketplace/custom/my-skill/rollback',
+            body: { targetVersion: 2, changeNote: 'Restore v2' },
+        });
+
+        const oauthStart = await runManageExtensions(port, { action: 'oauth_start', item_id: 'dingtalk-mcp' });
+        expect(oauthStart.isError).toBe(false);
+        expect(JSON.parse(oauthStart.text).authorizeUrl).toBe('https://idp.example.com/authorize?state=abc');
+        expect(calls[2]).toEqual({ method: 'POST', path: '/v1/lmc/marketplace/items/dingtalk-mcp/oauth/start', body: {} });
+
+        const oauthStatus = await runManageExtensions(port, { action: 'oauth_status', item_id: 'dingtalk-mcp' });
+        expect(oauthStatus.isError).toBe(false);
+        expect(calls[3]).toEqual({ method: 'GET', path: '/v1/lmc/marketplace/items/dingtalk-mcp/oauth/status', body: undefined });
+
+        const oauthDisc = await runManageExtensions(port, { action: 'oauth_disconnect', item_id: 'dingtalk-mcp' });
+        expect(oauthDisc.isError).toBe(false);
+        expect(calls[4]).toEqual({ method: 'DELETE', path: '/v1/lmc/marketplace/items/dingtalk-mcp/oauth', body: undefined });
+
+        const adminRb = await runAdminManageMarketplace(port, {
+            action: 'rollback',
+            item_id: 'team-mcp',
+            version: 1,
+            change_note: 'Revert',
+        });
+        expect(adminRb.isError).toBe(false);
+        expect(calls[5]).toEqual({
+            method: 'POST',
+            path: '/v1/lmc/marketplace/admin/items/team-mcp/rollback',
+            body: { targetVersion: 1, changeNote: 'Revert' },
+        });
+    });
+
+    it('surfaces Yulor Connect pairingCode, pairingUri, and connectApps in manage_lan_ssh(get_setup_command)', async () => {
+        const port = makePort({
+            createSshSetupTicket: vi.fn(async () => ({
+                oneLiner: 'irm https://yulor.example.com/v1/lmc/ssh/setup/tok | iex',
+                pairingCode: 'AB23-CD45',
+                pairingUri: 'yulor-connect://pair?server=https%3A%2F%2Fyulor.example.com&code=AB23-CD45',
+                connectApps: { windows: { available: true, url: 'https://yulor.example.com/v1/lmc/ssh/connect-app/windows' } },
+                localMsiAvailable: true,
+                localNodeZipAvailable: true,
+                expiresAt: 1900000000000,
+            })),
+        });
+        const res = await runManageLanSsh(port, { action: 'get_setup_command', os: 'windows' });
+        expect(res.isError).toBe(false);
+        const body = JSON.parse(res.text);
+        expect(body.pairingCode).toBe('AB23-CD45');
+        expect(body.pairingUri).toContain('yulor-connect://pair');
+        expect(body.connectApps.windows.available).toBe(true);
+    });
+
+    it('supports manage_missions (list, get, morning_brief, propose_draft) and manage_feedback', async () => {
+        const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+        const port = makePort({
+            marketplaceRequest: vi.fn(async (method, path, body) => {
+                calls.push({ method, path, body });
+                return { ok: true };
+            }),
+        });
+
+        expect((await runManageMissions(port, { action: 'list' })).isError).toBe(false);
+        expect(calls[0]).toEqual({ method: 'GET', path: '/v1/lmc/missions', body: undefined });
+
+        expect((await runManageMissions(port, {
+            action: 'propose_draft',
+            title: 'Nightly cleanup',
+            goal: 'Verify logs and run tests',
+            max_turns: 20,
+        })).isError).toBe(false);
+        expect(calls[1]).toEqual({
+            method: 'POST',
+            path: '/v1/lmc/missions/session-draft',
+            body: {
+                title: 'Nightly cleanup',
+                goal: 'Verify logs and run tests',
+                sessionId: 'sess-owner-1',
+                machineId: 'mach-mini',
+                budget: { maxTurns: 20 },
+            },
+        });
+
+        expect((await runManageFeedback(port, { action: 'summary' })).isError).toBe(false);
+        expect(calls[2]).toEqual({ method: 'GET', path: '/v1/lmc/feedback/summary', body: undefined });
+
+        expect((await runManageFeedback(port, {
+            action: 'triage',
+            feedback_id: 'fb-1',
+            status: 'resolved',
+            fixed_in_version: '2.10.94',
+            admin_note: 'Fixed OAuth support',
+        })).isError).toBe(false);
+        expect(calls[3]).toEqual({
+            method: 'PATCH',
+            path: '/v1/lmc/feedback/fb-1/triage',
+            body: { status: 'resolved', fixedInVersion: '2.10.94', adminNote: 'Fixed OAuth support' },
+        });
+
+        // Shared runtime defaults list to /by-session/<sessionId>
+        const sharedPort = makePort({
+            isSharedRuntime: true,
+            marketplaceRequest: vi.fn(async (method, path) => ({ ok: true, method, path })),
+        });
+        const sharedList = JSON.parse((await runManageMissions(sharedPort, { action: 'list' })).text);
+        expect(sharedList.path).toBe('/v1/lmc/missions/by-session/sess-owner-1');
     });
 });
