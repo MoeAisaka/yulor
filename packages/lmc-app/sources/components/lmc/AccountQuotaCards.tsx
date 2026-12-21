@@ -62,9 +62,10 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     card: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : '#F8F8F8', borderRadius: 14, borderWidth: 1, borderColor: theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.04)', paddingHorizontal: 10, paddingVertical: 10 },
     // Every engine's card has the same anatomy: one header line, an optional
     // line of secondary tags, then its meters.
-    header: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 20 },
-    headerMain: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 },
-    headerSide: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 'auto', flexShrink: 0 },
+    header: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 20 },
+    // Name and account keep their room first; the side takes what is left and truncates inside it.
+    headerMain: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0, maxWidth: '70%', overflow: 'hidden' },
+    headerSide: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5, flex: 1, minWidth: 0 },
     meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 },
     // Multi-column cards all carry this strip, so their meters start on one line.
     metaStrip: { minHeight: 20, flexWrap: 'nowrap', overflow: 'hidden' },
@@ -78,14 +79,15 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     filterTrack: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, padding: 3, borderRadius: 999, backgroundColor: theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.04)' },
     filterChip: { borderColor: 'transparent', backgroundColor: 'transparent' },
     groupLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
-    summary: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    summary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 1, minWidth: 0, overflow: 'hidden' },
+    headerIcon: { flexShrink: 0 },
     summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
     summaryFigure: { fontSize: 11, lineHeight: 16, ...Typography.default('semiBold') },
-    plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, ...Typography.default() },
-    slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, ...Typography.default('semiBold') },
+    plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, flexShrink: 1, minWidth: 0, ...Typography.default() },
+    slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, minWidth: 0, ...Typography.default('semiBold') },
     metaPill: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, flexShrink: 1, ...Typography.default() },
     supplemental: { fontSize: 10, lineHeight: 16, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: theme.dark ? 'rgba(61,190,139,0.12)' : 'rgba(33,160,107,0.08)', ...Typography.default('semiBold') },
-    sampled: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
+    sampled: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 1, minWidth: 0, overflow: 'hidden' },
     name: { color: theme.colors.text, fontSize: 14, lineHeight: 20, flexShrink: 0, ...Typography.default('semiBold') },
     label: { color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, ...Typography.default() },
     note: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
@@ -543,24 +545,24 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
                     {collapsed
                         ? <View testID={`${cardTestID}-summary`} style={styles.summary}
                             accessibilityLabel={[showFigures ? figures.map(figure => `${summaryLabel(figure.id, true)} ${formatQuotaPercent(figure.remaining)}`).join(' · ') : egressDown ? statusLabel : timeLabel, concurrencyFigureLabel].filter(Boolean).join(' · ')}>
-                            {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} />}
+                            {showStatus && timestamp && <Ionicons name="alert-circle-outline" size={11} color={warn} style={styles.headerIcon} />}
                             {/* Above 80 % of the limit, a mark in the meter's tone; the reading is in the line's label. */}
-                            {concurrencyFigure && <View testID={`${cardTestID}-summary-concurrency`}>
+                            {concurrencyFigure && <View testID={`${cardTestID}-summary-concurrency`} style={styles.headerIcon}>
                                 <Ionicons name="pulse-outline" size={11} color={quotaToneColor(concurrencyFigure.tone, theme.dark)} />
                             </View>}
                             {showFigures
-                                ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={styles.summaryLabel}>
+                                ? figures.map(figure => <Text key={figure.id} numberOfLines={1} style={[styles.summaryLabel, { flexShrink: 1, minWidth: 0 }]}>
                                     {summaryLabel(figure.id)} <Text style={[styles.summaryFigure, { color: figure.remaining === null ? theme.colors.textSecondary : quotaTone(figure.remaining) === 'good' ? theme.colors.text : quotaToneColor(quotaTone(figure.remaining), theme.dark) }]}>{summaryPercent(figure.remaining)}</Text>
                                 </Text>)
-                                : <Text numberOfLines={1} style={[styles.note, { maxWidth: 140 }]}>{statusLabel ?? '—'}</Text>}
+                                : <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.note, { flexShrink: 1, minWidth: 0 }]}>{statusLabel ?? '—'}</Text>}
                         </View>
                         : <View style={styles.sampled} accessibilityLabel={`${showStatus && !timestamp?.checked && timestamp ? `${t('localFeatures.quotaStale')} · ` : ''}${timeLabel}`}>
-                            <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} />
-                            <Text numberOfLines={1} style={[styles.note, { flexShrink: 1, textAlign: 'right' }, showStatus && timestamp ? { color: warn } : undefined]}>
+                            <Ionicons name={showStatus && timestamp ? 'alert-circle-outline' : 'time-outline'} size={11} color={showStatus && timestamp ? warn : theme.colors.textSecondary} style={styles.headerIcon} />
+                            <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.note, { flexShrink: 1, minWidth: 0, textAlign: 'right' }, showStatus && timestamp ? { color: warn } : undefined]}>
                                 {timestamp ? (timestamp.checked ? timeLabel : date(timestamp.at, now)) : t('localFeatures.quotaWaiting')}
                             </Text>
                         </View>}
-                    {canToggle && <SmoothChevron mode="down-up" expanded={!collapsed} size={14} color={theme.colors.textSecondary} />}
+                    {canToggle && <SmoothChevron mode="down-up" expanded={!collapsed} size={14} color={theme.colors.textSecondary} style={styles.headerIcon} />}
                 </View>
             </View>;
             const details = <>

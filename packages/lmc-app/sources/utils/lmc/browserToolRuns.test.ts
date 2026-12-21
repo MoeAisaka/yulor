@@ -64,7 +64,8 @@ describe('which calls are browser work', () => {
         const permission = (status: string) => page('a', 'click', {}, { state: 'running', permission: { id: 'p', status } as any });
         expect(isBrowserRunMessage(permission('pending'))).toBe(false);
         expect(isBrowserRunMessage(permission('approved'))).toBe(true);
-        expect(runs([page('a', 'new_page'), permission('pending'), page('c', 'click')])).toEqual(['a', 'c']);
+        expect(runs([page('a', 'new_page'), permission('pending'), page('c', 'click')])).toEqual(['ac']);
+        expect([...index([page('a', 'new_page'), permission('pending')]).absorbedMessageIds]).toEqual([]);
     });
 });
 
@@ -75,14 +76,23 @@ describe('runs', () => {
         expect(result.byAnchorId.get('a')).toMatchObject({ anchorId: 'a', browser: 'yulor', host: 'example.com', isLatest: true, inCurrentTurn: true });
     });
 
-    it('end at other calls, at text and at the next turn', () => {
-        expect(runs([page('a', 'click'), call('x', 'Bash'), page('b', 'click'), says('t'), page('c', 'click'), user('u'), page('d', 'click')])).toEqual(['a', 'b', 'c', 'd']);
+    it('are one card per turn, across other tools and progress notes', () => {
+        const messages = [user('u1'), page('a', 'new_page'), call('x', 'Read'), says('t', 'looking'), call('y', 'mcp__yulor-desktop__screenshot'), page('b', 'click'), call('z', 'Bash'), page('c', 'take_snapshot'), user('u2'), page('d', 'click'), call('w', 'Bash'), page('e', 'click')];
+        expect(runs(messages)).toEqual(['abc', 'de']);
+        const result = index(messages);
+        expect([...result.byAnchorId.keys()].sort()).toEqual(['a', 'd']);
+        expect([...result.absorbedMessageIds].sort()).toEqual(['b', 'c', 'e']);
     });
 
     it('do not end at messages nobody sees', () => {
         const hidden = call('h', 'ToolSearch');
         const mail = user('m');
         expect(runs([page('a', 'click'), says('t', 'hm', true), says('e', '  '), hidden, mail, page('b', 'click')], { isInvisible: (message) => message.id === 'h', ignoredIds: new Set(['m']) })).toEqual(['ab']);
+    });
+
+    it('are latest only while nothing followed the newest browser call', () => {
+        const run = (messages: Message[]) => [...index(messages).byAnchorId.values()][0];
+        expect([run([page('a', 'click'), call('x', 'Bash'), page('b', 'click')]).isLatest, run([page('a', 'click'), page('b', 'click'), call('x', 'Bash')]).isLatest]).toEqual([true, false]);
     });
 
     it('know whether the agent is still there', () => {

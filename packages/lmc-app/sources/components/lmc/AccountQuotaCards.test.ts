@@ -653,3 +653,22 @@ describe('quotaGridLayout', () => {
         await act(async () => tree.unmount());
     });
 });
+
+describe('narrow quota card header', () => {
+    it('lets a long status truncate beside the name and account instead of overlapping them', async () => {
+        const provider = (n: number) => ({ engine: 'agy', accountLabel: `#${n}`, status: 'egress_unreachable', windows: [], capturedAt: 0, poolId: `p${n}` });
+        const snapshot = { providers: [1, 2, 3].map(provider) } as unknown as AccountQuotaSnapshot;
+        const { AccountQuotaCards } = await import('./AccountQuotaCards');
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(AccountQuotaCards, { snapshot, loading: false, failed: false, available: true, now: Date.now(), onRefresh: vi.fn(), collapsible: true } as any)); });
+        const summary = tree.root.findByProps({ testID: 'quota-agy-p2-summary' });
+        const flat = (style: any): any => Object.assign({}, ...[style].flat(3).filter(Boolean));
+        expect(flat(summary.props.style)).toMatchObject({ flexShrink: 1, minWidth: 0, overflow: 'hidden' });
+        expect(flat(summary.parent.props.style)).toMatchObject({ flex: 1, minWidth: 0, justifyContent: 'flex-end' });
+        const status = summary.findAllByType('Text').at(-1);
+        expect([status.props.numberOfLines, status.props.ellipsizeMode]).toEqual([1, 'tail']);
+        expect(flat(status.props.style)).toMatchObject({ flexShrink: 1, minWidth: 0 });
+        expect(flat(status.props.style).maxWidth).toBeUndefined();
+        await act(async () => tree.unmount());
+    });
+});

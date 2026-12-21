@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.92 — 全新 Yulor Connect 三端独立桌面绑定应用（Windows / macOS / Linux），告别命令行一键绑定电脑升级专业版",
+  "latestTitle": "Yulor 2.10.93 — 浏览器预览卡同轮复用与无图紧凑收起、额度卡窄屏文案防叠字修复",
   "entries": [
+    {
+      "title": "Yulor 2.10.93 — 浏览器预览卡同轮复用与无图紧凑收起、额度卡窄屏文案防叠字修复",
+      "summary": "2026-12-21 · 纯前端视觉与交互精修（零服务端、Agent 与数据库变更）：（1）会话内浏览器预览卡片（`InlineBrowserPreviewCard` + `browserToolRuns`）全面收敛：同一轮对话内的所有浏览器调用（即便中间穿插读文件、命令行或进度说明）统一合并复用同一张卡片，避免每步重复建窗；当尚无实际页面截图或实时画面时不再展示空白 16:10 灰色大框，直接收起为 32px 单行常规工具调用样式（仍保持后台实时帧拉取与点击展开「此前进展」），收到真实画面后无缝切入 `<=280px` 紧凑预览卡并支持一键点击灯箱放大；（2）修复账号菜单窄屏额度卡片表头文案错位（`AccountQuotaCards`）：调整表头左右弹性布局与省略规则，避免如「代理或出口不可达 · 暂无读数」等长状态文案挤压重叠到引擎名称或账号编号标签之上。",
+      "markdown": "- **浏览器预览卡同轮复用、无图收起与紧凑尺寸（`utils/lmc/{browserToolRuns,browserToolRuns.test}.ts` + `components/lmc/{InlineBrowserPreviewCard,InlineBrowserPreviewCard.test}.*`）**：\n  - `buildBrowserRunIndex` 按用户轮次归并全部浏览器调用至最早锚点消息，跨过中间穿插的非浏览器工具与进度说明，彻底消除单轮流程内反复新建多个浏览器大窗口的问题；待审批浏览器操作维持独立直至完成审批。\n  - 无截图且未收到实时画面时渲染为 32px 单行常规调用样式（图标、步骤标题、去重域名标签、状态标记与展开箭头，零空白占位框），仅在运行中或等待接管时按需展示「打开浏览器 / 接管浏览器」；共享根节点引用确保首帧到达时视口观测不断连并平滑升级为预览卡。\n  - 有真实画面时整体缩紧至最大宽度 `280px`、紧凑内边距与 24px 图标，点击画幅直接打开顶层悬浮图片灯箱查看高清详情。\n- **额度卡片窄屏表头状态文案防叠字（`components/lmc/{AccountQuotaCards,AccountQuotaCards.test}.*`）**：\n  - 将表头左区约束在合理宽度内保护引擎名与账号编号胶囊，右区改为弹性自适应并在空间受限时安全单行省略，彻底解决移动端窄卡片下长状态报错文案与 `#2` 等账号标签重叠错位的问题。\n- **验证**：`lmc-app` `tsc --noEmit`、全量 510 组 4,666 项 Vitest 单测、无头 Chrome 360px/390px/1280px 亮暗双主题几何零重叠实测与隐私扫描（0 命中）全绿，经 `Gemini` 独立跨模型复审通过（`ACCEPTED · 0 P0 / 0 P1`）。"
+    },
     {
       "title": "Yulor 2.10.92 — 全新 Yulor Connect 三端独立桌面绑定应用（Windows / macOS / Linux），告别命令行一键绑定电脑升级专业版",
       "summary": "2026-12-21 · 围绕个人电脑零门槛绑定推出独立桌面助手与双端安全配对协议（零数据库迁移）：（1）全新 Yulor Connect 三端原生独立应用（`packages/yulor-connect/`）：提供 Windows 原生 WPF 应用（~76KB 单文件免运行时、内置 UAC 管理员提权与内网 SHA-256 校验 MSI 静音装 OpenSSH）、macOS 通用架构 `arm64 + x86_64` 原生 SwiftUI 应用（~450KB，实时探测远程登录端口并提供一键跳转系统设置开关）与 Linux 原生图形/终端双模式应用（~17KB）；支持剪贴板自动识别配对口令、严格 SSH 公钥与同源回传校验、防符号链接/目录联接写入保护及自动回传局域网地址；（2）服务端安全配对码与客户端离线托管（`lmc-server`）：为绑定票据生成 8 位防混淆配对码（`XXXX-XXXX`）与 `yulor-connect://` 配对口令，新增恒定时间比对与按 IP 限流的 `POST /v1/lmc/ssh/connect/claim` 交换接口，并支持魔数/大小/防符号链接校验的 `GET /v1/lmc/ssh/connect-app/:os` 内网极速下载托管；（3）Web 端「我的个人电脑」与 Yulor Wiki 升级（`LanSshGuideDialog` + `connectAppHelpers` + `wikiCatalog`）：自动识别当前电脑系统，步骤一默认引导使用「桌面助手（推荐）」（一键下载、大字配对码、复制口令与实时回传等待提示，旧服务端自动平滑退回终端命令），回填提示条新增「立即测试并保存」一键直达，同时同步刷新 Yulor Wiki 快速上手绑定指引。",

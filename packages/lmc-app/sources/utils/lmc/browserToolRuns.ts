@@ -200,7 +200,7 @@ export interface BrowserActivityRun {
     /** Where the browser was last sent. */
     host: string | null;
     screenshot: { uri: string; at: number } | null;
-    /** In the turn that is still open, with nothing said or done after it. */
+    /** In the turn that is still open, with nothing said or done after its newest browser call. */
     isLatest: boolean;
     /** Also in the open turn, though something else may have followed. */
     inCurrentTurn: boolean;
@@ -226,9 +226,11 @@ function screenshotOf(tool: ToolCall): string | null {
 }
 
 /**
+ * One run for all the browser calls of a user turn, however many other tools and notes are between them.
+ *
  * @param messages newest first, as the transcript keeps them.
- * @param options.isInvisible messages that draw nothing; they do not end a run.
- * @param options.ignoredIds messages already drawn elsewhere, such as worker mail; neither do they.
+ * @param options.isInvisible messages that draw nothing; they do not count as something following a run.
+ * @param options.ignoredIds messages already drawn elsewhere, such as worker mail; they end no turn.
  */
 export function buildBrowserRunIndex(
     messages: readonly Message[],
@@ -240,6 +242,7 @@ export function buildBrowserRunIndex(
     let members: ToolCallMessage[] = [];
     let inCurrentTurn = true;
     let somethingFollows = false;
+    let isLatest = false;
 
     const flush = () => {
         if (members.length === 0) return;
@@ -262,18 +265,23 @@ export function buildBrowserRunIndex(
         byAnchorId.set(anchor.id, {
             anchorId: anchor.id,
             browser: steps.some((step) => step.call.browser === 'yulor') ? 'yulor' : 'chrome',
-            steps, host, screenshot, inCurrentTurn,
-            isLatest: inCurrentTurn && !somethingFollows,
+            steps, host, screenshot, inCurrentTurn, isLatest,
         });
         members = [];
     };
 
     for (const message of messages) {
-        if (message.kind === 'tool-call' && isBrowserRunMessage(message)) { members.push(message); continue; }
+        if (message.kind === 'tool-call' && isBrowserRunMessage(message)) {
+            // Newest first, so the first member decides whether anything happened after the run.
+            if (members.length === 0) isLatest = inCurrentTurn && !somethingFollows;
+            members.push(message);
+            continue;
+        }
         if (options.ignoredIds?.has(message.id) || isThinking(message) || options.isInvisible?.(message)) continue;
-        flush();
         somethingFollows = true;
-        if (message.kind === 'user-text') inCurrentTurn = false;
+        if (message.kind !== 'user-text') continue;
+        flush();
+        inCurrentTurn = false;
     }
     flush();
     return { byAnchorId, absorbedMessageIds };

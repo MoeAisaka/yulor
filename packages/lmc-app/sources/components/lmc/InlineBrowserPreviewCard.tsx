@@ -200,7 +200,7 @@ export const InlineBrowserPreviewCard = React.memo(function InlineBrowserPreview
     const subtitle = live
         ? (zh ? `正在使用 ${browserName}` : `Using ${browserName}`)
         : (zh ? `已使用 ${browserName} · ${count} 步` : `Used ${browserName} · ${count} ${count === 1 ? 'step' : 'steps'}`);
-    const openLabel = waitingForYou ? (zh ? '接管浏览器' : 'Take over') : (zh ? '打开远程浏览器' : 'Open browser');
+    const openLabel = waitingForYou ? (zh ? '接管浏览器' : 'Take over') : (zh ? '打开浏览器' : 'Open browser');
     const openBrowser = () => {
         if (Platform.OS === 'web' && Dimensions.get('window').width >= 960) {
             useWorkspaceBus.getState().openBrowserPane(sessionId);
@@ -215,79 +215,104 @@ export const InlineBrowserPreviewCard = React.memo(function InlineBrowserPreview
     const pageTitle = shot && shot === frame?.uri ? frame.title : '';
     const address = [host, pageTitle].filter(Boolean).join(' · ') || (zh ? '新标签页' : 'New tab');
     const secondary = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() };
+    const browserIcon = (size: number) => (run.browser === 'yulor'
+        ? <YulorIcon name="globe" size={size} color={colors.brandInk} />
+        : <Ionicons name="logo-chrome" size={size} color={theme.colors.text} />);
+    const stepsLabel = zh ? `此前进展 · ${count} 步` : `Prior steps · ${count}`;
+    const toggleSteps = () => setStepsOpen((open) => !open);
+    const openButton = (show: boolean) => (show ? (
+        <Pressable
+            testID="browser-card-open"
+            accessibilityRole="button"
+            accessibilityLabel={openLabel}
+            onPress={openBrowser}
+            hitSlop={8}
+            style={({ pressed }) => ({
+                flexShrink: 0, height: uiHeight.xs, justifyContent: 'center', paddingHorizontal: 8, borderRadius: uiRadius.control,
+                backgroundColor: waitingForYou ? colors.brand : colors.subtle, opacity: pressed ? 0.75 : 1,
+            })}
+        >
+            <Text numberOfLines={1} style={{ ...uiFont.caption, color: waitingForYou ? colors.onBrand : theme.colors.text, ...Typography.default('semiBold') }}>{openLabel}</Text>
+        </Pressable>
+    ) : null);
+    const statusMark = live ? <SessionStatusRing tone={waitingForYou ? 'attention' : 'working'} size={11} /> : <StepIcon step={latest} live={live} />;
 
-    const viewport = shot ? (
-        <Image testID="browser-card-image" source={{ uri: shot }} resizeMode="cover" accessibilityIgnoresInvertColors style={{ width: '100%', height: '100%' }} />
-    ) : (
-        <View testID="browser-card-placeholder" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6, padding: uiSpace.lg }}>
-            <YulorIcon name="globe" size={24} color={colors.tertiary} strokeWidth={1.5} />
-            {host ? <Text numberOfLines={1} style={{ maxWidth: '100%', ...uiFont.bodySm, color: theme.colors.text, ...Typography.default() }}>{host}</Text> : null}
-            <Text style={secondary}>{canOpen ? (zh ? '点击打开远程浏览器' : 'Press to open the browser') : (zh ? '没有页面预览' : 'No preview')}</Text>
-        </View>
-    );
-    const onViewportPress = shot ? () => openImagePreview(shot, pageTitle || host || browserName) : canOpen ? openBrowser : undefined;
-    const viewportStyle = { width: '100%', aspectRatio: 16 / 10, overflow: 'hidden', borderBottomLeftRadius: 9, borderBottomRightRadius: 9 } as const;
+    // A title that already names the site needs no second mention of it.
+    const hostPill = host && !title.includes(host) ? host : null;
 
-    return (
-        <View ref={cardRef} testID="browser-card" style={{ width: '100%', maxWidth: 420, gap: uiSpace.xs, paddingVertical: uiSpace.xs }}>
-            <View style={{ gap: 10, padding: 10, borderRadius: uiRadius.dialog, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 1) }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36 }}>
-                    <View style={{ width: 32, height: 32, flexShrink: 0, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.subtle }}>
-                        {run.browser === 'yulor' ? <YulorIcon name="globe" size={18} color={colors.brandInk} /> : <Ionicons name="logo-chrome" size={18} color={theme.colors.text} />}
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text testID="browser-card-title" numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text testID="browser-card-subtitle" numberOfLines={1} style={{ flexShrink: 1, ...secondary }}>{subtitle}</Text>
-                            {live ? <SessionStatusRing tone={waitingForYou ? 'attention' : 'working'} size={11} /> : null}
-                        </View>
-                    </View>
-                    {canOpen ? (
-                        <Pressable
-                            testID="browser-card-open"
-                            accessibilityRole="button"
-                            accessibilityLabel={openLabel}
-                            onPress={openBrowser}
-                            hitSlop={8}
-                            style={({ pressed }) => ({
-                                flexShrink: 0, height: uiHeight.sm, justifyContent: 'center', paddingHorizontal: 10, borderRadius: uiRadius.control,
-                                backgroundColor: waitingForYou ? colors.brand : colors.subtle, opacity: pressed ? 0.75 : 1,
-                            })}
-                        >
-                            <Text numberOfLines={1} style={{ ...uiFont.caption, color: waitingForYou ? colors.onBrand : theme.colors.text, ...Typography.default('semiBold') }}>{openLabel}</Text>
-                        </Pressable>
-                    ) : null}
-                </View>
-                <View style={{ borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: uiHeight.xs, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                        <Ionicons name="globe-outline" size={11} color={theme.colors.textSecondary} />
-                        <Text testID="browser-card-address" numberOfLines={1} style={{ flex: 1, minWidth: 0, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{address}</Text>
-                    </View>
-                    {onViewportPress ? (
-                        <Pressable
-                            testID="browser-card-viewport"
-                            accessibilityRole={shot ? 'imagebutton' : 'button'}
-                            accessibilityLabel={shot ? (zh ? '放大页面预览' : 'Enlarge the preview') : openLabel}
-                            onPress={onViewportPress}
-                            style={{ ...viewportStyle, borderRadius: 9, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
-                        >
-                            {viewport}
-                        </Pressable>
-                    ) : <View testID="browser-card-viewport" style={viewportStyle}>{viewport}</View>}
-                </View>
-            </View>
-
+    // Without a picture there is nothing to frame, so the run is one line like any other tool call.
+    const row = (
+        <View testID="browser-card-compact" style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.xs, minHeight: 32 }}>
             <Pressable
                 testID="browser-card-steps-toggle"
                 accessibilityRole="button"
+                accessibilityLabel={`${title} · ${stepsLabel}`}
                 accessibilityState={{ expanded: stepsOpen }}
                 aria-expanded={stepsOpen}
-                onPress={() => setStepsOpen((open) => !open)}
-                style={({ pressed }) => ({ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, height: uiHeight.sm, paddingHorizontal: 10, borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 1 })}
+                onPress={toggleSteps}
+                style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 32, paddingHorizontal: uiSpace.sm, borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 1 })}
             >
-                <Text style={secondary}>{zh ? `此前进展 · ${count} 步` : `Prior steps · ${count}`}</Text>
+                <View style={{ width: 18, flexShrink: 0, alignItems: 'center' }}>{browserIcon(15)}</View>
+                <Text testID="browser-card-title" numberOfLines={1} style={{ flexShrink: hostPill ? 0 : 1, minWidth: 0, maxWidth: hostPill ? '75%' : '100%', ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>{title}</Text>
+                {hostPill ? (
+                    <Text testID="browser-card-host" numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, ...uiFont.micro, color: theme.colors.textSecondary, paddingHorizontal: 6, borderRadius: uiRadius.control, backgroundColor: colors.subtle, ...Typography.default() }}>{hostPill}</Text>
+                ) : null}
+                <View style={{ flexShrink: 0 }}>{statusMark}</View>
                 <SmoothChevron expanded={stepsOpen} mode="forward-down" size={12} color={theme.colors.textSecondary} />
             </Pressable>
+            {openButton(canOpen && (waitingForYou || live))}
+        </View>
+    );
+
+    return (
+        // One root for both forms, so the on-screen observer stays attached when a picture arrives.
+        <View ref={cardRef} testID="browser-card" style={{ width: '100%', maxWidth: shot ? 280 : 420, gap: uiSpace.xs, paddingVertical: shot ? uiSpace.xs : 0 }}>
+            {shot ? (
+                <>
+                    <View testID="browser-card-preview" style={{ gap: 6, padding: 8, borderRadius: uiRadius.dialog, backgroundColor: theme.colors.surface, ...lmcSurfaceBorder(theme), ...lmcElevation(theme, 1) }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 28 }}>
+                            <View style={{ width: 24, height: 24, flexShrink: 0, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.subtle }}>
+                                {browserIcon(14)}
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text testID="browser-card-title" numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                    <Text testID="browser-card-subtitle" numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{subtitle}</Text>
+                                    {live ? <SessionStatusRing tone={waitingForYou ? 'attention' : 'working'} size={10} /> : null}
+                                </View>
+                            </View>
+                            {openButton(canOpen)}
+                        </View>
+                        <View style={{ borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 22, paddingHorizontal: uiSpace.sm, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                                <Ionicons name="globe-outline" size={10} color={theme.colors.textSecondary} />
+                                <Text testID="browser-card-address" numberOfLines={1} style={{ flex: 1, minWidth: 0, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{address}</Text>
+                            </View>
+                            <Pressable
+                                testID="browser-card-viewport"
+                                accessibilityRole="imagebutton"
+                                accessibilityLabel={zh ? '放大页面预览' : 'Enlarge the preview'}
+                                onPress={() => openImagePreview(shot, pageTitle || host || browserName)}
+                                style={{ width: '100%', aspectRatio: 16 / 10, overflow: 'hidden', borderBottomLeftRadius: 7, borderBottomRightRadius: 7 }}
+                            >
+                                <Image testID="browser-card-image" source={{ uri: shot }} resizeMode="cover" accessibilityIgnoresInvertColors style={{ width: '100%', height: '100%' }} />
+                            </Pressable>
+                        </View>
+                    </View>
+
+                    <Pressable
+                        testID="browser-card-steps-toggle"
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: stepsOpen }}
+                        aria-expanded={stepsOpen}
+                        onPress={toggleSteps}
+                        style={({ pressed }) => ({ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, height: uiHeight.xs, paddingHorizontal: uiSpace.sm, borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 1 })}
+                    >
+                        <Text style={secondary}>{stepsLabel}</Text>
+                        <SmoothChevron expanded={stepsOpen} mode="forward-down" size={12} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </>
+            ) : row}
             <SmoothCollapsible expanded={stepsOpen} unmountWhenCollapsed>
                 <View testID="browser-card-steps">
                     {run.steps.map((step) => (

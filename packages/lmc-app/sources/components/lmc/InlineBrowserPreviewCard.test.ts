@@ -56,15 +56,39 @@ describe('InlineBrowserPreviewCard', () => {
     });
     afterEach(async () => { await act(async () => { mounted.splice(0).forEach((tree) => tree.unmount()); }); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-    it('says what is going on, live and afterwards', async () => {
+    it('is one compact line, without any placeholder box, until there is a picture', async () => {
         const live = await render(runOf(open({ state: 'running' })), true);
-        expect([words(get(live, 'browser-card-title')), words(get(live, 'browser-card-subtitle'))]).toEqual(['正在打开 example.com', '正在使用 Yulor 浏览器']);
+        expect(words(get(live, 'browser-card-title'))).toBe('正在打开 example.com');
+        expect(get(live, 'browser-card-compact')).toBeDefined();
+        for (const id of ['browser-card-preview', 'browser-card-placeholder', 'browser-card-viewport', 'browser-card-address']) expect(get(live, id)).toBeUndefined();
+        expect(words(get(live, 'browser-card-open'))).toBe('打开浏览器');
         expect(live.root.findAllByType('Ring').length).toBeGreaterThan(0);
         const done = await render(runOf(open(), step('b', 'mcp__yulor-browser__click')));
-        expect([words(get(done, 'browser-card-title')), words(get(done, 'browser-card-subtitle'))]).toEqual(['点击页面元素', '已使用 Yulor 浏览器 · 2 步']);
+        expect(words(get(done, 'browser-card-title'))).toBe('点击页面元素');
+        expect(words(get(done, 'browser-card-host'))).toBe('example.com');
+        expect(get(done, 'browser-card-steps-toggle').props.accessibilityLabel).toContain('此前进展 · 2 步');
+        // Once it is over there is nothing to take over, so the line has no button.
+        expect(get(done, 'browser-card-open')).toBeUndefined();
         expect(done.root.findAllByType('Ring')).toHaveLength(0);
         // A call that never reported back does not look busy forever.
         expect(words(get(await render(runOf(open({ state: 'running' }))), 'browser-card-title'))).toContain('未返回结果');
+    });
+
+    it('says which browser is in use once there is a picture', async () => {
+        const shot = { content: [{ type: 'image', data: PNG, mimeType: 'image/png' }] };
+        const tree = await render(runOf(open(), step('b', 'mcp__yulor-browser__take_screenshot', {}, { result: shot })));
+        expect(words(get(tree, 'browser-card-subtitle'))).toBe('已使用 Yulor 浏览器 · 2 步');
+        expect(get(tree, 'browser-card').props.style.maxWidth).toBe(280);
+        expect(get(tree, 'browser-card-preview').props.style).toMatchObject({ padding: 8, gap: 6 });
+        expect(get(tree, 'browser-card-compact')).toBeUndefined();
+    });
+
+    it('turns into the preview when the first frame arrives', async () => {
+        const tree = await render(runOf(open()), true);
+        expect(get(tree, 'browser-card-compact')).toBeDefined();
+        await wait(0);
+        expect(get(tree, 'browser-card-compact')).toBeUndefined();
+        expect(get(tree, 'browser-card-image')).toBeDefined();
     });
 
     it('follows the browser calmly and stops with the run', async () => {
@@ -115,7 +139,7 @@ describe('InlineBrowserPreviewCard', () => {
         mocks.frame.mockResolvedValue({ ok: true, imageBase64: btoa('<svg/>'), mimeType: 'image/svg+xml' });
         await wait(12_000);
         expect(get(tree, 'browser-card-image')).toBeUndefined();
-        expect(words(get(tree, 'browser-card-placeholder'))).toBe('example.com点击打开远程浏览器');
+        expect(get(tree, 'browser-card-compact')).toBeDefined();
     });
 
     it('shows a screenshot from the transcript, and enlarges it', async () => {
@@ -125,12 +149,10 @@ describe('InlineBrowserPreviewCard', () => {
         expect(mocks.openPane).not.toHaveBeenCalled();
     });
 
-    it('opens the browser from the button and the empty preview', async () => {
-        const tree = await render(runOf(open()));
-        expect(words(get(tree, 'browser-card-open'))).toBe('打开远程浏览器');
+    it('opens the browser from the button', async () => {
+        const tree = await render(runOf(open({ state: 'running' })), true);
         await press(tree, 'browser-card-open');
-        await press(tree, 'browser-card-viewport');
-        expect(mocks.openPane.mock.calls).toEqual([['s'], ['s']]);
+        expect(mocks.openPane.mock.calls).toEqual([['s']]);
         const waiting = await render(runOf(open(), step('b', 'mcp__lmc__request_browser_handoff', {}, { state: 'running' })), true);
         expect(words(get(waiting, 'browser-card-open'))).toBe('接管浏览器');
 
@@ -167,9 +189,9 @@ describe('InlineBrowserPreviewCard', () => {
         expect(mocks.frame).not.toHaveBeenCalled();
         for (const tree of [shared, chrome]) {
             expect(get(tree, 'browser-card-open')).toBeUndefined();
-            expect(get(tree, 'browser-card-viewport').props.onPress).toBeUndefined();
+            expect(get(tree, 'browser-card-viewport')).toBeUndefined();
+            expect(get(tree, 'browser-card-compact')).toBeDefined();
         }
-        expect(words(get(chrome, 'browser-card-subtitle'))).toBe('正在使用 Chrome');
     });
 
     it('lists the steps in order and leads to their details', async () => {
@@ -195,5 +217,7 @@ describe('InlineBrowserPreviewCard', () => {
         };
         const bash = step('x', 'Bash');
         expect([live([open()], true), live([open()], false), live([open(), bash], true), live([open({ state: 'running' }), bash], true), live([bash], true)]).toEqual([true, false, false, true, undefined]);
+        // A later browser call of the same turn brings the same card back to life.
+        expect(live([open(), bash, step('c', 'mcp__yulor-browser__click')], true)).toBe(true);
     });
 });
