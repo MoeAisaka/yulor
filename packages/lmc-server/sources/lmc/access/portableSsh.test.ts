@@ -133,6 +133,7 @@ describe('machineRoles & portableSsh stores', () => {
             allowDesktop: false,
             allowClipboard: true,
             allowBrowser: true,
+            showVisualOverlay: true,
             auditLog: true,
             allowedRoots: ['D:\\Work'],
             customDenyPatterns: ['git push --force'],

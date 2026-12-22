@@ -8,7 +8,7 @@
  */
 import type { LanSshDeviceEntry } from '@/sync/apiAccounts';
 
-export const LATEST_COMPANION_VERSION = '1.7.1';
+export const LATEST_COMPANION_VERSION = '1.8.0';
 
 export type YulorTierId = 'basic' | 'plus' | 'pro';
 export type YulorTierUpgradeAction = 'ssh' | 'companion' | 'upgrade_companion' | 'manage';

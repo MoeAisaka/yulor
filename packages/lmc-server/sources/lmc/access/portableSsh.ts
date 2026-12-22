@@ -21,6 +21,7 @@ export interface PortableLanCompanionSecurityPolicy {
     allowDesktop: boolean;
     allowClipboard: boolean;
     allowBrowser: boolean;
+    showVisualOverlay?: boolean;
     auditLog: boolean;
     allowedRoots: string[];
     customDenyPatterns: string[];
@@ -334,6 +335,7 @@ function normalizeCompanionPolicy(raw: unknown): PortableLanCompanionSecurityPol
         allowDesktop: typeof p.allowDesktop === 'boolean' ? p.allowDesktop : true,
         allowClipboard: typeof p.allowClipboard === 'boolean' ? p.allowClipboard : true,
         allowBrowser: typeof p.allowBrowser === 'boolean' ? p.allowBrowser : true,
+        showVisualOverlay: typeof p.showVisualOverlay === 'boolean' ? p.showVisualOverlay : true,
         auditLog: typeof p.auditLog === 'boolean' ? p.auditLog : true,
         allowedRoots: normalizePolicyStringList(p.allowedRoots, 20, 300),
         customDenyPatterns: normalizePolicyStringList(p.customDenyPatterns, 40, 200),

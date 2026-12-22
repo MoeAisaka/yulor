@@ -1008,7 +1008,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.7.1');
+        expect(YULOR_COMPANION_VERSION).toBe('1.8.0');
         const generated = buildYulorCompanionScript();
         // Verify PowerShell -LiteralPath is used for Windows file open (never cmd.exe /c start)
         expect(generated).toContain('Start-Process -LiteralPath $env:YULOR_OPEN_TARGET');
@@ -1993,7 +1993,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.7.1');
+        expect(health.data?.version).toBe('1.8.0');
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2430,6 +2430,211 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(oldReject.ok).toBe(false);
         expect(oldReject.statusCode).toBe(409);
-        expect(oldReject.error).toContain('1.7.1');
+        expect(oldReject.error).toContain('1.8.0');
+    }, 25_000);
+
+    it('supports v1.8.0 Codex-parity capabilities: desktop_displays, desktop_ocr, desktop_smart_act zero-interference routing, browser launch guards, and showVisualOverlay policy', async () => {
+        expect(isSafeRetryCompanionAction('desktop_displays')).toBe(true);
+        expect(isSafeRetryCompanionAction('desktop_ocr')).toBe(true);
+        expect(isSafeRetryCompanionAction('desktop_smart_act')).toBe(false);
+
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-companion-v180-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const userSshDir = join(root, 'user-ssh');
+        const workspaceDir = join(root, 'host-workspace');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(userSshDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(
+            join(compHome, 'config.json'),
+            JSON.stringify({
+                alias: 'v180-pc',
+                port,
+                bindHost: '127.0.0.1',
+                authToken,
+                allowedHosts: ['127.0.0.1', '::1'],
+            }),
+            'utf8',
+        );
+        const child = spawn(process.execPath, [scriptPath], {
+            env: {
+                ...process.env,
+                YULOR_COMPANION_HOME: compHome,
+                // Keep unit test fast and deterministic without spawning Swift/PS1 compilers
+                YULOR_DISABLE_PERSISTENT_HELPER: '1',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(child);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion v1.8.0 failed to start in time')), 8000);
+            child.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+            child.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`Companion v1.8.0 exited early (${code})`));
+            });
+        });
+
+        writeSharedLanDevices(join(userSshDir, 'lan-devices.json'), [
+            {
+                alias: 'v180-pc',
+                host: '127.0.0.1',
+                port: 22,
+                username: 'tester',
+                os: process.platform === 'darwin' ? 'macos' : (process.platform === 'win32' ? 'windows' : 'linux'),
+                verifiedAt: new Date().toISOString(),
+                lastTestStatus: 'ok',
+                companion: {
+                    installed: true,
+                    version: YULOR_COMPANION_VERSION,
+                    port,
+                    transport: 'direct',
+                    authToken,
+                    installedAt: new Date().toISOString(),
+                },
+            },
+        ]);
+
+        // 1. /health reports v1.8.0 capabilities, nonIntrusive metadata, and showVisualOverlay default=true
+        const health = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'health',
+        });
+        expect(health.ok).toBe(true);
+        expect(health.data?.version).toBe('1.8.0');
+        expect((health.data?.policy as any)?.showVisualOverlay).toBe(true);
+        const caps = (health.data?.capabilities ?? []) as string[];
+        expect(caps).toContain('desktop_displays');
+        expect(caps).toContain('desktop_ocr');
+        expect(caps).toContain('desktop_smart_act');
+        const ni = (health.data?.nonIntrusive ?? {}) as Record<string, unknown>;
+        expect(ni.smartActRouter).toBe(true);
+        expect(ni.visualOverlay).toBe(true);
+
+        // 2. desktop_smart_act rejects unknown mark cleanly and never falls back to hardware unless explicitly opted in
+        const badMark = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_smart_act',
+            params: { op: 'click', mark: 99 },
+        });
+        expect(badMark.ok).toBe(false);
+        expect(badMark.error).toContain('Unknown or expired mark #99');
+
+        const noHw = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_smart_act',
+            params: { op: 'click' },
+        });
+        expect(noHw.ok).toBe(false);
+        expect(noHw.data?.needsHardwareFallback).toBe(true);
+        expect(Array.isArray(noHw.data?.attempts)).toBe(true);
+
+        // 2b. Chrome/Edge window screen coordinates must NOT be forwarded to L1 CDP in auto mode
+        const chromeCoords = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_smart_act',
+            params: { op: 'click', app: 'Google Chrome', x: 500, y: 300 },
+        });
+        const chromeAttempts = (chromeCoords.data?.attempts ?? []) as Array<{ layer: string }>;
+        expect(chromeAttempts.some((a) => a.layer === 'L1_cdp')).toBe(false);
+
+        // 3. browser_tabs and browser_action block Companion's own port and non-http(s) URLs
+        const ownPortTabs = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'browser_tabs',
+            params: { cdpPort: port },
+        });
+        expect(ownPortTabs.ok).toBe(false);
+        expect(ownPortTabs.error).toContain('own listen port');
+
+        const ownPortLaunch = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'browser_action',
+            params: { op: 'launch', cdpPort: port },
+        });
+        expect(ownPortLaunch.ok).toBe(false);
+        expect(ownPortLaunch.error).toContain('own listen port');
+
+        const badUrlLaunch = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'browser_action',
+            params: { op: 'launch', cdpPort: port + 2, url: 'file:///etc/passwd' },
+        });
+        expect(badUrlLaunch.ok).toBe(false);
+        expect(badUrlLaunch.error).toContain('only allows http://, https://, or about:blank');
+
+        // 4. Policy toggles: showVisualOverlay=false + allowDesktop=false block desktop_displays, desktop_ocr, and desktop_smart_act
+        const headers = { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' };
+        const polUp = await fetch(`http://127.0.0.1:${port}/rpc/policy/update`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ policy: { showVisualOverlay: false, allowDesktop: false } }),
+        });
+        const polJson = await polUp.json() as any;
+        expect(polJson.ok).toBe(true);
+        expect(polJson.policy.showVisualOverlay).toBe(false);
+        expect(polJson.policy.allowDesktop).toBe(false);
+
+        const blockedDisplays = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_displays',
+        });
+        expect(blockedDisplays.ok).toBe(false);
+
+        const blockedOcr = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_ocr',
+        });
+        expect(blockedOcr.ok).toBe(false);
+
+        const blockedSmart = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'desktop_smart_act',
+            params: { op: 'click', allowHardwareFallback: true },
+        });
+        expect(blockedSmart.ok).toBe(false);
+
+        // 5. Audit log records new v1.8.0 endpoints
+        const auditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ limit: 30 }),
+        });
+        const auditBody = await auditRes.json() as any;
+        const endpoints = new Set((auditBody.entries ?? []).map((e: any) => e.endpoint));
+        expect(endpoints.has('/rpc/desktop/displays')).toBe(true);
+        expect(endpoints.has('/rpc/desktop/ocr')).toBe(true);
+        expect(endpoints.has('/rpc/desktop/smart_act')).toBe(true);
     }, 25_000);
 });

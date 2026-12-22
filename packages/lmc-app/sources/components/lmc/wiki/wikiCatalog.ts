@@ -257,7 +257,18 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['打开已绑电脑列表，点检测查看 SSH 和增强组件是否正常。', '在安全策略里选择严格防护、只读审阅或自由模式，也可以逐项开关命令、写文件、桌面和剪贴板。', '在操作审计里查看最近执行和被拦截的动作。', '增强组件有新版本时，在同一处升级。'],
             en: ['Open the list of bound PCs and run a check to see whether SSH and Companion work.', 'Choose Strict guard, Read-only or Unrestricted, or switch commands, file writes, desktop and clipboard one by one.', 'Read the audit log for recent and blocked actions.', 'Update Companion in the same place when a new version is out.'],
         },
-        tips: { zh: ['可以绑定多台电脑，用名字区分。', '想先停一下，在那台电脑上新建 `~/.yulor-companion/paused` 文件，删除后恢复。'], en: ['You can bind several PCs and tell them apart by name.', 'To pause, create the file `~/.yulor-companion/paused` on that PC. Delete it to resume.'] },
+        tips: {
+            zh: [
+                '可以绑定多台电脑，用名字区分。',
+                '桌面操控默认优先走后台无打扰链路（独立浏览器 CDP → 原生 UI 控件 → 后台窗口消息与 OCR 定位），仅在显式允许时才走硬件键鼠并自动恢复鼠标与焦点；可在安全策略里开关后台操作时的透明蓝色提示框。',
+                '想先停一下，在那台电脑上新建 `~/.yulor-companion/paused` 文件，删除后恢复。',
+            ],
+            en: [
+                'You can bind several PCs and tell them apart by name.',
+                'Desktop control runs background-first (isolated CDP browser, native UI trees, then targeted window messages with native OCR) so it avoids moving your mouse or stealing focus; toggle the click-through blue indicator frame in the security policy.',
+                'To pause, create the file `~/.yulor-companion/paused` on that PC. Delete it to resume.',
+            ],
+        },
     },
     {
         id: 'marketplace', category: 'devices', audience: 'all', icon: 'storefront-outline', action: 'marketplace',

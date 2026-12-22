@@ -25,6 +25,7 @@ import {
     type SharedLanDeviceEntry,
     type SharedLanDeviceOs,
 } from './sharedUserEnv';
+import { buildCompanionPersistentHelperRuntime } from './lanCompanionDesktopHelpers';
 
 const execFileAsync = promisify(execFile);
 
@@ -547,6 +548,9 @@ function normalizePolicy(raw, baseConfig) {
   const allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : (baseConfig ? baseConfig.allowDesktop !== false : true);
   const allowClipboard = typeof obj.allowClipboard === 'boolean' ? obj.allowClipboard : allowDesktop;
   const allowBrowser = typeof obj.allowBrowser === 'boolean' ? obj.allowBrowser : (baseConfig ? baseConfig.allowBrowser !== false : true);
+  const showVisualOverlay = typeof obj.showVisualOverlay === 'boolean'
+    ? obj.showVisualOverlay
+    : (baseConfig && typeof baseConfig.showVisualOverlay === 'boolean' ? baseConfig.showVisualOverlay : true);
   const auditLog = typeof obj.auditLog === 'boolean' ? obj.auditLog : true;
   const allowedRootsRaw = obj.allowedRoots !== undefined
     ? sanitizePolicyStrings(obj.allowedRoots, 20, 300)
@@ -577,6 +581,7 @@ function normalizePolicy(raw, baseConfig) {
     allowDesktop,
     allowClipboard,
     allowBrowser,
+    showVisualOverlay,
     auditLog,
     allowedRoots,
     allowedLocalPorts,
@@ -2786,9 +2791,442 @@ function clampNum(val, min, max, fallback) {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
 }
+${buildCompanionPersistentHelperRuntime()}
+
+const MEMBER_BROWSER_MARKS = new Map();
+
+function rememberBrowserMarks(memberId, tabId, elements) {
+  if (!tabId || !Array.isArray(elements) || elements.length === 0) return;
+  const key = String(memberId || '_default') + ':' + String(tabId);
+  const map = new Map();
+  for (const el of elements) {
+    const m = Number(el?.mark);
+    if (Number.isInteger(m) && m > 0) map.set(m, el);
+  }
+  if (map.size > 0) {
+    MEMBER_BROWSER_MARKS.set(key, { updatedAt: Date.now(), map });
+    if (MEMBER_BROWSER_MARKS.size > 40) {
+      const oldest = MEMBER_BROWSER_MARKS.keys().next().value;
+      if (oldest) MEMBER_BROWSER_MARKS.delete(oldest);
+    }
+  }
+}
+
+function resolveBrowserMark(memberId, tabId, rawMark) {
+  const m = Number(rawMark);
+  if (!Number.isInteger(m) || m <= 0 || !tabId) return null;
+  const key = String(memberId || '_default') + ':' + String(tabId);
+  const entry = MEMBER_BROWSER_MARKS.get(key);
+  if (!entry || (Date.now() - entry.updatedAt) > MEMBER_MARK_TTL_MS) return null;
+  return entry.map.get(m) || null;
+}
+
+const MANAGED_CDP_BROWSERS = new Map();
+const MANAGED_BROWSER_IDLE_MS = 30 * 60 * 1000;
+
+function getOwnCompanionPort() {
+  return (typeof server !== 'undefined' && server && typeof server.address === 'function' && server.address()?.port) || bootConfig.port;
+}
+
+function checkCdpPortAccess(port, memberId) {
+  const ownPort = getOwnCompanionPort();
+  if (port === ownPort) {
+    return { ok: false, blocked: true, cdpPort: port, error: 'Refused: cdpPort cannot match Yulor Companion own listen port (' + ownPort + ').' };
+  }
+  const owner = MANAGED_CDP_BROWSERS.get(port);
+  const caller = String(memberId || '_default');
+  if (owner && owner.memberId !== caller) {
+    return { ok: false, blocked: true, cdpPort: port, error: 'Refused: managed browser on port ' + port + ' belongs to another member.' };
+  }
+  if (owner) owner.lastUsedAt = Date.now();
+  return null;
+}
+
+function shutdownManagedCdpBrowsers(onlyIdle = false) {
+  const now = Date.now();
+  for (const [port, entry] of MANAGED_CDP_BROWSERS.entries()) {
+    if (onlyIdle && (!entry.headless || (now - entry.lastUsedAt) <= MANAGED_BROWSER_IDLE_MS)) continue;
+    MANAGED_CDP_BROWSERS.delete(port);
+    try {
+      if (entry.pid > 0) killTree(entry.pid, true);
+    } catch {}
+  }
+}
+
+setInterval(() => {
+  shutdownManagedCdpBrowsers(true);
+}, 60_000).unref();
+
+async function ensureManagedCdpBrowser(cdpPort, opts = {}, memberId = '_default') {
+  const port = Number.isInteger(Number(cdpPort)) && Number(cdpPort) >= 1024 && Number(cdpPort) <= 65535
+    ? Number(cdpPort)
+    : 9222;
+  const accessErr = checkCdpPortAccess(port, memberId);
+  if (accessErr) return accessErr;
+  const baseHttp = 'http://127.0.0.1:' + port;
+  try {
+    const r = await fetch(baseHttp + '/json/version', { signal: AbortSignal.timeout(1200) });
+    if (r.ok) {
+      const info = await r.json().catch(() => ({}));
+      return { ok: true, alreadyRunning: true, cdpPort: port, browser: info?.Browser || 'Chrome', zeroFocus: true };
+    }
+  } catch {}
+
+  const browserBin = detectBrowserBinary();
+  if (!browserBin) {
+    return { ok: false, cdpPort: port, error: 'No Chrome, Edge, Chromium, or Brave installation found on this PC.' };
+  }
+  const rawUrl = typeof opts.url === 'string' && opts.url.trim() ? opts.url.trim() : 'about:blank';
+  if (!/^(https?:|about:blank)/i.test(rawUrl)) {
+    return { ok: false, cdpPort: port, error: 'Managed browser launch only allows http://, https://, or about:blank URLs.' };
+  }
+  mkdirSync(BASE_DIR, { recursive: true, mode: 0o700 });
+  const profilesRoot = path.join(BASE_DIR, 'browser-profiles');
+  if (existsSync(profilesRoot)) {
+    const lst = lstatSync(profilesRoot);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { ok: false, cdpPort: port, error: 'Refused: browser-profiles root is a symlink or non-directory.' };
+    }
+  } else {
+    mkdirSync(profilesRoot, { recursive: true, mode: 0o700 });
+  }
+  try { chmodSync(profilesRoot, 0o700); } catch {}
+  const memberSlug = String(memberId || '_default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || '_default';
+  const profileDir = path.join(profilesRoot, memberSlug);
+  if (existsSync(profileDir)) {
+    const lst = lstatSync(profileDir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { ok: false, cdpPort: port, error: 'Refused: browser-profile path is a symlink or non-directory.' };
+    }
+  } else {
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  }
+  try { chmodSync(profileDir, 0o700); } catch {}
+  const headless = opts.headless === true;
+  const backgroundWindow = opts.backgroundWindow === true;
+  const launchArgs = [
+    '--remote-debugging-address=127.0.0.1',
+    '--remote-debugging-port=' + port,
+    '--user-data-dir=' + profileDir,
+    '--no-first-run',
+    '--no-default-browser-check',
+    ...(headless ? ['--headless=new'] : []),
+    ...(!headless && backgroundWindow ? ['--start-minimized'] : []),
+    rawUrl,
+  ];
+  const spawnEnv = process.platform === 'linux' ? resolveLinuxDisplayEnv().env : process.env;
+  const child = spawn(browserBin, launchArgs, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: headless,
+    env: spawnEnv,
+  });
+  child.unref();
+  const ownerEntry = {
+    memberId: String(memberId || '_default'),
+    pid: child.pid || 0,
+    headless,
+    lastUsedAt: Date.now(),
+  };
+  MANAGED_CDP_BROWSERS.set(port, ownerEntry);
+  child.on('exit', () => {
+    if (MANAGED_CDP_BROWSERS.get(port) === ownerEntry) MANAGED_CDP_BROWSERS.delete(port);
+  });
+
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      const r = await fetch(baseHttp + '/json/version', { signal: AbortSignal.timeout(1200) });
+      if (r.ok) {
+        const info = await r.json().catch(() => ({}));
+        ownerEntry.lastUsedAt = Date.now();
+        return {
+          ok: true,
+          launched: true,
+          alreadyRunning: false,
+          cdpPort: port,
+          headless,
+          profileDir,
+          browser: info?.Browser || path.basename(browserBin),
+          pid: child.pid || 0,
+          zeroFocus: headless || backgroundWindow,
+        };
+      }
+    } catch {}
+  }
+  if (MANAGED_CDP_BROWSERS.get(port) === ownerEntry) MANAGED_CDP_BROWSERS.delete(port);
+  try { if (child.pid) killTree(child.pid, true); } catch {}
+  return {
+    ok: false,
+    cdpPort: port,
+    error: 'Launched browser binary (' + path.basename(browserBin) + ') but CDP 127.0.0.1:' + port + ' did not respond within 10s.',
+  };
+}
+
+async function handleDesktopDisplays(config) {
+  if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('displays', {}, 6000);
+      if (fast && fast.ok && Array.isArray(fast.displays)) {
+        const { id: _id, ...clean } = fast;
+        return clean;
+      }
+    } catch {}
+  }
+  try {
+    if (process.platform === 'win32') {
+      const ps = [
+        'Add-Type -AssemblyName System.Windows.Forms;',
+        '$i = 0; $arr = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {',
+        '  $b = $_.Bounds; $o = @{ index = $i; name = $_.DeviceName; primary = $_.Primary; bounds = @{ x = $b.X; y = $b.Y; width = $b.Width; height = $b.Height } }; $i++; $o',
+        '});',
+        'Write-Output (ConvertTo-Json -InputObject $arr -Depth 4 -Compress)',
+      ].join('\\n');
+      const { stdout } = await runWinPowerShell(ps, { timeout: 8000 });
+      const parsed = JSON.parse(String(stdout || '[]').trim() || '[]');
+      const displays = Array.isArray(parsed) ? parsed : [parsed];
+      return { ok: true, count: displays.length, displays };
+    }
+    if (process.platform === 'darwin') {
+      const jxa = [
+        'ObjC.import("AppKit");',
+        'const screens = $.NSScreen.screens;',
+        'const mainH = screens.count > 0 ? Number(screens.objectAtIndex(0).frame.size.height) : 0;',
+        'const out = [];',
+        'for (let i = 0; i < screens.count; i++) {',
+        '  const s = screens.objectAtIndex(i); const f = s.frame;',
+        '  out.push({ index: i, primary: i === 0, scale: Number(s.backingScaleFactor) || 1, bounds: { x: Math.round(f.origin.x), y: Math.round(mainH - f.origin.y - f.size.height), width: Math.round(f.size.width), height: Math.round(f.size.height) } });',
+        '}',
+        'JSON.stringify(out);',
+      ].join('\\n');
+      const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 6000 });
+      const displays = JSON.parse(String(stdout || '[]').trim() || '[]');
+      return { ok: true, count: displays.length, displays };
+    }
+    const linuxInfo = resolveLinuxDisplayEnv();
+    const linuxEnv = linuxInfo.env;
+    if (linuxInfo.waylandDisplay && linuxFindBin('hyprctl')) {
+      const { stdout } = await execFileAsync('hyprctl', ['monitors', '-j'], { timeout: 5000, env: linuxEnv });
+      const mons = JSON.parse(stdout || '[]');
+      const displays = (Array.isArray(mons) ? mons : []).map((m, idx) => ({
+        index: idx,
+        name: String(m.name || ('monitor-' + idx)),
+        primary: idx === 0,
+        scale: Number(m.scale) || 1,
+        bounds: { x: Number(m.x) || 0, y: Number(m.y) || 0, width: Number(m.width) || 0, height: Number(m.height) || 0 },
+      }));
+      return { ok: true, count: displays.length, displays };
+    }
+    if (linuxFindBin('xrandr')) {
+      const { stdout } = await execFileAsync('xrandr', ['--query'], { timeout: 5000, env: linuxEnv });
+      const displays = [];
+      for (const line of String(stdout || '').split(/\\r?\\n/)) {
+        const m = line.match(/^(\\S+)\\s+connected\\s+(primary\\s+)?(\\d+)x(\\d+)([+-]\\d+)([+-]\\d+)/);
+        if (!m) continue;
+        displays.push({
+          index: displays.length,
+          name: m[1],
+          primary: Boolean(m[2]),
+          bounds: { x: Number(m[5]), y: Number(m[6]), width: Number(m[3]), height: Number(m[4]) },
+        });
+      }
+      if (displays.length > 0 && !displays.some((d) => d.primary)) displays[0].primary = true;
+      return { ok: true, count: displays.length, displays };
+    }
+    return { ok: false, error: 'Unable to enumerate displays (install xrandr on X11 or hyprctl on Wayland).' };
+  } catch (err) {
+    return { ok: false, error: 'desktop_displays failed: ' + String(err.message || err) };
+  }
+}
+
+async function handleDesktopOcr(config, body) {
+  if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
+  const rawHwnd = body?.hwnd ?? body?.windowId;
+  const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+  const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
+  const targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
+  const targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  const query = typeof body?.query === 'string' ? body.query.trim() : '';
+  const background = body?.background !== false;
+  const rawRegion = body?.region && typeof body.region === 'object' ? body.region : null;
+  const region = rawRegion
+    && Number.isFinite(Number(rawRegion.x)) && Number.isFinite(Number(rawRegion.y))
+    && Number.isFinite(Number(rawRegion.width)) && Number.isFinite(Number(rawRegion.height))
+    && Number(rawRegion.width) >= 16 && Number(rawRegion.height) >= 16
+    ? { x: Math.round(Number(rawRegion.x)), y: Math.round(Number(rawRegion.y)), width: Math.round(Number(rawRegion.width)), height: Math.round(Number(rawRegion.height)) }
+    : null;
+
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('ocr', {
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+        region,
+        background,
+        query,
+      }, 22_000);
+      if (fast && typeof fast.ok === 'boolean') {
+        const { id: _id, ...clean } = fast;
+        return clean;
+      }
+    } catch (err) {
+      return { ok: false, error: 'Native OCR helper unavailable: ' + String(err.message || err) };
+    }
+    return { ok: false, error: 'Native OCR requires persistent desktop helper (macOS Swift Command Line Tools or Windows PowerShell).' };
+  }
+
+  const tess = linuxFindBin('tesseract');
+  if (!tess) {
+    return { ok: false, backend: 'tesseract', error: 'Linux desktop_ocr requires tesseract-ocr (install via: sudo apt install tesseract-ocr tesseract-ocr-chi-sim).' };
+  }
+  const shot = await handleDesktopScreenshot(config, {
+    hwnd: targetHwnd || undefined,
+    pid: targetPid || undefined,
+    app: targetApp || undefined,
+    windowTitle: targetWindowTitle || undefined,
+    region: region || undefined,
+    background,
+    format: 'png',
+    fullResolution: true,
+  });
+  if (!shot?.ok || !shot.base64) return { ok: false, backend: 'tesseract', error: shot?.error || 'Screenshot for OCR failed' };
+  const tmpPng = path.join(os.tmpdir(), 'yulor-ocr-' + process.pid + '-' + Date.now() + '.png');
+  try {
+    writeFileSync(tmpPng, Buffer.from(shot.base64, 'base64'));
+    let stdout = '';
+    try {
+      const r = await execFileAsync(tess, [tmpPng, 'stdout', '-l', 'chi_sim+eng', 'tsv'], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+      stdout = String(r.stdout || '');
+    } catch {
+      const r = await execFileAsync(tess, [tmpPng, 'stdout', '-l', 'eng', 'tsv'], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+      stdout = String(r.stdout || '');
+    }
+    const vLeft = Number(shot.virtualLeft) || 0;
+    const vTop = Number(shot.virtualTop) || 0;
+    const scaleX = Number(shot.scaleX) || 1;
+    const scaleY = Number(shot.scaleY) || 1;
+    const qL = query.toLowerCase();
+    const linesMap = new Map();
+    for (const row of stdout.split(/\\r?\\n/).slice(1)) {
+      const cols = row.split('\\t');
+      if (cols.length < 12) continue;
+      const txt = String(cols[11] || '').trim();
+      const conf = Number(cols[10]);
+      if (!txt || (Number.isFinite(conf) && conf < 15)) continue;
+      const key = cols.slice(1, 5).join(':');
+      const x = Number(cols[6]) || 0;
+      const y = Number(cols[7]) || 0;
+      const w = Number(cols[8]) || 0;
+      const h = Number(cols[9]) || 0;
+      const cur = linesMap.get(key) || { words: [], minX: x, minY: y, maxX: x + w, maxY: y + h, confSum: 0, confN: 0 };
+      cur.words.push(txt);
+      cur.minX = Math.min(cur.minX, x);
+      cur.minY = Math.min(cur.minY, y);
+      cur.maxX = Math.max(cur.maxX, x + w);
+      cur.maxY = Math.max(cur.maxY, y + h);
+      if (Number.isFinite(conf) && conf >= 0) { cur.confSum += conf / 100; cur.confN += 1; }
+      linesMap.set(key, cur);
+    }
+    const blocks = [];
+    for (const ln of linesMap.values()) {
+      const text = ln.words.join(' ').trim().slice(0, 160);
+      if (!text) continue;
+      if (qL && !text.toLowerCase().includes(qL)) continue;
+      blocks.push({
+        text,
+        confidence: ln.confN > 0 ? Number((ln.confSum / ln.confN).toFixed(3)) : 0.8,
+        bounds: {
+          x: Math.round(vLeft + ln.minX * scaleX),
+          y: Math.round(vTop + ln.minY * scaleY),
+          width: Math.max(4, Math.round((ln.maxX - ln.minX) * scaleX)),
+          height: Math.max(4, Math.round((ln.maxY - ln.minY) * scaleY)),
+        },
+      });
+      if (blocks.length >= 120) break;
+    }
+    return { ok: true, backend: 'tesseract', zeroFocus: true, count: blocks.length, blocks };
+  } catch (err) {
+    return { ok: false, backend: 'tesseract', error: 'Tesseract OCR failed: ' + String(err.message || err) };
+  } finally {
+    try { unlinkSync(tmpPng); } catch {}
+  }
+}
+
+async function capturePreActionGrid(config, targetMeta) {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return null;
+  try {
+    const r = await callPersistentDesktopHelper('screenshot', {
+      format: 'jpeg',
+      quality: 60,
+      maxWidth: 640,
+      background: true,
+      annotate: false,
+      hwnd: targetMeta?.hwnd || 0,
+      pid: targetMeta?.pid || 0,
+      app: targetMeta?.app || '',
+      windowTitle: targetMeta?.windowTitle || '',
+    }, 6000);
+    return r && r.ok && typeof r.gridHash === 'string' ? r.gridHash : null;
+  } catch {
+    return null;
+  }
+}
+
+async function attachPostActionVerification(config, body, memberId, result, targetMeta, beforeGrid) {
+  if (!result || body?.returnScreenshot !== true) return result;
+  const waitMs = Math.round(clampNum(body?.verifyAfterMs ?? 350, 0, 5000, 350));
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  const afterShot = await handleDesktopScreenshot(config, {
+    hwnd: targetMeta?.hwnd || body?.hwnd || body?.windowId || undefined,
+    pid: targetMeta?.pid || body?.pid || undefined,
+    app: targetMeta?.app || body?.app || undefined,
+    windowTitle: targetMeta?.windowTitle || body?.windowTitle || undefined,
+    format: body?.screenshotFormat === 'png' ? 'png' : 'jpeg',
+    quality: body?.screenshotQuality || 80,
+    maxWidth: body?.screenshotMaxWidth || 1280,
+    background: true,
+    annotate: body?.annotateAfter === true,
+  }, memberId);
+  if (!afterShot || !afterShot.ok) {
+    return { ...result, verifyScreenshotError: afterShot?.error || 'Post-action screenshot failed' };
+  }
+  let diffMeta = {};
+  if (beforeGrid && typeof afterShot.gridHash === 'string') {
+    try {
+      const diff = await callPersistentDesktopHelper('diff_grids', { beforeGrid, afterGrid: afterShot.gridHash }, 3000);
+      if (diff && diff.ok) {
+        diffMeta = { visualChanged: Boolean(diff.visualChanged), diffPct: Number(diff.diffPct) || 0 };
+      }
+    } catch {}
+  }
+  return {
+    ...result,
+    ...diffMeta,
+    mime: afterShot.mime,
+    format: afterShot.format,
+    bytes: afterShot.bytes,
+    imageWidth: afterShot.imageWidth,
+    imageHeight: afterShot.imageHeight,
+    base64: afterShot.base64,
+    ...(Array.isArray(afterShot.marks) ? { marks: afterShot.marks, markCount: afterShot.marks.length } : {}),
+  };
+}
 
 async function handleDesktopWindows(config) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('windows', {}, 6000);
+      if (fast && fast.ok && Array.isArray(fast.windows)) {
+        const { id: _id, ...clean } = fast;
+        return clean;
+      }
+    } catch {}
+  }
   if (process.platform === 'win32') {
     const ps = [
       '$ErrorActionPreference = "Stop";',
@@ -3033,13 +3471,15 @@ async function handleDesktopWindows(config) {
   return { ok: false, error: 'Linux desktop_windows requires wmctrl or xdotool (X11), or hyprctl/swaymsg (Wayland). Install via: sudo apt install xdotool wmctrl' };
 }
 
-async function handleDesktopScreenshot(config, body) {
+async function handleDesktopScreenshot(config, body, memberId) {
   if (!config.allowDesktop) return { ok: false, error: 'Desktop control is disabled in companion config' };
   const format = body?.format === 'png' ? 'png' : 'jpeg';
   const quality = Math.min(95, Math.max(50, Math.round(Number(body?.quality) || 85)));
   const fullResolution = body?.fullResolution === true;
   const maxWidth = fullResolution ? 0 : Math.min(3840, Math.max(640, Math.round(Number(body?.maxWidth) || 1600)));
   const background = body?.background !== false;
+  const annotate = body?.annotate === true;
+  const includeOcr = body?.includeOcr === true;
   const rawRegion = body?.region && typeof body.region === 'object' ? body.region : null;
   const region = rawRegion
     && Number.isFinite(Number(rawRegion.x))
@@ -3060,6 +3500,40 @@ async function handleDesktopScreenshot(config, body) {
   const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
   const rawHwnd = body?.hwnd ?? body?.windowId;
   const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('screenshot', {
+        format,
+        quality,
+        fullResolution,
+        maxWidth,
+        background,
+        annotate,
+        includeOcr,
+        region,
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+      }, annotate || includeOcr ? 22_000 : 12_000);
+      if (fast && typeof fast.ok === 'boolean') {
+        const { id: _id, ...clean } = fast;
+        if (clean.ok && Array.isArray(clean.marks) && clean.marks.length > 0) {
+          rememberDesktopMarks(memberId, {
+            hwnd: clean.hwnd || targetHwnd,
+            windowId: clean.windowId || targetHwnd,
+            pid: clean.pid || targetPid,
+            app: targetApp,
+            windowTitle: targetWindowTitle,
+            virtualLeft: clean.virtualLeft,
+            virtualTop: clean.virtualTop,
+          }, clean.marks);
+        }
+        return clean;
+      }
+    } catch {}
+  }
   const ext = format === 'png' ? '.png' : '.jpg';
   const tmpImg = path.join(os.tmpdir(), 'yulor-desktop-' + process.pid + '-' + Date.now() + ext);
   try {
@@ -3603,8 +4077,8 @@ function normalizeDesktopStep(raw, defaults, allowClipboard) {
     const op = kind === 'focus_window'
       ? 'focus'
       : String(raw.op || raw.operation || 'focus').trim().toLowerCase();
-    if (!['focus', 'minimize', 'maximize', 'restore', 'close', 'move', 'resize'].includes(op)) {
-      return { error: 'Unsupported window_manage op (allowed: focus, minimize, maximize, restore, close, move, resize)' };
+    if (!['focus', 'minimize', 'maximize', 'restore', 'close', 'move', 'resize', 'move_to_secondary_display'].includes(op)) {
+      return { error: 'Unsupported window_manage op (allowed: focus, minimize, maximize, restore, close, move, resize, move_to_secondary_display)' };
     }
     const x = Number.isFinite(Number(raw.x)) ? Math.round(Number(raw.x)) : null;
     const y = Number.isFinite(Number(raw.y)) ? Math.round(Number(raw.y)) : null;
@@ -3637,7 +4111,7 @@ let lastCompanionCursor = null;
 function hasHardwareInputStep(steps) {
   return steps.some((s) => {
     if (!s || s.kind === 'cursor_pos' || s.kind === 'wait') return false;
-    if (s.kind === 'window_manage' && ['minimize', 'maximize', 'close', 'move', 'resize'].includes(s.op)) return false;
+    if (s.kind === 'window_manage' && ['minimize', 'maximize', 'close', 'move', 'resize', 'move_to_secondary_display'].includes(s.op)) return false;
     return true;
   });
 }
@@ -3662,6 +4136,14 @@ function shouldDefaultRestoreCursor(steps) {
 }
 
 async function getUserInputState() {
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('user_input_state', {}, 3000);
+      if (fast && fast.ok && typeof fast.idleMs === 'number' && fast.idleMs >= 0) {
+        return { ok: true, idleMs: fast.idleMs, cursor: fast.cursor || null };
+      }
+    } catch {}
+  }
   try {
     if (process.platform === 'win32') {
       const ps = [
@@ -4781,7 +5263,7 @@ async function runLinuxDesktopSteps(steps, allowClipboard, opts = {}) {
   return { results, finalCursor, cursorRestored, focusRestored };
 }
 
-async function handleDesktopAction(config, body) {
+async function handleDesktopAction(config, body, memberId) {
   if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
   const rawKind = String(body?.kind || '').trim().toLowerCase();
   const defaults = {
@@ -4799,9 +5281,39 @@ async function handleDesktopAction(config, body) {
     return { ok: false, error: 'sequence exceeds maximum 40 steps' };
   }
   const normalized = [];
+  let resolvedMarkBounds = null;
   for (let i = 0; i < rawSteps.length; i += 1) {
-    const res = normalizeDesktopStep(rawSteps[i], defaults, config.allowClipboard);
+    let rawStep = rawSteps[i];
+    if (rawStep && rawStep.mark !== undefined && !Number.isFinite(Number(rawStep.x)) && !Number.isFinite(Number(rawStep.y))) {
+      const mInfo = resolveDesktopMark(memberId, rawStep.mark);
+      if (!mInfo || !mInfo.mark?.bounds) {
+        return { ok: false, error: 'Unknown or expired mark #' + rawStep.mark + '; call desktop_screenshot(annotate=true) first.' };
+      }
+      const b = mInfo.mark.bounds;
+      resolvedMarkBounds = b;
+      rawStep = {
+        ...rawStep,
+        x: Math.round((Number(b.x) || 0) + (Number(b.width) || 0) / 2),
+        y: Math.round((Number(b.y) || 0) + (Number(b.height) || 0) / 2),
+        scaleX: 1,
+        scaleY: 1,
+        virtualLeft: 0,
+        virtualTop: 0,
+      };
+    }
+    const res = normalizeDesktopStep(rawStep, defaults, config.allowClipboard);
     if (res.error) return { ok: false, error: isSequence ? 'Step ' + i + ': ' + res.error : res.error };
+    if (res.step.kind === 'window_manage' && res.step.op === 'move_to_secondary_display') {
+      const disp = await handleDesktopDisplays(config);
+      const list = Array.isArray(disp?.displays) ? disp.displays : [];
+      const secondary = list.find((d) => d && d.primary !== true) || (list.length > 1 ? list[1] : null);
+      if (!secondary || !secondary.bounds) {
+        return { ok: false, error: 'Only one display detected; cannot move window to a secondary display.' };
+      }
+      res.step.op = 'move';
+      res.step.x = Math.round((Number(secondary.bounds.x) || 0) + 60);
+      res.step.y = Math.round((Number(secondary.bounds.y) || 0) + 60);
+    }
     normalized.push(res.step);
   }
   const intrusive = hasHardwareInputStep(normalized);
@@ -4823,7 +5335,7 @@ async function handleDesktopAction(config, body) {
           idleMs: lastState.idleMs,
           minIdleMs,
           waitedMs: elapsed,
-          error: 'User is currently active on this PC (idle ' + lastState.idleMs + 'ms < ' + minIdleMs + 'ms). Aborted hardware input to avoid interrupting the user; retry once idle, use background desktop_ui_action/browser_action, or pass respectUserInput:false only with explicit user confirmation.',
+          error: 'User is currently active on this PC (idle ' + lastState.idleMs + 'ms < ' + minIdleMs + 'ms). Aborted hardware input to avoid interrupting the user; retry once idle, use background desktop_smart_act/desktop_ui_action/browser_action, or pass respectUserInput:false only with explicit user confirmation.',
         };
       }
       await new Promise((r) => setTimeout(r, Math.min(350, Math.max(50, waitForIdleMs - elapsed))));
@@ -4831,8 +5343,20 @@ async function handleDesktopAction(config, body) {
     }
   }
 
+  const targetMeta = {
+    hwnd: Number(body?.hwnd ?? body?.windowId) || 0,
+    pid: Number(body?.pid) || 0,
+    app: typeof body?.app === 'string' ? body.app.trim() : '',
+    windowTitle: typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '',
+  };
+  const beforeGrid = body?.returnScreenshot === true ? await capturePreActionGrid(config, targetMeta) : null;
+  if (resolvedMarkBounds) {
+    maybeShowDesktopOverlay(config, resolvedMarkBounds, 'Yulor 操作目标', 1600);
+  }
+
   const runOpts = { restoreCursor, restoreFocus };
   try {
+    let out;
     if (process.platform === 'win32') {
       const runRes = await runWinDesktopSteps(normalized, runOpts);
       if (intrusive) {
@@ -4843,12 +5367,10 @@ async function handleDesktopAction(config, body) {
         ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
         ...(runRes.focusRestored ? { focusRestored: true } : {}),
       };
-      if (isSequence) {
-        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results };
-      }
-      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
-    }
-    if (process.platform === 'darwin') {
+      out = isSequence
+        ? { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results }
+        : { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
+    } else if (process.platform === 'darwin') {
       const runRes = await runMacDesktopSteps(normalized, runOpts);
       if (intrusive) {
         lastCompanionInputAt = Date.now();
@@ -4861,28 +5383,28 @@ async function handleDesktopAction(config, body) {
         ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
         ...(runRes.focusRestored ? { focusRestored: true } : {}),
       };
-      if (isSequence) {
-        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}), results: runRes.results };
+      out = isSequence
+        ? { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}), results: runRes.results }
+        : { ...(runRes.results[0] || { ok: true, kind: rawKind }), accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}) };
+    } else {
+      try {
+        const runRes = await runLinuxDesktopSteps(normalized, config.allowClipboard, runOpts);
+        if (intrusive) {
+          lastCompanionInputAt = Date.now();
+          lastCompanionCursor = runRes.finalCursor || null;
+        }
+        const restoreMeta = {
+          ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
+          ...(runRes.focusRestored ? { focusRestored: true } : {}),
+        };
+        out = isSequence
+          ? { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results }
+          : { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
+      } catch (err) {
+        return { ok: false, error: 'Linux desktop_action failed: ' + String(err.message || err) };
       }
-      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), accessibilityGranted: runRes.accessibilityGranted, ...restoreMeta, ...(warning ? { warning } : {}) };
     }
-    try {
-      const runRes = await runLinuxDesktopSteps(normalized, config.allowClipboard, runOpts);
-      if (intrusive) {
-        lastCompanionInputAt = Date.now();
-        lastCompanionCursor = runRes.finalCursor || null;
-      }
-      const restoreMeta = {
-        ...(runRes.cursorRestored ? { cursorRestored: true } : {}),
-        ...(runRes.focusRestored ? { focusRestored: true } : {}),
-      };
-      if (isSequence) {
-        return { ok: runRes.results.every((r) => r && r.ok !== false), kind: 'sequence', count: runRes.results.length, ...restoreMeta, results: runRes.results };
-      }
-      return { ...(runRes.results[0] || { ok: true, kind: rawKind }), ...restoreMeta };
-    } catch (err) {
-      return { ok: false, error: 'Linux desktop_action failed: ' + String(err.message || err) };
-    }
+    return await attachPostActionVerification(config, body, memberId, out, targetMeta, beforeGrid);
   } catch (err) {
     return { ok: false, error: 'Desktop action failed: ' + String(err.message || err) };
   }
@@ -4942,12 +5464,14 @@ async function handleClipboardWrite(policy, body) {
   }
 }
 
-async function handleBrowserTabs(config, body) {
+async function handleBrowserTabs(config, body, memberId) {
   if (!config.allowBrowser) return { ok: false, error: 'Local browser inspection is disabled in companion config' };
   const cdpPort = Number.isInteger(Number(body.cdpPort)) && Number(body.cdpPort) >= 1024 && Number(body.cdpPort) <= 65535
     ? Number(body.cdpPort)
     : 9222;
-  try {
+  const portAccessErr = checkCdpPortAccess(cdpPort, memberId);
+  if (portAccessErr) return portAccessErr;
+  const fetchTabs = async () => {
     const r = await fetch('http://127.0.0.1:' + cdpPort + '/json/list', { signal: AbortSignal.timeout(2500) });
     if (!r.ok) return { ok: false, cdpPort, error: 'Local Chrome CDP HTTP ' + r.status };
     const targets = await r.json();
@@ -4955,7 +5479,24 @@ async function handleBrowserTabs(config, body) {
       .filter((t) => t.type === 'page')
       .map((t) => ({ id: t.id, title: t.title, url: t.url }));
     return { ok: true, cdpPort, count: tabs.length, tabs };
+  };
+  try {
+    return await fetchTabs();
   } catch (err) {
+    if (body?.autoLaunch === true) {
+      const launched = await ensureManagedCdpBrowser(cdpPort, {
+        headless: body?.headless === true,
+        backgroundWindow: body?.backgroundWindow === true,
+        url: body?.url,
+      }, memberId);
+      if (!launched.ok) return launched;
+      try {
+        const res = await fetchTabs();
+        return { ...res, autoLaunched: !launched.alreadyRunning, browser: launched.browser };
+      } catch (retryErr) {
+        return { ok: false, cdpPort, error: 'Managed browser launched but /json/list failed: ' + String(retryErr.message || retryErr) };
+      }
+    }
     const launchHint = process.platform === 'win32'
       ? 'Start-Process chrome.exe "--remote-debugging-port=' + cdpPort + ' --user-data-dir=$env:TEMP\\yulor-chrome-debug"'
       : process.platform === 'darwin'
@@ -4964,7 +5505,7 @@ async function handleBrowserTabs(config, body) {
     return {
       ok: false,
       cdpPort,
-      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome/Edge with --remote-debugging-port=' + cdpPort + ' to inspect local tabs. Quick command: ' + launchHint,
+      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Pass autoLaunch:true or call browser_action(op="launch") to auto-start an isolated managed browser, or launch manually: ' + launchHint,
       launchCommand: launchHint,
       detail: String(err.message || err),
     };
@@ -4981,6 +5522,24 @@ async function handleDesktopUiInspect(config, body) {
   const maxDepth = Math.round(clampNum(body?.maxDepth ?? 5, 1, 10, 5));
   const maxNodes = Math.round(clampNum(body?.maxNodes ?? 120, 10, 400, 120));
   const query = typeof body?.query === 'string' ? body.query.trim().toLowerCase() : '';
+
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('ui_inspect', {
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+        maxDepth,
+        maxNodes,
+        query,
+      }, 12_000);
+      if (fast && typeof fast.ok === 'boolean') {
+        const { id: _id, ...clean } = fast;
+        return clean;
+      }
+    } catch {}
+  }
 
   try {
     if (process.platform === 'win32') {
@@ -5345,33 +5904,98 @@ async function handleDesktopUiInspect(config, body) {
   }
 }
 
-async function handleDesktopUiAction(config, body) {
+async function handleDesktopUiAction(config, body, memberId) {
   if (!config.allowDesktop) return { ok: false, blocked: true, error: 'Desktop control is disabled in companion config' };
-  const op = String(body?.op || body?.kind || 'invoke').trim().toLowerCase();
-  const allowedOps = ['invoke', 'click', 'set_value', 'type', 'toggle', 'select', 'expand', 'collapse', 'scroll', 'post_click', 'post_scroll', 'post_key'];
+  let op = String(body?.op || body?.kind || 'invoke').trim().toLowerCase();
+  const allowedOps = ['invoke', 'click', 'set_value', 'type', 'toggle', 'select', 'expand', 'collapse', 'scroll', 'post_click', 'post_scroll', 'post_key', 'post_type'];
   if (!allowedOps.includes(op)) {
     return { ok: false, error: 'Unsupported desktop_ui_action op: ' + op + ' (allowed: ' + allowedOps.join(', ') + ')' };
   }
   const rawHwnd = body?.hwnd ?? body?.windowId;
-  const targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
-  const targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
-  const targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
-  const targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
-  const pathArr = Array.isArray(body?.path) ? body.path.map((n) => Math.trunc(Number(n))).filter((n) => Number.isInteger(n) && n >= 0) : null;
-  const automationId = typeof body?.automationId === 'string' ? body.automationId.trim() : '';
-  const name = typeof body?.name === 'string' ? body.name.trim() : '';
-  const controlType = typeof body?.controlType === 'string' ? body.controlType.trim() : (typeof body?.role === 'string' ? body.role.trim() : '');
+  let targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+  let targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
+  let targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
+  let targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  let pathArr = Array.isArray(body?.path) ? body.path.map((n) => Math.trunc(Number(n))).filter((n) => Number.isInteger(n) && n >= 0) : null;
+  let automationId = typeof body?.automationId === 'string' ? body.automationId.trim() : '';
+  let name = typeof body?.name === 'string' ? body.name.trim() : '';
+  let controlType = typeof body?.controlType === 'string' ? body.controlType.trim() : (typeof body?.role === 'string' ? body.role.trim() : '');
   const matchIndex = Math.max(0, Math.trunc(Number(body?.index) || 0));
   const text = typeof body?.text === 'string' ? body.text : (typeof body?.value === 'string' ? body.value : '');
   const direction = typeof body?.direction === 'string' ? body.direction.trim().toLowerCase() : 'down';
   const amount = Math.round(clampNum(body?.amount ?? 3, 1, 50, 3));
-  const x = Number.isFinite(Number(body?.x)) ? Math.round(Number(body.x)) : null;
-  const y = Number.isFinite(Number(body?.y)) ? Math.round(Number(body.y)) : null;
+  let x = Number.isFinite(Number(body?.x)) ? Math.round(Number(body.x)) : null;
+  let y = Number.isFinite(Number(body?.y)) ? Math.round(Number(body.y)) : null;
   const clientCoords = body?.clientCoords === true;
   const button = normalizeMouseButton(body?.button, 'left');
   const doubleClick = body?.doubleClick === true;
   const allowPostMessage = body?.allowPostMessage === true;
   const keys = op === 'post_key' ? normalizeDesktopKeySpec(body?.keys ?? body?.key ?? body?.text) : [];
+  let markBounds = null;
+
+  if (body?.mark !== undefined) {
+    const mInfo = resolveDesktopMark(memberId, body.mark);
+    if (!mInfo || !mInfo.mark) {
+      return { ok: false, error: 'Unknown or expired mark #' + body.mark + '; call desktop_screenshot(annotate=true) first.' };
+    }
+    const { mark, context } = mInfo;
+    if (!targetHwnd && context.hwnd) targetHwnd = Number(context.hwnd) || 0;
+    if (!targetPid && context.pid) targetPid = Number(context.pid) || 0;
+    if (!targetApp && context.app) targetApp = String(context.app);
+    if (!targetWindowTitle && context.windowTitle) targetWindowTitle = String(context.windowTitle);
+    if (mark.bounds) {
+      markBounds = mark.bounds;
+      if (x === null && y === null) {
+        x = Math.round((Number(mark.bounds.x) || 0) + (Number(mark.bounds.width) || 0) / 2);
+        y = Math.round((Number(mark.bounds.y) || 0) + (Number(mark.bounds.height) || 0) / 2);
+      }
+    }
+    if (mark.source === 'ocr') {
+      if (op === 'invoke' || op === 'click') op = 'post_click';
+    } else {
+      if (!pathArr && Array.isArray(mark.path) && mark.path.length > 0) pathArr = mark.path;
+      if (!automationId && typeof mark.automationId === 'string' && mark.automationId) automationId = mark.automationId;
+      if (!name && typeof mark.name === 'string' && mark.name) name = mark.name;
+      if (!controlType && typeof mark.controlType === 'string' && mark.controlType) controlType = mark.controlType;
+    }
+  }
+
+  const targetMeta = { hwnd: targetHwnd, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle };
+  const beforeGrid = body?.returnScreenshot === true ? await capturePreActionGrid(config, targetMeta) : null;
+  if (markBounds) {
+    maybeShowDesktopOverlay(config, markBounds, 'Yulor 后台操作中', 1800);
+  }
+
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const fast = await callPersistentDesktopHelper('ui_action', {
+        op,
+        hwnd: targetHwnd,
+        pid: targetPid,
+        app: targetApp,
+        windowTitle: targetWindowTitle,
+        path: pathArr,
+        automationId,
+        name,
+        controlType,
+        index: matchIndex,
+        text,
+        direction,
+        amount,
+        x,
+        y,
+        clientCoords,
+        button,
+        doubleClick,
+        allowPostMessage,
+        keys,
+      }, 15_000);
+      if (fast && typeof fast.ok === 'boolean') {
+        const { id: _id, ...clean } = fast;
+        return await attachPostActionVerification(config, body, memberId, clean, targetMeta, beforeGrid);
+      }
+    } catch {}
+  }
 
   try {
     if (process.platform === 'win32') {
@@ -5604,11 +6228,12 @@ async function handleDesktopUiAction(config, body) {
       ].join('\\n');
       const { stdout } = await runWinPowerShell(ps, { timeout: 20_000, maxBuffer: 1024 * 1024 });
       const trimmed = String(stdout || '').trim();
-      return trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') : { ok: false, error: 'Empty UIA action response' };
+      const parsedWin = trimmed ? JSON.parse(trimmed.split(/\\r?\\n/).pop() || '{}') : { ok: false, error: 'Empty UIA action response' };
+      return await attachPostActionVerification(config, body, memberId, parsedWin, targetMeta, beforeGrid);
     }
     if (process.platform === 'darwin') {
-      if (op === 'post_click' || op === 'post_scroll' || op === 'post_key') {
-        return { ok: false, backend: 'ax', error: 'macOS does not support Win32 PostMessage; use AX desktop_ui_action (invoke/set_value/toggle/select) or browser_action (CDP).' };
+      if (op === 'post_click' || op === 'post_scroll' || op === 'post_key' || op === 'post_type') {
+        return { ok: false, backend: 'ax', error: 'macOS background ' + op + ' requires persistent Swift helper (Xcode Command Line Tools); install CLT or use AX desktop_ui_action (invoke/set_value/toggle/select) or browser_action (CDP).' };
       }
       const jxa = [
         'ObjC.import("CoreGraphics");',
@@ -5754,7 +6379,24 @@ async function handleDesktopUiAction(config, body) {
       const mapped = keys.map(mapLinuxKey);
       if (!mapped.length) return { ok: false, backend: 'x11', error: 'post_key requires valid key(s)' };
       await execFileAsync('xdotool', ['key', '--window', wid, '--clearmodifiers', mapped.join('+')], { timeout: 6000, env: linuxEnv });
-      return { ok: true, backend: 'x11_window', op, hwnd: wid, keys, zeroFocus: true };
+      return await attachPostActionVerification(config, body, memberId, { ok: true, backend: 'x11_window', op, hwnd: wid, keys, zeroFocus: true }, targetMeta, beforeGrid);
+    }
+    if (op === 'post_type') {
+      if (!linuxFindBin('xdotool')) return { ok: false, backend: 'x11', error: 'Linux post_type requires xdotool.' };
+      let wid = targetHwnd ? String(targetHwnd) : '';
+      if (!wid) {
+        const wRes = await handleDesktopWindows(config);
+        const match = (wRes.windows || []).find((w) => {
+          if (targetPid && w.pid !== targetPid) return false;
+          if (targetApp && !String(w.app || '').toLowerCase().includes(targetApp.toLowerCase())) return false;
+          if (targetWindowTitle && !String(w.title || '').toLowerCase().includes(targetWindowTitle.toLowerCase())) return false;
+          return true;
+        });
+        if (match && match.hwnd) wid = String(match.hwnd);
+      }
+      if (!wid) return { ok: false, backend: 'x11', error: 'Target X11 window not found for post_type' };
+      await execFileAsync('xdotool', ['type', '--window', wid, '--clearmodifiers', '--delay', '12', '--', text], { timeout: 10_000, env: linuxEnv });
+      return await attachPostActionVerification(config, body, memberId, { ok: true, backend: 'x11_window', op, hwnd: wid, length: text.length, zeroFocus: true }, targetMeta, beforeGrid);
     }
     if (!linuxFindBin('python3')) {
       return { ok: false, backend: 'atspi', error: 'Linux desktop_ui_action requires python3-pyatspi, or use post_click/post_scroll/post_key or browser_action (CDP).' };
@@ -5825,31 +6467,288 @@ async function handleDesktopUiAction(config, body) {
       op, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle,
       path: pathArr, name, controlType, index: matchIndex, text,
     })], { timeout: 15_000, env: linuxEnv });
-    return JSON.parse(String(stdout || '').trim() || '{}');
+    const parsed = JSON.parse(String(stdout || '').trim() || '{}');
+    return await attachPostActionVerification(config, body, memberId, parsed, targetMeta, beforeGrid);
   } catch (err) {
     return { ok: false, error: 'desktop_ui_action failed: ' + String(err.message || err) };
   }
 }
 
-async function handleBrowserAction(config, body) {
+async function handleDesktopSmartAct(config, body, memberId) {
+  if (!config.allowDesktop && !config.allowBrowser) {
+    return { ok: false, blocked: true, error: 'Desktop and browser controls are disabled in companion config' };
+  }
+  const op = String(body?.op || body?.kind || 'click').trim().toLowerCase();
+  const allowedSmartOps = ['click', 'double_click', 'right_click', 'type', 'fill', 'scroll', 'key', 'hotkey', 'toggle', 'select', 'invoke'];
+  if (!allowedSmartOps.includes(op)) {
+    return { ok: false, error: 'Unsupported desktop_smart_act op: ' + op + ' (allowed: ' + allowedSmartOps.join(', ') + ')' };
+  }
+  const preferLayer = String(body?.preferLayer || 'auto').trim().toLowerCase();
+  const allowHardwareFallback = body?.allowHardwareFallback === true || preferLayer === 'hardware';
+  const attempts = [];
+  const rawHwnd = body?.hwnd ?? body?.windowId;
+  let targetHwnd = Number.isFinite(Number(rawHwnd)) && Number(rawHwnd) !== 0 ? Math.trunc(Number(rawHwnd)) : 0;
+  let targetPid = Number.isInteger(Number(body?.pid)) && Number(body?.pid) > 0 ? Number(body.pid) : 0;
+  let targetApp = typeof body?.app === 'string' ? body.app.trim() : '';
+  let targetWindowTitle = typeof body?.windowTitle === 'string' ? body.windowTitle.trim() : '';
+  let resolvedX = Number.isFinite(Number(body?.x)) ? Math.round(Number(body.x)) : null;
+  let resolvedY = Number.isFinite(Number(body?.y)) ? Math.round(Number(body.y)) : null;
+  let resolvedMark = null;
+
+  if (body?.mark !== undefined) {
+    const mInfo = resolveDesktopMark(memberId, body.mark);
+    if (!mInfo || !mInfo.mark) {
+      return { ok: false, error: 'Unknown or expired mark #' + body.mark + '; call desktop_screenshot(annotate=true) first.' };
+    }
+    resolvedMark = mInfo.mark;
+    if (!targetHwnd && mInfo.context.hwnd) targetHwnd = Number(mInfo.context.hwnd) || 0;
+    if (!targetPid && mInfo.context.pid) targetPid = Number(mInfo.context.pid) || 0;
+    if (!targetApp && mInfo.context.app) targetApp = String(mInfo.context.app);
+    if (!targetWindowTitle && mInfo.context.windowTitle) targetWindowTitle = String(mInfo.context.windowTitle);
+    if (resolvedX === null && resolvedY === null && resolvedMark.bounds) {
+      resolvedX = Math.round((Number(resolvedMark.bounds.x) || 0) + (Number(resolvedMark.bounds.width) || 0) / 2);
+      resolvedY = Math.round((Number(resolvedMark.bounds.y) || 0) + (Number(resolvedMark.bounds.height) || 0) / 2);
+    }
+  }
+
+  const targetMeta = { hwnd: targetHwnd, pid: targetPid, app: targetApp, windowTitle: targetWindowTitle };
+  const beforeGrid = body?.returnScreenshot === true && config.allowDesktop ? await capturePreActionGrid(config, targetMeta) : null;
+  const finalizeSmart = async (layer, res) => {
+    const out = { ...res, layer, attempts };
+    if (body?.returnScreenshot === true && config.allowDesktop && !out.base64) {
+      return await attachPostActionVerification(config, body, memberId, out, targetMeta, beforeGrid);
+    }
+    return out;
+  };
+
+  // Layer 1: Browser CDP (100% background, zero focus, zero mouse)
+  // Run L1 in auto mode ONLY when an explicit CDP hint (selector, tabId, urlContains, titleContains,
+  // cdpPort, or browserMark) is supplied; never blindly forward desktop screen x/y coordinates to an
+  // unrelated browser tab merely because the desktop window belongs to Chrome or Edge.
+  const hasCdpHint = Boolean(
+    body?.selector
+    || body?.tabId
+    || body?.urlContains
+    || body?.titleContains
+    || body?.cdpPort
+    || body?.browserMark !== undefined
+  );
+  const tryCdp = config.allowBrowser && (preferLayer === 'cdp' || (preferLayer === 'auto' && hasCdpHint));
+  if (tryCdp) {
+    const allowViewportCoords = preferLayer === 'cdp' && resolvedMark === null && Number.isFinite(Number(body?.x)) && Number.isFinite(Number(body?.y));
+    const cdpBody = {
+      cdpPort: body?.cdpPort,
+      tabId: body?.tabId,
+      urlContains: body?.urlContains,
+      titleContains: body?.titleContains,
+      autoLaunch: body?.autoLaunch === true,
+      selector: body?.selector,
+      mark: body?.browserMark,
+      text: body?.text ?? body?.value ?? (preferLayer === 'cdp' && (op === 'click' || op === 'double_click') ? (body?.name || body?.ocrText) : undefined),
+      ...(allowViewportCoords ? { x: Math.round(Number(body.x)), y: Math.round(Number(body.y)) } : {}),
+      button: op === 'right_click' ? 'right' : body?.button,
+      doubleClick: op === 'double_click' || body?.doubleClick === true,
+      direction: body?.direction,
+      amount: body?.amount,
+      key: body?.key ?? (Array.isArray(body?.keys) ? body.keys[0] : body?.keys),
+      modifiers: body?.modifiers,
+      submit: body?.submit,
+      clearFirst: body?.clearFirst,
+    };
+    const cdpOp = (op === 'click' || op === 'double_click' || op === 'right_click' || op === 'invoke')
+      ? 'click'
+      : (op === 'fill' || op === 'type')
+        ? op
+        : op === 'scroll'
+          ? 'scroll'
+          : (op === 'key' || op === 'hotkey')
+            ? 'press_key'
+            : null;
+    if (cdpOp) {
+      const cdpRes = await handleBrowserAction(config, { ...cdpBody, op: cdpOp }, memberId);
+      attempts.push({ layer: 'L1_cdp', ok: Boolean(cdpRes?.ok), ...(cdpRes?.ok ? {} : { error: cdpRes?.error }) });
+      if (cdpRes?.ok) return await finalizeSmart('L1_cdp', cdpRes);
+    }
+    if (preferLayer === 'cdp') {
+      return { ok: false, layer: 'L1_cdp', attempts, error: attempts[attempts.length - 1]?.error || 'L1 CDP action failed' };
+    }
+  }
+
+  // Layer 2: Native UI Automation / AXUIElement / AT-SPI2 (zero cursor, zero focus)
+  const hasUiLocator = Boolean(
+    (resolvedMark && resolvedMark.source !== 'ocr')
+    || (Array.isArray(body?.path) && body.path.length > 0)
+    || body?.automationId
+    || body?.name
+    || body?.controlType
+    || body?.role
+  );
+  const uiOpMap = {
+    click: 'invoke',
+    invoke: 'invoke',
+    toggle: 'toggle',
+    select: 'select',
+    type: 'set_value',
+    fill: 'set_value',
+    scroll: 'scroll',
+  };
+  const tryUi = config.allowDesktop && (preferLayer === 'ui' || (preferLayer === 'auto' && hasUiLocator && Boolean(uiOpMap[op])));
+  if (tryUi && uiOpMap[op]) {
+    const uiRes = await handleDesktopUiAction(config, {
+      ...body,
+      op: uiOpMap[op],
+      hwnd: targetHwnd || undefined,
+      pid: targetPid || undefined,
+      app: targetApp || undefined,
+      windowTitle: targetWindowTitle || undefined,
+      allowPostMessage: false,
+      returnScreenshot: false,
+    }, memberId);
+    attempts.push({ layer: 'L2_native_ui', ok: Boolean(uiRes?.ok), ...(uiRes?.ok ? {} : { error: uiRes?.error }) });
+    if (uiRes?.ok) return await finalizeSmart('L2_native_ui', uiRes);
+    if (preferLayer === 'ui') {
+      return { ok: false, layer: 'L2_native_ui', attempts, error: uiRes?.error || 'L2 native UI action failed' };
+    }
+  }
+
+  // Layer 3: Background targeted window input (macOS CGEventPostToPid / Win PostMessage / Linux xdotool --window)
+  const tryPost = config.allowDesktop && (preferLayer === 'post' || preferLayer === 'auto');
+  if (tryPost) {
+    let postX = resolvedX;
+    let postY = resolvedY;
+    let groundedBounds = resolvedMark?.bounds || null;
+    const ocrQuery = typeof body?.ocrText === 'string' && body.ocrText.trim()
+      ? body.ocrText.trim()
+      : (typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : '');
+    if ((op === 'click' || op === 'double_click' || op === 'right_click' || op === 'invoke') && (postX === null || postY === null) && ocrQuery) {
+      const ocrRes = await handleDesktopOcr(config, {
+        hwnd: targetHwnd || undefined,
+        pid: targetPid || undefined,
+        app: targetApp || undefined,
+        windowTitle: targetWindowTitle || undefined,
+        query: ocrQuery,
+        background: true,
+      });
+      const blocks = Array.isArray(ocrRes?.blocks) ? ocrRes.blocks : [];
+      if (blocks.length > 0 && blocks[0]?.bounds) {
+        groundedBounds = blocks[0].bounds;
+        postX = Math.round((Number(groundedBounds.x) || 0) + (Number(groundedBounds.width) || 0) / 2);
+        postY = Math.round((Number(groundedBounds.y) || 0) + (Number(groundedBounds.height) || 0) / 2);
+        if (!targetHwnd && ocrRes.windowId) targetHwnd = Number(ocrRes.windowId) || 0;
+        if (!targetPid && ocrRes.pid) targetPid = Number(ocrRes.pid) || 0;
+      }
+    }
+    if (groundedBounds) {
+      maybeShowDesktopOverlay(config, groundedBounds, 'Yulor 后台操作中', 1800);
+    }
+    let postOp = null;
+    if (op === 'click' || op === 'double_click' || op === 'right_click' || op === 'invoke' || op === 'toggle' || op === 'select') postOp = 'post_click';
+    else if (op === 'scroll') postOp = 'post_scroll';
+    else if (op === 'key' || op === 'hotkey') postOp = 'post_key';
+    else if (op === 'type' || op === 'fill') postOp = 'post_type';
+
+    if (postOp && (postOp !== 'post_click' || (postX !== null && postY !== null))) {
+      const postRes = await handleDesktopUiAction(config, {
+        op: postOp,
+        hwnd: targetHwnd || undefined,
+        pid: targetPid || undefined,
+        app: targetApp || undefined,
+        windowTitle: targetWindowTitle || undefined,
+        x: postX ?? undefined,
+        y: postY ?? undefined,
+        button: op === 'right_click' ? 'right' : body?.button,
+        doubleClick: op === 'double_click' || body?.doubleClick === true,
+        direction: body?.direction,
+        amount: body?.amount,
+        text: body?.text ?? body?.value,
+        keys: body?.keys ?? body?.key,
+        returnScreenshot: false,
+      }, memberId);
+      attempts.push({ layer: 'L3_background_post', ok: Boolean(postRes?.ok), ...(postRes?.ok ? {} : { error: postRes?.error }) });
+      if (postRes?.ok) {
+        return await finalizeSmart('L3_background_post', {
+          ...postRes,
+          ...(postX !== null && postY !== null ? { x: postX, y: postY } : {}),
+        });
+      }
+    } else {
+      attempts.push({ layer: 'L3_background_post', ok: false, error: 'Missing target coordinates or OCR match for background window input' });
+    }
+    if (preferLayer === 'post') {
+      return { ok: false, layer: 'L3_background_post', attempts, error: attempts[attempts.length - 1]?.error || 'L3 background input failed' };
+    }
+  }
+
+  // Layer 4: Hardware input (strictly opt-in via allowHardwareFallback:true, idle-gated + cursor/focus restored)
+  if (!config.allowDesktop) {
+    return {
+      ok: false,
+      blocked: true,
+      attempts,
+      error: 'Desktop control is disabled in companion config and browser CDP action did not succeed.',
+    };
+  }
+  if (!allowHardwareFallback) {
+    return {
+      ok: false,
+      needsHardwareFallback: true,
+      attempts,
+      error: 'All zero-interference background layers (L1 CDP / L2 Native UI / L3 Background Post) did not succeed. Pass allowHardwareFallback:true to allow idle-gated hardware input with automatic cursor and focus restoration.',
+    };
+  }
+  const hwKind = op === 'invoke' || op === 'toggle' || op === 'select'
+    ? 'click'
+    : (op === 'fill' ? 'type' : op);
+  const hwRes = await handleDesktopAction(config, {
+    ...body,
+    kind: hwKind,
+    x: resolvedX ?? body?.x,
+    y: resolvedY ?? body?.y,
+    respectUserInput: body?.respectUserInput !== false,
+    restoreCursor: body?.restoreCursor !== false,
+    restoreFocus: body?.restoreFocus !== false,
+    returnScreenshot: false,
+  }, memberId);
+  attempts.push({ layer: 'L4_hardware', ok: Boolean(hwRes?.ok), ...(hwRes?.ok ? {} : { error: hwRes?.error }) });
+  return await finalizeSmart('L4_hardware', hwRes);
+}
+
+async function handleBrowserAction(config, body, memberId) {
   if (!config.allowBrowser) return { ok: false, blocked: true, error: 'Local browser control is disabled in companion config' };
   if (typeof globalThis.WebSocket !== 'function') {
     return { ok: false, error: 'Companion Node.js runtime lacks native WebSocket (requires Node 22+ or Node 20 with WebSocket).' };
   }
   const op = String(body?.op || body?.action || 'snapshot').trim().toLowerCase();
-  const allowedOps = ['navigate', 'snapshot', 'click', 'fill', 'type', 'scroll', 'press_key', 'screenshot', 'eval', 'new_tab', 'close_tab'];
+  const allowedOps = ['launch', 'navigate', 'snapshot', 'click', 'fill', 'type', 'scroll', 'press_key', 'screenshot', 'eval', 'new_tab', 'close_tab'];
   if (!allowedOps.includes(op)) {
     return { ok: false, error: 'Unsupported browser_action op: ' + op + ' (allowed: ' + allowedOps.join(', ') + ')' };
   }
-  const cdpPort = Number.isInteger(Number(body?.cdpPort)) && Number(body?.cdpPort) >= 1024 && Number(body?.cdpPort) <= 65535
+  const cdpPort = Number.isInteger(Number(body?.cdpPort)) && Number(body.cdpPort) >= 1024 && Number(body.cdpPort) <= 65535
     ? Number(body.cdpPort)
     : 9222;
+  const portAccessErr = checkCdpPortAccess(cdpPort, memberId);
+  if (portAccessErr) return portAccessErr;
   const baseHttp = 'http://127.0.0.1:' + cdpPort;
+
+  if (op === 'launch') {
+    return await ensureManagedCdpBrowser(cdpPort, {
+      headless: body?.headless === true,
+      backgroundWindow: body?.backgroundWindow === true,
+      url: body?.url,
+    }, memberId);
+  }
 
   if (op === 'new_tab') {
     const rawUrl = typeof body?.url === 'string' && body.url.trim() ? body.url.trim() : 'about:blank';
     if (!/^(https?:|about:blank)/i.test(rawUrl)) {
       return { ok: false, error: 'new_tab only allows http://, https://, or about:blank URLs.' };
+    }
+    if (body?.autoLaunch === true) {
+      const launched = await ensureManagedCdpBrowser(cdpPort, { headless: body?.headless === true, backgroundWindow: body?.backgroundWindow === true, url: rawUrl }, memberId);
+      if (!launched.ok) return launched;
+      if (!launched.alreadyRunning) {
+        return { ok: true, op: 'new_tab', cdpPort, autoLaunched: true, zeroFocus: launched.zeroFocus, tab: { url: rawUrl } };
+      }
     }
     try {
       const targetEndpoint = baseHttp + '/json/new?' + encodeURIComponent(rawUrl);
@@ -5859,7 +6758,7 @@ async function handleBrowserAction(config, body) {
       const tab = await r.json();
       return { ok: true, op: 'new_tab', cdpPort, zeroFocus: true, tab: { id: tab.id, title: tab.title, url: tab.url } };
     } catch (err) {
-      return { ok: false, cdpPort, error: 'CDP new_tab failed (is Chrome running with --remote-debugging-port=' + cdpPort + '?): ' + String(err.message || err) };
+      return { ok: false, cdpPort, error: 'CDP new_tab failed (pass autoLaunch:true or call browser_action(op="launch")): ' + String(err.message || err) };
     }
   }
 
@@ -5869,18 +6768,30 @@ async function handleBrowserAction(config, body) {
     if (!r.ok) return { ok: false, cdpPort, error: 'Local Chrome CDP HTTP ' + r.status };
     targets = await r.json();
   } catch (err) {
-    const launchHint = process.platform === 'win32'
-      ? 'Start-Process chrome.exe "--remote-debugging-port=' + cdpPort + ' --user-data-dir=$env:TEMP\\yulor-chrome-debug"'
-      : process.platform === 'darwin'
-        ? 'open -na "Google Chrome" --args --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug'
-        : 'google-chrome --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug';
-    return {
-      ok: false,
-      cdpPort,
-      error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Launch Chrome/Edge with --remote-debugging-port=' + cdpPort + ' for zero-focus background browser control. Quick command: ' + launchHint,
-      launchCommand: launchHint,
-      detail: String(err.message || err),
-    };
+    if (body?.autoLaunch === true) {
+      const launched = await ensureManagedCdpBrowser(cdpPort, {
+        headless: body?.headless === true,
+        backgroundWindow: body?.backgroundWindow === true,
+        url: body?.url,
+      }, memberId);
+      if (!launched.ok) return launched;
+      const r2 = await fetch(baseHttp + '/json/list', { signal: AbortSignal.timeout(4000) });
+      if (!r2.ok) return { ok: false, cdpPort, error: 'Managed browser CDP HTTP ' + r2.status };
+      targets = await r2.json();
+    } else {
+      const launchHint = process.platform === 'win32'
+        ? 'Start-Process chrome.exe "--remote-debugging-port=' + cdpPort + ' --user-data-dir=$env:TEMP\\yulor-chrome-debug"'
+        : process.platform === 'darwin'
+          ? 'open -na "Google Chrome" --args --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug'
+          : 'google-chrome --remote-debugging-port=' + cdpPort + ' --user-data-dir=/tmp/yulor-chrome-debug';
+      return {
+        ok: false,
+        cdpPort,
+        error: 'Local Chrome/Edge remote debugging port (127.0.0.1:' + cdpPort + ') is not listening. Pass autoLaunch:true or call browser_action(op="launch") to auto-start an isolated managed browser. Quick command: ' + launchHint,
+        launchCommand: launchHint,
+        detail: String(err.message || err),
+      };
+    }
   }
   const pages = (Array.isArray(targets) ? targets : []).filter((t) => t.type === 'page');
   const tabId = typeof body?.tabId === 'string' ? body.tabId.trim() : '';
@@ -6036,13 +6947,22 @@ async function handleBrowserAction(config, body) {
     }
 
     if (op === 'click') {
-      const selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      let selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
       const textMatch = typeof body?.text === 'string' ? body.text.trim() : '';
       const button = normalizeMouseButton(body?.button, 'left');
       const clickCount = Math.round(clampNum(body?.clickCount ?? (body?.doubleClick ? 2 : 1), 1, 3, 1));
       const domClick = body?.domClick === true;
       let cx = Number.isFinite(Number(body?.x)) ? Number(body.x) : null;
       let cy = Number.isFinite(Number(body?.y)) ? Number(body.y) : null;
+      if (body?.mark !== undefined && !selector && cx === null && cy === null) {
+        const bm = resolveBrowserMark(memberId, target.id, body.mark);
+        if (!bm) return { ok: false, op, tabId: target.id, error: 'Unknown or expired browser mark #' + body.mark + '; call browser_action(op="screenshot", annotate=true) first.' };
+        selector = bm.selector || '';
+        if (!selector && bm.rect) {
+          cx = Math.round((Number(bm.rect.x) || 0) + (Number(bm.rect.width) || 0) / 2);
+          cy = Math.round((Number(bm.rect.y) || 0) + (Number(bm.rect.height) || 0) / 2);
+        }
+      }
       let matchedDesc = null;
       if (selector || textMatch) {
         const findFn = [
@@ -6081,7 +7001,12 @@ async function handleBrowserAction(config, body) {
     }
 
     if (op === 'fill' || op === 'type') {
-      const selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      let selector = typeof body?.selector === 'string' ? body.selector.trim() : '';
+      if (body?.mark !== undefined && !selector) {
+        const bm = resolveBrowserMark(memberId, target.id, body.mark);
+        if (!bm || !bm.selector) return { ok: false, op, tabId: target.id, error: 'Unknown or expired browser mark #' + body.mark + '; call browser_action(op="screenshot", annotate=true) first.' };
+        selector = bm.selector;
+      }
       const text = typeof body?.text === 'string' ? body.text : (typeof body?.value === 'string' ? body.value : '');
       const clearFirst = typeof body?.clearFirst === 'boolean' ? body.clearFirst : (op === 'fill');
       const useKeyEvents = body?.useKeyEvents === true || op === 'type';
@@ -6247,12 +7172,73 @@ async function handleBrowserAction(config, body) {
       const format = body?.format === 'jpeg' ? 'jpeg' : 'png';
       const quality = format === 'jpeg' ? Math.min(95, Math.max(50, Math.round(Number(body?.quality) || 85))) : undefined;
       const fullPage = body?.fullPage === true;
-      const shot = await send('Page.captureScreenshot', {
-        format,
-        ...(quality ? { quality } : {}),
-        ...(fullPage ? { captureBeyondViewport: true } : {}),
-      }, 15_000);
+      const annotate = body?.annotate === true;
+      const maxElements = Math.round(clampNum(body?.maxElements ?? 80, 10, 150, 80));
+      let elements = null;
+      if (annotate) {
+        const injectSomFn = [
+          'function(cfg) {',
+          '  document.querySelectorAll("[data-yulor-som]").forEach((n) => n.remove());',
+          '  const cssEsc = (s) => (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(String(s)) : String(s);',
+          '  const makeSel = (el) => {',
+          '    if (el.id) return "#" + cssEsc(el.id);',
+          '    const dt = el.getAttribute("data-testid") || el.getAttribute("data-test");',
+          '    if (dt) return "[data-testid=" + JSON.stringify(dt) + "]";',
+          '    const nm = el.getAttribute("name");',
+          '    if (nm) return el.tagName.toLowerCase() + "[name=" + JSON.stringify(nm) + "]";',
+          '    const parts = []; let cur = el; let depth = 0;',
+          '    while (cur && cur.nodeType === 1 && depth < 5) {',
+          '      let seg = cur.tagName.toLowerCase();',
+          '      if (cur.id) { parts.unshift("#" + cssEsc(cur.id)); break; }',
+          '      const p = cur.parentElement;',
+          '      if (p) { const sibs = Array.from(p.children).filter((c) => c.tagName === cur.tagName); if (sibs.length > 1) seg += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")"; }',
+          '      parts.unshift(seg); cur = p; depth++;',
+          '    }',
+          '    return parts.join(" > ");',
+          '  };',
+          '  const host = document.createElement("div");',
+          '  host.setAttribute("data-yulor-som", "1");',
+          '  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";',
+          '  const raw = Array.from(document.querySelectorAll("a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[contenteditable=true]"));',
+          '  const out = [];',
+          '  for (const el of raw) {',
+          '    if (out.length >= cfg.maxElements) break;',
+          '    const r = el.getBoundingClientRect();',
+          '    const st = getComputedStyle(el);',
+          '    if (st.visibility === "hidden" || st.display === "none" || r.width < 6 || r.height < 6) continue;',
+          '    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;',
+          '    const mark = out.length + 1;',
+          '    const box = document.createElement("div");',
+          '    box.style.cssText = "position:fixed;left:" + Math.round(r.left) + "px;top:" + Math.round(r.top) + "px;width:" + Math.round(r.width) + "px;height:" + Math.round(r.height) + "px;border:1.5px solid #1f8fff;box-sizing:border-box;pointer-events:none;";',
+          '    const badge = document.createElement("span");',
+          '    badge.textContent = String(mark);',
+          '    badge.style.cssText = "position:absolute;left:0;top:0;background:#1473eb;color:#fff;font:700 10px/13px system-ui,sans-serif;padding:0 3px;border-radius:2px;";',
+          '    box.appendChild(badge); host.appendChild(box);',
+          '    const text = (el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").replace(/\\\\s+/g, " ").trim().slice(0, 100);',
+          '    out.push({ mark, tag: el.tagName.toLowerCase(), role: el.getAttribute("role") || "", text, selector: makeSel(el), rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } });',
+          '  }',
+          '  document.documentElement.appendChild(host);',
+          '  return out;',
+          '}',
+        ].join('\\n');
+        elements = await evalJson(injectSomFn, { maxElements }).catch(() => []);
+      }
+      let shot;
+      try {
+        shot = await send('Page.captureScreenshot', {
+          format,
+          ...(quality ? { quality } : {}),
+          ...(fullPage ? { captureBeyondViewport: true } : {}),
+        }, 15_000);
+      } finally {
+        if (annotate) {
+          await evalJson('function() { document.querySelectorAll("[data-yulor-som]").forEach((n) => n.remove()); return true; }', {}).catch(() => {});
+        }
+      }
       if (!shot?.data) return { ok: false, op, tabId: target.id, error: 'CDP captureScreenshot returned empty data' };
+      if (Array.isArray(elements) && elements.length > 0) {
+        rememberBrowserMarks(memberId, target.id, elements);
+      }
       const buf = Buffer.from(shot.data, 'base64');
       return {
         ok: true,
@@ -6265,6 +7251,7 @@ async function handleBrowserAction(config, body) {
         format,
         bytes: buf.length,
         base64: shot.data,
+        ...(Array.isArray(elements) ? { elements, markCount: elements.length } : {}),
         zeroFocus: true,
       };
     }
@@ -6595,13 +7582,19 @@ const server = http.createServer(async (req, res) => {
           browserCdpControl: Boolean(policy.allowBrowser),
           humanIdleGate: desktopAvailable,
           cursorRestoration: desktopAvailable,
+          persistentHelper: Boolean(desktopAvailable && (process.platform === 'darwin' || process.platform === 'win32')),
+          nativeOcr: Boolean(desktopAvailable && (process.platform === 'darwin' || process.platform === 'win32' || linuxFindBin('tesseract'))),
+          setOfMark: desktopAvailable,
+          smartActRouter: Boolean(desktopAvailable || policy.allowBrowser),
+          managedBrowserLaunch: Boolean(policy.allowBrowser && browserBin),
+          visualOverlay: Boolean(desktopAvailable && policy.showVisualOverlay !== false),
         },
         capabilities: [
           'fs_list', 'fs_read', 'fs_search', 'skills_scan', 'git', 'preview_inspect',
           ...(Array.isArray(policy.allowedLocalPorts) && policy.allowedLocalPorts.length > 0 ? ['local_http_request'] : []),
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
           ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
-          ...(desktopAvailable ? ['desktop_windows', 'desktop_screenshot', 'desktop_ui_inspect', 'desktop_ui_action', 'desktop_action'] : []),
+          ...(desktopAvailable ? ['desktop_displays', 'desktop_windows', 'desktop_screenshot', 'desktop_ocr', 'desktop_ui_inspect', 'desktop_ui_action', 'desktop_smart_act', 'desktop_action'] : []),
           ...(policy.allowClipboard ? ['clipboard_read', 'clipboard_write'] : []),
           ...(policy.allowBrowser ? ['browser_tabs', 'browser_action'] : []),
         ],
@@ -6713,21 +7706,33 @@ const server = http.createServer(async (req, res) => {
         }, member.memberId);
         break;
       }
+      case '/rpc/desktop/displays':
+        result = await handleDesktopDisplays(policy);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_displays', reason: result.ok ? undefined : result.error }, member.memberId);
+        break;
       case '/rpc/desktop/windows': result = await handleDesktopWindows(policy); break;
       case '/rpc/desktop/screenshot':
-        result = await handleDesktopScreenshot(policy, body);
-        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot' + (result.captureMode ? ' (' + result.captureMode + ')' : ''), reason: result.ok ? undefined : result.error }, member.memberId);
+        result = await handleDesktopScreenshot(policy, body, member.memberId);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'blocked', summary: 'desktop_screenshot' + (result.captureMode ? ' (' + result.captureMode + ')' : '') + (body?.annotate ? ' [SoM]' : ''), reason: result.ok ? undefined : result.error }, member.memberId);
+        break;
+      case '/rpc/desktop/ocr':
+        result = await handleDesktopOcr(policy, body);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ocr ' + String(body?.windowTitle || body?.app || body?.hwnd || 'screen').slice(0, 80), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/desktop/ui_inspect':
         result = await handleDesktopUiInspect(policy, body);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_inspect ' + String(body?.windowTitle || body?.app || body?.hwnd || 'foreground').slice(0, 80), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/desktop/ui_action':
-        result = await handleDesktopUiAction(policy, body);
+        result = await handleDesktopUiAction(policy, body, member.memberId);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_ui_action ' + String(body?.op || body?.kind || 'invoke').slice(0, 40), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
+      case '/rpc/desktop/smart_act':
+        result = await handleDesktopSmartAct(policy, body, member.memberId);
+        appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'desktop_smart_act ' + String(body?.op || body?.kind || 'click').slice(0, 40) + (result.layer ? ' [' + result.layer + ']' : ''), reason: result.ok ? undefined : result.error }, member.memberId);
+        break;
       case '/rpc/desktop/action':
-        result = await handleDesktopAction(policy, body);
+        result = await handleDesktopAction(policy, body, member.memberId);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: summarizeDesktopActionForAudit(body), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/clipboard/read':
@@ -6738,9 +7743,9 @@ const server = http.createServer(async (req, res) => {
         result = await handleClipboardWrite(policy, body);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'clipboard_write' }, member.memberId);
         break;
-      case '/rpc/browser/tabs': result = await handleBrowserTabs(policy, body); break;
+      case '/rpc/browser/tabs': result = await handleBrowserTabs(policy, body, member.memberId); break;
       case '/rpc/browser/action':
-        result = await handleBrowserAction(policy, body);
+        result = await handleBrowserAction(policy, body, member.memberId);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'), summary: 'browser_action ' + String(body?.op || body?.action || 'snapshot').slice(0, 40), reason: result.ok ? undefined : result.error }, member.memberId);
         break;
       case '/rpc/file/open':
@@ -6905,6 +7910,8 @@ server.listen(bootConfig.port, bootConfig.bindHost, () => {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
+    shutdownPersistentDesktopHelper();
+    shutdownManagedCdpBrowsers(false);
     for (const j of BG_JOBS.values()) {
       if (j.running) killTree(j.pid, j.detached);
     }
@@ -7752,8 +8759,10 @@ const SAFE_RETRY_COMPANION_ACTIONS = new Set<LanCompanionAction>([
     'fs_search',
     'skills_scan',
     'preview_inspect',
+    'desktop_displays',
     'desktop_windows',
     'desktop_screenshot',
+    'desktop_ocr',
     'desktop_ui_inspect',
     'clipboard_read',
     'browser_tabs',
@@ -9000,10 +10009,13 @@ export type LanCompanionAction =
     | 'exec_kill'
     | 'preview_inspect'
     | 'local_http_request'
+    | 'desktop_displays'
     | 'desktop_windows'
     | 'desktop_screenshot'
+    | 'desktop_ocr'
     | 'desktop_ui_inspect'
     | 'desktop_ui_action'
+    | 'desktop_smart_act'
     | 'desktop_action'
     | 'clipboard_read'
     | 'clipboard_write'
@@ -9027,10 +10039,13 @@ const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_t
     exec_kill: '/rpc/exec/kill',
     preview_inspect: '/rpc/preview/inspect',
     local_http_request: '/rpc/local/http',
+    desktop_displays: '/rpc/desktop/displays',
     desktop_windows: '/rpc/desktop/windows',
     desktop_screenshot: '/rpc/desktop/screenshot',
+    desktop_ocr: '/rpc/desktop/ocr',
     desktop_ui_inspect: '/rpc/desktop/ui_inspect',
     desktop_ui_action: '/rpc/desktop/ui_action',
+    desktop_smart_act: '/rpc/desktop/smart_act',
     desktop_action: '/rpc/desktop/action',
     clipboard_read: '/rpc/clipboard/read',
     clipboard_write: '/rpc/clipboard/write',
@@ -9273,20 +10288,45 @@ export async function invokeLanCompanionAction(opts: {
         }
         // Persist large JPEG/PNG screenshots into the host session workspace instead of dumping
         // raw base64 into the LLM text stream, so Read / publish_file work seamlessly.
-        const rawB64 = opts.action === 'desktop_screenshot' || opts.action === 'browser_action'
+        const rawB64 = (
+            opts.action === 'desktop_screenshot'
+            || opts.action === 'browser_action'
+            || opts.action === 'desktop_ui_action'
+            || opts.action === 'desktop_action'
+            || opts.action === 'desktop_smart_act'
+        )
             ? (typeof data.base64 === 'string' ? data.base64 : null)
             : opts.action === 'preview_inspect'
                 ? (typeof data.screenshotBase64 === 'string' ? data.screenshotBase64 : null)
                 : null;
         if (rawB64 && opts.workspaceRoot) {
+            if (rawB64.length > 32 * 1024 * 1024) {
+                return { ok: false, error: 'Companion screenshot payload exceeds 24 MiB safety limit.' };
+            }
+            const rootCanonical = realpathSync(resolve(opts.workspaceRoot));
             const safeAlias = dev.alias.replace(/[^a-zA-Z0-9._-]+/g, '_');
-            const capDir = join(resolve(opts.workspaceRoot), '.yulor-companion-captures');
-            mkdirSync(capDir, { recursive: true });
+            const capDir = join(rootCanonical, '.yulor-companion-captures');
+            if (existsSync(capDir)) {
+                const lst = lstatSync(capDir);
+                if (lst.isSymbolicLink() || !lst.isDirectory()) {
+                    return { ok: false, error: 'Refused: .yulor-companion-captures is a symlink or non-directory.' };
+                }
+            } else {
+                mkdirSync(capDir, { recursive: true });
+            }
+            const realCapDir = realpathSync(capDir);
+            const relCap = relative(rootCanonical, realCapDir);
+            if (!relCap || relCap === '..' || relCap.startsWith(`..${sep}`) || isAbsolute(relCap)) {
+                return { ok: false, error: 'Refused: capture directory escapes session workspace.' };
+            }
             const mime = String(data.mime || data.screenshotMime || 'image/png').toLowerCase();
             const ext = mime.includes('jpeg') || mime.includes('jpg') ? '.jpg' : '.png';
-            const outPath = join(capDir, `${safeAlias}-${opts.action}-${Date.now()}${ext}`);
+            const outPath = join(realCapDir, `${safeAlias}-${opts.action}-${Date.now()}${ext}`);
+            if (existsSync(outPath) && lstatSync(outPath).isSymbolicLink()) {
+                return { ok: false, error: 'Refused: capture destination is a symbolic link.' };
+            }
             const buf = Buffer.from(rawB64, 'base64');
-            writeFileSync(outPath, buf);
+            writeFileSync(outPath, buf, { mode: 0o600 });
             const cleaned: Record<string, unknown> = { ...data };
             delete cleaned.base64;
             delete cleaned.screenshotBase64;

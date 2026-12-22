@@ -2874,6 +2874,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             allowDesktop: z.boolean().optional(),
             allowClipboard: z.boolean().optional(),
             allowBrowser: z.boolean().optional(),
+            showVisualOverlay: z.boolean().optional(),
             auditLog: z.boolean().optional(),
             allowedRoots: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
             customDenyPatterns: z.array(z.string().trim().min(1).max(200)).max(40).optional(),

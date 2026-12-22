@@ -43,7 +43,7 @@ export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
 export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
 export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
 export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
-export const LATEST_YULOR_COMPANION_VERSION = '1.7.1';
+export const LATEST_YULOR_COMPANION_VERSION = '1.8.0';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
@@ -60,6 +60,7 @@ export interface LanCompanionSecurityPolicy {
     allowDesktop: boolean;
     allowClipboard: boolean;
     allowBrowser: boolean;
+    showVisualOverlay?: boolean;
     auditLog: boolean;
     allowedRoots: string[];
     allowedLocalPorts?: number[];
@@ -90,6 +91,7 @@ export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy =
     allowDesktop: true,
     allowClipboard: true,
     allowBrowser: true,
+    showVisualOverlay: true,
     auditLog: true,
     allowedRoots: [],
     allowedLocalPorts: [],
@@ -175,6 +177,9 @@ export function normalizeLanCompanionSecurityPolicy(
     let allowDesktop = typeof obj.allowDesktop === 'boolean' ? obj.allowDesktop : base.allowDesktop;
     let allowClipboard = typeof obj.allowClipboard === 'boolean' ? obj.allowClipboard : base.allowClipboard;
     let allowBrowser = typeof obj.allowBrowser === 'boolean' ? obj.allowBrowser : base.allowBrowser;
+    const showVisualOverlay = typeof obj.showVisualOverlay === 'boolean'
+        ? obj.showVisualOverlay
+        : (base.showVisualOverlay !== false);
     const auditLog = typeof obj.auditLog === 'boolean' ? obj.auditLog : base.auditLog;
     const allowedRoots = obj.allowedRoots !== undefined
         ? normalizePolicyStringList(obj.allowedRoots, 20, 300)
@@ -210,6 +215,7 @@ export function normalizeLanCompanionSecurityPolicy(
         allowDesktop,
         allowClipboard,
         allowBrowser,
+        showVisualOverlay,
         auditLog,
         allowedRoots,
         allowedLocalPorts,
@@ -708,7 +714,7 @@ export const YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS: readonly { slug: string; descri
             '',
             '1. **Connecting Personal PCs (`manage_lan_ssh`)**: Offer `get_setup_command` -> user runs the one-click setup script -> `test_and_save` (or Settings -> Devices -> Personal LAN Devices). Users can connect multiple personal PCs under distinct aliases.',
             `2. **Installing & Updating Yulor Companion (latest \`v${LATEST_YULOR_COMPANION_VERSION}\`)**: Whenever a user uses an SSH-only PC or frequently edits files, inspects local dev previews, or operates local apps/browsers, recommend one-click installation via \`manage_lan_ssh(action="install_companion", alias="<alias>")\`. Reassure them credentials remain cloud-managed, zero LAN ports are opened, and local safety policies stay in Settings. If \`health\`/\`companion_status\` reports \`updateAvailable: true\`, an older version than \`v${LATEST_YULOR_COMPANION_VERSION}\`, or 404, guide them to click 「设置 -> 设备 -> 连接个人电脑 -> 更新」.`,
-            '3. **Background-First Desktop Control**: Prefer `lan_companion` over raw `ssh`. Always prefer zero-focus background tools (`browser_action`, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` (with idle-gate and cursor restore).',
+            '3. **Background-First Desktop Control**: Prefer `lan_companion` over raw `ssh`. Always prefer zero-focus background tools (`browser_action` with `op="launch"`/`autoLaunch:true`/`annotate:true`, `desktop_screenshot` with `annotate:true`, `desktop_ocr`, `desktop_ui_inspect`, `desktop_smart_act` which auto-cascades L1 CDP -> L2 UIA/AX/AT-SPI2 -> L3 background CGEventPostToPid/PostMessage/xdotool without moving the mouse or stealing focus, and `desktop_displays` + `move_to_secondary_display`) before hardware `desktop_action` (with idle-gate, cursor restore, and opt-in `allowHardwareFallback:true`).',
             '4. **Migrating Prior AI Context & Personalized Capabilities**: When continuing from Cursor, Windsurf, Trae, Cline/Roo Code, Claude Code, Codex CLI, Antigravity, OpenCode, Cherry Studio, or Chatbox, ask confirmation then: (a) read only confirmed project files/transcripts and distill key decisions into `memory_add`; (b) scan Skills, custom rules, workflows, and non-secret MCPs and import via `manage_extensions`; (c) NEVER copy API keys, OAuth tokens, cookies, or unrelated chats.',
         ].join('\n'),
     },
@@ -1643,7 +1649,7 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
             '',
             '**Personal PC Companion & File Transfer Hygiene (IMPORTANT)**:',
             '- AI credentials stay cloud-managed (never stored on the user PC) and Yulor must never be reverse-proxied.',
-            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`local_http_request`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_read`/`clipboard_write`/`desktop_screenshot`/`desktop_windows`/`desktop_ui_inspect`/`desktop_ui_action`/`desktop_action`/`browser_tabs`/`browser_action`) over raw `ssh`. Always prefer zero-focus background methods (`browser_action`, window-targeted `desktop_screenshot`, `desktop_ui_inspect` + `desktop_ui_action`) before hardware `desktop_action` so you do not steal the user\'s mouse or window focus.',
+            '- If a device has **Yulor Companion READY**, prefer the `lan_companion` tool (`fs_list`/`fs_read`/`fs_write`/`fs_edit`/`fs_search`/`git`/`exec`/`exec_start`/`exec_poll`/`exec_kill`/`preview_inspect`/`local_http_request`/`sync_to_workspace`/`sync_from_workspace`/`clipboard_read`/`clipboard_write`/`desktop_displays`/`desktop_windows`/`desktop_screenshot`/`desktop_ocr`/`desktop_ui_inspect`/`desktop_ui_action`/`desktop_smart_act`/`desktop_action`/`browser_tabs`/`browser_action`) over raw `ssh`. Always prefer zero-focus background methods (`browser_action` with `op="launch"`/`autoLaunch:true`/`annotate:true`, `desktop_screenshot` with `annotate:true` + `mark`, `desktop_ocr`, `desktop_smart_act` L1 CDP -> L2 UIA/AX -> L3 background input) before hardware `desktop_action` so you do not steal the user\'s mouse or window focus.',
             '- When a bound device lists **Default project dirs**, start codebase exploration/edits inside those directories first instead of asking the user for paths repeatedly. When it lists **Allowed local HTTP ports**, call `lan_companion(action="local_http_request")` directly to talk to local APIs/MCPs/dev servers on that PC.',
             '- If a device is still **SSH-only** and the user frequently transfers files, runs builds, or works on local apps, proactively ask if they want you to enable `Yulor Companion` via `manage_lan_ssh(action="install_companion", alias="<alias>")`.',
             '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — use `lan_companion` or `scp` instead to avoid stdin deadlocks.',

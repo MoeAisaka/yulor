@@ -134,6 +134,7 @@ function buildPresetPolicy(
             allowDesktop: true,
             allowClipboard: true,
             allowBrowser: true,
+            showVisualOverlay: prev.showVisualOverlay !== false,
             auditLog: prev.auditLog,
             allowedRoots: [],
             customDenyPatterns: [],
@@ -153,6 +154,7 @@ function buildPresetPolicy(
             allowDesktop: false,
             allowClipboard: false,
             allowBrowser: true,
+            showVisualOverlay: prev.showVisualOverlay !== false,
             auditLog: prev.auditLog,
             allowedRoots: prev.allowedRoots,
             customDenyPatterns: prev.customDenyPatterns,
@@ -171,6 +173,7 @@ function buildPresetPolicy(
         allowDesktop: true,
         allowClipboard: true,
         allowBrowser: true,
+        showVisualOverlay: prev.showVisualOverlay !== false,
         auditLog: true,
         allowedRoots: prev.allowedRoots,
         customDenyPatterns: prev.customDenyPatterns,
@@ -604,7 +607,7 @@ export function LanCompanionSecurityPanel({
     }
 
     const toggleRows: Array<{
-        key: 'allowExec' | 'blockDangerousCommands' | 'allowFsWrite' | 'allowDesktop' | 'allowClipboard' | 'allowBrowser' | 'auditLog';
+        key: 'allowExec' | 'blockDangerousCommands' | 'allowFsWrite' | 'allowDesktop' | 'allowClipboard' | 'allowBrowser' | 'showVisualOverlay' | 'auditLog';
         label: string;
         desc: string;
         disabled?: boolean;
@@ -639,6 +642,12 @@ export function LanCompanionSecurityPanel({
             key: 'allowBrowser',
             label: zh ? '允许本地浏览器调试 (CDP)' : 'Allow local browser inspection',
             desc: zh ? '仅限本机 127.0.0.1 调试端口，绝不代理外网流量。' : 'Strictly limited to localhost CDP ports.',
+        },
+        {
+            key: 'showVisualOverlay',
+            label: zh ? '后台操作时显示透明视觉边框' : 'Show click-through visual indicator',
+            desc: zh ? 'AI 后台操控窗口时在边缘显示不可点击、不抢焦点的蓝色提示框。' : 'Draws a non-activating, click-through highlight border around the target window during background ops.',
+            disabled: !draft.allowDesktop,
         },
         {
             key: 'auditLog',
@@ -747,7 +756,7 @@ export function LanCompanionSecurityPanel({
                             </View>
                             <Switch
                                 testID={`lan-companion-toggle-${device.alias}-${row.key}`}
-                                value={Boolean(draft[row.key])}
+                                value={row.key === 'showVisualOverlay' ? draft.showVisualOverlay !== false : Boolean(draft[row.key])}
                                 disabled={rowDisabled}
                                 onValueChange={(val) => updateFlag(row.key, val)}
                             />

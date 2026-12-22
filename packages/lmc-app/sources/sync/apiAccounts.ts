@@ -498,6 +498,8 @@ export type LanCompanionSecurityPolicy = {
     allowDesktop: boolean;
     allowClipboard: boolean;
     allowBrowser: boolean;
+    /** Show a click-through non-activating highlight border around the target window during background desktop actions. */
+    showVisualOverlay?: boolean;
     auditLog: boolean;
     allowedRoots: string[];
     customDenyPatterns: string[];
@@ -517,6 +519,7 @@ export const DEFAULT_LAN_COMPANION_SECURITY_POLICY: LanCompanionSecurityPolicy =
     allowDesktop: true,
     allowClipboard: true,
     allowBrowser: true,
+    showVisualOverlay: true,
     auditLog: true,
     allowedRoots: [],
     customDenyPatterns: [],
