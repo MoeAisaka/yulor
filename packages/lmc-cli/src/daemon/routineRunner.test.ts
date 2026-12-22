@@ -1,5 +1,6 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { runRoutineTick } from './routineRunner';
+import { runRoutineTick, startSessionRoutineRunner } from './routineRunner';
 import { ROUTINES_KV_KEY, type KvClient, type ScheduledRoutine } from '@/modules/yulor/routines';
 
 function createMemoryKv(): KvClient & { store: Map<string, { value: string; version: number }> } {
@@ -336,5 +337,59 @@ describe('daemon routineRunner', () => {
         expect(caughtUp).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
         const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value);
         expect(saved.routines[0].lastBucket).toBe('weekdays:2026-12-18@23:30@Asia/Shanghai');
+    });
+
+    it('disables session routine polling immediately after HTTP 403 on routines KV (e.g. group-bot session)', async () => {
+        vi.useFakeTimers();
+        const getSpy = vi.spyOn(axios, 'get').mockRejectedValue(
+            Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } }),
+        );
+        try {
+            const stop = startSessionRoutineRunner({
+                token: 'group-bot-session-token',
+                sessionId: 'sess-group-bot',
+                serverUrl: 'http://127.0.0.1:4193',
+                deliverSelf: async () => true,
+            });
+            await vi.advanceTimersByTimeAsync(12_500);
+            expect(getSpy).toHaveBeenCalledTimes(1);
+
+            // Subsequent 30s intervals must NOT poll again once disabled by 403
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(getSpy).toHaveBeenCalledTimes(1);
+            stop();
+        } finally {
+            getSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps polling after transient HTTP 401 Authentication failed, but stops on 401 Invalid token', async () => {
+        vi.useFakeTimers();
+        const getSpy = vi.spyOn(axios, 'get')
+            .mockRejectedValueOnce(Object.assign(new Error('Auth failed'), { isAxiosError: true, response: { status: 401, data: { error: 'Authentication failed' } } }))
+            .mockRejectedValueOnce(Object.assign(new Error('Unauthorized'), { isAxiosError: true, response: { status: 401, data: { error: 'Invalid token' } } }));
+        try {
+            const stop = startSessionRoutineRunner({
+                token: 'member-session-token',
+                sessionId: 'sess-member',
+                serverUrl: 'http://127.0.0.1:4193',
+                deliverSelf: async () => true,
+            });
+            // First tick at 12s gets transient 401 Authentication failed -> keeps polling
+            await vi.advanceTimersByTimeAsync(12_500);
+            expect(getSpy).toHaveBeenCalledTimes(1);
+
+            // Second tick at +30s gets 401 Invalid token -> permanently disables polling
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(getSpy).toHaveBeenCalledTimes(2);
+
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(getSpy).toHaveBeenCalledTimes(2);
+            stop();
+        } finally {
+            getSpy.mockRestore();
+            vi.useRealTimers();
+        }
     });
 });

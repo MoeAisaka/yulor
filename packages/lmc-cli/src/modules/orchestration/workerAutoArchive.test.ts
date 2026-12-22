@@ -374,4 +374,63 @@ describe('createIdleSessionDetacher', () => {
         d1.stop();
         d2.stop();
     });
+
+    it('skips routine KV check for group-bot sessions and treats HTTP 403 as non-blocking for idle detach', async () => {
+        const groupRoutineCheck = vi.fn(async () => true);
+        const groupExit = vi.fn();
+        const dGroup = createIdleSessionDetacher({
+            session: makeSession({ dingtalkBot: { mode: 'group', conversationId: 'cid-1' } } as any),
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: true,
+            hasEnabledRoutine: groupRoutineCheck,
+            onIdleDetachExit: groupExit,
+            idleDetachMs: 5_000,
+            pollMs: 1_000,
+        });
+
+        const forbiddenRoutineCheck = vi.fn(async () => {
+            const err = Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } });
+            throw err;
+        });
+        const forbiddenExit = vi.fn();
+        const dForbidden = createIdleSessionDetacher({
+            session: makeSession({}),
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: true,
+            hasEnabledRoutine: forbiddenRoutineCheck,
+            onIdleDetachExit: forbiddenExit,
+            idleDetachMs: 5_000,
+            pollMs: 1_000,
+        });
+
+        const unauthorizedRoutineCheck = vi.fn(async () => {
+            const err = Object.assign(new Error('Auth failed'), { isAxiosError: true, response: { status: 401, data: { error: 'Authentication failed' } } });
+            throw err;
+        });
+        const unauthorizedExit = vi.fn();
+        const dUnauthorized = createIdleSessionDetacher({
+            session: makeSession({}),
+            token: 'tok',
+            serverUrl: 'http://127.0.0.1:3005',
+            enabled: true,
+            hasEnabledRoutine: unauthorizedRoutineCheck,
+            onIdleDetachExit: unauthorizedExit,
+            idleDetachMs: 5_000,
+            pollMs: 1_000,
+        });
+
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(groupRoutineCheck).not.toHaveBeenCalled();
+        expect(groupExit).toHaveBeenCalledTimes(1);
+        expect(forbiddenRoutineCheck).toHaveBeenCalledTimes(1);
+        expect(forbiddenExit).toHaveBeenCalledTimes(1);
+        // Transient 401 stays fail-safe online and does NOT detach
+        expect(unauthorizedRoutineCheck).toHaveBeenCalled();
+        expect(unauthorizedExit).not.toHaveBeenCalled();
+        dGroup.stop();
+        dForbidden.stop();
+        dUnauthorized.stop();
+    });
 });

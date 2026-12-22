@@ -150,30 +150,31 @@ class Logger {
   }
   
   private logToConsole(level: 'debug' | 'error' | 'info' | 'warn', prefix: string, message: string, ...args: unknown[]): void {
+    const safeArgs = args.map(sanitizeConsoleLogArg)
     switch (level) {
       case 'debug': {
-        console.log(chalk.gray(prefix), message, ...args)
+        console.log(chalk.gray(prefix), redactLogSecrets(message), ...safeArgs)
         break
       }
 
       case 'error': {
-        console.error(chalk.red(prefix), message, ...args)
+        console.error(chalk.red(prefix), redactLogSecrets(message), ...safeArgs)
         break
       }
 
       case 'info': {
-        console.log(chalk.blue(prefix), message, ...args)
+        console.log(chalk.blue(prefix), redactLogSecrets(message), ...safeArgs)
         break
       }
 
       case 'warn': {
-        console.log(chalk.yellow(prefix), message, ...args)
+        console.log(chalk.yellow(prefix), redactLogSecrets(message), ...safeArgs)
         break
       }
 
       default: {
         this.debug('Unknown log level:', level)
-        console.log(chalk.blue(prefix), message, ...args)
+        console.log(chalk.blue(prefix), redactLogSecrets(message), ...safeArgs)
         break
       }
     }
@@ -189,9 +190,7 @@ class Logger {
         body: JSON.stringify({
           timestamp: new Date().toISOString(),
           level,
-          message: `${message} ${args.map(a => 
-            typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)
-          ).join(' ')}`,
+          message: redactLogSecrets(`${message} ${args.map(formatLogArg).join(' ')}`),
           source: 'cli',
           platform: process.platform
         })
@@ -202,9 +201,7 @@ class Logger {
   }
 
   private logToFile(prefix: string, message: string, ...args: unknown[]): void {
-    const logLine = `${prefix} ${message} ${args.map(arg =>
-      typeof arg === 'string' ? arg : inspect(arg, { depth: 5, breakLength: 120 })
-    ).join(' ')}\n`
+    const logLine = redactLogSecrets(`${prefix} ${message} ${args.map(formatLogArg).join(' ')}\n`)
     
     // Send to remote server if configured
     if (this.dangerouslyUnencryptedServerLoggingUrl) {
@@ -230,6 +227,97 @@ class Logger {
       // In production, fail silently to avoid disturbing Claude session
     }
   }
+}
+
+const BEARER_SECRET_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi
+
+export function redactLogSecrets(text: string): string {
+  return text.replace(BEARER_SECRET_RE, '$1[REDACTED]')
+}
+
+function summarizeAxiosError(err: Record<string, unknown>): string {
+  const response = err.response && typeof err.response === 'object' ? (err.response as Record<string, unknown>) : null
+  const config = err.config && typeof err.config === 'object' ? (err.config as Record<string, unknown>) : null
+  const status = typeof response?.status === 'number' ? response.status : (typeof err.status === 'number' ? err.status : undefined)
+  const code = typeof err.code === 'string' ? err.code : undefined
+  const method = typeof config?.method === 'string' ? config.method.toUpperCase() : undefined
+  const rawUrl = typeof config?.url === 'string' ? config.url : undefined
+  const url = rawUrl ? rawUrl.split('?', 1)[0] : undefined
+  const message = typeof err.message === 'string' ? err.message : 'Request failed'
+  let dataSnippet: string | undefined
+  if (response?.data !== undefined) {
+    try {
+      const raw = typeof response.data === 'string' ? response.data : JSON.stringify(response.data)
+      if (raw) dataSnippet = raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
+    } catch {
+      // Ignore non-serializable response payload
+    }
+  }
+  const summary: Record<string, unknown> = { message }
+  if (status !== undefined) summary.status = status
+  if (code) summary.code = code
+  if (method) summary.method = method
+  if (url) summary.url = url
+  if (dataSnippet) summary.data = dataSnippet
+  return `AxiosError ${inspect(summary, { depth: 2, breakLength: 160 })}`
+}
+
+function isAxiosErrorLike(arg: unknown): arg is Record<string, unknown> {
+  if (!arg || typeof arg !== 'object') return false
+  const rec = arg as Record<string, unknown>
+  return rec.isAxiosError === true || (arg instanceof Error && 'config' in rec && ('response' in rec || 'request' in rec))
+}
+
+function isPlainRecord(arg: unknown): arg is Record<string, unknown> {
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) return false
+  const proto = Object.getPrototypeOf(arg)
+  return proto === Object.prototype || proto === null
+}
+
+function replaceNestedAxiosErrors(arg: unknown, depth: number = 0): { replaced: boolean; value: unknown } {
+  if (isAxiosErrorLike(arg)) {
+    return { replaced: true, value: summarizeAxiosError(arg) }
+  }
+  if (depth >= 2 || !arg || typeof arg !== 'object') {
+    return { replaced: false, value: arg }
+  }
+  if (Array.isArray(arg)) {
+    let changed = false
+    const next = arg.map((item) => {
+      const res = replaceNestedAxiosErrors(item, depth + 1)
+      if (res.replaced) changed = true
+      return res.value
+    })
+    return changed ? { replaced: true, value: next } : { replaced: false, value: arg }
+  }
+  if (isPlainRecord(arg)) {
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(arg)) {
+      const res = replaceNestedAxiosErrors(v, depth + 1)
+      if (res.replaced) changed = true
+      next[k] = res.value
+    }
+    return changed ? { replaced: true, value: next } : { replaced: false, value: arg }
+  }
+  return { replaced: false, value: arg }
+}
+
+function sanitizeConsoleLogArg(arg: unknown): unknown {
+  if (typeof arg === 'string') return redactLogSecrets(arg)
+  if (isAxiosErrorLike(arg)) return redactLogSecrets(summarizeAxiosError(arg))
+  const nested = replaceNestedAxiosErrors(arg)
+  if (nested.replaced) {
+    return redactLogSecrets(inspect(nested.value, { depth: 5, breakLength: 120 }))
+  }
+  return arg
+}
+
+export function formatLogArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg
+  if (isAxiosErrorLike(arg)) return summarizeAxiosError(arg)
+  const nested = replaceNestedAxiosErrors(arg)
+  return inspect(nested.value, { depth: 5, breakLength: 120 })
 }
 
 // Will be initialized immideately on startup

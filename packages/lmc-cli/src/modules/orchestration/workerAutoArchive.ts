@@ -18,6 +18,18 @@ export const DEFAULT_SESSION_IDLE_DETACH_MS = 4 * 60 * 60 * 1000;
 /** Periodic interval (60s) for checking regular session idle detach. */
 export const DEFAULT_SESSION_IDLE_DETACH_POLL_MS = 60_000;
 
+function isGroupBotMetadata(metadata: Metadata | null | undefined): boolean {
+    const bot = (metadata as Record<string, unknown> | null | undefined)?.dingtalkBot;
+    return Boolean(bot && typeof bot === 'object' && (bot as Record<string, unknown>).mode === 'group');
+}
+
+function isHttpForbidden(error: unknown): boolean {
+    if (axios.isAxiosError(error)) return error.response?.status === 403;
+    const rec = error as { response?: { status?: number }; status?: number } | null | undefined;
+    const status = rec?.response?.status ?? rec?.status;
+    return status === 403;
+}
+
 function readEnvMs(name: string, fallback: number): number {
     const raw = process.env[name];
     if (!raw || !raw.trim()) return fallback;
@@ -221,9 +233,11 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
                 return true;
             }
         }
+        if (isGroupBotMetadata(metadata)) return false;
         try {
             if (await checkEnabledRoutine(options.session.sessionId)) return true;
         } catch (error) {
+            if (isHttpForbidden(error)) return false;
             // Fail safe: on transient KV errors, keep the worker alive for this tick;
             // the periodic idle sweeper will retry once connectivity recovers.
             logger.debug(`[worker-auto-archive] Routine KV check failed for ${options.session.sessionId}; deferring archive:`, error);
@@ -436,14 +450,19 @@ export function createIdleSessionDetacher(options: IdleSessionDetachOptions): Id
                         return;
                     }
                 }
-                try {
-                    if (await checkEnabledRoutine(options.session.sessionId)) {
-                        lastActivityAt = now();
-                        return;
+                if (!isGroupBotMetadata(metadata)) {
+                    try {
+                        if (await checkEnabledRoutine(options.session.sessionId)) {
+                            lastActivityAt = now();
+                            return;
+                        }
+                    } catch (error) {
+                        // A 403 means this credential cannot own routines (e.g. group bot); allow idle detach.
+                        if (!isHttpForbidden(error)) {
+                            // Fail safe: keep online on transient KV failure.
+                            return;
+                        }
                     }
-                } catch {
-                    // Fail safe: keep online on transient KV failure.
-                    return;
                 }
                 if (stopped || detaching) return;
                 if (options.isBusy?.() || options.hasQueuedMessages?.()) {

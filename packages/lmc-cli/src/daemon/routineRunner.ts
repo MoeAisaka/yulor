@@ -369,7 +369,20 @@ export function startSessionRoutineRunner(opts: {
                 logger.debug(`[SESSION ROUTINES] sessionId=${opts.sessionId} claimed=${result.claimed} dispatched=${result.dispatched} errors=${result.errors}`);
             }
         } catch (error) {
-            logger.debug('[SESSION ROUTINES] tick failed', error);
+            const resp = (error as { response?: { status?: number; data?: { error?: unknown } }; status?: number } | null | undefined)?.response;
+            const status = resp?.status ?? (error as { status?: number } | null | undefined)?.status;
+            const errCode = typeof resp?.data?.error === 'string' ? resp.data.error : '';
+            // Only permanently disable on deterministic credential scope refusal (403)
+            // or explicit token revocation (401 Invalid token) — never on transient DB
+            // hiccups (`401 Authentication failed`) or 5xx/network errors.
+            if (status === 403 || (status === 401 && errCode === 'Invalid token')) {
+                stopped = true;
+                clearTimeout(initialTimer);
+                clearInterval(interval);
+                logger.debug(`[SESSION ROUTINES] Routines KV denied (HTTP ${status}${errCode ? `: ${errCode}` : ''}) for session ${opts.sessionId}; disabling session routine polling`);
+            } else {
+                logger.debug('[SESSION ROUTINES] tick failed', error);
+            }
         } finally {
             running = false;
         }

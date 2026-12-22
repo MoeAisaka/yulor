@@ -1719,4 +1719,58 @@ describe('ApiSessionClient v3 messages API migration', () => {
 
         await client.close();
     });
+
+    it('detaches with ownership-lost only after HTTP probe confirms 401 Invalid token, while keeping close() cleanup intact', async () => {
+        vi.useFakeTimers();
+        mockSocket.connected = false;
+
+        const client = new ApiSessionClient('revoked-token', session);
+        const onOwnershipLost = vi.fn();
+        client.on('ownership-lost', onOwnershipLost);
+        mockSocket.connect.mockClear();
+
+        // 5 consecutive socket auth errors, but HTTP probe returns transient DB failure (401 Authentication failed)
+        mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('Auth failed'), {
+            isAxiosError: true,
+            response: { status: 401, data: { error: 'Authentication failed' } },
+        }));
+        for (let i = 0; i < 5; i++) {
+            emitSocketEvent('connect_error', new Error('Invalid authentication token'));
+        }
+        await vi.advanceTimersByTimeAsync(10);
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+        expect(onOwnershipLost).not.toHaveBeenCalled();
+
+        // Next 4 errors + transient network error resets streak
+        for (let i = 0; i < 4; i++) {
+            emitSocketEvent('connect_error', new Error('Invalid authentication token'));
+        }
+        emitSocketEvent('connect_error', new Error('ECONNREFUSED'));
+        for (let i = 0; i < 4; i++) {
+            emitSocketEvent('connect_error', new Error('Invalid authentication token'));
+        }
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+        expect(onOwnershipLost).not.toHaveBeenCalled();
+
+        // 5th consecutive auth rejection with HTTP probe confirming `401 Invalid token` detaches cleanly
+        mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('Unauthorized'), {
+            isAxiosError: true,
+            response: { status: 401, data: { error: 'Invalid token' } },
+        }));
+        emitSocketEvent('connect_error', new Error('Invalid authentication token'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+        expect(onOwnershipLost).toHaveBeenCalledTimes(1);
+        expect(onOwnershipLost).toHaveBeenCalledWith({ reason: 'auth-revoked' });
+        expect(mockSocket.close).toHaveBeenCalledTimes(1);
+
+        // No further reconnect attempts occur after confirmed revocation
+        mockSocket.connect.mockClear();
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(mockSocket.connect).not.toHaveBeenCalled();
+
+        // Runner's subsequent close() must still run full cleanup (not skipped by authRevoked)
+        await client.close();
+        expect(mockSocket.close).toHaveBeenCalledTimes(2);
+    });
 });

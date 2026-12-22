@@ -281,6 +281,20 @@ function buildMultipartUploadBody(
     };
 }
 
+export const MAX_CONSECUTIVE_SOCKET_AUTH_ERRORS = 5;
+
+const PERMANENT_SOCKET_AUTH_ERROR_RE = /^(?:Invalid authentication token|Authentication required|Invalid token|Session revoked|Account disabled)(?:[:\s].*)?$/i;
+
+/**
+ * Distinguishes deterministic server authentication rejections (revoked or
+ * rotated session credential) from transient network/gateway errors so an
+ * orphaned session runner stops looping instead of spamming logs forever.
+ */
+export function isPermanentSocketAuthError(error: unknown): boolean {
+    const msg = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').trim();
+    return msg.length > 0 && PERMANENT_SOCKET_AUTH_ERROR_RE.test(msg);
+}
+
 export class ApiSessionClient extends EventEmitter {
     private hubRequestHandler: ((id: string, tool: string, input: unknown) => Promise<boolean>) | null = null;
     private readonly token: string;
@@ -421,6 +435,9 @@ export class ApiSessionClient extends EventEmitter {
     private incomingPaused = false;
     private ownerMachineId: string | null = null;
     private ownershipLost = false;
+    private authRevoked = false;
+    private authRevocationProbeInFlight = false;
+    private consecutivePermanentAuthErrors = 0;
     private pendingOutbox: Array<{ content: string; localId: string }> = [];
     private messagePersistence = new Map<string, { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void }>();
     private readonly sendSync: InvalidateSync;
@@ -536,7 +553,8 @@ export class ApiSessionClient extends EventEmitter {
         //
 
         this.socket.on('connect', () => {
-            if (this.closed) { this.socket.close(); return; }
+            if (this.closed || this.authRevoked) { this.socket.close(); return; }
+            this.consecutivePermanentAuthErrors = 0;
             logger.debug('Socket connected successfully');
             if (this.reconnectInterval) {
                 clearInterval(this.reconnectInterval);
@@ -564,8 +582,20 @@ export class ApiSessionClient extends EventEmitter {
         })
 
         this.socket.on('connect_error', (error) => {
-            logger.debug('[API] Socket connection error:', error);
+            const msg = error instanceof Error ? error.message : String(error);
+            logger.debug(`[API] Socket connection error: ${msg}`);
             this.rpcHandlerManager.onSocketDisconnect();
+            if (isPermanentSocketAuthError(error)) {
+                this.consecutivePermanentAuthErrors += 1;
+                if (this.consecutivePermanentAuthErrors >= MAX_CONSECUTIVE_SOCKET_AUTH_ERRORS) {
+                    if (!this.closed && !this.ownershipLost && !this.authRevoked && !this.authRevocationProbeInFlight) {
+                        void this.confirmAuthRevocationAndDetach(msg);
+                    }
+                    return;
+                }
+            } else {
+                this.consecutivePermanentAuthErrors = 0;
+            }
             this.startSmartReconnect();
         })
 
@@ -1999,11 +2029,58 @@ export class ApiSessionClient extends EventEmitter {
         this.socket.close();
     }
 
+    /**
+     * Socket.IO turns transient DB failures inside `verifyToken` into
+     * `Invalid authentication token`. Before detaching a live runner, verify via
+     * HTTP that the server explicitly returns `401 { error: 'Invalid token' }`
+     * (never `'Authentication failed'`, 5xx, or timeout).
+     */
+    private async confirmAuthRevocationAndDetach(reasonMsg: string): Promise<void> {
+        if (this.authRevocationProbeInFlight || this.closed || this.ownershipLost || this.authRevoked) return;
+        this.authRevocationProbeInFlight = true;
+        try {
+            await axios.get(
+                `${configuration.serverUrl}/v1/sessions/${encodeURIComponent(this.sessionId)}`,
+                { headers: this.authHeaders(), timeout: 8_000 },
+            );
+            // Token is actually still valid over HTTP; treat prior socket errors as transient.
+            this.consecutivePermanentAuthErrors = 0;
+            this.startSmartReconnect();
+        } catch (probeErr) {
+            const resp = (probeErr as { response?: { status?: number; data?: { error?: unknown } } } | null | undefined)?.response;
+            const isConfirmedRevoked = resp?.status === 401 && resp?.data?.error === 'Invalid token';
+            if (isConfirmedRevoked) {
+                if (!this.closed && !this.ownershipLost && !this.authRevoked) {
+                    this.authRevoked = true;
+                    this.ownershipLost = true;
+                    this.incomingPaused = true;
+                    if (this.reconnectInterval) {
+                        clearInterval(this.reconnectInterval);
+                        this.reconnectInterval = null;
+                    }
+                    if (this.reconnectTimeout) {
+                        clearTimeout(this.reconnectTimeout);
+                        this.reconnectTimeout = null;
+                    }
+                    logger.debug(`[API] Session authentication confirmed revoked over HTTP 401 Invalid token (socket: ${reasonMsg}); stopping reconnect and detaching session.`);
+                    this.socket.close();
+                    this.emit('ownership-lost', { reason: 'auth-revoked' });
+                }
+            } else {
+                // Transient DB/gateway/network error — reset streak and keep reconnecting.
+                this.consecutivePermanentAuthErrors = 0;
+                this.startSmartReconnect();
+            }
+        } finally {
+            this.authRevocationProbeInFlight = false;
+        }
+    }
+
     private startSmartReconnect() {
-        if (this.closed || this.reconnectInterval) return;
+        if (this.closed || this.authRevoked || this.reconnectInterval) return;
 
         this.reconnectInterval = setInterval(() => {
-            if (this.closed || (this.socket.connected && this.socket.active)) {
+            if (this.closed || this.authRevoked || (this.socket.connected && this.socket.active)) {
                 clearInterval(this.reconnectInterval!);
                 this.reconnectInterval = null;
                 return;
@@ -2020,7 +2097,7 @@ export class ApiSessionClient extends EventEmitter {
             logger.debug('[API] Network up + lid open — reconnecting in 1s');
             this.reconnectTimeout = setTimeout(() => {
                 this.reconnectTimeout = null;
-                if (!this.closed && shouldReconnect()) reconnectSocketIfIdle(this.socket);
+                if (!this.closed && !this.authRevoked && shouldReconnect()) reconnectSocketIfIdle(this.socket);
             }, 1000);
         }
     }
