@@ -74,6 +74,7 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
     if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
     if (pathname === '/v1/lmc/shared-machines' || pathname === '/v1/lmc/machines/roles') return true;
+    if (pathname === '/v1/lmc/browser-cookies/sync') return true;
     return false;
 }
 
@@ -115,6 +116,8 @@ export async function allowsRuntimeHttp(
     if (method === 'GET' && pathname === `/v1/lmc/cluster/sync/${sid}/pull`) return true;
     if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
     if (method === 'POST' && pathname === '/v1/lmc/cluster/runs') return body?.hubSessionId === scope.sessionId;
+    // Own-account encrypted browser cookie sync (group-bot already denied above; route enforces own-account only).
+    if (['GET', 'PUT', 'DELETE'].includes(method) && pathname === '/v1/lmc/browser-cookies/sync') return true;
 
     // Strictly whitelisted own-account KV keys (scheduled routines, review queue, read-only quota cache).
     if (method === 'GET' && pathname.startsWith('/v1/kv/')) {

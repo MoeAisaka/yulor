@@ -144,12 +144,41 @@ export async function createClusterRun(input: {
     const mcpPreferredTags = resolveAccountPreferredClusterTags(actor.userId, actor.role, actorAudienceCtx);
     const mergedPreferredTags = Array.from(new Set([...(body.preferredTags ?? []), ...mcpPreferredTags]));
     const activeBreakers = clusterBreakers.activeKeys();
+    const explicitPreferredMachineId = actor.role === 'admin' ? (body.preferredMachineId ?? null) : null;
+    let stickyMachineId: string | null = null;
+    const isGroupBot = input.botContext?.mode === 'group';
+    if (
+        !explicitPreferredMachineId
+        && !isGroupBot
+        && authorizedCandidates.length > 1
+        && typeof db.lmcDeviceRun?.findFirst === 'function'
+    ) {
+        try {
+            const candidateIds = authorizedCandidates.map((c) => c.machineId);
+            const stickySince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+            const recentRun = await db.lmcDeviceRun.findFirst({
+                where: {
+                    accountId: actor.userId,
+                    machineId: { in: candidateIds },
+                    state: { in: ['active', 'inactive'] },
+                    updatedAt: { gte: stickySince },
+                },
+                orderBy: { updatedAt: 'desc' },
+                select: { machineId: true },
+            });
+            if (recentRun?.machineId && candidateIds.includes(recentRun.machineId)) {
+                stickyMachineId = recentRun.machineId;
+            }
+        } catch {
+            stickyMachineId = null;
+        }
+    }
     const baseSelectionArgs = {
         engine: body.engine,
         activeBreakers,
         settings,
         modelMode: body.modelMode ?? null,
-        preferredMachineId: actor.role === 'admin' ? (body.preferredMachineId ?? null) : null,
+        preferredMachineId: explicitPreferredMachineId ?? stickyMachineId,
         requiredTags: actor.role === 'admin' ? (body.requiredTags ?? null) : null,
         preferredTags: mergedPreferredTags.length > 0 ? mergedPreferredTags : null,
     };

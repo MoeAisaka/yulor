@@ -209,7 +209,16 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['让 Agent 打开网页或检查页面，对话里会出现浏览器预览卡，画面随操作更新。', '点画面放大查看；点「此前进展」查看每一步，再点某一步看详情。', '点「打开远程浏览器」可以自己操作；需要登录或扫码时，按钮会变成「接管浏览器」。'],
             en: ['Ask the agent to open or check a page. A preview card appears in the chat and follows along.', 'Press the picture to enlarge it. Prior steps lists what was done, and each step opens its details.', 'Open browser lets you use it yourself. When a sign-in is needed, the button becomes Take over.'],
         },
-        tips: { zh: ['实时画面只在使用 Yulor 浏览器时提供；使用你自己的 Chrome 时只显示步骤和截图。'], en: ['The live picture is for Yulor Browser. With your own Chrome, the card shows steps and screenshots only.'] },
+        tips: {
+            zh: [
+                '实时画面只在使用 Yulor 浏览器时提供；使用你自己的 Chrome 时只显示步骤和截图。',
+                'Yulor 浏览器会自动保存并按账号加密同步跨节点登录态（含临时会话 Cookie），换节点或闲置 60 分钟重启后通常无需重新登录。',
+            ],
+            en: [
+                'The live picture is for Yulor Browser. With your own Chrome, the card shows steps and screenshots only.',
+                'Yulor Browser saves and encrypts your sign-in cookies per account across cluster nodes, so switching nodes or waking after a 60-minute idle sleep keeps you signed in.',
+            ],
+        },
     },
     {
         id: 'routines', category: 'autonomy', audience: 'all', icon: 'time-outline', action: 'routines',

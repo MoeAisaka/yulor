@@ -11,6 +11,7 @@ import {
     closeBrowserViaCdp,
     ensureIsolatedBrowser,
     reapIdleIsolatedBrowsers,
+    resolveIsolatedBrowserIdleTimeoutMs,
     setIsolatedBrowserHandoffActive,
     touchIsolatedBrowser,
 } from './sharedBrowserManager';
@@ -340,5 +341,63 @@ describe('sharedBrowserManager idle reaper', () => {
         } finally {
             await new Promise<void>((r) => wss.close(() => r()));
         }
+    });
+
+    it('defaults idle timeout to 60 minutes and pushes cookies for active browsers and right before reaping idle browsers', async () => {
+        const prevEnv = process.env.LMC_SHARED_BROWSER_IDLE_MS;
+        delete process.env.LMC_SHARED_BROWSER_IDLE_MS;
+        try {
+            expect(resolveIsolatedBrowserIdleTimeoutMs()).toBe(60 * 60 * 1000);
+        } finally {
+            if (prevEnv !== undefined) process.env.LMC_SHARED_BROWSER_IDLE_MS = prevEnv;
+        }
+
+        const lmcHome = makeTempDir('lmc-browser-cookie-reap-');
+        const now = 4_000_000_000;
+        const idleMs = 60 * 60 * 1000;
+
+        const seed = (accountId: string, port: number, lastActivityAt: number) => {
+            const dir = join(lmcHome, 'shared-profiles', accountId);
+            const profileDir = join(dir, 'chrome-profile');
+            mkdirSync(profileDir, { recursive: true });
+            writeFileSync(join(dir, 'browser-instance.json'), JSON.stringify({
+                port,
+                wsEndpoint: `ws://127.0.0.1:${port}/devtools/browser/${accountId}`,
+                profileDir,
+                startedAt: lastActivityAt - 60_000,
+                lastActivityAt,
+            }));
+        };
+        seed('acct_active', 49301, now - 5 * 60 * 1000);
+        seed('acct_idle_push', 49302, now - idleMs - 10_000);
+
+        const events: string[] = [];
+        const livePorts = new Map<number, string>([
+            [49301, 'ws://127.0.0.1:49301/devtools/browser/acct_active'],
+            [49302, 'ws://127.0.0.1:49302/devtools/browser/acct_idle_push'],
+        ]);
+
+        const res = await reapIdleIsolatedBrowsers({
+            lmcHomeDir: lmcHome,
+            idleTimeoutMs: idleMs,
+            now,
+            probePort: async (port) => livePorts.get(port) ?? null,
+            closeViaCdp: async (wsUrl) => {
+                events.push(`close:${wsUrl}`);
+                livePorts.delete(49302);
+                return true;
+            },
+            cookieSyncAuth: { authToken: 'tok_dev', serverUrl: 'https://yulor.test', machineId: 'm1', tokenKind: 'device' },
+            pushCookies: async (opts) => {
+                events.push(`push:${opts.accountId}`);
+                return { ok: true, revision: 1 };
+            },
+        });
+        expect(res.reapedAccountIds).toEqual(['acct_idle_push']);
+        expect(events).toContain('push:acct_active');
+        const pushIdleIdx = events.indexOf('push:acct_idle_push');
+        const closeIdleIdx = events.indexOf('close:ws://127.0.0.1:49302/devtools/browser/acct_idle_push');
+        expect(pushIdleIdx).toBeGreaterThanOrEqual(0);
+        expect(closeIdleIdx).toBeGreaterThan(pushIdleIdx);
     });
 });

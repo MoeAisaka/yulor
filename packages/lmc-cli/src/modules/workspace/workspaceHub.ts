@@ -41,6 +41,7 @@ import {
     type ActiveBrowserHandoffMeta,
     type BrowserHandoffInputAction,
 } from './browserHandoffTools';
+import { resolveBrowserCookieSyncAuth } from '@/daemon/browserCookieSync';
 import {
     commitStagedChanges,
     createGitPullRequest,
@@ -371,7 +372,26 @@ export function createWorkspaceSessionHub(
             } catch {}
             return process.env.LMC_ISOLATED_BROWSER_ACCOUNT_ID || '__owner__';
         },
-        { lmcHomeDir: storageRoot, onUpdate: syncBrowserMeta },
+        {
+            lmcHomeDir: storageRoot,
+            onUpdate: syncBrowserMeta,
+            getCookieSyncAuth: () => resolveBrowserCookieSyncAuth(
+                () => {
+                    if (options.authToken) return options.authToken;
+                    try {
+                        const rt = getSharedRuntime();
+                        if (rt?.token) return rt.token;
+                    } catch {}
+                    return null;
+                },
+                {
+                    lmcHomeDir: storageRoot,
+                    machineId: readMachineId(),
+                    tokenKind: 'session',
+                    disabled: options.isGroupBot === true,
+                },
+            ),
+        },
     );
     const uiActionWaiters: Array<{
         panelId?: string;

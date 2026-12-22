@@ -29,11 +29,21 @@ vi.mock('@/storage/db', () => ({
         lmcDeviceRun: {
             findUnique: async ({ where }: any) => mocks.runs.get(where.sessionId) ?? null,
             findFirst: async ({ where }: any) => {
-                const ids: string[] = where?.requestId?.in ?? [];
-                for (const r of mocks.runs.values()) {
-                    if (r.accountId === where?.accountId && r.requestId && ids.includes(r.requestId)) return r;
+                const ids: string[] | undefined = where?.requestId?.in;
+                if (Array.isArray(ids)) {
+                    for (const r of mocks.runs.values()) {
+                        if (r.accountId === where?.accountId && r.requestId && ids.includes(r.requestId)) return r;
+                    }
+                    return null;
                 }
-                return null;
+                const states: string[] | undefined = where?.state?.in;
+                const machineIds: string[] | undefined = where?.machineId?.in;
+                const matches = Array.from(mocks.runs.values()).filter((r) => (
+                    (!where?.accountId || r.accountId === where.accountId)
+                    && (!Array.isArray(states) || (r.state && states.includes(r.state)))
+                    && (!Array.isArray(machineIds) || machineIds.includes(r.machineId))
+                ));
+                return matches.length > 0 ? matches[matches.length - 1] : null;
             },
         },
         lmcAccessAudit: { create: async ({ data }: any) => { mocks.audits.push(data); return {}; } },
@@ -825,5 +835,68 @@ describe('compute pools v3 HTTP routes: slot binding, multi-pool overview & co_a
         });
         expect(blocked.statusCode).toBe(503);
         expect(blocked.json().code).toBe('cluster_binding_drift_blocked');
+    });
+
+    it('applies soft sticky node affinity to keep member sessions on their last used healthy node while still failing over if degraded', async () => {
+        const a = app();
+        memberPolicyStore.set('member', { clusterAccess: { enabled: true, engines: ['claude'] } }, 'admin');
+        mocks.nodes = [
+            {
+                machineId: 'node1',
+                ownerId: 'admin',
+                name: 'Node 1',
+                platform: 'linux',
+                active: true,
+                lastActiveAt: Date.now(),
+                cliAvailability: { claude: true, codex: true, agy: true },
+                modelCatalogs: {},
+                pools: { claude: { poolId: 'p1', remaining5hPct: 80, remaining7dPct: 80 } },
+                activeRuns: 0,
+                clusterPoolId: 'default',
+            },
+            {
+                machineId: 'node2',
+                ownerId: 'admin',
+                name: 'Node 2',
+                platform: 'win32',
+                active: true,
+                lastActiveAt: Date.now(),
+                cliAvailability: { claude: true, codex: true, agy: true },
+                modelCatalogs: {},
+                pools: { claude: { poolId: 'p1', remaining5hPct: 80, remaining7dPct: 80 } },
+                activeRuns: 0,
+                clusterPoolId: 'default',
+            },
+        ];
+        // Member previously ran on node2 (now inactive) -> next session should softly stick to node2!
+        mocks.runs.set('prev_s', {
+            sessionId: 'prev_s',
+            machineId: 'node2',
+            hostOwnerId: 'admin',
+            accountId: 'member',
+            engine: 'claude',
+            state: 'inactive',
+        });
+        mocks.createRun.mockResolvedValueOnce({ sessionId: 'new_sticky_1' });
+        const first = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('member-web'),
+            payload: { requestId: 'aaaaaaaa-1111-4111-8111-111111111111', engine: 'claude' },
+        });
+        expect(first.statusCode).toBe(200);
+        expect(first.json().machineId).toBe('node2');
+
+        // If node2 goes offline, member transparently fails over to node1.
+        (mocks.nodes[1] as any).active = false;
+        mocks.createRun.mockResolvedValueOnce({ sessionId: 'new_failover_2' });
+        const second = await a.inject({
+            method: 'POST',
+            url: '/v1/lmc/cluster/runs',
+            headers: auth('member-web'),
+            payload: { requestId: 'bbbbbbbb-1111-4111-8111-111111111111', engine: 'claude' },
+        });
+        expect(second.statusCode).toBe(200);
+        expect(second.json().machineId).toBe('node1');
     });
 });

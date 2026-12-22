@@ -486,7 +486,7 @@ describe('rule 4: source framing and model routing', () => {
         await w.turn(group('这个需求什么时候上线？'));
         const [direct, grouped] = w.posted.map((entry) => entry.record);
         expect(direct.role).toBe('user');
-        expect(direct.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: '帮我看下今天的安排', permissionMode: 'yolo', model: 'gemini-4-neon', effort: 'medium', fastMode: true });
+        expect(direct.meta).toEqual({ sentFrom: 'dingtalk-dm', displayText: '帮我看下今天的安排', permissionMode: 'yolo', model: 'gemini-helium', effort: 'medium', fastMode: true });
         expect(direct.content).toEqual({ type: 'text', text: `${BOT_DM_PREFIX}帮我看下今天的安排` });
         expect(direct.content.text.startsWith('[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：')).toBe(true);
         expect(direct.content.text).toContain(`若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。${BOT_COMPLETION_GUARD}\n---\n`);
@@ -522,7 +522,7 @@ describe('rule 4: source framing and model routing', () => {
 
     it('prefers fast models per engine, defaults to medium effort and stays inside the member policy', () => {
         const open = { role: 'member' as const, policy: policyOf(), allowedEngines: ['agy', 'claude', 'codex'] as DingtalkBotEngine[], defaultModel: null, defaultEffort: null };
-        expect(selectBotRouting({ ...open, defaultEngine: 'agy' })).toEqual({ engine: 'agy', model: 'gemini-4-neon', effort: 'medium', fastMode: true });
+        expect(selectBotRouting({ ...open, defaultEngine: 'agy' })).toEqual({ engine: 'agy', model: 'gemini-helium', effort: 'medium', fastMode: true });
         expect(selectBotRouting({ ...open, defaultEngine: 'claude' })).toEqual({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', fastMode: true });
         expect(selectBotRouting({ ...open, defaultEngine: 'codex' })).toEqual({ engine: 'codex', model: 'gpt-6-luna', effort: 'medium', fastMode: true });
         expect(selectBotRouting({ ...open, defaultEngine: null })?.engine).toBe('agy');
@@ -544,7 +544,7 @@ describe('rule 4: source framing and model routing', () => {
         expect(selectBotRouting({ ...open, defaultEngine: 'agy', allowedEngines: ['codex'] })?.engine).toBe('codex');
         expect(selectBotRouting({ ...open, defaultEngine: 'agy', allowedEngines: [] })).toBeNull();
         // Effort: per-model and global limits clamp the default.
-        expect(selectBotRouting({ ...open, defaultEngine: 'agy', policy: restricted({ modelEffortLevels: { agy: { 'gemini-4-neon': ['medium', 'high'] } } }) })).toMatchObject({ model: 'gemini-4-neon', effort: 'medium' });
+        expect(selectBotRouting({ ...open, defaultEngine: 'agy', policy: restricted({ modelEffortLevels: { agy: { 'gemini-helium': ['medium', 'high'] } } }) })).toMatchObject({ model: 'gemini-helium', effort: 'medium' });
         expect(selectBotRouting({ ...open, defaultEngine: 'agy', defaultEffort: 'high', policy: restricted({ allowedEffortLevels: ['low'] }) })?.effort).toBe('low');
         // Fast Mode only when the member may use it.
         expect(selectBotRouting({ ...open, defaultEngine: 'agy', policy: restricted({ allowFastMode: false }) })?.fastMode).toBe(false);
@@ -855,7 +855,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         expect(w.created).toHaveLength(1);
         expect(w.created[0]).toMatchObject({ accountId: 'acct-host-admin', role: 'admin', botContext: { mode: 'group', conversationId: 'cidGROUP0001' }, sharedGroup: true });
         // Routing is the robot's own default, never anything a speaker could choose; Fast Mode stays off.
-        expect(w.created[0].routing).toEqual({ engine: 'agy', model: 'gemini-4-neon', effort: 'medium', fastMode: false });
+        expect(w.created[0].routing).toEqual({ engine: 'agy', model: 'gemini-helium', effort: 'medium', fastMode: false });
         expect(w.posted.map((entry) => [entry.accountId, entry.sessionId])).toEqual([['acct-host-admin', 'sess-1'], ['acct-host-admin', 'sess-1']]);
         expect(w.sessions.get('group:cidGROUP0001')).toMatchObject({ sessionId: 'sess-1', engine: 'agy' });
         expect(w.posted.map((entry) => entry.record.content.text)).toEqual([
@@ -863,7 +863,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
             `${BOT_GROUP_PREFIX}[群成员：Bob] 第二个问题`,
         ]);
         expect(w.posted.map((entry) => entry.strictReview)).toEqual([{ text: '第一个问题', engine: 'agy' }, { text: '第二个问题', engine: 'agy' }]);
-        expect(w.posted[0].record.meta).toEqual({ sentFrom: 'dingtalk-group', displayText: '[群成员：Alice] 第一个问题', model: 'gemini-4-neon', effort: 'medium' });
+        expect(w.posted[0].record.meta).toEqual({ sentFrom: 'dingtalk-group', displayText: '[群成员：Alice] 第一个问题', model: 'gemini-helium', effort: 'medium' });
 
         // While each turn ran, its usage belonged to its own speaker.
         expect(seen).toEqual([
@@ -1018,7 +1018,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
     it('routes a group only by the robot defaults and tags speakers without letting a name fake the framing', () => {
         const all: DingtalkBotEngine[] = ['agy', 'claude', 'codex'];
         expect(selectGroupBotRouting({ availableEngines: all, defaultEngine: 'claude', defaultModel: 'claude-opus-5-5', defaultEffort: 'high' })).toEqual({ engine: 'claude', model: 'claude-opus-5-5', effort: 'high', fastMode: false });
-        expect(selectGroupBotRouting({ availableEngines: all, defaultEngine: null, defaultModel: 'ignored-without-engine', defaultEffort: null })).toEqual({ engine: 'agy', model: 'gemini-4-neon', effort: 'medium', fastMode: false });
+        expect(selectGroupBotRouting({ availableEngines: all, defaultEngine: null, defaultModel: 'ignored-without-engine', defaultEffort: null })).toEqual({ engine: 'agy', model: 'gemini-helium', effort: 'medium', fastMode: false });
         // The configured engine is unavailable: the next one with its own fast model, never the fixed model of another engine.
         expect(selectGroupBotRouting({ availableEngines: ['codex'], defaultEngine: 'claude', defaultModel: 'claude-opus-5-5', defaultEffort: 'xhigh' })).toEqual({ engine: 'codex', model: 'gpt-6-luna', effort: 'medium', fastMode: false });
         expect(selectGroupBotRouting({ availableEngines: [], defaultEngine: 'agy', defaultModel: null, defaultEffort: 'low' })).toBeNull();
@@ -1983,7 +1983,7 @@ describe('default landing session of a single chat (v2.10.53)', () => {
         w.runtime.botDefaultEngine = 'claude';
         w.advance(6_000);
         await w.turn(dm('第二句'));
-        expect(w.posted[1]).toMatchObject({ sessionId: 'sess-1', record: { meta: { model: 'gemini-4-neon' } } });
+        expect(w.posted[1]).toMatchObject({ sessionId: 'sess-1', record: { meta: { model: 'gemini-helium' } } });
         allowedEngines.splice(0, 1);
         w.advance(6_000);
         await w.turn(dm('第三句'));
@@ -2030,6 +2030,7 @@ describe('group sessions keep to one per group (v2.10.53)', () => {
 
 describe('model and effort switching in single chat (v2.10.53)', () => {
     const AGY: BotAllowedModel[] = [
+        { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high'] },
         { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'] },
         { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     ];
@@ -2051,7 +2052,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         const w = chat();
         const list = await w.ask('/model');
         expect(list).toContain('Antigravity');
-        expect(list).toContain('gemini-4-neon（默认）');
+        expect(list).toContain('gemini-helium（默认）');
         expect(list).toContain('- gemini-4-carbon · low / medium / high / xhigh');
         expect(w.catalog.asked[0]).toEqual([w.sender.accountId, 'member', 'agy', undefined]);
 
@@ -2066,13 +2067,13 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
 
         const ambiguous = await w.ask('/model gemini');
         expect(ambiguous).toContain('匹配到多个模型');
-        expect(ambiguous).toContain('gemini-4-neon');
+        expect(ambiguous).toContain('gemini-helium');
         await w.turn(dm('问题二'));
         expect(w.meta().model).toBe('gemini-4-carbon');
 
-        expect(await w.ask('/model reset')).toContain('gemini-4-neon（默认）');
+        expect(await w.ask('/model reset')).toContain('gemini-helium（默认）');
         await w.turn(dm('问题三'));
-        expect(w.meta().model).toBe('gemini-4-neon');
+        expect(w.meta().model).toBe('gemini-helium');
     });
 
     it('keeps the choice with its session, across a restart and a detour', async () => {
@@ -2120,7 +2121,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         expect(w.meta().model).toBe('gemini-4-carbon');
         policy.modelPolicy.workerOnlyModels = { agy: ['gemini-4-carbon'] };
         await w.turn(dm('二'));
-        expect(w.meta().model).toBe('gemini-4-neon');
+        expect(w.meta().model).toBe('gemini-helium');
         await w.attachNative();
         expect(await w.ask('/model haiku')).toContain('claude-haiku-5-5');
         policy.modelPolicy.allowedModels = { claude: ['claude-sonnet-5-5', 'claude-opus-5-5'] };
@@ -2161,7 +2162,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
 
     it('accepts xhigh only where the policy and the model both have it', async () => {
         const w = chat();
-        expect(await w.ask('/effort xhigh')).toContain('gemini-4-neon 不支持 xhigh');
+        expect(await w.ask('/effort xhigh')).toContain('gemini-helium 不支持 xhigh');
         await w.ask('/model carbon');
         expect(await w.ask('/effort xhigh')).toContain('已调整为 xhigh');
         await w.turn(dm('问题'));
@@ -2238,7 +2239,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
     it('leaves plain words alone in a group', async () => {
         const w = chat({ runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] } });
         await w.turn(group('切到 carbon'));
-        expect(w.meta()).toMatchObject({ displayText: '[群成员：Alice] 切到 carbon', model: 'gemini-4-neon' });
+        expect(w.meta()).toMatchObject({ displayText: '[群成员：Alice] 切到 carbon', model: 'gemini-helium' });
     });
 });
 

@@ -2,10 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import {
     ensureIsolatedBrowser,
+    getIsolatedBrowserPaths,
     setIsolatedBrowserHandoffActive,
     touchIsolatedBrowser,
     type IsolatedBrowserInstance,
 } from '@/daemon/sharedBrowserManager';
+import {
+    pushBrowserCookiesToServer,
+    type BrowserCookieSyncAuth,
+} from '@/daemon/browserCookieSync';
 
 export interface ActiveBrowserHandoffMeta {
     id: string;
@@ -589,6 +594,7 @@ export class WorkspaceBrowserHandoffManager {
         private readonly options: {
             lmcHomeDir?: string;
             onUpdate?: (meta: ActiveBrowserHandoffMeta | null) => void;
+            getCookieSyncAuth?: () => BrowserCookieSyncAuth | null;
         } = {},
     ) {
         this.cdp.setEventListener((method, params) => this.handleCdpEvent(method, params));
@@ -742,6 +748,21 @@ export class WorkspaceBrowserHandoffManager {
         this.instanceCheckedAt = 0;
     }
 
+    private async syncCookiesNow(): Promise<void> {
+        const auth = this.options.getCookieSyncAuth?.();
+        if (!auth) return;
+        const accountId = this.getAccountId();
+        const inst = this.instance;
+        if (!inst || inst.accountId !== accountId || !inst.wsEndpoint) return;
+        const { statePath } = getIsolatedBrowserPaths(accountId, this.options.lmcHomeDir);
+        await pushBrowserCookiesToServer({
+            accountId,
+            wsEndpoint: inst.wsEndpoint,
+            statePath,
+            auth,
+        }).catch(() => {});
+    }
+
     private setHandoffLock(active: boolean): void {
         const leaseOpts = { lmcHomeDir: this.options.lmcHomeDir };
         if (active) {
@@ -754,6 +775,7 @@ export class WorkspaceBrowserHandoffManager {
         } else if (this.handoffLockedAccountId) {
             setIsolatedBrowserHandoffActive(this.handoffLockedAccountId, false, leaseOpts);
             this.handoffLockedAccountId = null;
+            void this.syncCookiesNow();
         }
     }
 
@@ -773,7 +795,10 @@ export class WorkspaceBrowserHandoffManager {
             });
             return this.instance;
         }
-        this.instance = await ensureIsolatedBrowser(accountId, { lmcHomeDir: this.options.lmcHomeDir });
+        this.instance = await ensureIsolatedBrowser(accountId, {
+            lmcHomeDir: this.options.lmcHomeDir,
+            cookieSyncAuth: this.options.getCookieSyncAuth?.() ?? undefined,
+        });
         this.instanceCheckedAt = now;
         touchIsolatedBrowser(accountId, {
             lmcHomeDir: this.options.lmcHomeDir,
@@ -1270,6 +1295,9 @@ export class WorkspaceBrowserHandoffManager {
                 title = current.title || title;
             }
         } catch {}
+
+        // Immediately push newly authenticated cookies (including session cookies) to the encrypted vault.
+        await this.syncCookiesNow();
 
         const receipt: BrowserHandoffReceipt = {
             handoffId: this.activeMeta?.id ?? 'browser-main',

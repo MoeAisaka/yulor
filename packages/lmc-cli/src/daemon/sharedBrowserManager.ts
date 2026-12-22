@@ -18,6 +18,12 @@ import {
     applyChromeProfileAntiRiskPreferences,
     resolveHostNetworkBrowserOptions,
 } from './hostNetworkEnv';
+import {
+    markBrowserFreshLaunchPendingPull,
+    pullBrowserCookiesFromServer,
+    pushBrowserCookiesToServer,
+    type BrowserCookieSyncAuth,
+} from './browserCookieSync';
 
 const execFileAsync = promisify(execFile);
 
@@ -51,7 +57,7 @@ interface SharedProfileActivityLease {
 }
 
 const OWNER_BROWSER_KEY = '__owner__';
-const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 20 * 60 * 1000;
+const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_BROWSER_REAP_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_BROWSER_STARTUP_REAP_DELAY_MS = 20_000;
 const DEFAULT_HANDOFF_LEASE_MS = 16 * 60 * 1000; // Covers 900s manual sign-in wait + margin
@@ -370,6 +376,8 @@ export async function reapIdleIsolatedBrowsers(opts: {
     killPid?: (pid: number) => void;
     waitPortDownMs?: number;
     getActiveAccountIds?: () => Set<string> | Iterable<string>;
+    cookieSyncAuth?: BrowserCookieSyncAuth | null;
+    pushCookies?: typeof pushBrowserCookiesToServer;
 } = {}): Promise<{ reapedAccountIds: string[]; cleanedStaleIds: string[] }> {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
     if (idleTimeoutMs <= 0) {
@@ -384,6 +392,22 @@ export async function reapIdleIsolatedBrowsers(opts: {
     const kill = opts.killPid ?? terminateBrowserProcess;
     const waitPortDownMs = opts.waitPortDownMs ?? (usingRealProbe ? 2500 : 0);
     const activeAccounts = opts.getActiveAccountIds ? new Set(opts.getActiveAccountIds()) : null;
+    const cookieSyncAuth = opts.cookieSyncAuth ?? null;
+    const pushCookies = opts.pushCookies ?? pushBrowserCookiesToServer;
+    const syncCookiesBestEffort = async (acctId: string, wsUrl: string, stPath: string): Promise<void> => {
+        if (!cookieSyncAuth) return;
+        try {
+            await pushCookies({
+                accountId: acctId,
+                wsEndpoint: wsUrl,
+                statePath: stPath,
+                auth: cookieSyncAuth,
+                nowMs: now,
+            });
+        } catch (error) {
+            logger.debug(`[sharedBrowserManager] Cookie push skipped for ${acctId}:`, error);
+        }
+    };
 
     const candidates: Array<{ accountId: string; statePath: string; hasStateFile: boolean }> = [];
     const sharedProfilesRoot = join(resolvedLmcHome, 'shared-profiles');
@@ -506,17 +530,14 @@ export async function reapIdleIsolatedBrowsers(opts: {
         // Sessions without auto-wake proxy keep their bound browser alive while the account has
         // an active session on this daemon; auto-wake sessions refresh lastActivityAt on every
         // browser command and transparently relaunch Chrome after idle reaping.
-        if (!supportsAutoWake && activeAccounts && activeAccounts.has(accountId)) {
-            continue;
-        }
-
+        const keepAliveActiveSession = !supportsAutoWake && activeAccounts && activeAccounts.has(accountId);
         const stateLastActive = typeof state.lastActivityAt === 'number'
             ? state.lastActivityAt
             : (typeof state.startedAt === 'number' ? state.startedAt : 0);
         const sharedLastActive = typeof sharedLease?.lastActivityAt === 'number' ? sharedLease.lastActivityAt : 0;
         const lastActive = Math.max(stateLastActive, sharedLastActive);
-        if (lastActive <= 0 || (now - lastActive) < idleTimeoutMs) {
-            if (adoptedFromDevTools && typeof state.port === 'number' && typeof state.wsEndpoint === 'string') {
+        if (keepAliveActiveSession || lastActive <= 0 || (now - lastActive) < idleTimeoutMs) {
+            if (!keepAliveActiveSession && adoptedFromDevTools && typeof state.port === 'number' && typeof state.wsEndpoint === 'string') {
                 writeBrowserStateAtomic(statePath, {
                     port: state.port,
                     wsEndpoint: state.wsEndpoint,
@@ -525,6 +546,13 @@ export async function reapIdleIsolatedBrowsers(opts: {
                     lastActivityAt: lastActive || now,
                     ...(supportsAutoWake ? { supportsAutoWake: true } : {}),
                 });
+            }
+            // Periodically checkpoint changed cookies from live active browsers (hash-deduped).
+            if (cookieSyncAuth && typeof state.port === 'number' && state.port > 0) {
+                const liveActiveWs = await probe(state.port);
+                if (liveActiveWs && (!state.wsEndpoint || liveActiveWs === state.wsEndpoint)) {
+                    await syncCookiesBestEffort(accountId, liveActiveWs, statePath);
+                }
             }
             continue;
         }
@@ -551,6 +579,9 @@ export async function reapIdleIsolatedBrowsers(opts: {
             }
             continue;
         }
+
+        // Flush final cookies (including 24h session cookies) to the encrypted server vault before closing Chrome.
+        await syncCookiesBestEffort(accountId, liveWs, statePath);
 
         let closedCleanly = false;
         if (closeCdp) {
@@ -618,6 +649,7 @@ export function startIsolatedBrowserIdleReaper(opts: {
     intervalMs?: number;
     startupDelayMs?: number;
     getActiveAccountIds?: () => Set<string> | Iterable<string>;
+    cookieSyncAuth?: BrowserCookieSyncAuth | null;
 } = {}): () => void {
     const idleTimeoutMs = resolveIsolatedBrowserIdleTimeoutMs(opts.idleTimeoutMs);
     if (idleTimeoutMs <= 0) return () => {};
@@ -628,6 +660,7 @@ export function startIsolatedBrowserIdleReaper(opts: {
             lmcHomeDir: opts.lmcHomeDir,
             idleTimeoutMs,
             getActiveAccountIds: opts.getActiveAccountIds,
+            cookieSyncAuth: opts.cookieSyncAuth,
         }).catch((error) => {
             logger.debug('[sharedBrowserManager] Idle browser reaper tick error:', error);
         });
@@ -907,7 +940,14 @@ export function buildIsolatedChromeLaunchArgs(opts: {
 
 async function launchIsolatedBrowser(
     accountId: string,
-    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string; supportsAutoWake?: boolean } = {},
+    opts: {
+        lmcHomeDir?: string;
+        hostHomeDir?: string;
+        accountUsername?: string;
+        executablePath?: string;
+        supportsAutoWake?: boolean;
+        cookieSyncAuth?: BrowserCookieSyncAuth | null;
+    } = {},
 ): Promise<IsolatedBrowserInstance> {
     const resolvedLmcHome = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const executable = discoverChromeExecutable(opts.executablePath);
@@ -939,6 +979,15 @@ async function launchIsolatedBrowser(
                         force: opts.supportsAutoWake === true && raw.supportsAutoWake !== true,
                         supportsAutoWake: opts.supportsAutoWake,
                     });
+                    if (opts.cookieSyncAuth) {
+                        await pullBrowserCookiesFromServer({
+                            accountId,
+                            wsEndpoint: ws,
+                            statePath,
+                            auth: opts.cookieSyncAuth,
+                            isFreshLaunch: false,
+                        }).catch(() => {});
+                    }
                     return {
                         accountId,
                         port: raw.port,
@@ -981,6 +1030,15 @@ async function launchIsolatedBrowser(
             };
             writeBrowserStateAtomic(statePath, recoveredState);
             writeSharedProfileActivity(statePath, profileDir, resolvedLmcHome, recoveredState);
+            if (opts.cookieSyncAuth) {
+                await pullBrowserCookiesFromServer({
+                    accountId,
+                    wsEndpoint: ws,
+                    statePath,
+                    auth: opts.cookieSyncAuth,
+                    isFreshLaunch: false,
+                }).catch(() => {});
+            }
             logger.debug(`[sharedBrowserManager] Recovered existing isolated browser for ${accountId} on 127.0.0.1:${candidatePort}`);
             return {
                 accountId,
@@ -1048,6 +1106,22 @@ async function launchIsolatedBrowser(
     writeBrowserStateAtomic(statePath, state);
     writeSharedProfileActivity(statePath, profileDir, resolvedLmcHome, state);
 
+    // Always mark fresh launch pending initial pull so a failed/unauthenticated pull can never tombstone session cookies.
+    try {
+        markBrowserFreshLaunchPendingPull(statePath);
+    } catch {
+        // Non-fatal.
+    }
+    if (opts.cookieSyncAuth) {
+        await pullBrowserCookiesFromServer({
+            accountId,
+            wsEndpoint,
+            statePath,
+            auth: opts.cookieSyncAuth,
+            isFreshLaunch: true,
+        }).catch(() => {});
+    }
+
     logger.debug(`[sharedBrowserManager] Isolated browser ready for ${accountId} on 127.0.0.1:${port}`);
     return {
         accountId,
@@ -1065,7 +1139,14 @@ async function launchIsolatedBrowser(
  */
 export async function ensureIsolatedBrowser(
     accountId: string,
-    opts: { lmcHomeDir?: string; hostHomeDir?: string; accountUsername?: string; executablePath?: string; supportsAutoWake?: boolean } = {},
+    opts: {
+        lmcHomeDir?: string;
+        hostHomeDir?: string;
+        accountUsername?: string;
+        executablePath?: string;
+        supportsAutoWake?: boolean;
+        cookieSyncAuth?: BrowserCookieSyncAuth | null;
+    } = {},
 ): Promise<IsolatedBrowserInstance> {
     const key = `${resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir)}::${accountId}`;
     const existing = inFlightLaunches.get(key);

@@ -52,6 +52,7 @@ import {
     ensureIsolatedBrowser,
     touchIsolatedBrowser,
 } from './sharedBrowserManager';
+import { resolveBrowserCookieSyncAuth } from './browserCookieSync';
 import { discoverHostDesktopMcpServer } from './sharedDesktopManager';
 import {
     createMarketplaceInvocationReporter,
@@ -2741,6 +2742,11 @@ export async function startSharedAccountPolicyRuntime(
             }
             if (lazyIsolatedBrowser && req.method === 'GET' && scopedBrowserJson && safeTokenEqual(scopedBrowserJson[1], browserHttpToken)) {
                 const browserCfg = lazyIsolatedBrowser;
+                const cookieSyncAuth = resolveBrowserCookieSyncAuth(opts.getAuthToken, {
+                    lmcHomeDir: browserCfg.lmcHomeDir,
+                    tokenKind: 'session',
+                    disabled: opts.marketplaceBundle?.groupSafeOnly === true,
+                });
                 void (async () => {
                     const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
                         lmcHomeDir: browserCfg.lmcHomeDir,
@@ -2748,6 +2754,7 @@ export async function startSharedAccountPolicyRuntime(
                         accountUsername: browserCfg.accountUsername,
                         executablePath: browserCfg.executablePath,
                         supportsAutoWake: true,
+                        cookieSyncAuth,
                     });
                     activeBrowserPort = inst.port;
                     touchIsolatedBrowser(browserCfg.accountId, {
@@ -2893,9 +2900,15 @@ export async function startSharedAccountPolicyRuntime(
         void (async () => {
         let targetPort = activeBrowserPort;
         if (lazyBrowserRoute) {
+            const cookieSyncAuth = resolveBrowserCookieSyncAuth(opts.getAuthToken, {
+                lmcHomeDir: browserCfg.lmcHomeDir,
+                tokenKind: 'session',
+                disabled: opts.marketplaceBundle?.groupSafeOnly === true,
+            });
             const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
                 lmcHomeDir: browserCfg.lmcHomeDir, hostHomeDir: browserCfg.hostHomeDir,
-                accountUsername: browserCfg.accountUsername, executablePath: browserCfg.executablePath, supportsAutoWake: true,
+                accountUsername: browserCfg.accountUsername, executablePath: browserCfg.executablePath,
+                supportsAutoWake: true, cookieSyncAuth,
             });
             if (stopped || clientSocket.destroyed) { cleanupPreConnect(); return; }
             targetPort = inst.port;

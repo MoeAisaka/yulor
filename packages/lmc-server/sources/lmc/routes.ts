@@ -23,6 +23,7 @@ import { collectRegisteredAgentHostTargets, resolveAllowedPersonalPrivateIps } f
 import { clusterStore } from './access/clusterStore';
 import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
+import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
@@ -152,6 +153,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);
     registerClusterRoutes(app, accessDeps);
+    registerBrowserCookieRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return {
+                id: acct.id,
+                role: multiAccountEnabled() ? acct.role : 'admin',
+                enabled: acct.enabled,
+            };
+        },
+    });
     registerMissionRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),

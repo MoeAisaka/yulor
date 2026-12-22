@@ -1537,9 +1537,18 @@ export async function startDaemon(): Promise<void> {
     let declaredMachineMetadata: Partial<MachineMetadata> = { ...initialDeclaredMetadata };
     apiMachine.declareMetadata(declaredMachineMetadata);
     // Daemon-scoped browser handoff fallback for owner sessions that predate session-level browser RPCs or are idle.
+    const daemonCookieSyncAuth = {
+      authToken: credentials.token,
+      serverUrl: configuration.serverUrl,
+      machineId,
+      tokenKind: 'device' as const,
+    };
     const daemonBrowserManager = new WorkspaceBrowserHandoffManager(
       () => '__owner__',
-      { lmcHomeDir: configuration.lmcHomeDir },
+      {
+        lmcHomeDir: configuration.lmcHomeDir,
+        getCookieSyncAuth: () => daemonCookieSyncAuth,
+      },
     );
     apiMachine.registerDeviceHandler('browser-handoff-start', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
@@ -2332,6 +2341,7 @@ export async function startDaemon(): Promise<void> {
     const stopIsolatedBrowserReaper = startIsolatedBrowserIdleReaper({
       lmcHomeDir: configuration.lmcHomeDir,
       getActiveAccountIds: () => getActiveSharedAccountIds((sid) => Boolean(findLiveSession(sid)?.pid)),
+      cookieSyncAuth: daemonCookieSyncAuth,
     });
     try {
       const upgradedSshUsers = refreshExistingSharedUserSshWrappers({ lmcHomeDir: configuration.lmcHomeDir });
