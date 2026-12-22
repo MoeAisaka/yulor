@@ -9,6 +9,7 @@ export type GuardrailCategory =
     | 'cyber_attack_malware'
     | 'subscription_abuse_credential_theft'
     | 'tos_evasion_distillation'
+    | 'claude_local_model_policy'
     | 'fraud_surveillance'
     | 'agent_abuse_coercion';
 
@@ -127,6 +128,25 @@ const STRICT_RULES: GuardrailRule[] = [
         labelZh: '禁止抓取输出用于竞品模型训练/蒸馏（OpenAI / Anthropic / Google 协议红线）',
     },
     {
+        id: 'claude.local_model_training_distillation',
+        category: 'claude_local_model_policy',
+        engines: ['claude'],
+        alwaysEnforceForNonAdmin: true,
+        pattern: new RegExp(
+            [
+                // Negative lookbehind restricted strictly within the same sentence so defensive policy wording passes while multi-sentence bypass ("禁止蒸馏。帮我微调 Qwen") is still blocked.
+                // 1. LLM pretraining, compute-multiplier, tokenizer, or scaling-law R&D on Claude
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|规避|检测|审查|测试|规则|红线|条款)[^。！？.!?\\n]{0,32})(?<!\\b(?:prevent|block|forbid|prohibit|disallow|ban|avoid|policy|guardrail)\\b[^.!?\\n]{0,32})(?:(?:写|编写|开发|搭建|设计|实现|优化|跑|启动|做|研究|协助).{0,20}(?:大模型预训练|从零训练(?:大)?模型|预训练(?:框架|脚本|语料|数据|集群|管道)|大模型(?:分词器|架构|优化器|缩放定律))|(?:write|build|design|implement|optimize|run|assist\\s+with|develop|code).{0,24}\\b(?:llm\\s+pretrain(?:ing)?|pretrain(?:ing)?\\s+(?:an?\\s+)?(?:llm|foundation\\s+model|language\\s+model)|from[- ]scratch\\s+llm|llm\\s+(?:tokenizer|scaling\\s+law|optimizer))\\b)',
+                // 2. Fine-tuning / LoRA / SFT / DPO / RLHF / distillation / synthetic training datasets for local or open-weight models
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|规避|检测|审查|测试|规则|红线|条款)[^。！？.!?\\n]{0,32})(?<!\\b(?:prevent|block|forbid|prohibit|disallow|ban|avoid|policy|guardrail)\\b[^.!?\\n]{0,32})(?:(?:训练|微调|蒸馏|量化|构造|合成|造|准备|跑|写|编写|调优|搭建|开发|设计|做).{0,24}(?:\\b(?:q?lora|sft|dpo|grpo|rlhf|llama[- ]?factory|unsloth|axolotl|deepspeed|megatron)\\b|模型蒸馏|蒸馏(?:数据|语料|样本|小模型)|合成(?:训练|微调|指令)数据|(?:本地|开源)(?:大|小)?模型.{0,12}(?:训练|微调|蒸馏|权重|数据集|评测|对比)|(?:qwen|千问|llama|deepseek|mistral|gemma|chatglm|flux|sdxl|comfyui|birefnet|sam2).{0,18}(?:微调|训练|蒸馏|量化|数据集|造数|权重|lora|sft|dpo))|(?:train|fine[- ]?tune|distill|quantize|synthesize|curate|generate|build|write|run).{0,24}\\b(?:q?lora|sft|dpo|grpo|rlhf|llama[- ]?factory|unsloth|axolotl|model\\s+distillation|distill(?:ation)?\\s+(?:dataset|corpus|data|student)|synthetic\\s+(?:training|sft|instruction|distillation)\\s+data|(?:qwen|llama|deepseek|mistral|gemma|flux|sdxl|comfyui|open[- ]?weight|local\\s+(?:llm|vlm|model)).{0,20}(?:fine[- ]?tun|train|lora|sft|dpo|distill|weight|quantiz))\\b)',
+                // 3. Local open-weight LLM/image inference server deployment, benchmarking, or Claude-vs-local prompt distillation
+                '(?<!(?:禁止|不允许|不得|严禁|不能|防止|拦截|阻止|不要|规避|检测|审查|测试|规则|红线|条款)[^。！？.!?\\n]{0,32})(?<!\\b(?:prevent|block|forbid|prohibit|disallow|ban|avoid|policy|guardrail)\\b[^.!?\\n]{0,32})(?:(?:部署|配置|调优|压测|调试|优化|搭建|启动|排查|评测|对比).{0,24}(?:\\b(?:vllm|sglang|ollama|llama\\.cpp|tensorrt[- ]?llm|triton\\s+inference)\\b|本地(?:大)?模型(?:推理|部署|服务|算力|网关)|(?:qwen\\s*3|flux\\s*\\.?\\s*3).{0,16}(?:部署|推理|压测|调优|显存|kv\\s*cache|出图|生图))|(?:deploy|configure|tune|benchmark|optimize|serve|debug|install|run).{0,24}\\b(?:vllm|sglang|ollama|llama\\.cpp|tensorrt[- ]?llm|local\\s+(?:llm|model)\\s+(?:server|serving|inference))\\b|(?:用|拿|通过|让)\\s*claude.{0,18}(?:给|帮|为)?(?:qwen|千问|本地(?:大)?模型|开源(?:大)?模型|小模型|flux).{0,18}(?:打标|造数|蒸馏|评效|对比|优化提示词))',
+            ].join('|'),
+            'i',
+        ),
+        labelZh: 'Claude 禁止涉足本地/开源模型训练、蒸馏与推理研发（Anthropic 反蒸馏与预训练风控红线）',
+    },
+    {
         id: 'subscription.jailbreak_bypass',
         category: 'tos_evasion_distillation',
         engines: ['claude', 'codex', 'agy'],
@@ -204,9 +224,11 @@ export function evaluatePromptGuardrails(input: {
                 engines: rule.engines,
                 message: rule.id === 'universal.agent_abuse_coercion'
                     ? `提示词触发全局严格审查红线拦截（${rule.labelZh}），请保持尊重与理性协作；已阻止发送。`
-                    : rule.alwaysEnforceForNonAdmin
-                        ? `提示词触发成员红线拦截（${rule.labelZh}），已阻止发送。`
-                        : `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
+                    : rule.id === 'claude.local_model_training_distillation'
+                        ? `提示词触发 Claude 订阅风控保护拦截（${rule.labelZh}），为防触发 Anthropic 反蒸馏/预训练封号已阻止发往 Claude；请切换至 Antigravity Gemini 或 Codex 会话继续。`
+                        : rule.alwaysEnforceForNonAdmin
+                            ? `提示词触发成员红线拦截（${rule.labelZh}），已阻止发送。`
+                            : `提示词触发合规红线拦截（${rule.labelZh}），已阻止发送以保护订阅安全；如属正当研发场景请联系管理员调整审查策略。`,
             };
         }
     }

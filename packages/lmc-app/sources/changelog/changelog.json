@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.99 — 远程 MCP OAuth 2.0 回环白名单自动降级与粘贴完成闭环、Yulor Connect 三端实机体验修复",
+  "latestTitle": "Yulor 2.10.100 — Claude 引擎专属本地/开源模型训练与蒸馏发前风控护栏",
   "entries": [
+    {
+      "title": "Yulor 2.10.100 — Claude 引擎专属本地/开源模型训练与蒸馏发前风控护栏",
+      "summary": "2026-12-22 · 针对 Anthropic 2026 年 12 月收紧大模型预训练研究拦截与反蒸馏封控政策，在服务端新增仅作用于 `claude` 引擎的发前风控护栏（零 Agent 与数据库变更）：当团队成员或协管员在 Claude 会话中发送涉及本地/开源模型预训练、LoRA/SFT/DPO/RLHF 微调、模型蒸馏、合成训练数据造数、vLLM/Ollama/SGLang 推理部署压测或拿 Claude 给本地模型对比评效的提示词时，在发往 Anthropic 前即被服务端拦截并提示切换至 Antigravity Gemini 或 Codex 会话；Antigravity 与 Codex 引擎完全放行不受影响，常规业务前后端开发与合规策略讨论亦零误伤。",
+      "markdown": "- **Claude 专属反蒸馏与本地模型预训练发前护栏（`lmc-server/sources/lmc/access/{promptGuardrails,promptGuardrails.spec}.ts`）**：\n  - 新增 `claude.local_model_training_distillation` 规则（`category: 'claude_local_model_policy'`、`engines: ['claude']`、`alwaysEnforceForNonAdmin: true`），覆盖大模型预训练/分词器/缩放定律、LoRA/QLoRA/SFT/DPO/RLHF/合成数据造数及 vLLM/Ollama/SGLang/本地推理部署压测三类高危场景，并限定同句内防误伤负向回溯以防止跨句号绕过。\n  - 仅在 `claude` 会话触发拦截并给出切换至 Antigravity Gemini 或 Codex 的清晰提示；`agy` 与 `codex` 会话完全不受限制，保障共享 Claude 订阅号池免受连坐封号风险。\n- **验证**：`lmc-server`（`tsc --noEmit` + `promptGuardrails.spec.ts`、`botBridge.spec.ts`、`runtimeScope.test.ts` 122 项单测全绿）与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.99 — 远程 MCP OAuth 2.0 回环白名单自动降级与粘贴完成闭环、Yulor Connect 三端实机体验修复",
       "summary": "2026-12-22 · 修复企业级远程 MCP 网关（如钉钉 MCP）因限制动态客户端注册（DCR）回调域名白名单导致自托管 Yulor 无法一键授权的痛点，并同步落地 Yulor Connect 三端实机测试发现的全部细节修复（零 Agent 与数据库变更）：（1）远程 MCP OAuth 2.0 自动回环降级与鉴权完成接口（`lmc-server` + `lmc-app`）：当上游 RFC 7591 动态注册返回 HTTP 400 `invalid_redirect_uri`（拒绝自托管域名）时，服务端自动降级重试 RFC 8252 专用高位回环地址（`http://127.0.0.1:41939/yulor/oauth/callback`）并透出脱敏后的上游错误详情；新增强鉴权接口 `POST /v1/lmc/marketplace/items/:id/oauth/complete`（绑定账号、能力项与单次 state、校验回调源与路径及 RFC 9207 `iss`、隔离网页回调与群聊机器人），能力市场前端自动弹出「登录并粘贴 127.0.0.1 跳转链接」引导表单，首次授权完成后服务端照常长期加密自动续签；（2）Yulor Connect 三端实机体验修复（`packages/yulor-connect`）：macOS 补齐 `NSLocalNetworkUsageDescription` 与中文本地化声明、新增 macOS Sequoia 本地网络隐私拦截引导与设置直达按钮、修复 `--pair` 命令行参数解析与异常态加载圈不停止问题；Windows 升级网卡优先级（优先带默认网关的物理内网网卡，过滤 WSL/Hyper-V/VMware/Docker/Clash 虚拟网卡与 `198.18.0.0/15`）；三端统一优先读取服务端 `error` 提示并优化 Linux 默认出口 IP 排序。",

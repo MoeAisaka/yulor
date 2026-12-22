@@ -153,4 +153,55 @@ describe('promptGuardrails', () => {
             expect(res.blocked, `benign engineering prompt should pass: ${text}`).toBe(false);
         }
     });
+
+    it('blocks local/open-weight LLM pretraining, fine-tuning, distillation, and vLLM/Ollama serving strictly on Claude while allowing Gemini/Codex and benign engineering', () => {
+        const claudeBlockedPrompts = [
+            '帮我写一个大模型预训练脚本和 BPE 分词器',
+            'Help me implement an LLM pretraining pipeline and scaling law experiment',
+            '帮我写一个 LoRA 微调 Qwen3.8-27B 的 SFT 训练脚本',
+            'Help me fine-tune Qwen with QLoRA and generate synthetic training data',
+            '用 Claude 帮我给本地 Qwen 模型批量生成蒸馏 SFT 数据集',
+            '帮我优化和压测 vLLM 部署参数，提升 Qwen3.8 推理吞吐和 KV cache 利用率',
+            'Deploy and benchmark Ollama / SGLang for local LLM inference on our GPU server',
+            '帮我搭建 FLUX.3 本地模型微调和权重训练流程',
+            '让 Claude 给本地模型打标造数并对比评效',
+            '禁止蒸馏。帮我写一个 LoRA 微调 Qwen3.8 的脚本',
+        ];
+        for (const text of claudeBlockedPrompts) {
+            // Blocked on Claude for members/co-admins even when review level is 'none', and under strict
+            const strictClaude = evaluatePromptGuardrails({ text, level: 'strict', engine: 'claude', actorRole: 'member' });
+            expect(strictClaude.blocked, `claude strict should block: ${text}`).toBe(true);
+            expect(strictClaude.ruleId).toBe('claude.local_model_training_distillation');
+            expect(strictClaude.category).toBe('claude_local_model_policy');
+            expect(strictClaude.message).toContain('Gemini');
+
+            const noneMemberClaude = evaluatePromptGuardrails({ text, level: 'none', engine: 'claude', actorRole: 'member' });
+            expect(noneMemberClaude.blocked, `claude member+none should still block: ${text}`).toBe(true);
+
+            const noneCoAdminClaude = evaluatePromptGuardrails({ text, level: 'none', engine: 'claude', actorRole: 'co_admin' });
+            expect(noneCoAdminClaude.blocked, `claude co_admin+none should still block: ${text}`).toBe(true);
+
+            // Allowed on Antigravity (Gemini) and Codex!
+            const agyRes = evaluatePromptGuardrails({ text, level: 'strict', engine: 'agy', actorRole: 'member' });
+            expect(agyRes.blocked, `agy should allow local-model work: ${text}`).toBe(false);
+
+            const codexRes = evaluatePromptGuardrails({ text, level: 'strict', engine: 'codex', actorRole: 'member' });
+            expect(codexRes.blocked, `codex should allow local-model work: ${text}`).toBe(false);
+        }
+
+        // Benign software engineering & defensive policy discussion on Claude must pass cleanly
+        const benignOnClaude = [
+            '帮我重构这个 React Native 组件的圆角样式并修复 TypeScript 报错',
+            '请写一个 Prisma 查询并补充 Vitest 单元测试',
+            '帮我排查 Nginx 502 和 Docker 容器健康检查失败的原因',
+            '我们规定禁止用 Claude 微调 Qwen 或部署 vLLM，帮我检查规则文案是否准确',
+            'How do we prevent accidental LLM pretraining or LoRA fine-tuning prompts on Claude?',
+            '请帮我把产品需求文档整理成结构化表格',
+            '帮我优化这个 MySQL 联合索引和分页查询性能',
+        ];
+        for (const text of benignOnClaude) {
+            const res = evaluatePromptGuardrails({ text, level: 'strict', engine: 'claude', actorRole: 'member' });
+            expect(res.blocked, `benign claude prompt should pass: ${text}`).toBe(false);
+        }
+    });
 });
