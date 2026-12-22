@@ -33,7 +33,8 @@ import * as Clipboard from 'expo-clipboard';
 import { MermaidRenderer } from './MermaidRenderer';
 import { MathBlock, MathInline } from './MathRenderer';
 import { InteractiveBlock } from './InteractiveBlock';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { MarkdownViewTableOverlay, tableOverlayCopy } from './MarkdownViewTableOverlay';
 import { isHttpMarkdownLink, parseFileReference } from './linkUtils';
 import { chooseSessionFile } from '@/utils/lmc/sessionFileActions';
 import { openFileReference } from '@/utils/lmc/openFileReference';
@@ -514,6 +515,9 @@ function RenderNumberedListBlock(props: { items: MarkdownNumberedListItem[], ses
 
 function RenderCodeBlock(props: { content: string, language: string | null, first: boolean, last: boolean, selectable: boolean }) {
     const [copied, setCopied] = React.useState(false);
+    const [wrap, setWrap] = React.useState(false);
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const wrapLabel = zh ? '自动换行' : 'Wrap lines';
     const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const { theme } = useUnistyles();
 
@@ -539,10 +543,23 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
             style={[style.codeBlock, props.first && style.first, props.last && style.last]}
         >
             <View {...{ dataSet: { lmcCodeHeader: 'true' } }} style={style.codeHeader}>
-                <Text selectable={false} style={style.codeLanguage}>
-                    {props.language ? props.language.toLowerCase() : 'code'}
-                </Text>
-                <View {...{ dataSet: { imageExportIgnore: 'true' } }}>
+                <View style={style.codeTitle}>
+                    <Ionicons accessible={false} name="code-slash-outline" size={14} color={theme.colors.textSecondary} />
+                    <Text selectable={false} numberOfLines={1} style={style.codeLanguage}>
+                        {props.language ? props.language.toLowerCase() : zh ? '纯文本' : 'Plain text'}
+                    </Text>
+                </View>
+                <View {...{ dataSet: { imageExportIgnore: 'true' } }} style={style.codeActions}>
+                    <Pressable
+                        testID="markdown-code-wrap"
+                        accessibilityRole="button"
+                        accessibilityLabel={wrapLabel}
+                        accessibilityState={{ selected: wrap }}
+                        style={({ pressed }) => [style.copyButton, wrap && style.wrapButtonOn, pressed && { opacity: 0.72 }]}
+                        onPress={() => setWrap((value) => !value)}
+                    >
+                        <Ionicons accessible={false} name="return-down-back-outline" size={14} color={wrap ? theme.colors.text : theme.colors.textSecondary} />
+                    </Pressable>
                     <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t('common.copy')}
@@ -561,17 +578,23 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
                     </Pressable>
                 </View>
             </View>
-            <HorizontalScrollView
-                contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 14 }}
-            >
-                <View {...{ dataSet: { lmcCodeBody: 'true' } }}>
-                    <SimpleSyntaxHighlighter
-                        code={props.content}
-                        language={props.language}
-                        selectable={props.selectable}
-                    />
+            {wrap ? (
+                <View testID="markdown-code-wrapped" {...{ dataSet: { lmcCodeBody: 'true' } }} style={style.codeWrapped}>
+                    <SimpleSyntaxHighlighter code={props.content} language={props.language} selectable={props.selectable} />
                 </View>
-            </HorizontalScrollView>
+            ) : (
+                <HorizontalScrollView
+                    contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 14 }}
+                >
+                    <View {...{ dataSet: { lmcCodeBody: 'true' } }}>
+                        <SimpleSyntaxHighlighter
+                            code={props.content}
+                            language={props.language}
+                            selectable={props.selectable}
+                        />
+                    </View>
+                </HorizontalScrollView>
+            )}
         </View>
     );
 }
@@ -805,6 +828,73 @@ function textAlignForColumn(align: TableColumnAlignment | undefined): 'left' | '
     return align ?? 'left';
 }
 
+function TableGrid(props: {
+    headers: MarkdownSpan[][],
+    rows: MarkdownSpan[][][],
+    alignments?: TableColumnAlignment[],
+    onLinkPress: (url: string) => void,
+    selectable: boolean,
+    columnWidths: number[],
+}) {
+    const { columnWidths } = props;
+    const isLastRow = (rowIndex: number) => rowIndex === props.rows.length - 1;
+    return (
+    <View>
+        <View {...{ dataSet: { lmcTableRow: 'header' } }} style={[style.tableRow, style.tableHeaderRow]}>
+            {props.headers.map((header, colIndex) => {
+                const colAlign = props.alignments?.[colIndex];
+                return (
+                    <View
+                        key={`header-${colIndex}`}
+                        {...{ dataSet: { lmcTableCell: 'th' } }}
+                        style={[
+                            style.tableCell,
+                            style.tableHeaderCell,
+                            { width: columnWidths[colIndex], alignItems: alignItemsForColumn(colAlign) },
+                        ]}
+                    >
+                        <Text style={[style.tableHeaderText, { textAlign: textAlignForColumn(colAlign) }]}>
+                            <RenderSpans spans={header} baseStyle={style.tableHeaderText} onLinkPress={props.onLinkPress} selectable={props.selectable} />
+                        </Text>
+                    </View>
+                );
+            })}
+        </View>
+        {props.rows.map((row, rowIndex) => (
+            <View
+                key={`row-${rowIndex}`}
+                {...{ dataSet: { lmcTableRow: rowIndex % 2 === 1 ? 'odd' : 'even' } }}
+                style={[style.tableRow, !isLastRow(rowIndex) && style.tableRowBorderBottom]}
+            >
+                {props.headers.map((_, colIndex) => {
+                    const colAlign = props.alignments?.[colIndex];
+                    return (
+                        <View
+                            key={`cell-${rowIndex}-${colIndex}`}
+                            {...{ dataSet: { lmcTableCell: 'td' } }}
+                            style={[
+                                style.tableCell,
+                                { width: columnWidths[colIndex], alignItems: alignItemsForColumn(colAlign) },
+                                ]}
+                        >
+                            <Text style={[style.tableCellText, { textAlign: textAlignForColumn(colAlign) }]}>
+                                <RenderSpans spans={row[colIndex] ?? []} baseStyle={style.tableCellText} onLinkPress={props.onLinkPress} selectable={props.selectable} />
+                            </Text>
+                        </View>
+                    );
+                })}
+            </View>
+        ))}
+    </View>
+    );
+}
+
+const TABLE_OVERLAY_MIN_COLUMN = 112;
+
+function tableCharLengths(headers: MarkdownSpan[][], rows: MarkdownSpan[][][]): number[] {
+    return headers.map((header, c) => rows.reduce((width, row) => Math.max(width, spansLength(row[c] ?? [])), spansLength(header ?? [])));
+}
+
 function RenderTableBlock(props: {
     headers: MarkdownSpan[][],
     rows: MarkdownSpan[][][],
@@ -814,24 +904,10 @@ function RenderTableBlock(props: {
     first: boolean,
     last: boolean
 }) {
-    const columnCount = props.headers.length;
-    const rowCount = props.rows.length;
-    const isLastCol = (colIndex: number) => colIndex === columnCount - 1;
-    const isLastRow = (rowIndex: number) => rowIndex === rowCount - 1;
     const [containerWidth, setContainerWidth] = React.useState(0);
+    const [expanded, setExpanded] = React.useState(false);
 
-    const charLengths = React.useMemo(() => {
-        const widths = new Array<number>(columnCount).fill(0);
-        for (let c = 0; c < columnCount; c++) {
-            widths[c] = Math.max(widths[c], spansLength(props.headers[c] ?? []));
-        }
-        for (const row of props.rows) {
-            for (let c = 0; c < columnCount; c++) {
-                widths[c] = Math.max(widths[c], spansLength(row[c] ?? []));
-            }
-        }
-        return widths;
-    }, [props.headers, props.rows, columnCount]);
+    const charLengths = React.useMemo(() => tableCharLengths(props.headers, props.rows), [props.headers, props.rows]);
 
     const columnWidths = React.useMemo(
         () => computeAdaptiveTableColumnWidths(charLengths, containerWidth),
@@ -848,6 +924,10 @@ function RenderTableBlock(props: {
     }, []);
 
     const actions = useTableActions(props.headers, props.rows);
+    const items: CopyAction[] = Platform.OS === 'web'
+        ? [...actions.items, { key: 'expand', label: tableOverlayCopy().expand, state: null, run: () => setExpanded(true) }]
+        : actions.items;
+    const close = React.useCallback(() => setExpanded(false), []);
 
     return (
         <View
@@ -861,58 +941,28 @@ function RenderTableBlock(props: {
                 showsHorizontalScrollIndicator={needsHorizontalScroll}
                 style={[{ flexGrow: 0 }, Platform.OS === 'web' && ({ overflowX: needsHorizontalScroll ? 'auto' : 'hidden' } as any)]}
             >
-                <View>
-                    <View {...{ dataSet: { lmcTableRow: 'header' } }} style={[style.tableRow, style.tableHeaderRow]}>
-                        {props.headers.map((header, colIndex) => {
-                            const colAlign = props.alignments?.[colIndex];
-                            return (
-                                <View
-                                    key={`header-${colIndex}`}
-                                    {...{ dataSet: { lmcTableCell: 'th' } }}
-                                    style={[
-                                        style.tableCell,
-                                        style.tableHeaderCell,
-                                        { width: columnWidths[colIndex], alignItems: alignItemsForColumn(colAlign) },
-                                        !isLastCol(colIndex) && style.tableCellBorderRight,
-                                    ]}
-                                >
-                                    <Text style={[style.tableHeaderText, { textAlign: textAlignForColumn(colAlign) }]}>
-                                        <RenderSpans spans={header} baseStyle={style.tableHeaderText} onLinkPress={props.onLinkPress} selectable={props.selectable} />
-                                    </Text>
-                                </View>
-                            );
-                        })}
-                    </View>
-                    {props.rows.map((row, rowIndex) => (
-                        <View
-                            key={`row-${rowIndex}`}
-                            {...{ dataSet: { lmcTableRow: rowIndex % 2 === 1 ? 'odd' : 'even' } }}
-                            style={[style.tableRow, !isLastRow(rowIndex) && style.tableRowBorderBottom]}
-                        >
-                            {props.headers.map((_, colIndex) => {
-                                const colAlign = props.alignments?.[colIndex];
-                                return (
-                                    <View
-                                        key={`cell-${rowIndex}-${colIndex}`}
-                                        {...{ dataSet: { lmcTableCell: 'td' } }}
-                                        style={[
-                                            style.tableCell,
-                                            { width: columnWidths[colIndex], alignItems: alignItemsForColumn(colAlign) },
-                                            !isLastCol(colIndex) && style.tableCellBorderRight,
-                                        ]}
-                                    >
-                                        <Text style={[style.tableCellText, { textAlign: textAlignForColumn(colAlign) }]}>
-                                            <RenderSpans spans={row[colIndex] ?? []} baseStyle={style.tableCellText} onLinkPress={props.onLinkPress} selectable={props.selectable} />
-                                        </Text>
-                                    </View>
-                                );
-                            })}
-                        </View>
-                    ))}
-                </View>
+                <TableGrid {...props} columnWidths={columnWidths} />
             </HorizontalScrollView>
         </View>
-        {actions.shown && <CopyActionBar items={actions.items} touch={actions.touch} />}
+        {actions.shown && <CopyActionBar items={items} touch={actions.touch} />}
+        {expanded && (
+            <MarkdownViewTableOverlay onClose={close} copy={actions.items[0]}>
+                {(width) => {
+                    // Scroll sideways before squeezing columns until short words break.
+                    const widths = computeAdaptiveTableColumnWidths(charLengths, width).map((column) => Math.max(column, TABLE_OVERLAY_MIN_COLUMN));
+                    return (
+                        <View style={style.tableContainer}>
+                            <HorizontalScrollView
+                                showsHorizontalScrollIndicator={tableNeedsHorizontalScroll(widths, width)}
+                                style={[{ flexGrow: 0 }, Platform.OS === 'web' && ({ overflowX: 'auto' } as any)]}
+                            >
+                                <TableGrid {...props} columnWidths={widths} />
+                            </HorizontalScrollView>
+                        </View>
+                    );
+                }}
+            </MarkdownViewTableOverlay>
+        )}
         </View>
     );
 }
@@ -1278,6 +1328,26 @@ const style = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.divider,
         backgroundColor: theme.colors.surfaceHigh,
     },
+    codeTitle: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    codeActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        flexShrink: 0,
+    },
+    codeWrapped: {
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+    },
+    wrapButtonOn: {
+        backgroundColor: theme.colors.surfaceHighest,
+    },
     codeLanguage: {
         ...Typography.mono(),
         color: theme.colors.textSecondary,
@@ -1507,10 +1577,6 @@ const style = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
         flexShrink: 0,
         overflow: 'hidden',
-    },
-    tableCellBorderRight: {
-        borderRightWidth: 1,
-        borderRightColor: theme.colors.divider,
     },
     tableHeaderCell: {
         backgroundColor: theme.colors.surfaceHigh,

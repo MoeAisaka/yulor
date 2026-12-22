@@ -101,6 +101,7 @@ function lazyPane<P extends object>(loader: PaneLoader<P>): React.ComponentType<
 }
 
 const loaders = {
+    access: paneLoader<{ onClose?: () => void }>(() => import('./MultiAccessPane').then((m) => m.MultiAccessPane)),
     marketplace: paneLoader<{ onCloseSettings?: () => void }>(() => import('./MarketplacePane').then((m) => m.MarketplacePane)),
     members: paneLoader<{ onClose?: () => void }>(() => import('../MembersDialog').then((m) => m.MembersDialog)),
     devices: paneLoader<{ onNavigate?: () => void }>(() => import('./DevicesUpgradePane').then((m) => m.DevicesUpgradePane)),
@@ -111,6 +112,7 @@ const loaders = {
     machine: paneLoader<{ machineId: string; onClose?: () => void }>(() => import('../MachineDialog').then((m) => m.MachineDialog)),
 };
 
+export const LazyMultiAccessPane = lazyPane(loaders.access);
 export const LazyMarketplacePane = lazyPane(loaders.marketplace);
 export const LazyMembersDialog = lazyPane(loaders.members);
 export const LazyDevicesUpgradePane = lazyPane(loaders.devices);
@@ -122,6 +124,7 @@ export const LazyMachineDialog = lazyPane(loaders.machine);
 
 /** A section and the pages one press further in, so the next step is ready too. */
 const SECTION_PANES: Record<string, Array<keyof typeof loaders>> = {
+    access: ['access', 'lanSsh'],
     marketplace: ['marketplace'],
     members: ['members', 'sharingList'],
     devices: ['devices', 'lanSsh', 'machine'],

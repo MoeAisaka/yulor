@@ -18,6 +18,7 @@ import {
     LazyMachineDialog,
     LazyMarketplacePane,
     LazyMembersDialog,
+    LazyMultiAccessPane,
     LazyResourceSharingDialog,
     LazyResourceSharingList,
     prefetchSettingsSection,
@@ -36,13 +37,16 @@ import {
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
+export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'access' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
+
+const accessCopy = (zh: string, en: string) => (isChineseLanguage(getCurrentLanguage()) ? zh : en);
 
 // Resolve labels when read so account language restoration also reaches the tabs.
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
     { key: 'general', get label() { return t('lmc.settings.general'); }, icon: 'settings', get keywords() { return t('lmc.settings.generalKeywords'); } },
     { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'sparkles', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
     { key: 'conversation', get label() { return t('lmc.settings.conversation'); }, icon: 'message-circle', get keywords() { return t('lmc.settings.conversationKeywords'); } },
+    { key: 'access', get label() { return accessCopy('多端访问', 'Multi-Device Access'); }, icon: 'globe', get keywords() { return accessCopy('手机 网页 钉钉 机器人 推送 通知 PWA', 'mobile web DingTalk bot push notifications PWA'); } },
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
     { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
@@ -54,7 +58,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
 
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
     { key: 'preferences', sections: ['general', 'appearance', 'conversation'] },
-    { key: 'workspace', sections: ['devices', 'agents', 'marketplace'] },
+    { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
 
@@ -220,9 +224,16 @@ export function LmcSettingsDialog({
             t('settingsFeatures.commandPalette'),
             t('localFeatures.sessionNotificationSection'),
             t('localFeatures.sessionNotificationTitle'),
+            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications',
+        ],
+        access: [
+            accessCopy('电脑网页端', 'PC Web'), accessCopy('手机网页端与推送', 'Mobile Web & Push'), accessCopy('钉钉机器人', 'DingTalk Bot'),
             t('localFeatures.webPushSectionTitle'),
             t('localFeatures.webPushRowTitle'),
-            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications', 'Push', 'Web Push', 'PWA',
+            t('localFeatures.sessionNotificationTitle'),
+            t('dingtalk.bot.title'),
+            t('orgAccess.personalBot.title'),
+            '通知', 'Push', 'Web Push', 'PWA', 'iPhone', 'Safari', 'DingTalk', '钉钉',
         ],
         appearance: [
             t('lmc.settings.appearance'), t('settings.appearance'), t('personalization.title'),
@@ -323,6 +334,7 @@ export function LmcSettingsDialog({
             }),
         // Members is a top-level admin pane: jump there instead of nesting a redundant subpage.
         openMembers: () => selectRef.current('members'),
+        openMultiAccess: () => selectRef.current('access'),
         openLanSshGuide: () =>
             pushSubpage({
                 key: 'lan-ssh-guide',
@@ -407,6 +419,7 @@ export function LmcSettingsDialog({
     const pane = section === 'general' ? <GeneralSettingsScreen />
         : section === 'appearance' ? <AppearanceSettingsScreen onCloseSettings={close} />
         : section === 'conversation' ? <ConversationSettingsScreen />
+        : section === 'access' ? <LazyMultiAccessPane />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
         : section === 'members' ? <LazyMembersDialog />

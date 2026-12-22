@@ -2266,14 +2266,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         styles.actionButtonsContainer,
                         styles.mobileActionButtonsContainer,
                     ]}>
-                        {props.onPickImages && (
+                        {(props.onPickFiles || props.onPickImages) && (
                             <BubblePressable
                     interaction="control"
-                                onPress={props.onPickImages}
+                                onPress={props.onPickFiles ?? props.onPickImages}
                                 hitSlop={6}
                                 style={styles.mobileIconButton}
                                 accessibilityRole="button"
-                                accessibilityLabel="Add photo"
+                                accessibilityLabel={props.onPickFiles ? t('lmc.common.addFileOrImage') : t('lmc.common.addImage')}
                             >
                                 <YulorIcon
                                     name="plus"

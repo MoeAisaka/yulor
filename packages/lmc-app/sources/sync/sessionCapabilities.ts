@@ -24,6 +24,8 @@ export function sessionCapabilities(metadata?: Metadata | null): SessionCapabili
             refresh: true,
             runtimeConfiguration: true,
             cancelRefresh: true,
+            fileInbox: true,
+            largeFiles: true,
             ...(metadata.sessionCapabilities ?? {}),
             authentication: false,
         });

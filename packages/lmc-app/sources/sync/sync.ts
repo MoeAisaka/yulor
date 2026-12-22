@@ -91,7 +91,8 @@ import { getSessionPolicyContext } from './accountPolicyContext';
 import { applyPlatformNotice, configurePlatformStatus, reportPlatformConnection, reportSessionsSynced } from './platformNotice';
 import { checkWebReleaseNow } from '@/utils/lmc/webRelease';
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
-import { MAX_ATTACHMENT_FILE_SIZE, type AttachmentPreview, type UploadedAttachment } from './attachmentTypes';
+import { isInlineVisionImageMime, MAX_ATTACHMENT_FILE_SIZE, type AttachmentPreview, type UploadedAttachment } from './attachmentTypes';
+import { sessionCapabilities } from './sessionCapabilities';
 import { requestAttachmentUpload, uploadEncryptedBlob } from './apiAttachments';
 import { ATTACHMENT_PART_SIZE, uploadInParts } from './largeAttachmentUpload';
 import { beginAttachmentUpload } from './attachmentUploadState';
@@ -772,7 +773,7 @@ class Sync {
         attachments: AttachmentPreview[],
         progress: ReturnType<typeof beginAttachmentUpload>,
     ): Promise<{ uploaded: UploadedAttachment[]; failed: number; failedNonImage: number; reason?: string }> {
-        const countNonImages = (items: AttachmentPreview[]) => items.filter((item) => !item.mimeType.startsWith('image/')).length;
+        const countNonImages = (items: AttachmentPreview[]) => items.filter((item) => !isInlineVisionImageMime(item.mimeType)).length;
         if (!this.credentials) return { uploaded: [], failed: attachments.length, failedNonImage: countNonImages(attachments) };
         const credentials = this.credentials;
 
@@ -792,12 +793,12 @@ class Sync {
             progress.update(attachment.id, { status: 'uploading' });
             try {
                 let bytes: Uint8Array | undefined;
-                // A non-image file past one piece goes up in pieces, read from
+                // A non-vision file past one piece goes up in pieces, read from
                 // the browser's file one slice at a time (web only).
-                if (Platform.OS === 'web' && !attachment.mimeType.startsWith('image/')) {
+                if (Platform.OS === 'web' && !isInlineVisionImageMime(attachment.mimeType)) {
                     const blob = await readWebAttachmentBlob(attachment);
                     if (blob.size > ATTACHMENT_PART_SIZE) {
-                        if (!storage.getState().sessions[sessionId]?.metadata?.sessionCapabilities?.largeFiles) {
+                        if (!sessionCapabilities(storage.getState().sessions[sessionId]?.metadata).largeFiles) {
                             // An older Agent would assemble nothing, or cap the download.
                             if (blob.size > MAX_ATTACHMENT_FILE_SIZE) {
                                 Modal.alert(t('lmc.common.fileTooLarge'), t('lmc.common.largeFileUnsupported', { name: attachment.name }), [{ text: t('common.ok') }]);
@@ -876,7 +877,7 @@ class Sync {
                     });
                 }
                 failed++;
-                if (!attachment.mimeType.startsWith('image/')) {
+                if (!isInlineVisionImageMime(attachment.mimeType)) {
                     failedNonImage++;
                 }
                 // Skip this attachment; do not abort the whole message send.
@@ -1052,7 +1053,7 @@ class Sync {
             attachmentCount: attachments?.length ?? 0,
             supportsAttachments: isRigMetadataV1(session.metadata)
                 ? rigCanUseAttachments(session.metadata)
-                : supportsImageAttachmentsForFlavor(flavor, session.metadata?.sessionCapabilities?.fileInbox === true),
+                : supportsImageAttachmentsForFlavor(flavor, sessionCapabilities(session.metadata).fileInbox === true),
         });
         const effectiveAttachments = attachmentPlan.shouldUseAttachments
             ? (rigAttachmentPolicy

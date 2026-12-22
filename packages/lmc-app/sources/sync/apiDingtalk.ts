@@ -21,7 +21,7 @@ export type DingtalkMe = {
 };
 
 export type DingtalkBotEngine = 'agy' | 'claude' | 'codex';
-export type DingtalkBotEffort = 'low' | 'medium' | 'high';
+export type DingtalkBotEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
 export type DingtalkConfig = {
     enabled: boolean;

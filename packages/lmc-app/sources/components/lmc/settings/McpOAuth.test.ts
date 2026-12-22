@@ -235,9 +235,46 @@ describe('OAuth popup round trip', () => {
 
         // Second submit succeeds -> clears manual form and notifies onConnected
         await act(async () => { get(tree, 'marketplace-oauth-callback-url').props.onChangeText('http://127.0.0.1:41939/yulor/oauth/callback?code=ok&state=loop1'); });
+        expect(get(tree, 'marketplace-oauth-callback-recognized')).toBeDefined();
         await press(tree, 'marketplace-oauth-callback-submit');
         expect(handlers.onConnected).toHaveBeenCalledWith('mcp-a');
         expect(get(tree, 'marketplace-oauth-manual-form')).toBeUndefined();
+    });
+
+    it('reads a loopback callback URL directly from the clipboard and completes authorization in one press', async () => {
+        const readText = vi.fn()
+            .mockResolvedValueOnce('not a callback link')
+            .mockResolvedValueOnce('http://127.0.0.1:41939/yulor/oauth/callback?error=access_denied&error_description=User+cancelled')
+            .mockResolvedValueOnce('http://127.0.0.1:41939/yulor/oauth/callback?code=clip123&state=loop3');
+        vi.stubGlobal('navigator', { clipboard: { readText } });
+        win.open.mockReturnValue(popup());
+        mocks.start.mockResolvedValueOnce({
+            itemId: 'mcp-a',
+            authorizeUrl: 'https://auth.example.com/authorize?state=loop3',
+            deliveryMode: 'manual_loopback',
+            callbackHintRedirectUri: 'http://127.0.0.1:41939/yulor/oauth/callback',
+        });
+        mocks.complete.mockResolvedValueOnce({ ok: true, itemId: 'mcp-a', oauthStatus: { connected: true } });
+
+        const tree = await render();
+        await press(tree, 'marketplace-oauth-connect');
+        expect(get(tree, 'marketplace-oauth-manual-steps')).toBeDefined();
+
+        // Non-matching clipboard shows a calm hint and does NOT overwrite the input box
+        await press(tree, 'marketplace-oauth-callback-paste');
+        expect(mocks.complete).not.toHaveBeenCalled();
+        expect(get(tree, 'marketplace-oauth-callback-url').props.value).toBe('');
+        expect(get(tree, 'marketplace-oauth-clipboard-hint')).toBeDefined();
+
+        // Provider error callback surfaces the provider error instead of a generic format mismatch
+        await press(tree, 'marketplace-oauth-callback-paste');
+        expect(mocks.complete).not.toHaveBeenCalled();
+        expect(get(tree, 'marketplace-oauth-clipboard-hint').props.text).toContain('access_denied');
+
+        // Matching loopback URL with ?code= submits immediately
+        await press(tree, 'marketplace-oauth-callback-paste');
+        expect(mocks.complete).toHaveBeenCalledWith('mcp-a', 'http://127.0.0.1:41939/yulor/oauth/callback?code=clip123&state=loop3');
+        expect(handlers.onConnected).toHaveBeenCalledWith('mcp-a');
     });
 
     it('lets the user reopen or cancel a manual loopback flow even when popup was blocked', async () => {

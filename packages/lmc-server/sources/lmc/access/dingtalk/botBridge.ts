@@ -488,6 +488,16 @@ export function selectGroupBotRouting(input: {
  * interactively (model allowlist, worker-only engines and models, per-model effort levels,
  * Fast Mode). Returns null when the member may not use any engine here.
  */
+/** Best-effort engine inference when an admin or personal bot sets defaultModel while leaving defaultEngine on auto. */
+export function inferBotEngineForModel(modelId: string | null | undefined): DingtalkBotEngine | null {
+    const clean = modelId?.trim().toLowerCase();
+    if (!clean) return null;
+    if (clean.startsWith('claude')) return 'claude';
+    if (clean.startsWith('gemini')) return 'agy';
+    if (/^(gpt|codex|o[134](?:[-.]|$))/.test(clean)) return 'codex';
+    return null;
+}
+
 export function selectBotRouting(input: {
     role: AccountRole;
     policy: EffectiveMemberPolicy;
@@ -515,7 +525,9 @@ export function selectBotRouting(input: {
     const base = input.defaultEffort ?? BOT_DEFAULT_EFFORT;
     const chosen = input.dm?.effort && (BOT_DM_EFFORTS as readonly string[]).includes(input.dm.effort) ? [input.dm.effort] : [];
     const efforts = Array.from(new Set<string | null>([...chosen, base, ...EFFORT_FALLBACK, null]));
-    const engines = Array.from(new Set<DingtalkBotEngine>([...(input.defaultEngine ? [input.defaultEngine] : []), ...BOT_ENGINES]))
+    const inferredModelEngine = input.defaultEngine === null ? inferBotEngineForModel(input.defaultModel) : null;
+    const effectiveDefaultEngine = input.defaultEngine ?? inferredModelEngine;
+    const engines = Array.from(new Set<DingtalkBotEngine>([...(effectiveDefaultEngine ? [effectiveDefaultEngine] : []), ...BOT_ENGINES]))
         .filter((engine) => input.allowedEngines.includes(engine) && (isAdmin || !mp.workerOnlyEngines.includes(engine)));
     for (const engine of engines) {
         const allowedForEngine = mp.allowedModels[engine] ?? [];
@@ -527,8 +539,8 @@ export function selectBotRouting(input: {
         };
         const models = Array.from(new Set<string | null>([
             ...upgradeCandidate(input.dm?.model, true),
-            // The admin's fixed model belongs to the admin's default engine only.
-            ...(input.defaultModel && input.defaultEngine !== null && engine === input.defaultEngine ? upgradeCandidate(input.defaultModel, true) : []),
+            // The admin's fixed model belongs to its engine (explicit defaultEngine, or inferred when defaultEngine is auto).
+            ...(input.defaultModel && effectiveDefaultEngine !== null && engine === effectiveDefaultEngine ? upgradeCandidate(input.defaultModel, true) : []),
             ...BOT_PREFERRED_MODELS[engine].flatMap((pref) => upgradeCandidate(pref, false)),
             ...allowedForEngine,
             null,
@@ -559,9 +571,12 @@ export function selectAttachedBotRouting(input: Omit<Parameters<typeof selectBot
         }
     };
     const picked = rest.dm?.model && permitted(rest.dm.model, null) ? rest.dm.model : null;
-    if (!picked && rest.defaultModel && rest.defaultEngine === engine) {
+    const effectiveDefaultEngine = rest.defaultEngine ?? inferBotEngineForModel(rest.defaultModel);
+    if (!picked && rest.defaultModel && effectiveDefaultEngine === engine) {
         const routed = selectBotRouting({ ...rest, allowedEngines: [engine] });
-        if (routed?.model === rest.defaultModel) return routed;
+        const matchedDefault = routed?.model === rest.defaultModel
+            || (routed?.model ? findBestSameFamilyUpgrade(rest.defaultModel, [routed.model]) === routed.model : false);
+        if (routed && matchedDefault) return routed;
     }
     // The runner still holds an earlier choice, so one the policy has since withdrawn is undone as well.
     const undoModel = restore?.model === true || Boolean(rest.dm?.model && !picked);

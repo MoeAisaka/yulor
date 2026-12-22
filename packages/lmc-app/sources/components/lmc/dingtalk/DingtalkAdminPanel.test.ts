@@ -33,10 +33,13 @@ vi.mock('@/components/lmc/settings/settingsPrimitives', () => {
         }),
     };
 });
+vi.mock('@/sync/storage', () => ({ useAllMachines: () => [] }));
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn() } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ invalidateAdminSharingOverview: vi.fn() }));
 vi.mock('@/text', () => ({
     getDateLocale: () => 'en-US',
+    getCurrentLanguage: () => 'en',
+    isChineseLanguage: () => false,
     t: (key: string, params?: Record<string, unknown>) => params ? `${key} ${JSON.stringify(params)}` : key,
 }));
 
@@ -50,6 +53,7 @@ const api = vi.hoisted(() => ({
 vi.mock('@/sync/apiDingtalk', () => api);
 
 import { DingtalkAdminPanel } from './DingtalkAdminPanel';
+import { DingtalkCompanyBotPanel } from './DingtalkBotSection';
 
 const GROUP = 'cidAAAA1111==';
 const OTHER = 'cidBBBB2222==';
@@ -97,10 +101,10 @@ const dump = (tree: any) => JSON.stringify(tree.toJSON());
 const row = (tree: any, title: string) => tree.root.findAll((n: any) => n.type === 'Item' && n.props.title === title)[0];
 
 const trees: any[] = [];
-async function mount(config: Record<string, unknown> = {}) {
+async function mount(config: Record<string, unknown> = {}, panel: React.ComponentType = DingtalkCompanyBotPanel) {
     stored = { ...LEGACY, ...BOT_OFF, ...config };
     let tree: any;
-    await act(async () => { tree = create(React.createElement(DingtalkAdminPanel)); });
+    await act(async () => { tree = create(React.createElement(panel)); });
     trees.push(tree);
     return tree;
 }
@@ -127,8 +131,13 @@ describe('DingtalkAdminPanel robot switch', () => {
         expect(row(tree, 'dingtalk.bot.enable').props.subtitle).toBe('dingtalk.bot.enableHint');
         for (const id of ['dingtalk-bot-status', 'dingtalk-bot-allow-group', 'dingtalk-bot-save']) expect(find(tree, id), id).toHaveLength(0);
         expect(api.dingtalkBotStatus).not.toHaveBeenCalled();
-        // The sign-in settings are still all there.
-        for (const id of ['dingtalk-admin-auto-provision', 'dingtalk-admin-app-key', 'dingtalk-admin-save']) expect(find(tree, id), id).toHaveLength(1);
+    });
+
+    it('keeps the sign-in settings and only links to the robot from the admin panel', async () => {
+        const tree = await mount({ botEnabled: true, botActive: true }, DingtalkAdminPanel);
+        for (const id of ['dingtalk-admin-auto-provision', 'dingtalk-admin-app-key', 'dingtalk-admin-save', 'dingtalk-admin-multi-access']) expect(find(tree, id), id).toHaveLength(1);
+        expect(find(tree, 'dingtalk-bot-enable')).toHaveLength(0);
+        expect(api.dingtalkBotStatus).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -143,13 +152,11 @@ describe('DingtalkAdminPanel robot switch', () => {
         expect(api.dingtalkBotStatus).not.toHaveBeenCalled();
     });
 
-    it('turns on, loads the status, and keeps credentials that are still being typed', async () => {
+    it('turns on and loads the status', async () => {
         const tree = await mount();
-        await typeInto(tree, 'dingtalk-admin-app-key', 'dingnewkey');
         await toggle(tree, 'dingtalk-bot-enable', true);
         expect(api.dingtalkConfigPut).toHaveBeenCalledWith({ botEnabled: true });
         expect(one(tree, 'dingtalk-bot-state').props).toMatchObject({ label: 'dingtalk.bot.stateConnected', tone: 'success' });
-        expect(one(tree, 'dingtalk-admin-app-key').props.value).toBe('dingnewkey');
     });
 
     it('shows why a switch did not save', async () => {
@@ -274,6 +281,7 @@ describe('DingtalkAdminPanel robot replies', () => {
         await typeInto(tree, 'dingtalk-bot-cardContentKey', 'markdown');
         await typeInto(tree, 'dingtalk-bot-controlCardTemplateId', ' ctrl-5678.schema ');
         await pick(tree, 'dingtalk-bot-engine', 'claude');
+        await press(tree, 'dingtalk-bot-model-custom');
         await typeInto(tree, 'dingtalk-bot-model', ' small-model ');
         await pick(tree, 'dingtalk-bot-effort', 'low');
         await typeInto(tree, 'dingtalk-bot-maxConcurrent', '20');
@@ -337,6 +345,7 @@ describe('DingtalkAdminPanel robot replies', () => {
 
     it('keeps unsaved replies when a switch saves, and when the save fails', async () => {
         const tree = await mountOn();
+        await press(tree, 'dingtalk-bot-model-custom');
         await typeInto(tree, 'dingtalk-bot-model', 'draft-model');
         await toggle(tree, 'dingtalk-bot-allow-group', true);
         expect(one(tree, 'dingtalk-bot-model').props.value).toBe('draft-model');

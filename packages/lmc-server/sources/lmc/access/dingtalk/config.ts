@@ -32,7 +32,7 @@ export const BOT_CARD_CONTENT_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 export const BOT_MAX_ALLOWED_GROUPS = 100;
 export const BOT_ENGINES = ['agy', 'claude', 'codex'] as const;
 export type DingtalkBotEngine = (typeof BOT_ENGINES)[number];
-export const BOT_EFFORTS = ['low', 'medium', 'high'] as const;
+export const BOT_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type DingtalkBotEffort = (typeof BOT_EFFORTS)[number];
 export const BOT_DEFAULTS = Object.freeze({
     botEnabled: false,

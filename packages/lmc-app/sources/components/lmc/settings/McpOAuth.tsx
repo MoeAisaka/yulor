@@ -275,31 +275,140 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
     return { busyId, errors, blocked, needsClient, manualCallback, connect, openBlocked, completeManual, reopenManual, cancelManual, disconnect };
 }
 
+type ParsedLoopbackCallback =
+    | { kind: 'code' }
+    | { kind: 'error'; detail: string }
+    | { kind: 'mismatch' };
+
+function inspectLoopbackCallbackUrl(value: string, redirectUri: string): ParsedLoopbackCallback {
+    try {
+        const pasted = new URL(value.trim());
+        const expected = new URL(redirectUri);
+        if (pasted.origin !== expected.origin || pasted.pathname !== expected.pathname) {
+            return { kind: 'mismatch' };
+        }
+        if (pasted.searchParams.get('code')?.trim()) {
+            return { kind: 'code' };
+        }
+        const err = pasted.searchParams.get('error')?.trim();
+        if (err) {
+            const desc = pasted.searchParams.get('error_description')?.trim();
+            return { kind: 'error', detail: desc ? `${err}: ${desc}` : err };
+        }
+        return { kind: 'mismatch' };
+    } catch {
+        return { kind: 'mismatch' };
+    }
+}
+
 function ManualCallbackForm({ itemId, redirectUri, oauth, zh }: { itemId: string; redirectUri: string; oauth: McpOAuthController; zh: boolean }) {
+    const { theme } = useUnistyles();
+    const tones = uiTones(theme);
     const [callbackUrl, setCallbackUrl] = React.useState('');
+    const [clipboardHint, setClipboardHint] = React.useState<string | null>(null);
     const busy = oauth.busyId === itemId;
+    const canReadClipboard = Platform.OS === 'web'
+        && typeof navigator !== 'undefined'
+        && typeof navigator.clipboard?.readText === 'function';
+    const parsedUrl = React.useMemo(
+        () => inspectLoopbackCallbackUrl(callbackUrl, redirectUri),
+        [callbackUrl, redirectUri],
+    );
     const submit = () => {
         if (!callbackUrl.trim()) return;
+        setClipboardHint(null);
         void oauth.completeManual(itemId, callbackUrl);
     };
+    const pasteFromClipboard = async () => {
+        if (!canReadClipboard || oauth.busyId !== null) return;
+        setClipboardHint(null);
+        try {
+            const text = (await navigator.clipboard.readText()).trim();
+            if (!text) {
+                setClipboardHint(zh ? '剪贴板为空，请先复制 127.0.0.1 弹窗地址栏里的完整链接。' : 'Clipboard is empty. Copy the full URL from the 127.0.0.1 address bar first.');
+                return;
+            }
+            const parsed = inspectLoopbackCallbackUrl(text, redirectUri);
+            if (parsed.kind === 'code') {
+                setCallbackUrl(text);
+                void oauth.completeManual(itemId, text);
+            } else if (parsed.kind === 'error') {
+                setCallbackUrl(text);
+                setClipboardHint(zh
+                    ? `服务方返回了授权拒绝或错误（${parsed.detail}），请重新打开授权页并点击同意授权。`
+                    : `The provider returned an authorization error (${parsed.detail}). Reopen the sign-in page and approve access.`);
+            } else {
+                // Keep the input clean instead of overwriting it with unrelated clipboard text.
+                setClipboardHint(zh ? '剪贴板内容不像完整的授权回调链接，请确认已复制包含 ?code=... 的 127.0.0.1 地址栏链接。' : 'Clipboard text does not look like the full loopback callback URL with ?code=....');
+            }
+        } catch {
+            setClipboardHint(zh ? '浏览器未放行剪贴板读取，请点击下方输入框并按 Ctrl+V / ⌘+V 粘贴。' : 'Browser blocked clipboard access. Paste manually into the input below.');
+        }
+    };
+    const steps = zh
+        ? [
+            '1. 在弹出的服务方窗口完成登录并点击同意授权',
+            '2. 跳转到 127.0.0.1 显示「无法访问此网站」属正常现象，复制该窗口完整地址栏链接',
+            '3. 点击「从剪贴板粘贴并完成」，或手动粘贴到下方输入框并点击「完成授权」',
+        ]
+        : [
+            '1. Finish signing in and approve access in the opened window',
+            '2. A connection error at 127.0.0.1 is expected — copy the full URL from that address bar',
+            '3. Click "Paste & complete" or paste into the box below and click "Complete authorization"',
+        ];
     return (
         <View testID="marketplace-oauth-manual-form" style={{ gap: uiSpace.sm }}>
-            <Notice
-                text={zh
-                    ? '该服务方仅允许回调至本机回环地址。请在弹出的授权页完成登录并同意；跳转到 127.0.0.1 显示「无法访问」属正常现象，直接复制该页面地址栏中的完整链接并粘贴到下方即可，后续将由服务端长期自动续签。'
-                    : 'This provider only allows loopback redirects. Finish signing in on the opened page; seeing a connection error at 127.0.0.1 is expected. Copy the full URL from that address bar and paste it below. Tokens refresh automatically afterward.'}
-            />
+            <View
+                testID="marketplace-oauth-manual-steps"
+                style={{
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: theme.colors.divider,
+                    backgroundColor: tones.neutral.bg,
+                }}
+            >
+                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                    {zh ? '三步完成本机回环授权（完成后长期自动续签）' : 'Complete loopback authorization in 3 steps (auto-refreshes afterward)'}
+                </Text>
+                {steps.map((step) => (
+                    <Text key={step} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
+                        {step}
+                    </Text>
+                ))}
+            </View>
             <FieldInput
                 testID="marketplace-oauth-callback-url"
                 label={zh ? '跳转后的完整回调链接' : 'Redirected callback URL'}
                 placeholder={`${redirectUri}?code=...&state=...`}
                 value={callbackUrl}
-                onChangeText={setCallbackUrl}
+                onChangeText={(next) => { setCallbackUrl(next); setClipboardHint(null); }}
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="off"
                 onSubmitEditing={submit}
             />
+            {parsedUrl.kind === 'code' ? (
+                <Notice
+                    testID="marketplace-oauth-callback-recognized"
+                    tone="success"
+                    icon="checkmark-circle-outline"
+                    text={zh ? '已识别包含授权码的回环回调链接，点击「完成授权」即可。' : 'Loopback callback link with authorization code detected. Click Complete authorization.'}
+                />
+            ) : parsedUrl.kind === 'error' && !clipboardHint ? (
+                <Notice
+                    testID="marketplace-oauth-callback-provider-error"
+                    tone="warning"
+                    text={zh
+                        ? `该回调链接包含服务方错误（${parsedUrl.detail}），请重新打开授权页并完成授权。`
+                        : `This callback URL reports a provider error (${parsedUrl.detail}). Reopen the sign-in page and try again.`}
+                />
+            ) : null}
+            {clipboardHint ? (
+                <Notice testID="marketplace-oauth-clipboard-hint" tone="warning" text={clipboardHint} />
+            ) : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 <DialogButton
                     testID="marketplace-oauth-callback-submit"
@@ -309,6 +418,15 @@ function ManualCallbackForm({ itemId, redirectUri, oauth, zh }: { itemId: string
                     disabled={!callbackUrl.trim() || oauth.busyId !== null}
                     onPress={submit}
                 />
+                {canReadClipboard ? (
+                    <DialogButton
+                        testID="marketplace-oauth-callback-paste"
+                        icon="clipboard-outline"
+                        label={zh ? '从剪贴板粘贴并完成' : 'Paste & complete'}
+                        disabled={oauth.busyId !== null}
+                        onPress={() => void pasteFromClipboard()}
+                    />
+                ) : null}
                 <DialogButton
                     testID="marketplace-oauth-callback-reopen"
                     label={zh ? '重新打开授权页' : 'Reopen sign-in page'}

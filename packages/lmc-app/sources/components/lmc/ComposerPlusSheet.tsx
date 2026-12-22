@@ -142,20 +142,20 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     };
 
     const attachCards: QuickAttachCard[] = [];
+    if (onPickFiles) {
+        attachCards.push({
+            id: 'files',
+            icon: 'file-plus',
+            label: zh ? '添加文件' : 'Files',
+            onPress: () => runAction(onPickFiles),
+        });
+    }
     if (onPickImages) {
         attachCards.push({
             id: 'images',
             icon: 'image',
             label: zh ? '照片/视频' : 'Media',
             onPress: () => runAction(onPickImages),
-        });
-    }
-    if (onPickFiles) {
-        attachCards.push({
-            id: 'files',
-            icon: 'file-plus',
-            label: zh ? '文件' : 'Files',
-            onPress: () => runAction(onPickFiles),
         });
     }
     if (clipboardAvailable && onPasteImage) {
@@ -295,6 +295,23 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                 </Pressable>
                             ))}
                         </View>
+                    )}
+                    {onPickFiles && (
+                        <Text
+                            testID="composer-plus-file-formats-hint"
+                            style={{
+                                paddingHorizontal: 14,
+                                paddingBottom: 10,
+                                fontSize: 11.5,
+                                lineHeight: 16,
+                                color: theme.colors.textSecondary,
+                                ...Typography.default(),
+                            }}
+                        >
+                            {zh
+                                ? '支持任意格式：文档、3D/CAD 模型、代码脚本、压缩包、音视频与图片（单文件最大 2 GB）'
+                                : 'All file formats: docs, 3D/CAD models, scripts, archives, media & images (up to 2 GB)'}
+                        </Text>
                     )}
 
                     {/* Subtle divider between quick attach deck & capability rows */}

@@ -23,13 +23,13 @@ import {
 } from '@/sync/apiDingtalk';
 import { invalidateAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
-import { DingtalkBotSection } from './DingtalkBotSection';
+import { MultiAccessShortcut } from '../settings/MultiAccessPaneShortcut';
 import { Field, useFieldInputStyle } from './DingtalkField';
 
 /**
  * Admin-only DingTalk settings: master switch, password switch, app credentials
- * (secret is write-only), redirect URL to register, a manual membership check, and
- * the DingTalk robot.
+ * (secret is write-only), redirect URL to register and a manual membership check.
+ * The robot itself is set up under multi-device access.
  */
 export function DingtalkAdminPanel() {
     const inset = usePaneInset();
@@ -70,19 +70,6 @@ export function DingtalkAdminPanel() {
             if (successNotice) setNotice(successNotice);
         } catch (e) {
             setError((e as Error).message);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    /** Robot settings save on their own: the credentials being typed above stay, and errors surface next to the control. */
-    const saveBot = async (patch: DingtalkConfigPatch): Promise<DingtalkConfig> => {
-        setBusy(true);
-        try {
-            const next = await dingtalkConfigPut(patch);
-            setConfig(next.config);
-            setCallbackUrl(next.callbackUrl);
-            return next.config;
         } finally {
             setBusy(false);
         }
@@ -292,7 +279,7 @@ export function DingtalkAdminPanel() {
                 </ItemGroup>
             )}
 
-            <DingtalkBotSection config={config} busy={busy} onSave={saveBot} />
+            <MultiAccessShortcut testID="dingtalk-admin-multi-access" />
         </ItemList>
     );
 }

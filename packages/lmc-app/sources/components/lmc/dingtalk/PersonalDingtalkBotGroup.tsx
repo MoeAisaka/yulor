@@ -39,6 +39,8 @@ import {
 } from './personalBotForm';
 import { personalBotStateBadge } from './personalBotStatus';
 import { useDingtalkMe } from './useDingtalkMe';
+import { DingtalkBotModelPicker, isOtherEngineModel, useBotModelGroups } from './DingtalkBotModelPicker';
+import { effortDisplayName } from '@/components/modelModeOptions';
 
 type Feedback = { tone: 'danger' | 'success'; text: string };
 
@@ -51,6 +53,7 @@ type Feedback = { tone: 'danger' | 'success'; text: string };
 export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; role: string | null | undefined }) {
     const tokens = useSettingsTokens();
     const input = useFieldInputStyle();
+    const modelGroups = useBotModelGroups();
     const me = useDingtalkMe(enabled);
     const allowed = enabled && canUsePersonalBot(me, role);
     const [config, setConfig] = React.useState<PersonalDingtalkBotView | null>(null);
@@ -149,7 +152,7 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
         : groupState.kind === 'empty' ? t('orgAccess.personalBot.groupsOnEmpty')
             : t('orgAccess.personalBot.groupsOn', { count: groupState.count });
 
-    const textField = (field: 'appKey' | 'corpId' | 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId' | 'model', label: string, maxLength: number, placeholder?: string) => (
+    const textField = (field: 'appKey' | 'corpId' | 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId', label: string, maxLength: number, placeholder?: string) => (
         <TextInput
             testID={`personal-bot-${field}`}
             accessibilityLabel={label}
@@ -309,7 +312,10 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                             scrollable
                             value={form.engine}
                             disabled={busy}
-                            onChange={set('engine')}
+                            onChange={(value) => {
+                                set('engine')(value);
+                                if (isOtherEngineModel(modelGroups, value, form.model)) set('model')('');
+                            }}
                             options={[
                                 { value: 'auto', label: t('dingtalk.bot.auto') },
                                 { value: 'agy', label: 'Antigravity' },
@@ -318,8 +324,15 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                             ]}
                         />
                     </Field>
-                    <Field label={t('dingtalk.bot.model')} hint={t('dingtalk.bot.modelHint')}>
-                        {textField('model', t('dingtalk.bot.model'), 128)}
+                    <Field label={t('dingtalk.bot.model')}>
+                        <DingtalkBotModelPicker
+                            testIDPrefix="personal-bot"
+                            engine={form.engine}
+                            model={form.model}
+                            groups={modelGroups}
+                            disabled={busy}
+                            onChange={set('model')}
+                        />
                     </Field>
                     <Field label={t('dingtalk.bot.effort')}>
                         <SettingsSegmentedControl<DingtalkBotEffort | 'auto'>
@@ -334,6 +347,7 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                                 { value: 'low', label: t('dingtalk.bot.effortLow') },
                                 { value: 'medium', label: t('dingtalk.bot.effortMedium') },
                                 { value: 'high', label: t('dingtalk.bot.effortHigh') },
+                                { value: 'xhigh', label: effortDisplayName('xhigh') },
                             ]}
                         />
                     </Field>

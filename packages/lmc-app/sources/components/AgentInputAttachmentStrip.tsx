@@ -8,7 +8,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { AttachmentPreview } from '@/sync/attachmentTypes';
+import { isInlineVisionImageMime, type AttachmentPreview } from '@/sync/attachmentTypes';
 import { useAttachmentUploadState, type AttachmentUpload } from '@/sync/attachmentUploadState';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
@@ -104,6 +104,26 @@ function UploadCard({ upload }: { upload: AttachmentUpload }) {
     );
 }
 
+function iconForFileAttachment(name: string, mimeType: string): keyof typeof Ionicons.glyphMap {
+    const lowerMime = (mimeType || '').toLowerCase();
+    if (lowerMime.startsWith('video/')) return 'videocam-outline';
+    if (lowerMime.startsWith('audio/')) return 'musical-notes-outline';
+    const ext = /\.([^./\\]+)$/.exec((name || '').toLowerCase())?.[1] ?? '';
+    if (['glb', 'gltf', 'obj', 'fbx', 'skp', 'stl', 'ply', 'dae', 'usd', 'usdz', 'blend', 'max', 'dwg', 'dxf', 'step', 'stp', 'iges', 'igs', '3ds', 'c4d'].includes(ext)) {
+        return 'cube-outline';
+    }
+    if (['zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz'].includes(ext)) {
+        return 'archive-outline';
+    }
+    if (['py', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'sql', 'sh', 'bash', 'zsh', 'ps1', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'rb', 'html', 'css', 'scss'].includes(ext)) {
+        return 'code-slash-outline';
+    }
+    if (['pdf', 'md', 'markdown', 'txt', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'tsv', 'ppt', 'pptx', 'rtf'].includes(ext)) {
+        return 'document-text-outline';
+    }
+    return 'document-outline';
+}
+
 function AttachmentThumbnail({
     image,
     onRemove,
@@ -120,16 +140,16 @@ function AttachmentThumbnail({
         return uri ? { uri } : undefined;
     }, [image.thumbhash]);
 
-    const isImage = image.mimeType.startsWith('image/');
+    const isImage = isInlineVisionImageMime(image.mimeType);
     if (!isImage) {
-        const isVideo = image.mimeType.startsWith('video/');
+        const iconName = iconForFileAttachment(image.name, image.mimeType);
         const kb = image.size > 0 ? (image.size >= 1024 * 1024 ? `${(image.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(image.size / 1024))} KB`) : '';
         return (
             <View testID="agent-input-attachment" style={styles.fileCard}>
-                <Ionicons name={isVideo ? 'videocam-outline' : 'document-outline'} size={20} color={theme.colors.textSecondary} />
+                <Ionicons name={iconName} size={20} color={theme.colors.textSecondary} />
                 <View style={styles.fileDetails}>
                     <Text numberOfLines={1} style={styles.fileName}>{image.name}</Text>
-                    <Text numberOfLines={1} style={styles.fileStatus}>{kb || t('lmc.common.attachedFile')} · {t('lmc.newSessionBar.sendToSessionMac')}</Text>
+                    <Text numberOfLines={1} style={styles.fileStatus}>{kb ? `${kb} · ${t('lmc.common.attachedFile')}` : t('lmc.common.attachedFile')}</Text>
                 </View>
                 {onRemove && <RemoveButton image={image} onRemove={onRemove} theme={theme} />}
             </View>

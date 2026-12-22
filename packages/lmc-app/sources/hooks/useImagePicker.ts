@@ -107,6 +107,63 @@ export function countAttachmentDrafts(): number {
     return count;
 }
 
+/**
+ * Native Web all-files picker without an `accept` filter so OS dialogs (especially
+ * Windows File Explorer) always default to `All Files (*.*)` and expose 3D/CAD
+ * models (.glb, .skp, .fbx, .dwg), scripts, docs, archives, and media immediately.
+ */
+function openNativeWebFilePicker(multiple: boolean): Promise<File[] | null> {
+    if (typeof document === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.style.display = 'none';
+        if (multiple) input.multiple = true;
+        const supportsCancelEvent = 'oncancel' in input;
+        let settled = false;
+        let focusTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (files: File[] | null) => {
+            if (settled) return;
+            settled = true;
+            if (focusTimer !== null) {
+                clearTimeout(focusTimer);
+                focusTimer = null;
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('focus', handleWindowFocus);
+            }
+            if (input.parentNode) input.parentNode.removeChild(input);
+            resolve(files);
+        };
+        const handleWindowFocus = () => {
+            // Legacy browsers without `cancel` on <input type="file"> need a focus fallback;
+            // give slow media preparation / network-drive file statting ample time before cancelling.
+            if (focusTimer !== null) clearTimeout(focusTimer);
+            focusTimer = setTimeout(() => {
+                if (!settled) finish(input.files && input.files.length > 0 ? Array.from(input.files) : null);
+            }, 1500);
+        };
+        input.addEventListener('change', () => {
+            finish(input.files && input.files.length > 0 ? Array.from(input.files) : null);
+        });
+        input.addEventListener('cancel', () => finish(null));
+        if (!supportsCancelEvent && typeof window !== 'undefined') {
+            window.addEventListener('focus', handleWindowFocus, { once: true });
+        }
+        document.body.appendChild(input);
+        input.click();
+    });
+}
+
+function inferImageMimeFromName(name: string): string | null {
+    const ext = /\.([^./\\]+)$/.exec(name.toLowerCase())?.[1] ?? '';
+    if (ext === 'png') return 'image/png';
+    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+    if (ext === 'webp') return 'image/webp';
+    if (ext === 'gif') return 'image/gif';
+    return null;
+}
+
 export function useImagePicker(draftKey?: string): UseImagePickerResult {
     const [selectedImages, setSelectedImages] = useState<AttachmentPreview[]>(() => (draftKey && attachmentDrafts.get(draftKey)) || []);
     const shownKey = useRef(draftKey);
@@ -243,8 +300,8 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
 
     /**
      * Any file, not just images. Files are uploaded through the same encrypted
-     * attachment channel and land on the session's Mac as a local path; images
-     * picked this way still show as thumbnails and reach the model as images.
+     * attachment channel and land in the session workspace `.lmc-inbox/` as a local path;
+     * standard raster images picked this way still show as thumbnails and reach the model as images.
      */
     const pickFiles = useCallback(async () => {
         const remaining = MAX_IMAGES_PER_MESSAGE - selectedCountRef.current;
@@ -252,36 +309,63 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
             Modal.alert(t('imageUpload.limitTitle'), t('imageUpload.limitMessage', { max: MAX_IMAGES_PER_MESSAGE }), [{ text: t('common.ok') }]);
             return;
         }
-        const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
-        if (result.canceled || !result.assets?.length) return;
+        const rawAssets: Array<{ name: string; size: number; mimeType: string; uri: string; file?: Blob }> = [];
+        if (Platform.OS === 'web' && typeof document !== 'undefined') {
+            const picked = await openNativeWebFilePicker(true);
+            if (!picked || picked.length === 0) return;
+            for (const file of picked.slice(0, remaining)) {
+                const name = file.name || 'file';
+                const mimeType = file.type || inferImageMimeFromName(name) || 'application/octet-stream';
+                const uri = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+                    ? URL.createObjectURL(file)
+                    : '';
+                rawAssets.push({ name, size: file.size ?? 0, mimeType, uri, file });
+            }
+        } else {
+            const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
+            if (result.canceled || !result.assets?.length) return;
+            for (const asset of result.assets.slice(0, remaining)) {
+                const name = asset.name || 'file';
+                const mimeType = asset.mimeType || inferImageMimeFromName(name) || 'application/octet-stream';
+                rawAssets.push({
+                    name,
+                    size: asset.size ?? 0,
+                    mimeType,
+                    uri: asset.uri,
+                    file: (asset as { file?: Blob }).file,
+                });
+            }
+        }
         const previews: AttachmentPreview[] = [];
         let unreadableCount = 0;
-        for (const asset of result.assets.slice(0, remaining)) {
-            const size = asset.size ?? 0;
-            const pickedType = asset.mimeType || 'application/octet-stream';
+        for (const asset of rawAssets) {
+            const size = asset.size;
+            const mimeType = asset.mimeType;
             // Only the web build can read a file piece by piece.
-            const limit = attachmentSizeLimit(pickedType, Platform.OS === 'web');
+            const limit = attachmentSizeLimit(mimeType, Platform.OS === 'web');
             if (size > limit) {
+                if (asset.uri.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                    URL.revokeObjectURL(asset.uri);
+                }
                 Modal.alert(t('lmc.common.fileTooLarge'), t('lmc.common.fileTooLargeBody', { name: asset.name, limit: formatSizeLimit(limit) }), [{ text: t('common.ok') }]);
                 continue;
             }
-            const mimeType = pickedType;
             let finalUri = asset.uri;
             let webBlob: Blob | undefined;
-            if (Platform.OS === 'web') {
-                const rawWebFile = (asset as { file?: Blob }).file;
-                if (rawWebFile) {
-                    const snapped = await snapshotWebFile(rawWebFile);
-                    if (!snapped) {
-                        unreadableCount++;
-                        continue;
+            if (Platform.OS === 'web' && asset.file) {
+                const snapped = await snapshotWebFile(asset.file);
+                if (!snapped) {
+                    if (asset.uri.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                        URL.revokeObjectURL(asset.uri);
                     }
-                    webBlob = snapped;
-                    if (snapped !== rawWebFile && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                        finalUri = URL.createObjectURL(snapped);
-                        if (asset.uri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
-                            URL.revokeObjectURL(asset.uri);
-                        }
+                    unreadableCount++;
+                    continue;
+                }
+                webBlob = snapped;
+                if (snapped !== asset.file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                    finalUri = URL.createObjectURL(snapped);
+                    if (asset.uri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+                        URL.revokeObjectURL(asset.uri);
                     }
                 }
             }
@@ -292,7 +376,7 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
                 height: 0,
                 mimeType,
                 size: webBlob?.size ?? size,
-                name: asset.name || 'file',
+                name: asset.name,
                 ...(webBlob ? { webBlob } : {}),
             });
         }

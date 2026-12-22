@@ -101,6 +101,12 @@ vi.mock('react-native', () => ({
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
 vi.mock('expo-image', () => ({ Image: 'ExpoImage' }));
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }));
+// The multi-device access page has its own tests; here only its place in the dialog matters.
+vi.mock('./MultiAccessPane', async () => {
+    const R = await import('react');
+    const { ItemList } = await import('@/components/ItemList');
+    return { MultiAccessPane: () => R.createElement(ItemList, null, R.createElement('MultiAccessPane')) };
+});
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn().mockResolvedValue(true) }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.0.0' } } }));
 vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn() }));
@@ -684,6 +690,16 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+
+    it('has a multi-device access section, reachable from the shortcut left in Account', async () => {
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(LmcSettingsDialog, { section: 'access', onClose: vi.fn() }));
+        });
+        expect(tree.root.findByProps({ testID: 'settings-tab-access' }).props.accessibilityState).toMatchObject({ selected: true });
+        expect(tree.root.findAll((n: any) => n.type === 'MultiAccessPane')).toHaveLength(1);
+        await act(async () => tree.unmount());
     });
 
     it('shows the Members tab only to admins (above Account) and falls back to General for everyone else', async () => {

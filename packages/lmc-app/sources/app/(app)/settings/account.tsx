@@ -19,7 +19,7 @@ import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
 import { DingtalkAccountGroup } from '@/components/lmc/dingtalk/DingtalkAccountGroup';
 import { DingtalkAdminPanel } from '@/components/lmc/dingtalk/DingtalkAdminPanel';
-import { PersonalDingtalkBotGroup } from '@/components/lmc/dingtalk/PersonalDingtalkBotGroup';
+import { MultiAccessShortcut } from '@/components/lmc/settings/MultiAccessPaneShortcut';
 import { OidcAccountGroup } from '@/components/lmc/oidc/OidcAccountGroup';
 import { OidcAdminPanel } from '@/components/lmc/oidc/OidcAdminPanel';
 import { currentOidcCopy } from '@/sync/apiOidc';
@@ -69,7 +69,7 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             serverUrl={getServerUrl()}
         />
         <DingtalkAccountGroup enabled={membership?.capabilities.dingtalkLogin === true} />
-        <PersonalDingtalkBotGroup enabled={membership?.capabilities.dingtalkLogin === true} role={membership?.account.role} />
+        {membership?.capabilities.dingtalkLogin === true && <MultiAccessShortcut testID="account-multi-access" />}
         <OidcAccountGroup enabled={membership?.capabilities.oidcLogin === true} />
         {membership && (
             <ItemGroup title={t('lmc.account.sharingSection')}>

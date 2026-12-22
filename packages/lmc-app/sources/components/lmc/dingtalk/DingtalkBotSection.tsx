@@ -22,6 +22,8 @@ import {
 import {
     dingtalkBotReconnect,
     dingtalkBotStatus,
+    dingtalkConfigGet,
+    dingtalkConfigPut,
     type DingtalkBlockedGroupEntry,
     type DingtalkBotEffort,
     type DingtalkBotEngine,
@@ -42,6 +44,8 @@ import {
     type BotNumberField,
 } from './dingtalkBotForm';
 import { Field, useFieldInputStyle } from './DingtalkField';
+import { DingtalkBotModelPicker, isOtherEngineModel, useBotModelGroups } from './DingtalkBotModelPicker';
+import { effortDisplayName } from '@/components/modelModeOptions';
 
 const CONNECTING_POLL_MS = 5_000;
 
@@ -160,6 +164,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
 }) {
     const tokens = useSettingsTokens();
     const input = useFieldInputStyle();
+    const modelGroups = useBotModelGroups();
     const supported = config.botEnabled !== undefined;
     const enabled = config.botEnabled === true;
     const credentialsReady = !!config.appKey && !!config.corpId && config.appSecret.configured;
@@ -252,7 +257,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
     const note = { ...uiSettingsFont.meta, color: tokens.theme.colors.textSecondary };
     const heading = { ...uiSettingsFont.body, color: tokens.theme.colors.text, ...Typography.default('semiBold') };
 
-    const textField = (field: 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId' | 'model', label: string, maxLength: number, placeholder?: string) => (
+    const textField = (field: 'cardTemplateId' | 'cardContentKey' | 'controlCardTemplateId', label: string, maxLength: number, placeholder?: string) => (
         <TextInput
             testID={`dingtalk-bot-${field}`}
             accessibilityLabel={label}
@@ -464,7 +469,10 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                     scrollable
                                     value={form.engine}
                                     disabled={busy}
-                                    onChange={set('engine')}
+                                    onChange={(value) => {
+                                        set('engine')(value);
+                                        if (isOtherEngineModel(modelGroups, value, form.model)) set('model')('');
+                                    }}
                                     options={[
                                         { value: 'auto', label: t('dingtalk.bot.auto') },
                                         { value: 'agy', label: 'Antigravity' },
@@ -473,8 +481,15 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                     ]}
                                 />
                             </Field>
-                            <Field label={t('dingtalk.bot.model')} hint={t('dingtalk.bot.modelHint')}>
-                                {textField('model', t('dingtalk.bot.model'), 128)}
+                            <Field label={t('dingtalk.bot.model')}>
+                                <DingtalkBotModelPicker
+                                    testIDPrefix="dingtalk-bot"
+                                    engine={form.engine}
+                                    model={form.model}
+                                    groups={modelGroups}
+                                    disabled={busy}
+                                    onChange={set('model')}
+                                />
                             </Field>
                             <Field label={t('dingtalk.bot.effort')} hint={t('dingtalk.bot.effortHint')}>
                                 <SettingsSegmentedControl<DingtalkBotEffort | 'auto'>
@@ -489,6 +504,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                         { value: 'low', label: t('dingtalk.bot.effortLow') },
                                         { value: 'medium', label: t('dingtalk.bot.effortMedium') },
                                         { value: 'high', label: t('dingtalk.bot.effortHigh') },
+                                        { value: 'xhigh', label: effortDisplayName('xhigh') },
                                     ]}
                                 />
                             </Field>
@@ -523,4 +539,42 @@ export function DingtalkBotSection({ config, busy, onSave }: {
             )}
         </>
     );
+}
+
+/**
+ * The company robot on its own: reads the DingTalk settings it depends on and
+ * saves only robot fields. Administrators only.
+ */
+export function DingtalkCompanyBotPanel() {
+    const [config, setConfig] = React.useState<DingtalkConfig | null>(null);
+    const [error, setError] = React.useState('');
+    const [busy, setBusy] = React.useState(false);
+
+    React.useEffect(() => {
+        let active = true;
+        void dingtalkConfigGet()
+            .then((res) => { if (active) setConfig(res.config); })
+            .catch((e) => { if (active) setError((e as Error).message); });
+        return () => { active = false; };
+    }, []);
+
+    const save = async (patch: DingtalkConfigPatch): Promise<DingtalkConfig> => {
+        setBusy(true);
+        try {
+            const next = await dingtalkConfigPut(patch);
+            setConfig(next.config);
+            return next.config;
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    if (!config) {
+        return (
+            <ItemGroup title={t('dingtalk.bot.title')} footer={error || undefined}>
+                <Item title={t('dingtalk.bot.title')} loading={!error} showChevron={false} showDivider={false} />
+            </ItemGroup>
+        );
+    }
+    return <DingtalkBotSection config={config} busy={busy} onSave={save} />;
 }

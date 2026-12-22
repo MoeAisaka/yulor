@@ -1893,10 +1893,11 @@ export function SessionViewLoaded({
     // Attachment availability is capability-driven by the active session.
     const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker(sessionId);
 
+    const resolvedCaps = sessionCapabilities(session.metadata);
     const canUseAttachments = isRigMetadataV1(session.metadata)
         ? rigCanUseAttachments(session.metadata)
-        : supportsImageAttachmentsForFlavor(session.metadata?.flavor, session.metadata?.sessionCapabilities?.fileInbox === true);
-    const canSendFilesResolved = canUseAttachments && session.metadata?.sessionCapabilities?.fileInbox === true;
+        : supportsImageAttachmentsForFlavor(session.metadata?.flavor, resolvedCaps.fileInbox === true);
+    const canSendFilesResolved = canUseAttachments && resolvedCaps.fileInbox === true;
     React.useEffect(() => {
         if (!canUseAttachments && selectedImages.length > 0) {
             clearImages();

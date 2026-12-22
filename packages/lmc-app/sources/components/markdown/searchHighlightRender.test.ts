@@ -25,7 +25,7 @@ vi.mock('@/sync/persistence', () => ({ storeTempText: vi.fn() }));
 vi.mock('./MermaidRenderer', () => ({ MermaidRenderer: 'Mermaid' }));
 vi.mock('./MathRenderer', () => ({ MathBlock: 'MathBlock', MathInline: 'MathInline' }));
 vi.mock('./InteractiveBlock', () => ({ InteractiveBlock: 'InteractiveBlock' }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('@/utils/lmc/sessionFileActions', () => ({ chooseSessionFile: vi.fn() }));
 vi.mock('@/utils/lmc/openFileReference', () => ({ openFileReference: vi.fn() }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: env.openUrl }));

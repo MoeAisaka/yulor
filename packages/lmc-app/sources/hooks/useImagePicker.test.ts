@@ -127,3 +127,73 @@ describe('unsent attachments survive switching sessions', () => {
         renderer.unmount();
     });
 });
+
+describe('all-format attachment size limits & native web file picker', () => {
+    it('routes heavy design/3D/CAD formats through the 2 GB large-file tier instead of the 25 MB vision image cap', async () => {
+        const { attachmentSizeLimit, isInlineVisionImageMime, MAX_FILE_SIZE, MAX_LARGE_FILE_SIZE, MAX_ATTACHMENT_FILE_SIZE } = await import('@/sync/attachmentTypes');
+        expect(isInlineVisionImageMime('image/png')).toBe(true);
+        expect(isInlineVisionImageMime('image/jpeg; charset=binary')).toBe(true);
+        expect(isInlineVisionImageMime('image/vnd.adobe.photoshop')).toBe(false);
+        expect(isInlineVisionImageMime('image/tiff')).toBe(false);
+        expect(isInlineVisionImageMime('image/x-exr')).toBe(false);
+        expect(isInlineVisionImageMime('model/gltf-binary')).toBe(false);
+        expect(isInlineVisionImageMime('application/octet-stream')).toBe(false);
+
+        expect(attachmentSizeLimit('image/png', true)).toBe(MAX_FILE_SIZE);
+        expect(attachmentSizeLimit('image/vnd.adobe.photoshop', true)).toBe(MAX_LARGE_FILE_SIZE);
+        expect(attachmentSizeLimit('image/tiff', true)).toBe(MAX_LARGE_FILE_SIZE);
+        expect(attachmentSizeLimit('model/gltf-binary', true)).toBe(MAX_LARGE_FILE_SIZE);
+        expect(attachmentSizeLimit('application/octet-stream', false)).toBe(MAX_ATTACHMENT_FILE_SIZE);
+    });
+
+    it('opens an unfiltered native file input on web so .glb/.skp/.py/.zip files are directly selectable', async () => {
+        const React = await import('react');
+        // @ts-expect-error react-test-renderer ships without type declarations here
+        const TestRenderer: any = (await import('react-test-renderer')).default;
+        mocks.platform.OS = 'web';
+
+        const listeners = new Map<string, () => void>();
+        const fakeFile = new Blob([new Uint8Array([0x67, 0x6c, 0x54, 0x46])], { type: '' }) as Blob & { name: string };
+        Object.defineProperty(fakeFile, 'name', { value: 'chair.glb' });
+        const fakeInput: any = {
+            type: '',
+            multiple: false,
+            oncancel: null,
+            style: {},
+            files: [fakeFile],
+            parentNode: null,
+            addEventListener: (ev: string, fn: () => void) => listeners.set(ev, fn),
+            click: () => { listeners.get('change')?.(); },
+            getAttribute: () => null,
+        };
+        const appendChild = vi.fn((node: any) => { node.parentNode = { removeChild: vi.fn() }; });
+        const winAdd = vi.fn();
+        vi.stubGlobal('document', { createElement: vi.fn(() => fakeInput), body: { appendChild } });
+        vi.stubGlobal('window', { addEventListener: winAdd, removeEventListener: vi.fn() });
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        URL.createObjectURL = vi.fn(() => 'blob:mock-glb');
+        URL.revokeObjectURL = vi.fn();
+
+        try {
+            const { useImagePicker } = await import('./useImagePicker');
+            let api: ReturnType<typeof useImagePicker> | null = null;
+            const Composer = () => { api = useImagePicker('web-all-formats'); return null; };
+            let renderer: any;
+            await TestRenderer.act(async () => { renderer = TestRenderer.create(React.createElement(Composer)); });
+            await TestRenderer.act(async () => { await api!.pickFiles(); });
+            expect(fakeInput.type).toBe('file');
+            expect(fakeInput.multiple).toBe(true);
+            expect(fakeInput.accept).toBeUndefined();
+            // Modern browsers supporting `oncancel` never attach a premature window focus cancellation timer.
+            expect(winAdd).not.toHaveBeenCalledWith('focus', expect.any(Function), expect.anything());
+            expect(api!.selectedImages).toHaveLength(1);
+            expect(api!.selectedImages[0]).toMatchObject({ name: 'chair.glb', mimeType: 'application/octet-stream' });
+            renderer.unmount();
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+            vi.unstubAllGlobals();
+        }
+    });
+});

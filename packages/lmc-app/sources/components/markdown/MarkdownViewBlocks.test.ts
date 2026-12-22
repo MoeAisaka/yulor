@@ -1,0 +1,83 @@
+import * as React from 'react';
+// @ts-expect-error react-test-renderer has no declarations in this workspace.
+import { act, create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const env = vi.hoisted(() => ({ theme: { dark: false, colors: {}, personalization: { textScale: 1, lineScale: 1 } } as any, openUrl: vi.fn(), exported: null as null | (() => any) }));
+vi.mock('react-native', () => ({ ActivityIndicator: 'ActivityIndicator', Image: 'Image', View: 'View', Text: 'RNText', Platform: { OS: 'web' } }));
+vi.mock('react-native-unistyles', () => ({
+    StyleSheet: { create: () => new Proxy({}, { get: (_target, name) => ({ styleName: name }) }) },
+    useUnistyles: () => ({ theme: env.theme }),
+}));
+vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: 'GestureDetector' }));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('expo-router', () => ({ useRouter: () => ({}) }));
+vi.mock('expo-clipboard', () => ({}));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('../StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({ fontFamily: 'mono' }), default: () => ({}) } }));
+vi.mock('../HorizontalScrollView', () => ({ HorizontalScrollView: 'HorizontalScrollView' }));
+vi.mock('@/components/lmc/SmoothCollapsible', () => ({ SmoothChevron: 'SmoothChevron', SmoothCollapsible: 'SmoothCollapsible' }));
+vi.mock('@/modal', () => ({ Modal: {} }));
+vi.mock('@/sync/storage', () => ({ useSetting: () => false }));
+vi.mock('@/sync/persistence', () => ({ storeTempText: vi.fn() }));
+vi.mock('./MermaidRenderer', () => ({ MermaidRenderer: 'Mermaid' }));
+vi.mock('./MathRenderer', () => ({ MathBlock: 'MathBlock', MathInline: 'MathInline' }));
+vi.mock('./InteractiveBlock', () => ({ InteractiveBlock: 'InteractiveBlock' }));
+const language = vi.hoisted(() => ({ zh: false }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en', isChineseLanguage: () => language.zh }));
+vi.mock('@/utils/lmc/sessionFileActions', () => ({ chooseSessionFile: vi.fn() }));
+vi.mock('@/utils/lmc/openFileReference', () => ({ openFileReference: vi.fn() }));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: env.openUrl }));
+vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: vi.fn() }));
+vi.mock('@/hooks/useMarkdownImage', () => ({ useMarkdownImage: () => ({ status: 'ready' }) }));
+vi.mock('../ImagePreviewModal', () => ({ openImagePreview: vi.fn() }));
+vi.mock('./tableCopy', () => ({ canCopyImage: () => true }));
+vi.mock('./MarkdownViewTableOverlay', () => ({
+    tableOverlayCopy: () => ({ expand: 'Expand' }),
+    MarkdownViewTableOverlay: (props: any) => require('react').createElement('TableOverlay', props, props.children(900)),
+}));
+vi.mock('./useQuoteActions', () => ({ useQuoteActions: (_source: unknown, _enabled: boolean, renderCard: () => any) => { env.exported = renderCard; return { items: [], shown: false }; } }));
+vi.mock('../lmc/Toast', () => ({ showToast: vi.fn() }));
+vi.mock('@/utils/lmc/savedFileLink', () => ({ currentSavedFileId: () => null }));
+vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: vi.fn() }));
+
+import { MarkdownView } from './MarkdownView';
+
+let tree: any;
+const render = (markdown: string) => act(() => { tree = create(React.createElement(MarkdownView as any, { markdown })); });
+const host = (testID: string) => tree.root.findAll((n: any) => n.props?.testID === testID && typeof n.type === 'string');
+const textOf = (node: any): string => (typeof node === 'string' ? node : node.children.map(textOf).join(''));
+const press = (node: any) => act(() => { node.props.onPress(); });
+
+beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); language.zh = false; });
+afterEach(() => { act(() => tree?.unmount()); tree = undefined; vi.unstubAllGlobals(); });
+
+describe('code blocks', () => {
+    it('labels a block without a language as plain text, in both languages', () => {
+        render('```\nhello\n```');
+        expect(textOf(tree.root)).toContain('Plain text');
+        expect(tree.root.findAll((n: any) => n.type === 'Ionicons' && n.props.name === 'code-slash-outline')).toHaveLength(1);
+        act(() => tree.unmount());
+        language.zh = true;
+        render('```\nhello\n```');
+        expect(textOf(tree.root)).toContain('纯文本');
+    });
+
+    it('keeps the language name when there is one', () => {
+        render('```ts\nconst a = 1;\n```');
+        expect(textOf(tree.root)).toContain('ts');
+        expect(textOf(tree.root)).not.toContain('Plain text');
+    });
+
+    it('scrolls sideways until wrapping is turned on', () => {
+        render('```\nhello\n```');
+        expect(host('markdown-code-wrapped')).toHaveLength(0);
+        expect(tree.root.findAll((n: any) => n.type === 'HorizontalScrollView')).toHaveLength(1);
+        press(host('markdown-code-wrap')[0]);
+        expect(host('markdown-code-wrapped')).toHaveLength(1);
+        expect(tree.root.findAll((n: any) => n.type === 'HorizontalScrollView')).toHaveLength(0);
+        expect(host('markdown-code-wrap')[0].props.accessibilityState).toEqual({ selected: true });
+    });
+});

@@ -46,11 +46,30 @@ export const MAX_ATTACHMENT_FILE_SIZE = 50 * 1024 * 1024;
  * picked it. The document picker used to apply the file limit to images too, so
  * the same photo passed through "+" and was refused when pasted.
  */
+/**
+ * Standard raster image MIME types sent inline as model vision input (25 MB cap).
+ * Heavy design/3D texture formats (e.g. .psd, .tif, .exr, .hdr, .heic, .svg) and all
+ * arbitrary files (.glb, .skp, .fbx, .pdf, .zip, scripts, etc.) travel as normal workspace
+ * file attachments with full large-file chunked upload support (up to 2 GB on Web).
+ */
+const INLINE_VISION_IMAGE_MIMES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/webp',
+    'image/gif',
+]);
+
+export function isInlineVisionImageMime(mimeType: string | null | undefined): boolean {
+    const normalized = (mimeType || '').split(';', 1)[0].trim().toLowerCase();
+    return INLINE_VISION_IMAGE_MIMES.has(normalized);
+}
+
 /** A file sent in pieces: bounded by patience and disk, not by memory. */
 export const MAX_LARGE_FILE_SIZE = 2 * 1024 * 1024 * 1024;
 
 export function attachmentSizeLimit(mimeType: string | null | undefined, largeFiles = false): number {
-    if ((mimeType || '').startsWith('image/')) return MAX_FILE_SIZE;
+    if (isInlineVisionImageMime(mimeType)) return MAX_FILE_SIZE;
     return largeFiles ? MAX_LARGE_FILE_SIZE : MAX_ATTACHMENT_FILE_SIZE;
 }
 

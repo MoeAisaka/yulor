@@ -778,7 +778,7 @@ describe('robot settings and status contract', () => {
             { botCardContentKey: '' },
             { botCardContentKey: 'bad key!' },
             { botDefaultEngine: 'gemini' },
-            { botDefaultEffort: 'xhigh' },
+            { botDefaultEffort: 'ultra' },
             { botDefaultModel: 'm'.repeat(129) },
             { botMaxConcurrent: 0 },
             { botMaxConcurrent: 21 },
@@ -796,6 +796,10 @@ describe('robot settings and status contract', () => {
             expect(res.json().code).toBe('invalid_input');
         }
         expect(dingtalkConfigView().botAllowedGroups).toEqual(['cidGROUP0001', 'cidGROUP0002', 'cid+/=.-_AZaz09']);
+
+        const xhighRes = await put({ botDefaultEffort: 'xhigh' });
+        expect(xhighRes.statusCode).toBe(200);
+        expect(xhighRes.json().config.botDefaultEffort).toBe('xhigh');
 
         // 100 ids of the maximum length are about 13 KiB: over the old 4 KiB limit, inside the new 32 KiB one.
         const hundred = Array.from({ length: 100 }, (_, i) => `cid${String(i).padStart(3, '0')}${'x'.repeat(122)}`);

@@ -66,6 +66,7 @@ import {
 } from './modelModeOptions';
 import type { NewSessionAgentType } from '@/sync/persistence';
 import { useImagePicker } from '@/hooks/useImagePicker';
+import { useComposerFileTransfer } from '@/hooks/useComposerFileTransfer';
 import { Modal } from '@/modal';
 import { resolveMultiTextInputLayout } from './multiTextInputLayout';
 import {
@@ -683,7 +684,9 @@ export const HomeDock = React.memo(({
     // and use an in-modal React Native picker only on Android.
     const useNativeMenus = shouldUseNativeHomeDockMenus(Platform.OS);
     const [sheetPage, setSheetPage] = React.useState<PickerPage | null>(null);
-    const { selectedImages, pickImages, removeImage, clearImages } = useImagePicker();
+    const { selectedImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker();
+    const homeDockScopeRef = React.useRef<View>(null);
+    useComposerFileTransfer(addImages, selectedImages.length, homeDockScopeRef);
     const agentType = useNewSessionDraft((state) => state.agentType);
     const selectedMachineId = useNewSessionDraft((state) => state.selectedMachineId);
     const selectedPath = useNewSessionDraft((state) => state.selectedPath);
@@ -1702,7 +1705,7 @@ export const HomeDock = React.memo(({
                         { height: focusedComposerHeight },
                     ]}
                 >
-                <View style={styles.focusedComposerContent}>
+                <View ref={homeDockScopeRef} style={styles.focusedComposerContent}>
                     {selectedImages.length > 0 && (
                         <Animated.View style={focusedInputRevealStyle}>
                             <AgentInputAttachmentStrip images={selectedImages} onRemove={removeImage} />
@@ -1758,10 +1761,10 @@ export const HomeDock = React.memo(({
                     <Animated.View style={[styles.focusedComposerActions, focusedActionsRevealStyle]}>
                         <RefusableControl refusing={isSubmitting} onRefuse={refuse}>
                             <BubblePressable
-                                onPress={() => void pickImages()}
+                                onPress={() => void pickFiles()}
                                 style={styles.sideButton}
                                 accessibilityRole="button"
-                                accessibilityLabel="Add image"
+                                accessibilityLabel={t('lmc.common.addFileOrImage')}
                             >
                                 <Ionicons
                                     name="add"

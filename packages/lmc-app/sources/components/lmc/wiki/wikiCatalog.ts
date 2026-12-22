@@ -292,13 +292,13 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
     },
     {
         id: 'push', category: 'devices', audience: 'all', formFactor: 'phone', icon: 'notifications-outline', action: 'notifications',
-        title: { zh: '手机推送通知', en: 'Phone notifications' },
-        summary: { zh: '需要审批或回答问题时，手机和电脑都能收到系统通知。', en: 'Your phone or computer tells you when a session needs an approval or an answer.' },
+        title: { zh: '多端访问与推送通知', en: 'Multi-device access & notifications' },
+        summary: { zh: '集中管理 PC 网页端、手机 Web 推送与钉钉机器人配置，离开电脑也能顺手续办并收到通知。', en: 'Configure PC Web, mobile Web Push, and DingTalk Bot from one place so you can continue work and receive alerts anywhere.' },
         steps: {
-            zh: ['iPhone：用 Safari 打开 Yulor，点分享，选「添加到主屏幕」，再从主屏幕图标打开。', '安卓：用 Chrome 打开 Yulor，在菜单里选「添加到主屏幕」或「安装应用」。', '电脑：macOS、Windows 和 Linux 上，用 Chrome、Edge 等浏览器打开即可。', '进入「设置 → 常规」开启本设备通知并允许系统权限，再点「发送测试通知」确认。'],
-            en: ['iPhone: open Yulor in Safari, press Share, choose Add to Home Screen, then open it from there.', 'Android: open Yulor in Chrome and choose Add to Home screen or Install app from the menu.', 'Computer: on macOS, Windows and Linux, open it in a browser such as Chrome or Edge.', 'Go to Settings → General, turn on notifications for this device, allow them, and send a test.'],
+            zh: ['iPhone：用 Safari 打开 Yulor，点分享，选「添加到主屏幕」，再从主屏幕图标打开。', '安卓：用 Chrome 打开 Yulor，在菜单里选「添加到主屏幕」或「安装应用」。', '电脑：macOS、Windows 和 Linux 上，用 Chrome、Edge 等浏览器打开即可。', '进入「设置 → 多端访问」集中开启桌面通知、手机推送并配置钉钉机器人默认引擎、模型与思考深度。'],
+            en: ['iPhone: open Yulor in Safari, press Share, choose Add to Home Screen, then open it from there.', 'Android: open Yulor in Chrome and choose Add to Home screen or Install app from the menu.', 'Computer: on macOS, Windows and Linux, open it in a browser such as Chrome or Edge.', 'Go to Settings → Multi-Device Access to enable desktop alerts, phone Web Push, and DingTalk Bot default engine, model, and effort settings.'],
         },
-        tips: { zh: ['iPhone 需要 iOS 16.4 或更高版本，并且必须从主屏幕图标打开。', '推送需要受信任的 HTTPS 地址。', '之前拒绝过权限的，要到系统设置里重新允许。'], en: ['iPhones need iOS 16.4 or later, and Yulor must be opened from the Home Screen.', 'Notifications need a trusted HTTPS address.', 'If you once refused permission, allow it again in the system settings.'] },
+        tips: { zh: ['iPhone 需要 iOS 16.4 或更高版本，并且必须从主屏幕图标打开。', '推送需要受信任的 HTTPS 地址；多端访问页内置二维码，扫码即可在手机打开。', '之前拒绝过权限的，要到系统设置里重新允许。'], en: ['iPhones need iOS 16.4 or later, and Yulor must be opened from the Home Screen.', 'Notifications need a trusted HTTPS address; scan the QR code in Multi-Device Access to open Yulor on your phone.', 'If you once refused permission, allow it again in the system settings.'] },
     },
     // ── Team ─────────────────────────────────────────────────────────────────
     {

@@ -17,13 +17,15 @@ import { getServerUrl } from '@/sync/serverConfig';
 import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import { LMC_SETTINGS_SECTIONS, openLmcSettings, type LmcSettingsSection } from '@/components/lmc/settings/LmcSettingsDialog';
 import { useUnistyles } from 'react-native-unistyles';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { VoiceAdminCard } from '@/components/lmc/VoiceAdminCard';
 
 const ROUTES: Record<LmcSettingsSection, string> = {
     general: '/settings/general',
     appearance: '/settings/appearance',
     conversation: '/settings/conversation',
+    // No route of its own: the row below opens the settings dialog, like every other.
+    access: '/settings/general',
     devices: '/settings/devices',
     agents: '/settings/agents',
     marketplace: '/settings/marketplace',
@@ -56,6 +58,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
         general: t('lmc.settings.generalSubtitle'),
         appearance: t('lmc.settings.appearanceSubtitle'),
         conversation: t('lmc.settings.conversationSubtitle'),
+        access: isChineseLanguage(getCurrentLanguage()) ? '电脑、手机推送与钉钉机器人' : 'Computer, phone push and DingTalk bot',
         devices: !canManageDevices
             ? t('lmc.lanSsh.title')
             : machines.length === 0

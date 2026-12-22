@@ -2531,4 +2531,37 @@ describe('single-chat AI Cards are bound to their sender (v2.10.55 attempt 2)', 
         const updatesAfter = w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/instances' && call.method === 'PUT' && call.body.outTrackId === track);
         expect(updatesAfter).toHaveLength(1);
     });
+
+    it('infers engine when defaultModel is set with auto defaultEngine and accepts xhigh defaultEffort', () => {
+        const policy = policyOf({});
+        const claudeRoute = selectBotRouting({
+            role: 'admin',
+            policy,
+            allowedEngines: ['agy', 'claude', 'codex'],
+            defaultEngine: null,
+            defaultModel: 'claude-sonnet-5-6',
+            defaultEffort: 'xhigh',
+        });
+        expect(claudeRoute).toMatchObject({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'xhigh' });
+
+        const agyRoute = selectBotRouting({
+            role: 'admin',
+            policy,
+            allowedEngines: ['agy', 'claude'],
+            defaultEngine: null,
+            defaultModel: 'gemini-4-neon',
+            defaultEffort: 'medium',
+        });
+        expect(agyRoute).toMatchObject({ engine: 'agy', model: 'gemini-4-neon', effort: 'medium' });
+
+        const attached = selectAttachedBotRouting({
+            role: 'admin',
+            policy,
+            engine: 'claude',
+            defaultEngine: null,
+            defaultModel: 'claude-sonnet-5-6',
+            defaultEffort: 'high',
+        });
+        expect(attached).toMatchObject({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'high' });
+    });
 });

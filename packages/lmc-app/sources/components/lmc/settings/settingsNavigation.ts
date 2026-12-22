@@ -17,6 +17,7 @@ export interface SettingsNavigationController {
     openChangelog: () => void;
     openMachineDetails: (machineId: string) => void;
     openMembers: () => void;
+    openMultiAccess: () => void;
     openLanSshGuide: () => void;
     openResourceSharingList: (ownerId?: string, ownerLabel?: string) => void;
     openResourceSharing: (

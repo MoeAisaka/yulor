@@ -71,4 +71,15 @@ describe('composer attachment strip', () => {
         expect(openImagePreview).not.toHaveBeenCalled();
         expect(all('agent-input-attachment-remove')).toHaveLength(0);
     });
+
+    it('renders 3D/CAD and heavy design files as format-aware file cards instead of raster thumbnails', () => {
+        render([
+            file('chair', 'application/octet-stream', { name: 'chair.glb' }),
+            file('layer', 'image/vnd.adobe.photoshop', { name: 'poster.psd' }),
+            file('script', 'text/x-python', { name: 'convert.py' }),
+        ]);
+        expect(all('agent-input-attachment-preview')).toHaveLength(0);
+        const icons = tree.root.findAllByType('Ionicons').map((node: any) => node.props.name);
+        expect(icons).toEqual(['cube-outline', 'document-outline', 'code-slash-outline']);
+    });
 });
