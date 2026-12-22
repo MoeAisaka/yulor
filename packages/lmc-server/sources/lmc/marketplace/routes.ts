@@ -100,6 +100,11 @@ export interface MarketplaceRouteDeps {
     }) => Promise<void> | void;
     /** Optional HTTP/DNS dependency injection for remote MCP OAuth 2.0 tests. */
     oauthHttpDeps?: OAuthHttpDeps;
+    /**
+     * Resolves canonical RFC1918 IPv4 addresses of the actor's own SSH-verified bound personal PCs
+     * (excluding server NICs and registered Yulor Agent/cluster hosts) for personal custom HTTP/SSE MCPs.
+     */
+    resolveAllowedPersonalPrivateIps?: (accountId: string) => Promise<string[]>;
 }
 
 const itemParamsSchema = z.object({ id: z.string().regex(SAFE_ITEM_ID_RE) }).strict();
@@ -347,9 +352,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
+            const allowedPersonalPrivateIps = !groupSafeOnly && deps.resolveAllowedPersonalPrivateIps
+                ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
+                : undefined;
             return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+                ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
         });
 
@@ -397,7 +406,17 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }).catch(() => undefined);
             }
             const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity, audienceCtx);
-            return probeMarketplaceMcpItem(target, deps.oauthHttpDeps);
+            const allowedPersonalPrivateIps = target.kind === 'resolved'
+                && target.isPersonalOwned === true
+                && !target.isAdminControlled
+                && !isGroupBotSession(actor)
+                && deps.resolveAllowedPersonalPrivateIps
+                ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
+                : undefined;
+            return probeMarketplaceMcpItem(target, {
+                ...(deps.oauthHttpDeps ?? {}),
+                ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
+            });
         });
 
         // ── Remote MCP Standard OAuth 2.0 Authorization (RFC 9728 / 8414 / 7591 / PKCE S256) ──
@@ -1372,9 +1391,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     },
                 }).catch(() => undefined);
             }
+            const allowedPersonalPrivateIps = !groupSafeOnly && deps.resolveAllowedPersonalPrivateIps
+                ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
+                : undefined;
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+                ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
         });
 

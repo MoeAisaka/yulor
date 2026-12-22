@@ -9,6 +9,7 @@ import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore } from './clusterStore';
 import { memberPolicyStore, POLICY_ENGINES, type PolicyEngine } from './memberPolicies';
 import { onboardingStore } from './onboarding';
+import { roleProfileStore } from './roleProfiles';
 import { sharingChanges } from './resources';
 import type { ModelUpgradeChange } from './modelFamilyPolicy';
 
@@ -259,6 +260,7 @@ export function reconcileAutoModelUpgrades(opts: {
 
             const memberRes = memberPolicyStore.applyModelFamilyUpgrades(engine, consensus.consensusIds);
             const onboardingRes = onboardingStore.applyModelFamilyUpgrades(engine, consensus.consensusIds);
+            const roleProfileRes = roleProfileStore.applyModelFamilyUpgrades(engine, consensus.consensusIds);
 
             for (const accountId of memberRes.updatedAccountIds) {
                 sharingChanges.emit('change', {
@@ -269,12 +271,12 @@ export function reconcileAutoModelUpgrades(opts: {
             }
 
             const mergedUpgrades = new Map<string, ModelUpgradeChange>();
-            for (const u of [...memberRes.upgrades, ...onboardingRes.upgrades]) {
+            for (const u of [...memberRes.upgrades, ...onboardingRes.upgrades, ...roleProfileRes.upgrades]) {
                 mergedUpgrades.set(`${u.from.toLowerCase()}->${u.to.toLowerCase()}`, u);
             }
             const upgrades = Array.from(mergedUpgrades.values());
             totalUpdatedAccounts += memberRes.updatedAccounts;
-            totalOnboardingUpdated += (onboardingRes.defaultUpdated ? 1 : 0) + onboardingRes.invitationsUpdated;
+            totalOnboardingUpdated += (onboardingRes.defaultUpdated ? 1 : 0) + onboardingRes.invitationsUpdated + roleProfileRes.updatedProfiles;
 
             byEngine[engine] = {
                 ready: true,
@@ -286,7 +288,7 @@ export function reconcileAutoModelUpgrades(opts: {
                 upgrades,
             };
 
-            if (upgrades.length > 0 && (memberRes.updatedAccounts > 0 || onboardingRes.defaultUpdated || onboardingRes.invitationsUpdated > 0)) {
+            if (upgrades.length > 0 && (memberRes.updatedAccounts > 0 || onboardingRes.defaultUpdated || onboardingRes.invitationsUpdated > 0 || roleProfileRes.updatedProfiles > 0)) {
                 auditEntries.push({
                     id: randomUUID(),
                     at: now,

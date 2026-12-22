@@ -15,7 +15,7 @@ import {
     SettingsCard,
     useSettingsTokens,
 } from './settings/settingsPrimitives';
-import type { LmcAccount, MachineDeviceRole, OnboardingPreset } from '@/sync/apiAccounts';
+import type { LmcAccount, MachineDeviceRole, OnboardingPreset, RoleProfile } from '@/sync/apiAccounts';
 import type { DingtalkBindingRow } from '@/sync/apiDingtalk';
 import type { OidcBindingRow } from '@/sync/apiOidc';
 import type { Machine } from '@/sync/storageTypes';
@@ -26,6 +26,7 @@ import { getMembersDirectoryCopy } from '@/utils/lmc/membersDirectoryCopy';
 import { formatYulorMemberTierBadgeLabel, getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { YulorTierMicroBadge } from './YulorTierMicroBadge';
 import { MemberGovernanceEditor } from './MemberGovernanceEditor';
+import { RoleProfileStrip } from './RoleProfileStrip';
 import { MemberPoolBadges } from './cluster/MemberPoolBadges';
 import type { ClusterPoolView } from '@/utils/lmc/clusterPools';
 import { MemberDingtalkControls } from './dingtalk/MemberDingtalkControls';
@@ -116,6 +117,7 @@ export function MemberDetailView({
     machineRoles,
     clusterPools = [],
     savedDefaultPreset,
+    roleProfiles = null,
     dingtalkRows,
     oidcRows = null,
     language,
@@ -138,6 +140,8 @@ export function MemberDetailView({
     /** Pool names for the member's badges; empty on servers without pools. */
     clusterPools?: readonly ClusterPoolView[];
     savedDefaultPreset: OnboardingPreset | null;
+    /** Null on servers without Role Profiles. */
+    roleProfiles?: readonly RoleProfile[] | null;
     dingtalkRows: Record<string, DingtalkBindingRow> | null;
     /** Single sign-on bindings per member; null while the feature is off. */
     oidcRows?: Record<string, OidcBindingRow> | null;
@@ -160,6 +164,9 @@ export function MemberDetailView({
     const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
     const [editingNote, setEditingNote] = React.useState(false);
     const [noteDraft, setNoteDraft] = React.useState('');
+    // Bumped when a role is applied: the editor holds its own copy of the permissions, and
+    // saving that stale copy would undo the role.
+    const [policyRevision, setPolicyRevision] = React.useState(0);
     const outdated = (member.yulorTier?.outdatedCompanionCount ?? 0) > 0;
     const submitNote = async (next: string | null) => {
         const result = await onSaveNote(member, next);
@@ -425,7 +432,20 @@ export function MemberDetailView({
                 {/* Section 2: permissions and resources */}
                 <View style={{ gap: 8 }}>
                     <SectionTitle>{copy.sectionAccess}</SectionTitle>
+                    {roleProfiles && !isSelf && member.role !== 'admin' ? (
+                        <RoleProfileStrip
+                            member={member}
+                            profiles={roleProfiles}
+                            disabled={busy}
+                            onApplied={async () => {
+                                await onReload();
+                                setPolicyRevision((value) => value + 1);
+                            }}
+                            onCreated={onReload}
+                        />
+                    ) : null}
                     <MemberGovernanceEditor
+                        key={`${member.id}:${policyRevision}`}
                         member={member}
                         isSelf={isSelf}
                         machines={machines}

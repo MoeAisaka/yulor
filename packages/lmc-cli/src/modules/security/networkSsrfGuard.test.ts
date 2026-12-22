@@ -4,13 +4,16 @@ import { describe, expect, it } from 'vitest';
 import {
     classifyIpAddress,
     createPinnedLookup,
+    isAllowedPersonalMcpIp,
     isPublicFqdnCandidate,
     isRestrictedInternalIp,
     isStrictlyPublicIp,
     isTunFakeIpAddress,
+    normalizePrivateRfc1918Ip,
     resetDohCacheForTest,
     resolveAndPinHost,
     resolvePublicHostViaDoh,
+    sanitizeAllowedPrivateIps,
 } from './networkSsrfGuard';
 
 describe('networkSsrfGuard classification', () => {
@@ -329,5 +332,40 @@ describe('createPinnedLookup', () => {
         } finally {
             await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
         }
+    });
+
+    it('sanitizes and enforces verified bound-PC private IP allowlist while blocking host/loopback/metadata/other private IPs', async () => {
+        expect(normalizePrivateRfc1918Ip('192.168.10.42')).toBe('192.168.10.42');
+        expect(normalizePrivateRfc1918Ip('::ffff:192.168.10.42')).toBe('192.168.10.42');
+        expect(normalizePrivateRfc1918Ip('127.0.0.1')).toBeNull();
+        expect(normalizePrivateRfc1918Ip('169.254.169.254')).toBeNull();
+        expect(normalizePrivateRfc1918Ip('100.100.100.200')).toBeNull();
+        expect(normalizePrivateRfc1918Ip('100.64.0.10')).toBeNull();
+        expect(normalizePrivateRfc1918Ip('8.8.8.8')).toBeNull();
+
+        // Defense-in-depth sanitizer strips non-RFC1918 and blocked host/agent IPs
+        const allowed = sanitizeAllowedPrivateIps(
+            ['192.168.10.42', '192.168.10.2', '127.0.0.1', '169.254.169.254', '8.8.8.8'],
+            ['192.168.10.2'],
+        );
+        expect(allowed ? [...allowed] : []).toEqual(['192.168.10.42']);
+
+        expect(isAllowedPersonalMcpIp('192.168.10.42', allowed)).toBe(true);
+        expect(isAllowedPersonalMcpIp('::ffff:192.168.10.42', allowed)).toBe(true);
+        expect(isAllowedPersonalMcpIp('8.8.8.8', allowed)).toBe(true);
+        expect(isAllowedPersonalMcpIp('192.168.10.2', allowed)).toBe(false);
+        expect(isAllowedPersonalMcpIp('192.168.10.99', allowed)).toBe(false);
+        expect(isAllowedPersonalMcpIp('127.0.0.1', allowed)).toBe(false);
+        expect(isAllowedPersonalMcpIp('169.254.169.254', allowed)).toBe(false);
+
+        const okPin = await resolveAndPinHost('192.168.10.42', {
+            isAllowed: (addr) => isAllowedPersonalMcpIp(addr, allowed),
+        });
+        expect(okPin).toMatchObject({ ok: true, address: '192.168.10.42', family: 4 });
+
+        const blockedPin = await resolveAndPinHost('192.168.10.99', {
+            isAllowed: (addr) => isAllowedPersonalMcpIp(addr, allowed),
+        });
+        expect(blockedPin).toMatchObject({ ok: false, reason: 'blocked_address' });
     });
 });

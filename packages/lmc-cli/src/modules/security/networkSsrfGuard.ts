@@ -159,6 +159,71 @@ export function isStrictlyPublicIp(address: string): boolean {
 }
 
 /**
+ * Canonicalizes an IPv4 or IPv4-mapped/compatible IPv6 literal strictly when it falls inside
+ * RFC1918 private LAN space (`10/8`, `172.16/12`, `192.168/16`). Returns `null` for everything
+ * else (public, loopback, link-local, metadata, CGNAT, ULA, reserved, or hostname).
+ */
+export function normalizePrivateRfc1918Ip(address: string): string | null {
+    const clean = address.trim().replace(/^\[|\]$/g, '');
+    if (!clean) return null;
+    const v4 = parseIpv4Octets(clean);
+    if (v4) {
+        return classifyIpv4(v4) === 'private' ? `${v4[0]}.${v4[1]}.${v4[2]}.${v4[3]}` : null;
+    }
+    const v6 = expandIpv6Words(clean);
+    if (!v6) return null;
+    const firstFiveZero = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0;
+    const isMapped = firstFiveZero && v6[5] === 0xffff;
+    const isCompat = firstFiveZero && v6[5] === 0 && (v6[6] !== 0 || v6[7] > 1);
+    if (!isMapped && !isCompat) return null;
+    const embedded = wordsToIpv4(v6[6], v6[7]);
+    return classifyIpv4(embedded) === 'private'
+        ? `${embedded[0]}.${embedded[1]}.${embedded[2]}.${embedded[3]}`
+        : null;
+}
+
+/**
+ * Sanitizes a list of server-supplied verified personal-PC private IPs on the Agent side as
+ * defense-in-depth: keeps only canonical RFC1918 IPv4 literals and drops any address matching
+ * `blockedTargets` (the host's own NICs and any forbidden Yulor Agent/cluster host).
+ */
+export function sanitizeAllowedPrivateIps(
+    raw: readonly string[] | undefined,
+    blockedTargets?: Iterable<string>,
+): ReadonlySet<string> | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const blocked = new Set<string>();
+    if (blockedTargets) {
+        for (const item of blockedTargets) {
+            const norm = normalizePrivateRfc1918Ip(String(item ?? ''));
+            if (norm) blocked.add(norm);
+        }
+    }
+    const out = new Set<string>();
+    for (const item of raw) {
+        const norm = normalizePrivateRfc1918Ip(String(item ?? ''));
+        if (!norm || blocked.has(norm)) continue;
+        out.add(norm);
+        if (out.size >= 32) break;
+    }
+    return out.size > 0 ? out : undefined;
+}
+
+/**
+ * Allows strictly globally routable public IPs, plus (when provided) canonical RFC1918 IPv4
+ * addresses explicitly belonging to the member's own SSH-verified bound personal PCs.
+ */
+export function isAllowedPersonalMcpIp(
+    address: string,
+    allowedPrivateIps?: ReadonlySet<string>,
+): boolean {
+    if (isStrictlyPublicIp(address)) return true;
+    if (!allowedPrivateIps || allowedPrivateIps.size === 0) return false;
+    const norm = normalizePrivateRfc1918Ip(address);
+    return Boolean(norm && allowedPrivateIps.has(norm));
+}
+
+/**
  * True for addresses no host-side connector may ever reach for a member: loopback, unspecified,
  * link-local, cloud metadata and reserved/translation prefixes. Intranet ranges (RFC1918, CGNAT,
  * ULA) are NOT restricted here.

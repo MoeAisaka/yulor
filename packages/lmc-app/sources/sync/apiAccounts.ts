@@ -70,6 +70,8 @@ export type EffectiveMemberPolicy = {
     /** Older servers omit it; treat a missing value as both robots off. */
     dingtalkBotAccess?: MemberDingtalkBotAccess;
     departmentOverrideId?: string | null;
+    /** Role Profile the member is bound to. Absent on older servers. */
+    roleProfileId?: string | null;
     updatedAt: number | null;
     updatedBy: string | null;
 };
@@ -78,6 +80,8 @@ export type MemberGovernancePolicyPatch = {
     modelPolicy?: MemberModelPolicy;
     clusterAccess?: MemberClusterAccess;
     dingtalkBotAccess?: Partial<MemberDingtalkBotAccess>;
+    /** Omit to keep the binding; null removes it. */
+    roleProfileId?: string | null;
 };
 export type AccountRole = 'admin' | 'co_admin' | 'member';
 export type MachineRevocationDrainSummary = {
@@ -238,6 +242,8 @@ export const updateMemberUsername = async (accountId: string, username: string) 
 };
 export type ApproveMemberRequest = {
     useDefaultPreset?: boolean;
+    /** Start from a Role Profile and bind the member to it. */
+    roleProfileId?: string;
     grants?: OnboardingMachineGrantPreset[];
     policy?: MemberGovernancePolicyPatch;
     extensions?: string[];
@@ -352,6 +358,88 @@ export const putOnboardingDefaults = (preset: OnboardingPreset) =>
         method: 'PUT',
         body: JSON.stringify({ preset }),
     });
+export type RoleProfileTone = 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
+export type RoleProfilePolicy = Pick<MemberGovernancePolicyPatch, 'promptReviewLevel' | 'modelPolicy' | 'clusterAccess' | 'dingtalkBotAccess'>;
+/** A reusable permission template that members can be bound to. */
+export type RoleProfile = {
+    id: string;
+    name: string;
+    description?: string;
+    tone?: RoleProfileTone;
+    policy: RoleProfilePolicy;
+    machines: OnboardingMachineGrantPreset[];
+    /** Applying the profile replaces the member's machine grants with `machines`. */
+    syncMachines: boolean;
+    extensions: string[];
+    createdAt: number;
+    updatedAt: number;
+    memberCount: number;
+    memberIds: string[];
+};
+export type RoleProfilesResponse = { profiles: RoleProfile[]; availableExtensions: OnboardingExtensionOption[] };
+export type RoleProfileInput = {
+    name: string;
+    description?: string | null;
+    tone?: RoleProfileTone;
+    policy?: RoleProfilePolicy;
+    machines?: OnboardingMachineGrantPreset[];
+    syncMachines?: boolean;
+    extensions?: string[];
+    /** Update only: push the saved profile to every member bound to it. */
+    syncAssignedMembers?: boolean;
+};
+export type RoleProfileApplyResult = {
+    profileId: string;
+    appliedAccountIds: string[];
+    skippedAdminIds: string[];
+    missingAccountIds: string[];
+    drainSummary?: MachineRevocationDrainSummary;
+};
+const ROLE_PROFILES_PATH = '/v1/lmc/access/role-profiles';
+const roleProfilePath = (profileId: string) => ROLE_PROFILES_PATH + '/' + encodeURIComponent(profileId);
+/** Applying walks member by member and may drain sessions, so it gets much longer than a read. */
+const ROLE_PROFILE_WRITE_TIMEOUT_MS = 120_000;
+const afterRoleProfileWrite = <T>(result: T): T => {
+    void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
+    return result;
+};
+/** Null when the server has no Role Profiles. */
+export const listRoleProfiles = async (): Promise<RoleProfilesResponse | null> => {
+    try {
+        const result = await accountRequest<Partial<RoleProfilesResponse>>(ROLE_PROFILES_PATH);
+        if (!Array.isArray(result.profiles)) return null;
+        return { profiles: result.profiles, availableExtensions: result.availableExtensions ?? [] };
+    } catch (error) {
+        if ((error as { status?: number }).status === 404) return null;
+        throw error;
+    }
+};
+export const createRoleProfile = (input: RoleProfileInput) =>
+    accountRequest<{ profile: RoleProfile }>(ROLE_PROFILES_PATH, { method: 'POST', body: JSON.stringify(input) });
+export const createRoleProfileFromMember = async (
+    accountId: string,
+    input: { name: string; description?: string | null; tone?: RoleProfileTone; syncMachines?: boolean; bindSourceMember?: boolean },
+) => afterRoleProfileWrite(await accountRequest<{ profile: RoleProfile; boundSourceMember: boolean }>(
+    ROLE_PROFILES_PATH + '/from-member/' + encodeURIComponent(accountId),
+    { method: 'POST', body: JSON.stringify(input) },
+));
+export const updateRoleProfile = async (profileId: string, input: RoleProfileInput) =>
+    afterRoleProfileWrite(await accountRequest<{ profile: RoleProfile; syncResult?: RoleProfileApplyResult }>(
+        roleProfilePath(profileId),
+        { method: 'PUT', signal: AbortSignal.timeout(ROLE_PROFILE_WRITE_TIMEOUT_MS), body: JSON.stringify(input) },
+    ));
+export const deleteRoleProfile = async (profileId: string) =>
+    afterRoleProfileWrite(await accountRequest<{ deleted: true; unboundMembers: number }>(roleProfilePath(profileId), { method: 'DELETE' }));
+export const applyRoleProfile = async (profileId: string, accountIds: string[]) =>
+    afterRoleProfileWrite(await accountRequest<RoleProfileApplyResult>(
+        roleProfilePath(profileId) + '/apply',
+        { method: 'POST', signal: AbortSignal.timeout(ROLE_PROFILE_WRITE_TIMEOUT_MS), body: JSON.stringify({ accountIds }) },
+    ));
+export const syncRoleProfileMembers = async (profileId: string) =>
+    afterRoleProfileWrite(await accountRequest<RoleProfileApplyResult>(
+        roleProfilePath(profileId) + '/sync',
+        { method: 'POST', signal: AbortSignal.timeout(ROLE_PROFILE_WRITE_TIMEOUT_MS) },
+    ));
 export type MachineDeviceRole = 'personal' | 'work' | 'shared';
 export type SharedMachineSummary = {
     id: string;

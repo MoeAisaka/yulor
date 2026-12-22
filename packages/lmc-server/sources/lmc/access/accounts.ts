@@ -31,6 +31,13 @@ import {
     resolveEffectiveMemberPolicy,
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
+import {
+    roleProfileStore,
+    type RoleProfile,
+    type RoleProfileApplyInput,
+    type RoleProfileFromMemberInput,
+    type RoleProfileUpsertInput,
+} from './roleProfiles';
 import { listRecentModelUpgrades, reconcileAutoModelUpgrades } from './modelFamilyUpgrade';
 import { portableSshStore } from './portableSsh';
 import { resolveAccountClusterPoolAccess, resolveAccountClusterPoolAccessBatch, type AccountClusterPoolAccess } from './clusterPools';
@@ -86,11 +93,71 @@ function approvalView(accountId: string, role: string): { approvalPending: boole
 export type ApproveMemberInput = {
     /** Start from the team onboarding default preset; explicit fields below override its parts. */
     useDefaultPreset?: boolean;
+    /** Start from a named Role Profile preset and bind the approved member to it. */
+    roleProfileId?: string;
     grants?: OnboardingMachineGrantPreset[];
     policy?: MemberGovernancePolicyPatch;
     extensions?: string[];
     adminNote?: string | null;
 };
+
+function mergeDrainSummaries(
+    a: MachineRevocationDrainSummary | undefined,
+    b: MachineRevocationDrainSummary | undefined,
+): MachineRevocationDrainSummary | undefined {
+    if (!a) return b;
+    if (!b) return a;
+    return {
+        drained: a.drained + b.drained,
+        deferredBusy: a.deferredBusy + b.deferredBusy,
+        stranded: a.stranded + b.stranded,
+        stoppedRunners: a.stoppedRunners + b.stoppedRunners,
+        targetMachineIds: Array.from(new Set([...a.targetMachineIds, ...b.targetMachineIds])),
+    };
+}
+
+function validateClusterPoolsInPatch(policy?: MemberGovernancePolicyPatch): void {
+    const requestedPoolId = policy?.clusterAccess?.poolId;
+    if (requestedPoolId && !clusterStore.poolExists(requestedPoolId)) {
+        throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
+    }
+    const requestedExtraPools = policy?.clusterAccess?.extraPoolIds;
+    if (Array.isArray(requestedExtraPools)) {
+        for (const extraId of requestedExtraPools) {
+            if (!clusterStore.poolExists(extraId)) {
+                throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
+            }
+        }
+    }
+}
+
+function sanitizeRoleProfilePolicyForApply(
+    profile: RoleProfile,
+    bindProfile: boolean,
+): MemberGovernancePolicyPatch {
+    const raw = profile.policy ?? {};
+    let clusterAccess = raw.clusterAccess;
+    if (clusterAccess) {
+        const poolId = clusterAccess.poolId && clusterStore.poolExists(clusterAccess.poolId)
+            ? clusterAccess.poolId
+            : null;
+        const extraPoolIds = Array.isArray(clusterAccess.extraPoolIds)
+            ? clusterAccess.extraPoolIds.filter((pid) => clusterStore.poolExists(pid))
+            : undefined;
+        clusterAccess = {
+            ...clusterAccess,
+            ...(poolId ? { poolId } : { poolId: null }),
+            ...(extraPoolIds && extraPoolIds.length > 0 ? { extraPoolIds } : { extraPoolIds: null }),
+        };
+    }
+    return {
+        promptReviewLevel: raw.promptReviewLevel ?? 'strict',
+        ...(raw.modelPolicy !== undefined ? { modelPolicy: raw.modelPolicy } : {}),
+        clusterAccess: clusterAccess ?? { enabled: false, engines: [] },
+        ...(raw.dingtalkBotAccess ? { dingtalkBotAccess: raw.dingtalkBotAccess } : {}),
+        ...(bindProfile ? { roleProfileId: profile.id } : {}),
+    };
+}
 export const accountsService = {
     async me(id: string) {
         await loadActor(id);
@@ -329,17 +396,9 @@ export const accountsService = {
         requireAdmin(await loadActor(actorId));
         const target = await db.account.findUnique({ where: { id: targetId }, select: publicAccount });
         if (!target) throw new AccessError(404, 'not_found', '账号不存在');
-        const requestedPoolId = patch.clusterAccess?.poolId;
-        if (requestedPoolId && !clusterStore.poolExists(requestedPoolId)) {
-            throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
-        }
-        const requestedExtraPools = patch.clusterAccess?.extraPoolIds;
-        if (Array.isArray(requestedExtraPools)) {
-            for (const extraId of requestedExtraPools) {
-                if (!clusterStore.poolExists(extraId)) {
-                    throw new AccessError(404, 'cluster_pool_not_found', '算力池不存在');
-                }
-            }
+        validateClusterPoolsInPatch(patch);
+        if (patch.roleProfileId && !roleProfileStore.get(patch.roleProfileId)) {
+            throw new AccessError(404, 'role_profile_not_found', '角色配置不存在');
         }
         if (patch.departmentOverrideId && !(await isKnownDepartment(patch.departmentOverrideId))) {
             throw new AccessError(404, 'department_not_found', '部门不存在，请先同步钉钉组织架构');
@@ -600,7 +659,22 @@ export const accountsService = {
         let grants: OnboardingMachineGrantPreset[] = [];
         let extensions: string[] = [];
         let policy: MemberGovernancePolicyPatch | undefined;
-        if (input.useDefaultPreset) {
+        let boundRoleProfileId: string | undefined;
+        if (input.roleProfileId) {
+            const profile = roleProfileStore.get(input.roleProfileId);
+            if (!profile) throw new AccessError(404, 'role_profile_not_found', '角色配置不存在');
+            const available = new Set(listAvailableOnboardingExtensions(actor.id).map((item) => item.id));
+            const live = profile.machines.length
+                ? new Set((await db.machine.findMany({
+                    where: { id: { in: profile.machines.map((m) => m.machineId) }, dataEncryptionKey: { not: null } },
+                    select: { id: true },
+                })).map((m) => m.id))
+                : new Set<string>();
+            grants = profile.machines.filter((m) => live.has(m.machineId));
+            extensions = profile.extensions.filter((extId) => available.has(extId));
+            policy = sanitizeRoleProfilePolicyForApply(profile, true);
+            boundRoleProfileId = profile.id;
+        } else if (input.useDefaultPreset) {
             // Defaults may reference retired devices or extensions: keep only what is still valid.
             const defaults = onboardingStore.getDefaultPreset();
             const available = new Set(listAvailableOnboardingExtensions(actor.id).map((item) => item.id));
@@ -616,7 +690,11 @@ export const accountsService = {
         }
         if (input.grants !== undefined) grants = input.grants;
         if (input.extensions !== undefined) extensions = input.extensions;
-        if (input.policy !== undefined) policy = input.policy;
+        if (input.policy !== undefined) {
+            policy = boundRoleProfileId
+                ? { ...input.policy, roleProfileId: input.policy.roleProfileId !== undefined ? input.policy.roleProfileId : boundRoleProfileId }
+                : input.policy;
+        }
         const preset = await validateOnboardingPreset(actor, {
             machines: grants.filter((g) => g.machineId !== target.id),
             extensions,
@@ -624,8 +702,15 @@ export const accountsService = {
         });
 
         if (preset.machines.length > 0) await this.setMemberMachineGrants(actorId, target.id, preset.machines);
-        const policyApplied = Boolean(preset.policy && hasCustomOnboardingPolicy(preset.policy));
-        if (policyApplied) memberPolicyStore.set(target.id, preset.policy!, actorId);
+        const policyApplied = Boolean(preset.policy && (hasCustomOnboardingPolicy(preset.policy) || Boolean(boundRoleProfileId) || preset.policy.dingtalkBotAccess !== undefined));
+        if (policyApplied) {
+            const toSave: MemberGovernancePolicyPatch = {
+                ...preset.policy!,
+                ...(policy?.dingtalkBotAccess ? { dingtalkBotAccess: policy.dingtalkBotAccess } : {}),
+                ...(boundRoleProfileId && policy?.roleProfileId !== null ? { roleProfileId: boundRoleProfileId } : {}),
+            };
+            memberPolicyStore.set(target.id, toSave, actorId);
+        }
         if (preset.extensions.length > 0) {
             await applyOnboardingExtensions({ actorId, targetAccountId: target.id, extensionIds: preset.extensions });
         }
@@ -961,5 +1046,279 @@ export const accountsService = {
     async reconcileModelUpgrades(actorId: string) {
         requireAdmin(await loadActor(actorId));
         return reconcileAutoModelUpgrades({ trigger: 'admin_manual' });
+    },
+    async listRoleProfiles(actorId: string) {
+        requireAdmin(await loadActor(actorId));
+        const profiles = roleProfileStore.list();
+        const accounts = await db.account.findMany({
+            where: { role: { not: 'admin' } },
+            select: { id: true, enabled: true },
+            take: 1000,
+        });
+        const stored = memberPolicyStore.list(accounts.map((a) => a.id));
+        const membersByProfile = new Map<string, string[]>();
+        for (const acct of accounts) {
+            const pid = stored[acct.id]?.roleProfileId;
+            if (!pid) continue;
+            const bucket = membersByProfile.get(pid) ?? [];
+            bucket.push(acct.id);
+            membersByProfile.set(pid, bucket);
+        }
+        return {
+            profiles: profiles.map((profile) => {
+                const memberIds = membersByProfile.get(profile.id) ?? [];
+                return {
+                    ...profile,
+                    memberCount: memberIds.length,
+                    memberIds,
+                };
+            }),
+            availableExtensions: listAvailableOnboardingExtensions(actorId),
+        };
+    },
+    async createRoleProfile(actorId: string, rawInput: RoleProfileUpsertInput) {
+        const actor = await loadActor(actorId);
+        requireAdmin(actor);
+        validateClusterPoolsInPatch(rawInput.policy);
+        if ((rawInput.machines && rawInput.machines.length > 0) || (rawInput.extensions && rawInput.extensions.length > 0)) {
+            await validateOnboardingPreset(actor, {
+                machines: rawInput.machines ?? [],
+                extensions: rawInput.extensions ?? [],
+            });
+        }
+        const profile = roleProfileStore.create(rawInput, actorId);
+        await db.lmcAccessAudit.create({
+            data: {
+                actorId,
+                targetId: profile.id,
+                kind: 'account',
+                action: 'role_profile.create',
+                after: profile as unknown as Prisma.InputJsonValue,
+            },
+        });
+        return { profile: { ...profile, memberCount: 0, memberIds: [] as string[] } };
+    },
+    async createRoleProfileFromMember(actorId: string, sourceAccountId: string, rawInput: RoleProfileFromMemberInput) {
+        const actor = await loadActor(actorId);
+        requireAdmin(actor);
+        const source = await db.account.findUnique({ where: { id: sourceAccountId }, select: publicAccount });
+        if (!source) throw new AccessError(404, 'not_found', '源成员账号不存在');
+        const effective = resolveEffectiveMemberPolicy(source.id, source.role);
+        const machineGrants = await this.getMemberMachineGrants(actorId, source.id);
+        const machines: OnboardingMachineGrantPreset[] = machineGrants.grants
+            .filter((g) => g.actions.includes('read'))
+            .map((g) => ({
+                machineId: g.machineId,
+                actions: g.actions as OnboardingMachineGrantPreset['actions'],
+            }));
+        const created = await this.createRoleProfile(actorId, {
+            name: rawInput.name,
+            ...(rawInput.description !== undefined ? { description: rawInput.description } : {}),
+            ...(rawInput.tone ? { tone: rawInput.tone } : {}),
+            policy: {
+                promptReviewLevel: effective.promptReviewLevel,
+                modelPolicy: {
+                    ...(Object.keys(effective.modelPolicy.allowedModels).length > 0 ? { allowedModels: effective.modelPolicy.allowedModels } : {}),
+                    ...(effective.modelPolicy.allowedEffortLevels.length > 0 ? { allowedEffortLevels: effective.modelPolicy.allowedEffortLevels } : {}),
+                    ...(Object.keys(effective.modelPolicy.modelEffortLevels).length > 0 ? { modelEffortLevels: effective.modelPolicy.modelEffortLevels } : {}),
+                    allowFastMode: effective.modelPolicy.allowFastMode,
+                    ...(effective.modelPolicy.autoUpgradeModels === false ? { autoUpgradeModels: false } : {}),
+                    ...(effective.modelPolicy.workerOnlyEngines.length > 0 ? { workerOnlyEngines: effective.modelPolicy.workerOnlyEngines } : {}),
+                    ...(Object.keys(effective.modelPolicy.workerOnlyModels).length > 0 ? { workerOnlyModels: effective.modelPolicy.workerOnlyModels } : {}),
+                    ...(effective.modelPolicy.workerMaxEffort ? { workerMaxEffort: effective.modelPolicy.workerMaxEffort } : {}),
+                },
+                clusterAccess: effective.clusterAccess,
+                dingtalkBotAccess: effective.dingtalkBotAccess,
+            },
+            machines,
+            syncMachines: rawInput.syncMachines !== undefined ? rawInput.syncMachines : machines.length > 0,
+            extensions: [],
+        });
+        const boundSourceMember = source.role !== 'admin' && rawInput.bindSourceMember !== false;
+        if (boundSourceMember) {
+            memberPolicyStore.set(source.id, { roleProfileId: created.profile.id }, actorId);
+            sharingChanges.emit('change', { kind: 'account', resourceId: source.id, accountIds: [actorId, source.id] });
+            notifyAccountAccessChanged([actorId, source.id]);
+        }
+        return {
+            profile: {
+                ...created.profile,
+                memberCount: boundSourceMember ? 1 : 0,
+                memberIds: boundSourceMember ? [source.id] : [],
+            },
+            boundSourceMember,
+        };
+    },
+    async updateRoleProfile(actorId: string, profileId: string, rawInput: RoleProfileUpsertInput) {
+        const actor = await loadActor(actorId);
+        requireAdmin(actor);
+        const before = roleProfileStore.get(profileId);
+        if (!before) throw new AccessError(404, 'role_profile_not_found', '角色配置不存在');
+        validateClusterPoolsInPatch(rawInput.policy);
+        if ((rawInput.machines && rawInput.machines.length > 0) || (rawInput.extensions && rawInput.extensions.length > 0)) {
+            await validateOnboardingPreset(actor, {
+                machines: rawInput.machines ?? [],
+                extensions: rawInput.extensions ?? [],
+            });
+        }
+        const profile = roleProfileStore.update(profileId, rawInput, actorId);
+        await db.lmcAccessAudit.create({
+            data: {
+                actorId,
+                targetId: profile.id,
+                kind: 'account',
+                action: 'role_profile.update',
+                before: before as unknown as Prisma.InputJsonValue,
+                after: profile as unknown as Prisma.InputJsonValue,
+            },
+        });
+        const syncResult = rawInput.syncAssignedMembers === true
+            ? await this.syncRoleProfileMembers(actorId, profile.id)
+            : undefined;
+        const memberIds = memberPolicyStore.listAccountIdsByRoleProfile(profile.id);
+        return {
+            profile: {
+                ...profile,
+                memberCount: memberIds.length,
+                memberIds,
+            },
+            ...(syncResult ? { syncResult } : {}),
+        };
+    },
+    async deleteRoleProfile(actorId: string, profileId: string) {
+        requireAdmin(await loadActor(actorId));
+        const deleted = roleProfileStore.delete(profileId);
+        const unboundAccountIds = memberPolicyStore.clearDeletedRoleProfile(profileId, actorId);
+        await db.lmcAccessAudit.create({
+            data: {
+                actorId,
+                targetId: profileId,
+                kind: 'account',
+                action: 'role_profile.delete',
+                before: deleted as unknown as Prisma.InputJsonValue,
+                after: { unboundMembers: unboundAccountIds.length } as unknown as Prisma.InputJsonValue,
+            },
+        });
+        if (unboundAccountIds.length > 0) {
+            const affected = Array.from(new Set([actorId, ...unboundAccountIds]));
+            for (const targetId of unboundAccountIds) {
+                sharingChanges.emit('change', { kind: 'account', resourceId: targetId, accountIds: [actorId, targetId] });
+            }
+            notifyAccountAccessChanged(affected);
+        }
+        return { deleted: true as const, unboundMembers: unboundAccountIds.length };
+    },
+    async applyRoleProfile(actorId: string, profileId: string, rawInput: RoleProfileApplyInput) {
+        const actor = await loadActor(actorId);
+        requireAdmin(actor);
+        const profile = roleProfileStore.get(profileId);
+        if (!profile) throw new AccessError(404, 'role_profile_not_found', '角色配置不存在');
+        const requestedIds = Array.from(new Set(rawInput.accountIds));
+        const bindProfile = rawInput.bindProfile !== false;
+
+        const targets = await db.account.findMany({
+            where: { id: { in: requestedIds } },
+            select: publicAccount,
+        });
+        const targetById = new Map(targets.map((t) => [t.id, t]));
+        const missingAccountIds = requestedIds.filter((id) => !targetById.has(id));
+        const skippedAdminIds = targets.filter((t) => t.role === 'admin').map((t) => t.id);
+        const eligible = targets.filter((t) => t.role !== 'admin');
+
+        if (eligible.length === 0 && skippedAdminIds.length > 0 && missingAccountIds.length === 0) {
+            throw new AccessError(400, 'cannot_apply_role_profile_to_admin', '管理员账号始终保留完整权限，不可套用角色配置');
+        }
+
+        const liveMachineRows = profile.syncMachines && profile.machines.length > 0
+            ? await db.machine.findMany({
+                where: { id: { in: profile.machines.map((m) => m.machineId) }, dataEncryptionKey: { not: null } },
+                select: { id: true, accountId: true },
+            })
+            : [];
+        if (profile.syncMachines && profile.machines.length > 0 && liveMachineRows.length === 0) {
+            throw new AccessError(
+                409,
+                'role_profile_machines_retired',
+                '该角色配置中的共享设备均已下线或失效，请先编辑角色配置更新设备后再下发',
+            );
+        }
+        const liveMachineOwnerById = new Map(liveMachineRows.map((m) => [m.id, m.accountId]));
+        const availableExts = new Set(listAvailableOnboardingExtensions(actor.id).map((item) => item.id));
+        const validExtensions = profile.extensions.filter((extId) => availableExts.has(extId));
+        const policyPatch = sanitizeRoleProfilePolicyForApply(profile, bindProfile);
+
+        const appliedAccountIds: string[] = [];
+        let mergedDrain: MachineRevocationDrainSummary | undefined;
+        let partialFailure = false;
+        try {
+            for (const target of eligible) {
+                const policyRes = await this.setMemberPolicy(actorId, target.id, policyPatch);
+                mergedDrain = mergeDrainSummaries(mergedDrain, policyRes.drainSummary);
+                if (profile.syncMachines) {
+                    const applicableMachines = profile.machines.filter((m) => {
+                        const owner = liveMachineOwnerById.get(m.machineId);
+                        return Boolean(owner && owner !== target.id);
+                    });
+                    const grantRes = await this.setMemberMachineGrants(actorId, target.id, applicableMachines);
+                    mergedDrain = mergeDrainSummaries(mergedDrain, grantRes.drainSummary);
+                }
+                if (validExtensions.length > 0) {
+                    await applyOnboardingExtensions({
+                        actorId,
+                        targetAccountId: target.id,
+                        extensionIds: validExtensions,
+                    });
+                }
+                appliedAccountIds.push(target.id);
+            }
+        } catch (err) {
+            partialFailure = true;
+            throw err;
+        } finally {
+            if (!partialFailure || appliedAccountIds.length > 0) {
+                await db.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: profile.id,
+                        kind: 'account',
+                        action: 'role_profile.apply',
+                        after: {
+                            profileId: profile.id,
+                            profileName: profile.name,
+                            bindProfile,
+                            syncMachines: profile.syncMachines,
+                            appliedAccountIds,
+                            skippedAdminIds,
+                            missingAccountIds,
+                            ...(partialFailure ? { partialFailure: true } : {}),
+                            ...(mergedDrain ? { drainSummary: mergedDrain } : {}),
+                        } as unknown as Prisma.InputJsonValue,
+                    },
+                }).catch(() => {});
+            }
+        }
+
+        return {
+            profileId: profile.id,
+            appliedAccountIds,
+            skippedAdminIds,
+            missingAccountIds,
+            ...(mergedDrain ? { drainSummary: mergedDrain } : {}),
+        };
+    },
+    async syncRoleProfileMembers(actorId: string, profileId: string) {
+        requireAdmin(await loadActor(actorId));
+        const profile = roleProfileStore.get(profileId);
+        if (!profile) throw new AccessError(404, 'role_profile_not_found', '角色配置不存在');
+        const boundIds = memberPolicyStore.listAccountIdsByRoleProfile(profile.id);
+        if (boundIds.length === 0) {
+            return {
+                profileId: profile.id,
+                appliedAccountIds: [] as string[],
+                skippedAdminIds: [] as string[],
+                missingAccountIds: [] as string[],
+            };
+        }
+        return this.applyRoleProfile(actorId, profile.id, { accountIds: boundIds, bindProfile: true });
     },
 };

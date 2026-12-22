@@ -852,6 +852,13 @@ export interface RuntimeMcpServerSpec {
     oauthAuth?: boolean;
     /** Unix timestamp (seconds) when the embedded `${yulor:identityToken}` or OAuth access token expires; used by host blind proxies for proactive silent refresh. */
     identityTokenExpiresAt?: number;
+    /**
+     * Canonical RFC1918 IPv4 addresses of the member's own SSH-verified bound personal PCs.
+     * Populated strictly on the member's own personal custom HTTP/SSE MCPs (never team, community,
+     * or group-safe bundles) so runtime proxies allow reaching local MCP gateways on verified PCs
+     * while blocking all other intranet/host/metadata addresses.
+     */
+    allowedPrivateIps?: string[];
     url?: string;
     headers?: Record<string, string>;
     command?: string;

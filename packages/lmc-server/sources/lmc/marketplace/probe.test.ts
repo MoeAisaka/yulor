@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import {
+    canonicalizePrivateIpv4,
     isProbeAddressAllowed,
     probeMarketplaceMcpItem,
     type MarketplaceProbeTarget,
@@ -12,6 +13,8 @@ import {
 } from './probe';
 import { formatMarketplaceValidationError } from './routes';
 import { marketplaceStore } from './store';
+import { isTrustedAttestingMachineRecord, resolveAllowedPersonalPrivateIps } from '../access/forbiddenAgentHosts';
+import { portableSshStore } from '../access/portableSsh';
 
 function makeResp(
     body: string,
@@ -388,6 +391,13 @@ describe('resolveMcpItemForProbe provenance & anti-exfiltration', () => {
             if (wholeTarget.kind === 'resolved') {
                 expect(wholeTarget.isAdminControlled).toBe(true);
             }
+            // 4e. Self-attestation guard: only trusted cluster/enabled-admin machines NOT owned by the caller may attest.
+            expect(isTrustedAttestingMachineRecord({ id: 'm-work1', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'member-dev', 'cluster')).toBe(true);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-work2', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'member-dev', 'portable')).toBe(true);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-own', accountId: 'member-dev' }, { role: 'member', enabled: true }, 'member-dev', 'cluster')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-other-member', accountId: 'member-2' }, { role: 'member', enabled: true }, 'member-dev', 'portable')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-disabled-admin', accountId: 'admin-2' }, { role: 'admin', enabled: false }, 'member-dev', 'cluster')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-admin-own', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'admin-1', 'cluster')).toBe(false);
         } finally {
             if (prevDataDir === undefined) delete process.env.DATA_DIR;
             else process.env.DATA_DIR = prevDataDir;
@@ -422,5 +432,163 @@ describe('resolveMcpItemForProbe provenance & anti-exfiltration', () => {
         expect(res.ok).toBe(false);
         expect(res.status).toBe('bad_request');
         expect(res.hint).toContain('Authorization');
+    });
+
+    it('allows personal custom HTTP MCPs to reach only the member’s own verified bound personal PCs while refusing other private/forbidden hosts and community items', async () => {
+        expect(canonicalizePrivateIpv4('192.168.10.42')).toBe('192.168.10.42');
+        expect(canonicalizePrivateIpv4('::ffff:192.168.10.42')).toBe('192.168.10.42');
+        expect(canonicalizePrivateIpv4('::ffff:c0a8:0a2a')).toBe('192.168.10.42');
+        expect(canonicalizePrivateIpv4('127.0.0.1')).toBeNull();
+        expect(canonicalizePrivateIpv4('169.254.169.254')).toBeNull();
+        expect(canonicalizePrivateIpv4('100.100.100.200')).toBeNull();
+        expect(canonicalizePrivateIpv4('8.8.8.8')).toBeNull();
+        expect(canonicalizePrivateIpv4('my-pc.local')).toBeNull();
+
+        const allowedSet = new Set(['192.168.10.42', '127.0.0.1', '169.254.169.254']);
+        expect(isProbeAddressAllowed('192.168.10.42', false, allowedSet)).toBe(true);
+        expect(isProbeAddressAllowed('::ffff:192.168.10.42', false, allowedSet)).toBe(true);
+        expect(isProbeAddressAllowed('192.168.10.99', false, allowedSet)).toBe(false);
+        expect(isProbeAddressAllowed('127.0.0.1', false, allowedSet)).toBe(false);
+        expect(isProbeAddressAllowed('169.254.169.254', false, allowedSet)).toBe(false);
+
+        let probedAddress = '';
+        const okReq = async (req: PinnedProbeHttpRequest) => {
+            probedAddress = req.pinnedAddress;
+            return makeResp(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'local-db-gateway' } } }));
+        };
+
+        // 1. Personal-owned MCP hitting member's verified PC succeeds.
+        const personalTarget: MarketplaceProbeTarget = {
+            kind: 'resolved',
+            itemId: 'my-mcp-gateway',
+            serverName: 'local-db-gateway',
+            isAdminControlled: false,
+            isPersonalOwned: true,
+            spec: {
+                itemId: 'my-mcp-gateway',
+                name: 'local-db-gateway',
+                serverName: 'local-db-gateway',
+                transport: 'http',
+                locked: false,
+                blindProxy: false,
+                url: 'http://192.168.10.42:8090/mcp',
+            },
+        };
+        const okRes = await probeMarketplaceMcpItem(personalTarget, {
+            allowedPersonalPrivateIps: ['192.168.10.42'],
+            requestImpl: okReq,
+        });
+        expect(okRes.ok).toBe(true);
+        expect(probedAddress).toBe('192.168.10.42');
+
+        // 2. Personal-owned MCP hitting another intranet IP stays blocked.
+        const otherLanRes = await probeMarketplaceMcpItem({
+            ...personalTarget,
+            spec: { ...personalTarget.spec, url: 'http://192.168.10.99:8090/mcp' },
+        }, {
+            allowedPersonalPrivateIps: ['192.168.10.42'],
+            requestImpl: okReq,
+        });
+        expect(otherLanRes.ok).toBe(false);
+        expect(otherLanRes.status).toBe('unreachable');
+        expect(otherLanRes.hint).toContain('绑定个人电脑');
+
+        // 3. Community / non-personal-owned MCP NEVER inherits member's bound PC allowlist.
+        const communityRes = await probeMarketplaceMcpItem({
+            ...personalTarget,
+            isPersonalOwned: false,
+        }, {
+            allowedPersonalPrivateIps: ['192.168.10.42'],
+            requestImpl: okReq,
+        });
+        expect(communityRes.ok).toBe(false);
+        expect(communityRes.status).toBe('unreachable');
+
+        // 4. End-to-end portableSshStore + resolveAllowedPersonalPrivateIps + resolveRuntimeBundle
+        const prevDataDir = process.env.DATA_DIR;
+        const prevKey = process.env.LMC_MASTER_KEY;
+        const tmpDir = mkdtempSync(join(os.tmpdir(), 'lmc-bound-pc-mcp-'));
+        process.env.DATA_DIR = tmpDir;
+        process.env.LMC_MASTER_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        try {
+            portableSshStore.saveProfileSnapshot('member-dev', {
+                publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyForBoundPcMcpTest0123456789abcdef dev@test',
+                fingerprint: 'SHA256:test',
+                privateKeyPem: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACB0ZXN0a2V5dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleQ==\n-----END OPENSSH PRIVATE KEY-----',
+                devices: [
+                    { alias: 'ubuntu', host: '192.168.10.42', port: 22, username: 'dev', os: 'linux', verifiedAt: '2026-12-10T09:00:00Z', lastTestStatus: 'ok' },
+                    { alias: 'unverified', host: '192.168.10.43', port: 22, username: 'dev', os: 'linux', lastTestStatus: 'failed' },
+                    { alias: 'agent-node', host: '192.168.10.2', port: 22, username: 'dev', os: 'linux', verifiedAt: '2026-12-10T09:00:00Z', lastTestStatus: 'ok' },
+                    { alias: 'hostname-pc', host: 'workstation.local', port: 22, username: 'dev', os: 'linux', verifiedAt: '2026-12-10T09:00:00Z', lastTestStatus: 'ok' },
+                ],
+            }, 'host-1');
+            // 4a. A snapshot alone (even with forged verifiedAt + lastTestStatus: 'ok') NEVER qualifies
+            // without a server-owned SSH attestation recorded via recordServerVerifiedHost.
+            expect(resolveAllowedPersonalPrivateIps('member-dev', ['192.168.10.2'], ['192.168.10.3'])).toEqual([]);
+
+            // 4b. Server records live SSH attestations after real test-and-save; forbidden/hostname/unmatched entries still excluded.
+            const baseNow = 1_800_000_000_000;
+            expect(portableSshStore.recordServerVerifiedHost('member-dev', { host: '192.168.10.42', port: 22, machineId: 'host-1', nowMs: baseNow })).toBe(true);
+            expect(portableSshStore.recordServerVerifiedHost('member-dev', { host: '192.168.10.2', port: 22, machineId: 'host-1', nowMs: baseNow })).toBe(true);
+            expect(portableSshStore.recordServerVerifiedHost('member-dev', { host: 'workstation.local', port: 22, machineId: 'host-1', nowMs: baseNow })).toBe(true);
+            expect(portableSshStore.recordServerVerifiedHost('member-dev', { host: '192.168.10.199', port: 22, machineId: 'host-1', nowMs: baseNow })).toBe(false);
+
+            const allowedIps = resolveAllowedPersonalPrivateIps('member-dev', ['192.168.10.2'], ['192.168.10.3'], baseNow + 1000);
+            expect(allowedIps).toEqual(['192.168.10.42']);
+
+            // 4c. Expired TTL (> 90 days) fails closed.
+            expect(resolveAllowedPersonalPrivateIps('member-dev', ['192.168.10.2'], ['192.168.10.3'], baseNow + 91 * 24 * 60 * 60 * 1000)).toEqual([]);
+
+            const personalItem = marketplaceStore.createPersonalItem('member-dev', {
+                kind: 'mcp',
+                name: 'My Gateway',
+                description: 'Personal LAN DB gateway',
+                category: 'custom',
+                enabled: true,
+                mcp: {
+                    serverName: 'local-db-gateway',
+                    transport: 'http',
+                    url: 'http://192.168.10.42:8090/mcp',
+                    fields: [],
+                },
+            }, 'member');
+
+            const bundleWithPc = marketplaceStore.resolveRuntimeBundle('member-dev', 'member', null, {
+                allowedPersonalPrivateIps: allowedIps,
+            });
+            const bundleWithoutPc = marketplaceStore.resolveRuntimeBundle('member-dev', 'member');
+            const groupBundle = marketplaceStore.resolveRuntimeBundle('member-dev', 'member', null, {
+                groupSafeOnly: true,
+                allowedPersonalPrivateIps: allowedIps,
+            });
+
+            const mounted = bundleWithPc.mcpServers.find((s) => s.itemId === personalItem.id);
+            expect(mounted?.allowedPrivateIps).toEqual(['192.168.10.42']);
+            expect(bundleWithoutPc.mcpServers.find((s) => s.itemId === personalItem.id)?.allowedPrivateIps).toBeUndefined();
+            expect(bundleWithPc.mcpRevision).not.toBe(bundleWithoutPc.mcpRevision);
+            expect(groupBundle.mcpServers.some((s) => s.itemId === personalItem.id)).toBe(false);
+
+            // 4d. Removing the device from snapshot or rotating SSH keypair immediately prunes server attestation.
+            portableSshStore.saveProfileSnapshot('member-dev', {
+                publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyForBoundPcMcpTest0123456789abcdef dev@test',
+                fingerprint: 'SHA256:test',
+                privateKeyPem: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACB0ZXN0a2V5dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleQ==\n-----END OPENSSH PRIVATE KEY-----',
+                devices: [],
+            }, 'host-1');
+            expect(resolveAllowedPersonalPrivateIps('member-dev', [], [], baseNow + 2000)).toEqual([]);
+            // 4e. Self-attestation guard: only trusted cluster/enabled-admin machines NOT owned by the caller may attest.
+            expect(isTrustedAttestingMachineRecord({ id: 'm-work1', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'member-dev', 'cluster')).toBe(true);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-work2', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'member-dev', 'portable')).toBe(true);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-own', accountId: 'member-dev' }, { role: 'member', enabled: true }, 'member-dev', 'cluster')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-other-member', accountId: 'member-2' }, { role: 'member', enabled: true }, 'member-dev', 'portable')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-disabled-admin', accountId: 'admin-2' }, { role: 'admin', enabled: false }, 'member-dev', 'cluster')).toBe(false);
+            expect(isTrustedAttestingMachineRecord({ id: 'm-admin-own', accountId: 'admin-1' }, { role: 'admin', enabled: true }, 'admin-1', 'cluster')).toBe(false);
+        } finally {
+            if (prevDataDir === undefined) delete process.env.DATA_DIR;
+            else process.env.DATA_DIR = prevDataDir;
+            if (prevKey === undefined) delete process.env.LMC_MASTER_KEY;
+            else process.env.LMC_MASTER_KEY = prevKey;
+            rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });

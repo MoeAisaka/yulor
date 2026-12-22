@@ -292,6 +292,7 @@ vi.mock('@/sync/apiAccounts', () => ({
     getSharing: getSharingMock,
     putSharing: putSharingMock,
     getOnboardingDefaults: vi.fn().mockResolvedValue(null),
+    listRoleProfiles: vi.fn().mockResolvedValue(null),
     putOnboardingDefaults: vi.fn().mockResolvedValue(null),
     putMemberNote: vi.fn().mockResolvedValue({ accountId: 'u-1', adminNote: null }),
     updateOnboardingDefaults: vi.fn().mockResolvedValue(null),

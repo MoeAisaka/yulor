@@ -48,6 +48,7 @@ import { createClusterRun } from './clusterDispatch';
 import { dispatchSharedDeviceRun, patchSharedSessionRefreshMetadata } from './deviceRuns';
 import { listKnownDepartments, resolveAccountDepartments } from './dingtalk/departments';
 import { memberPolicyStore, type PolicySessionRole } from './memberPolicies';
+import { roleProfileStore } from './roleProfiles';
 import { parseBearerAuthorization } from './pendingApproval';
 import { parseRuntimeScope } from './runtimeScope';
 import { notifyAccountAccessChanged } from './sessionNotifications';
@@ -662,12 +663,18 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const before = clusterStore.getPool(poolId);
             const { reassignedMachineIds } = clusterStore.deletePool(poolId, actor.userId);
             const prunedMemberPolicies = memberPolicyStore.pruneDeletedClusterPool(poolId, actor.userId);
+            const prunedRoleProfiles = roleProfileStore.pruneDeletedClusterPool(poolId, actor.userId);
             await auditPool(
                 actor.userId,
                 'cluster.pool.delete',
                 actor.userId,
                 before ? { poolId, name: before.name, departmentIds: before.departmentIds } : undefined,
-                { poolId, reassignedMachineIds, ...(prunedMemberPolicies > 0 ? { prunedMemberPolicies } : {}) },
+                {
+                    poolId,
+                    reassignedMachineIds,
+                    ...(prunedMemberPolicies > 0 ? { prunedMemberPolicies } : {}),
+                    ...(prunedRoleProfiles > 0 ? { prunedRoleProfiles } : {}),
+                },
             );
             await notifyPoolChange();
             return { deleted: true as const, reassignedMachineIds };

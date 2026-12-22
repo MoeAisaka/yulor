@@ -244,8 +244,8 @@ export interface SharedLanDeviceEntry {
     port: number;
     username: string;
     os: SharedLanDeviceOs;
-    verifiedAt: string;
-    lastTestStatus: 'ok';
+    verifiedAt?: string;
+    lastTestStatus?: 'ok' | 'failed';
     companion?: SharedLanDeviceCompanionMeta;
 }
 
@@ -856,7 +856,10 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
     const osRaw = raw.os === 'windows' || raw.os === 'macos' || raw.os === 'linux' ? raw.os : 'linux';
     const verifiedAt = typeof raw.verifiedAt === 'string' && raw.verifiedAt.trim()
         ? raw.verifiedAt.trim()
-        : new Date(0).toISOString();
+        : undefined;
+    const lastTestStatus = raw.lastTestStatus === 'ok' || raw.lastTestStatus === 'failed'
+        ? raw.lastTestStatus
+        : undefined;
     if (!SAFE_ALIAS_RE.test(alias) || !host || !SAFE_USERNAME_RE.test(username)) {
         return null;
     }
@@ -867,8 +870,8 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
         port,
         username,
         os: osRaw,
-        verifiedAt,
-        lastTestStatus: 'ok',
+        ...(verifiedAt ? { verifiedAt } : {}),
+        ...(lastTestStatus ? { lastTestStatus } : {}),
         ...(companion ? { companion } : {}),
     };
 }

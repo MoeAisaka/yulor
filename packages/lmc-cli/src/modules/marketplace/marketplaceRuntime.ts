@@ -120,6 +120,8 @@ export interface RuntimeMcpServerSpec {
     oauthAuth?: boolean;
     /** Unix timestamp (seconds) when an embedded `${yulor:identityToken}` or OAuth token expires. */
     identityTokenExpiresAt?: number;
+    /** Canonical RFC1918 IPv4 addresses of the member's own SSH-verified bound personal PCs (personal HTTP/SSE MCPs only). */
+    allowedPrivateIps?: string[];
     url?: string;
     headers?: Record<string, string>;
     command?: string;

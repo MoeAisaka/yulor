@@ -34,6 +34,7 @@ import {
     createInvitation,
     fetchMachineRoles,
     getOnboardingDefaults,
+    listRoleProfiles,
     putMemberNote,
     updateMemberUsername,
     putOnboardingDefaults,
@@ -47,6 +48,7 @@ import {
     type OnboardingPreset,
     type PolicyEngine,
     type PromptReviewLevel,
+    type RoleProfilesResponse,
 } from '@/sync/apiAccounts';
 import { useAllMachines } from '@/sync/storage';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
@@ -93,9 +95,12 @@ import { useOidcBindings } from './oidc/MemberOidcControls';
 import { currentOidcCopy } from '@/sync/apiOidc';
 import { PendingApprovalPanel, presetIsEmpty, summarizeDefaultPresetBadges } from './dingtalk/PendingApprovalPanel';
 import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
+import { getRoleProfileCopy } from '@/utils/lmc/roleProfileCopy';
+import { RoleProfileBadge } from './RoleProfileBadge';
+import { RoleProfilesPanel } from './RoleProfilesPanel';
 
-type MembersTab = 'members' | 'defaults' | 'invites';
-const MEMBERS_TAB_ORDER: readonly MembersTab[] = ['members', 'defaults', 'invites'];
+type MembersTab = 'members' | 'roles' | 'defaults' | 'invites';
+const MEMBERS_TAB_ORDER: readonly MembersTab[] = ['members', 'roles', 'defaults', 'invites'];
 
 export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
@@ -133,6 +138,8 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     );
     const [defaultsSavedNotice, setDefaultsSavedNotice] = React.useState(false);
     const [onboardingSupported, setOnboardingSupported] = React.useState(false);
+    // Null on servers without Role Profiles, which hides every trace of them.
+    const [roleProfiles, setRoleProfiles] = React.useState<RoleProfilesResponse | null>(null);
     const [error, setError] = React.useState('');
     const [busy, setBusy] = React.useState(true);
     const [link, setLink] = React.useState('');
@@ -188,12 +195,14 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     }, []);
 
     const load = async () => {
-        const [self, list, invitations, defaults, rolesRes] = await Promise.all([
+        const [self, list, invitations, defaults, rolesRes, profilesRes] = await Promise.all([
             accountMe(),
             accountList(),
             accountRequest<{ invitations: AccountInvitation[] }>('/v1/lmc/invitations'),
             getOnboardingDefaults().catch(() => null),
             fetchMachineRoles().catch(() => null),
+            // A failed refresh keeps what is shown; only "no such feature" (null) takes it away.
+            listRoleProfiles().catch(() => undefined),
         ]);
         if (active.current) {
             setMe(self.account);
@@ -209,6 +218,9 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             }
             if (rolesRes?.roles) {
                 setMachineRoles(rolesRes.roles);
+            }
+            if (profilesRes !== undefined) {
+                setRoleProfiles(profilesRes);
             }
         }
     };
@@ -364,14 +376,17 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             || (dingtalk.rows !== null && !binding)
             || (m.yulorTier?.outdatedCompanionCount ?? 0) > 0;
     }, [dingtalk.rows]);
+    const boundRoleProfile = React.useCallback((m: LmcAccount) => (
+        m.role === 'admin' ? undefined : roleProfiles?.profiles.find((item) => item.id === m.effectivePolicy?.roleProfileId)
+    ), [roleProfiles]);
     const displayedMembers = React.useMemo(() => {
         const q = search.trim().toLowerCase();
         return directoryMembers.filter((m) => {
             if (tierFilter === 'attention' ? !isAttention(m) : tierFilter !== 'all' && m.yulorTier?.tier !== tierFilter) return false;
             if (!q) return true;
-            return [m.adminNote, m.username, m.id].some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
+            return [m.adminNote, m.username, m.id, boundRoleProfile(m)?.name].some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
         });
-    }, [directoryMembers, isAttention, search, tierFilter]);
+    }, [boundRoleProfile, directoryMembers, isAttention, search, tierFilter]);
     const pendingMembers = React.useMemo(
         () => sortedMembers.filter((m) => m.approvalPending === true && m.enabled),
         [sortedMembers],
@@ -444,7 +459,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
     const copy = getMembersDirectoryCopy(language);
     const detailMember = detailMemberId ? members.find((m) => m.id === detailMemberId) ?? null : null;
-    const activeTab = tab === 'defaults' && !onboardingSupported ? 'members' : tab;
+    const activeTab = (tab === 'defaults' && !onboardingSupported) || (tab === 'roles' && !roleProfiles) ? 'members' : tab;
     // Before the first measurement, estimate from the window so phones never flash the wide layout.
     const wide = (listWidth ?? windowWidth - 36) >= 560;
     const activeInviteCount = invites.filter(
@@ -485,6 +500,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                     machineRoles={machineRoles}
                     clusterPools={clusterPools}
                     savedDefaultPreset={savedDefaultPreset}
+                    roleProfiles={roleProfiles?.profiles ?? null}
                     dingtalkRows={dingtalk.rows}
                     oidcRows={oidc.rows}
                     language={language}
@@ -506,6 +522,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
 
     const tabs: Array<{ id: MembersTab; label: string; count?: number }> = [
         { id: 'members', label: copy.tabMembers, count: members.length },
+        ...(roleProfiles ? [{ id: 'roles' as const, label: getRoleProfileCopy(language).tab, count: roleProfiles.profiles.length || undefined }] : []),
         ...(onboardingSupported ? [{ id: 'defaults' as const, label: copy.tabDefaults }] : []),
         { id: 'invites', label: copy.tabInvites, count: activeInviteCount > 0 ? activeInviteCount : undefined },
     ];
@@ -709,6 +726,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                     member={member}
                                                     machines={sortedMachines}
                                                     defaultPreset={savedDefaultPreset}
+                                                    roleProfiles={roleProfiles?.profiles}
                                                     busy={busy}
                                                     onApprove={(request) => void approveMember(member, request)}
                                                     onReject={() => void rejectMember(member)}
@@ -868,6 +886,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         const binding = dingtalk.rows?.[member.id] ?? null;
                                         const offboarded = binding?.offboarded === true;
                                         const outdated = (member.yulorTier?.outdatedCompanionCount ?? 0) > 0;
+                                        const roleProfile = boundRoleProfile(member);
                                         return (
                                             <Pressable dataSet={{ yulorHover: 'inset' }}
                                                 key={member.id}
@@ -894,6 +913,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                                         <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
                                                             {displayName}
                                                         </Text>
+                                                        {roleProfile ? <RoleProfileBadge testID={`member-role-badge-${member.id}`} profile={roleProfile} /> : null}
                                                         {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
                                                         {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
                                                         {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
@@ -932,6 +952,18 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                             </SettingsCard>
                         )}
                     </>
+                )}
+
+                {activeTab === 'roles' && roleProfiles && (
+                    <RoleProfilesPanel
+                        profiles={roleProfiles.profiles}
+                        availableExtensions={roleProfiles.availableExtensions}
+                        members={members}
+                        machines={sortedMachines}
+                        machineRoles={machineRoles}
+                        dingtalkEnabled={dingtalkOn}
+                        onReload={async () => { await run(load); }}
+                    />
                 )}
 
                 {activeTab === 'defaults' && onboardingSupported && (

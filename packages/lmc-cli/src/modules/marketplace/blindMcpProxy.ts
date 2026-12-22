@@ -5,11 +5,13 @@ import net, { type AddressInfo } from 'node:net';
 import { logger } from '@/ui/logger';
 import {
     createPinnedLookup,
-    isStrictlyPublicIp,
+    isAllowedPersonalMcpIp,
     resolveAndPinHost,
     resolvePublicHostViaDoh,
+    sanitizeAllowedPrivateIps,
     type HostLookup,
 } from '@/modules/security/networkSsrfGuard';
+import { collectHostLocalIps } from '@/daemon/sharedUserEnv';
 import {
     fetchMarketplaceRuntimeBundle,
     type MarketplaceRuntimeBundle,
@@ -129,6 +131,8 @@ export interface RefreshableUpstreamTarget {
     strippedHeaderNames: Set<string>;
     adminManaged: boolean;
     managedByMarketplace: boolean;
+    /** Canonical RFC1918 IPv4s of the member's own SSH-verified bound PCs (non-admin personal MCPs only). */
+    allowedPrivateIps?: ReadonlySet<string>;
     oauthAuth?: boolean;
     identityTokenExpiresAt: number | null;
     refreshable: boolean;
@@ -137,14 +141,15 @@ export interface RefreshableUpstreamTarget {
 
 /**
  * Applies a freshly fetched Marketplace runtime bundle to a map of in-memory upstream targets.
- * - Updates `lockedHeaders` and `identityTokenExpiresAt` in-place when origin and header validity hold.
- * - Immediately revokes (`revoked = true`, clears `lockedHeaders`) any previously mounted Marketplace
+ * - Updates `lockedHeaders`, `allowedPrivateIps`, and `identityTokenExpiresAt` in-place when origin and header validity hold.
+ * - Immediately revokes (`revoked = true`, clears `lockedHeaders` and `allowedPrivateIps`) any previously mounted Marketplace
  *   target that disappeared from the authoritative bundle (e.g. offboarded account or admin disable).
  */
 export function applyRefreshedBundleToTargets(
     targets: ReadonlyMap<string, RefreshableUpstreamTarget>,
     bundle: MarketplaceRuntimeBundle,
     alwaysStrippedHeaders: ReadonlySet<string>,
+    getBlockedPrivateTargets?: () => Iterable<string>,
 ): void {
     const byName = new Map<string, RuntimeMcpServerSpec>();
     for (const srv of bundle.mcpServers ?? []) {
@@ -152,12 +157,14 @@ export function applyRefreshedBundleToTargets(
             byName.set(srv.serverName, srv);
         }
     }
+    const blockedPrivateTargets = getBlockedPrivateTargets ? [...getBlockedPrivateTargets()] : undefined;
 
     for (const [serverName, target] of targets.entries()) {
         if (!target.managedByMarketplace) continue;
         const fresh = byName.get(serverName);
         if (!fresh) {
             target.lockedHeaders = {};
+            target.allowedPrivateIps = undefined;
             target.identityTokenExpiresAt = null;
             target.revoked = true;
             continue;
@@ -166,6 +173,7 @@ export function applyRefreshedBundleToTargets(
         if (!parsedFreshUrl || parsedFreshUrl.origin !== target.url.origin) {
             // Refuse silent cross-origin credential retargeting mid-session; revoke until clean reload.
             target.lockedHeaders = {};
+            target.allowedPrivateIps = undefined;
             target.identityTokenExpiresAt = null;
             target.revoked = true;
             continue;
@@ -177,6 +185,9 @@ export function applyRefreshedBundleToTargets(
         target.url = parsedFreshUrl;
         target.lockedHeaders = nextHeaders;
         target.adminManaged = fresh.adminManaged === true;
+        target.allowedPrivateIps = target.adminManaged
+            ? undefined
+            : sanitizeAllowedPrivateIps(fresh.allowedPrivateIps, blockedPrivateTargets);
         target.oauthAuth = fresh.oauthAuth === true;
         target.identityTokenExpiresAt = extractIdentityTokenExpirySeconds(nextHeaders, fresh.identityTokenExpiresAt);
         target.refreshable = target.refreshable || target.oauthAuth || target.identityTokenExpiresAt !== null || headersContainIdentityToken(nextHeaders);
@@ -371,13 +382,15 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         const identityTokenExpiresAt = extractIdentityTokenExpirySeconds(lockedHeaders, srv.identityTokenExpiresAt);
         const oauthAuth = srv.oauthAuth === true;
         const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
+        const adminManaged = srv.adminManaged === true;
         targets.set(srv.serverName, {
             serverName: srv.serverName,
             url: parsedUrl,
             lockedHeaders,
             strippedHeaderNames,
-            adminManaged: srv.adminManaged === true,
+            adminManaged,
             managedByMarketplace: true,
+            allowedPrivateIps: adminManaged ? undefined : sanitizeAllowedPrivateIps(srv.allowedPrivateIps, collectHostLocalIps()),
             oauthAuth,
             identityTokenExpiresAt,
             refreshable,
@@ -394,7 +407,12 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         leadSeconds: opts.leadSeconds,
         minForceIntervalMs: opts.minForceIntervalMs,
         nowMs,
-        onBundleRefreshed: (bundle) => applyRefreshedBundleToTargets(targets, bundle, OWNER_PROXY_STRIPPED_HEADERS),
+        onBundleRefreshed: (bundle) => applyRefreshedBundleToTargets(
+            targets,
+            bundle,
+            OWNER_PROXY_STRIPPED_HEADERS,
+            () => collectHostLocalIps(),
+        ),
     });
 
     const engineAppHeader =
@@ -426,7 +444,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
     const resolvePin = async (target: RefreshableUpstreamTarget): Promise<{ ok: true; pin: { address: string; family: 4 | 6 } | null } | { ok: false; detail: string }> => {
         if (target.adminManaged) return { ok: true, pin: null };
         const resolved = await resolveAndPinHost(target.url.hostname, {
-            isAllowed: isStrictlyPublicIp,
+            isAllowed: (addr) => isAllowedPersonalMcpIp(addr, target.allowedPrivateIps),
             lookup: opts.upstreamHostLookup,
             fakeIpFallbackLookup: opts.upstreamHostLookup ? undefined : resolvePublicHostViaDoh,
         });

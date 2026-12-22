@@ -19,8 +19,10 @@ import {
 } from './claudeCredentialSync';
 import {
     buildIsolatedSshEnv,
+    collectHostLocalIps,
     ensureSharedAccountSsh,
     ensureSharedAccountToolchainEnv,
+    readForbiddenAgentHostsCache,
     syncSharedUserRulesFiles,
     type SharedAccountPortRange,
     type SharedLanDeviceEntry,
@@ -79,7 +81,14 @@ import {
     type MarketplaceIdentityRefresher,
     type RefreshableUpstreamTarget,
 } from '@/modules/marketplace/blindMcpProxy';
-import { createPinnedLookup, isStrictlyPublicIp, resolveAndPinHost, resolvePublicHostViaDoh, type HostLookup } from '@/modules/security/networkSsrfGuard';
+import {
+    createPinnedLookup,
+    isAllowedPersonalMcpIp,
+    resolveAndPinHost,
+    resolvePublicHostViaDoh,
+    sanitizeAllowedPrivateIps,
+    type HostLookup,
+} from '@/modules/security/networkSsrfGuard';
 
 export {
     listSharedAccountProjects,
@@ -1219,13 +1228,14 @@ interface UpstreamIdentityRefreshContext {
 type UpstreamPin = { address: string; family: 4 | 6 } | null;
 
 /**
- * Resolves a non-admin target once, refuses it unless EVERY address is strictly public, and returns
- * the address to pin the socket to (so a rebinding second DNS answer can never be used).
+ * Resolves a non-admin target once, refuses it unless EVERY address is strictly public (or, for
+ * the member's own personal custom MCP, in the sanitized allowlist of their SSH-verified bound PCs),
+ * and returns the address to pin the socket to (so a rebinding second DNS answer can never be used).
  */
 async function pinUpstreamMcpTarget(target: ResolvedUpstreamMcpTarget): Promise<{ ok: true; pin: UpstreamPin } | { ok: false; detail: string }> {
     if (target.adminManaged === true) return { ok: true, pin: null };
     const resolved = await resolveAndPinHost(target.url.hostname, {
-        isAllowed: isStrictlyPublicIp,
+        isAllowed: (addr) => isAllowedPersonalMcpIp(addr, target.allowedPrivateIps),
         lookup: target.hostLookup,
         fakeIpFallbackLookup: target.hostLookup ? undefined : resolvePublicHostViaDoh,
     });
@@ -2487,6 +2497,11 @@ export async function startSharedAccountPolicyRuntime(
 
     const groupSafeReadOnlyNmemMounted = upstreamMcpTargets.get('nowledge-mem')?.readOnlyNmemSpace !== undefined;
 
+    const getBlockedPrivateTargetIps = (): string[] => [
+        ...collectHostLocalIps(),
+        ...readForbiddenAgentHostsCache(lmcHomeDir, safeAccountId),
+    ];
+
     const directSqlHandlers = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>();
     // Inject Marketplace MCP servers for this shared account:
     // - HTTP/SSE servers are routed through this loopback proxy so admin-managed blind secrets
@@ -2527,14 +2542,18 @@ export async function startSharedAccountPolicyRuntime(
                 const identityTokenExpiresAt = extractIdentityTokenExpirySeconds(lockedHeaders, srv.identityTokenExpiresAt);
                 const oauthAuth = srv.oauthAuth === true;
                 const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
+                const adminManaged = srv.adminManaged === true;
                 upstreamMcpTargets.set(srv.serverName, {
                     serverName: srv.serverName,
                     url: parsedUrl,
                     lockedHeaders,
                     strippedHeaderNames,
                     ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
-                    adminManaged: srv.adminManaged === true,
+                    adminManaged,
                     managedByMarketplace: true,
+                    allowedPrivateIps: adminManaged
+                        ? undefined
+                        : sanitizeAllowedPrivateIps(srv.allowedPrivateIps, getBlockedPrivateTargetIps()),
                     oauthAuth,
                     identityTokenExpiresAt,
                     refreshable,
@@ -2561,7 +2580,12 @@ export async function startSharedAccountPolicyRuntime(
         leadSeconds: identityRefreshLeadSeconds,
         minForceIntervalMs: opts.identityMinForceIntervalMs,
         nowMs: identityNowMs,
-        onBundleRefreshed: (bundle) => applyRefreshedBundleToTargets(upstreamMcpTargets, bundle, ALWAYS_STRIPPED_MCP_HEADERS),
+        onBundleRefreshed: (bundle) => applyRefreshedBundleToTargets(
+            upstreamMcpTargets,
+            bundle,
+            ALWAYS_STRIPPED_MCP_HEADERS,
+            getBlockedPrivateTargetIps,
+        ),
     });
     const prevSyncMarketplaceRules = syncMarketplaceRules;
     syncMarketplaceRules = (nextBundle) => {

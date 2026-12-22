@@ -165,6 +165,16 @@ interface StoredDeviceRecord {
     companion?: StoredCompanionRecord;
 }
 
+export interface ServerVerifiedLanHost {
+    host: string;
+    port: number;
+    fingerprint: string;
+    verifiedAt: number;
+    verifiedByMachineId: string;
+}
+
+export const SERVER_VERIFIED_HOST_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
 interface StoredAccountPortableSsh {
     version: number;
     updatedAt: string;
@@ -173,6 +183,12 @@ interface StoredAccountPortableSsh {
     privateKeyEnc: string;
     devices: StoredDeviceRecord[];
     syncedHostVersions: Record<string, number>;
+    /**
+     * Server-owned attestations written strictly after a live server-mediated SSH proof
+     * (`POST /v1/lmc/machines/:id/ssh/test` or `companion/install` succeeding).
+     * Never populated from host/member `lan-devices.json` snapshots.
+     */
+    serverVerifiedHosts?: Record<string, ServerVerifiedLanHost>;
 }
 
 interface StoredPortableSshFile {
@@ -472,9 +488,60 @@ function openAccountRecord(accountId: string, stored: StoredAccountPortableSsh):
     }
 }
 
+function normalizeAttestationHostKey(raw: string): string {
+    const lower = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const zoneIdx = lower.indexOf('%');
+    const noZone = zoneIdx >= 0 ? lower.slice(0, zoneIdx) : lower;
+    if (noZone.startsWith('::ffff:')) {
+        const tail = noZone.slice('::ffff:'.length);
+        const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+        if (hexMatch) {
+            const hi = parseInt(hexMatch[1], 16);
+            const lo = parseInt(hexMatch[2], 16);
+            return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        }
+        return tail;
+    }
+    return noZone;
+}
+
+function pruneServerVerifiedHosts(
+    raw: Record<string, ServerVerifiedLanHost> | undefined,
+    fingerprint: string,
+    devices: ReadonlyArray<{ host: string; port: number }>,
+    nowMs = Date.now(),
+): Record<string, ServerVerifiedLanHost> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const activeHostPorts = new Set<string>();
+    for (const dev of devices) {
+        const hostKey = normalizeAttestationHostKey(dev.host);
+        if (hostKey) activeHostPorts.add(`${hostKey}:${dev.port}`);
+    }
+    const kept: Record<string, ServerVerifiedLanHost> = {};
+    for (const [key, entry] of Object.entries(raw)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const hostKey = normalizeAttestationHostKey(entry.host || key);
+        if (!hostKey || hostKey !== key) continue;
+        if (entry.fingerprint !== fingerprint) continue;
+        if (!Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65535) continue;
+        if (typeof entry.verifiedAt !== 'number' || !Number.isFinite(entry.verifiedAt) || entry.verifiedAt <= 0) continue;
+        if (nowMs - entry.verifiedAt > SERVER_VERIFIED_HOST_TTL_MS) continue;
+        if (!activeHostPorts.has(`${hostKey}:${entry.port}`)) continue;
+        kept[hostKey] = {
+            host: hostKey,
+            port: entry.port,
+            fingerprint: entry.fingerprint,
+            verifiedAt: entry.verifiedAt,
+            verifiedByMachineId: typeof entry.verifiedByMachineId === 'string' ? entry.verifiedByMachineId : '',
+        };
+    }
+    return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
 function sealAccountRecord(
     accountId: string,
     profile: Omit<PortableSshProfile, 'accountId'>,
+    serverVerifiedHosts?: Record<string, ServerVerifiedLanHost>,
 ): StoredAccountPortableSsh {
     const privateKeyEnc = sealSecret(profile.privateKeyPem.trim() + '\n', `portable-ssh:${accountId}:private-key`);
     const devices: StoredDeviceRecord[] = profile.devices.map((dev) => {
@@ -489,6 +556,7 @@ function sealAccountRecord(
             },
         };
     });
+    const prunedVerified = pruneServerVerifiedHosts(serverVerifiedHosts, profile.fingerprint, profile.devices);
     return {
         version: profile.version,
         updatedAt: profile.updatedAt,
@@ -497,6 +565,7 @@ function sealAccountRecord(
         privateKeyEnc,
         devices,
         syncedHostVersions: { ...profile.syncedHostVersions },
+        ...(prunedVerified ? { serverVerifiedHosts: prunedVerified } : {}),
     };
 }
 
@@ -558,7 +627,8 @@ export const portableSshStore = {
         }
 
         const state = readState();
-        const prev = state.accounts[accountId] ? openAccountRecord(accountId, state.accounts[accountId]) : null;
+        const prevStored = state.accounts[accountId];
+        const prev = prevStored ? openAccountRecord(accountId, prevStored) : null;
         const sameKey = prev !== null && prev.publicKey === snapshot.publicKey.trim() && prev.privateKeyPem.trim() === snapshot.privateKeyPem.trim();
         const sameDevices = prev !== null && JSON.stringify(prev.devices) === JSON.stringify(dedupedDevices);
         const nextVersion = prev ? (sameKey && sameDevices ? prev.version : prev.version + 1) : 1;
@@ -578,9 +648,72 @@ export const portableSshStore = {
             devices: dedupedDevices,
             syncedHostVersions,
         };
-        state.accounts[accountId] = sealAccountRecord(accountId, nextProfile);
+        // Preserve ONLY previously server-attested hosts that still match the new fingerprint & devices.
+        // Client/host snapshots can NEVER create or extend serverVerifiedHosts.
+        state.accounts[accountId] = sealAccountRecord(accountId, nextProfile, prevStored?.serverVerifiedHosts);
         writeState(state);
         return nextProfile;
+    },
+
+    /**
+     * Records a server-owned attestation proving `accountId` passed a real server-mediated SSH
+     * handshake to `(host, port)` using their current keypair. Requires a matching stored device.
+     */
+    recordServerVerifiedHost(
+        accountId: string,
+        input: { host: string; port: number; machineId: string; nowMs?: number },
+    ): boolean {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return false;
+        const hostKey = normalizeAttestationHostKey(input.host);
+        if (!hostKey || !Number.isInteger(input.port) || input.port < 1 || input.port > 65535) return false;
+        const state = readState();
+        const stored = state.accounts[accountId];
+        if (!stored || !stored.fingerprint || !Array.isArray(stored.devices)) return false;
+        const hasDevice = stored.devices.some(
+            (dev) => normalizeAttestationHostKey(dev.host) === hostKey && dev.port === input.port,
+        );
+        if (!hasDevice) return false;
+        const nowMs = input.nowMs ?? Date.now();
+        const nextMap: Record<string, ServerVerifiedLanHost> = {
+            ...(pruneServerVerifiedHosts(stored.serverVerifiedHosts, stored.fingerprint, stored.devices, nowMs) ?? {}),
+            [hostKey]: {
+                host: hostKey,
+                port: input.port,
+                fingerprint: stored.fingerprint,
+                verifiedAt: nowMs,
+                verifiedByMachineId: input.machineId,
+            },
+        };
+        stored.serverVerifiedHosts = nextMap;
+        writeState(state);
+        return true;
+    },
+
+    /** Immediately revokes any server-side attestation for `host` (e.g. after a failed SSH re-test). */
+    revokeServerVerifiedHost(accountId: string, host: string): void {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return;
+        const hostKey = normalizeAttestationHostKey(host);
+        if (!hostKey) return;
+        const state = readState();
+        const stored = state.accounts[accountId];
+        if (!stored?.serverVerifiedHosts || !(hostKey in stored.serverVerifiedHosts)) return;
+        delete stored.serverVerifiedHosts[hostKey];
+        if (Object.keys(stored.serverVerifiedHosts).length === 0) {
+            delete stored.serverVerifiedHosts;
+        }
+        writeState(state);
+    },
+
+    /**
+     * Lists unexpired server-attested personal LAN hosts that still match the account's current
+     * SSH keypair fingerprint and stored device entries.
+     */
+    listServerVerifiedHosts(accountId: string, nowMs = Date.now()): ServerVerifiedLanHost[] {
+        if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return [];
+        const stored = readState().accounts[accountId];
+        if (!stored || !stored.fingerprint || !Array.isArray(stored.devices)) return [];
+        const pruned = pruneServerVerifiedHosts(stored.serverVerifiedHosts, stored.fingerprint, stored.devices, nowMs);
+        return pruned ? Object.values(pruned) : [];
     },
 
     summarizeTiers(accountIds: readonly string[]): Record<string, PortableSshTierSummary> {

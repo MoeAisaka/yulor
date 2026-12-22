@@ -19,6 +19,7 @@ import { accountsService } from './access/accounts';
 import { registerResourceRoutes } from './access/resourceRoutes';
 import { registerCommandRoutes } from './access/commandRoutes';
 import { buildMemberCloudNodeLabelMap, createAndDispatchSharedWorkerRun, filterListableSharedMachineIds, registerDeviceRunRoutes, resolveClusterMachineEngines, resumeSharedWorkerRun } from './access/deviceRuns';
+import { collectRegisteredAgentHostTargets, resolveAllowedPersonalPrivateIps } from './access/forbiddenAgentHosts';
 import { clusterStore } from './access/clusterStore';
 import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
@@ -251,6 +252,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             };
         },
         loadAccountAudienceContext,
+        resolveAllowedPersonalPrivateIps: async (userId: string) => {
+            const forbidden = await collectRegisteredAgentHostTargets(userId);
+            return resolveAllowedPersonalPrivateIps(userId, forbidden);
+        },
         listAudienceOptions: async () => {
             const [rows, knownDepts, bindings] = await Promise.all([
                 db.account.findMany({

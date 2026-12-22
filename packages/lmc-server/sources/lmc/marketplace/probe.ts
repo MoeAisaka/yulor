@@ -67,6 +67,8 @@ export type MarketplaceProbeTarget =
         spec: RuntimeMcpServerSpec;
         /** True only when the URL itself comes from admin/team config or an admin caller. */
         isAdminControlled: boolean;
+        /** True only when this item is the caller's own personal custom MCP (never community/team/builtin). */
+        isPersonalOwned?: boolean;
         /** Configured OAuth mode for this MCP item (defaults to 'auto'). */
         oauthMode?: McpOAuthMode;
         /** Optional explicit authorization server URL configured on this MCP item. */
@@ -99,6 +101,11 @@ export interface ProbeDeps {
     now?: () => number;
     initTimeoutMs?: number;
     toolsTimeoutMs?: number;
+    /**
+     * Canonical RFC1918 IPv4 addresses of the caller's own SSH-verified bound personal PCs.
+     * Honored strictly when `target.isPersonalOwned === true && !target.isAdminControlled`.
+     */
+    allowedPersonalPrivateIps?: ReadonlySet<string> | readonly string[];
 }
 
 const MAX_PROBE_RESPONSE_BYTES = 256 * 1024;
@@ -235,20 +242,66 @@ function classifyIpv6(words: number[]): 'public' | 'rfc1918' | 'blocked' {
     return 'public';
 }
 
-export function isProbeAddressAllowed(address: string, isAdminControlled: boolean): boolean {
+/**
+ * Canonicalizes an IPv4 or IPv4-mapped/compatible IPv6 literal strictly when it falls inside
+ * RFC1918 private LAN space (`10/8`, `172.16/12`, `192.168/16`). Returns `null` for public IPs,
+ * hostnames, loopback, link-local, metadata, CGNAT, ULA, and all other reserved/blocked ranges.
+ */
+export function canonicalizePrivateIpv4(raw: string): string | null {
+    const clean = raw.trim().replace(/^\[|\]$/g, '');
+    if (!clean) return null;
+    const v4 = parseIpv4Octets(clean);
+    if (v4) {
+        return classifyIpv4(v4) === 'rfc1918' ? `${v4[0]}.${v4[1]}.${v4[2]}.${v4[3]}` : null;
+    }
+    const v6 = expandIpv6Words(clean);
+    if (!v6) return null;
+    const firstFiveZero = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0;
+    const isMapped = firstFiveZero && v6[5] === 0xffff;
+    const isCompat = firstFiveZero && v6[5] === 0 && (v6[6] !== 0 || v6[7] > 1);
+    if (!isMapped && !isCompat) return null;
+    const embedded: [number, number, number, number] = [
+        (v6[6] >> 8) & 0xff,
+        v6[6] & 0xff,
+        (v6[7] >> 8) & 0xff,
+        v6[7] & 0xff,
+    ];
+    return classifyIpv4(embedded) === 'rfc1918'
+        ? `${embedded[0]}.${embedded[1]}.${embedded[2]}.${embedded[3]}`
+        : null;
+}
+
+export function isProbeAddressAllowed(
+    address: string,
+    isAdminControlled: boolean,
+    allowedPersonalPrivateIps?: ReadonlySet<string>,
+): boolean {
     const clean = address.trim().replace(/^\[|\]$/g, '');
     if (!clean) return false;
     const v4 = parseIpv4Octets(clean);
     if (v4) {
         const cls = classifyIpv4(v4);
         if (cls === 'public') return true;
-        return cls === 'rfc1918' && isAdminControlled;
+        if (cls === 'rfc1918') {
+            if (isAdminControlled) return true;
+            if (allowedPersonalPrivateIps && allowedPersonalPrivateIps.size > 0) {
+                return allowedPersonalPrivateIps.has(`${v4[0]}.${v4[1]}.${v4[2]}.${v4[3]}`);
+            }
+        }
+        return false;
     }
     const v6 = expandIpv6Words(clean);
     if (v6) {
         const cls = classifyIpv6(v6);
         if (cls === 'public') return true;
-        return cls === 'rfc1918' && isAdminControlled;
+        if (cls === 'rfc1918') {
+            if (isAdminControlled) return true;
+            if (allowedPersonalPrivateIps && allowedPersonalPrivateIps.size > 0) {
+                const canonical = canonicalizePrivateIpv4(clean);
+                return Boolean(canonical && allowedPersonalPrivateIps.has(canonical));
+            }
+        }
+        return false;
     }
     return false;
 }
@@ -621,11 +674,22 @@ export async function probeMarketplaceMcpItem(
 
     // Strict SSRF & DNS-rebinding defense: resolve once, validate EVERY returned address,
     // and pin the socket connection directly to the validated IP (zero second DNS lookup).
+    // Personal custom MCPs owned by the caller may additionally reach their own SSH-verified bound PCs.
+    let effectiveAllowedPrivateIps: Set<string> | undefined;
+    if (target.isPersonalOwned === true && !isAdminControlled && deps.allowedPersonalPrivateIps) {
+        const sanitized = new Set<string>();
+        for (const rawIp of deps.allowedPersonalPrivateIps) {
+            const canonical = canonicalizePrivateIpv4(String(rawIp ?? ''));
+            if (canonical) sanitized.add(canonical);
+        }
+        if (sanitized.size > 0) effectiveAllowedPrivateIps = sanitized;
+    }
+
     let pinnedAddress: string;
     let pinnedFamily: 4 | 6;
     const ipVersion = net.isIP(rawHost);
     if (ipVersion === 4 || ipVersion === 6) {
-        if (!isProbeAddressAllowed(rawHost, isAdminControlled)) {
+        if (!isProbeAddressAllowed(rawHost, isAdminControlled, effectiveAllowedPrivateIps)) {
             return {
                 itemId: target.itemId,
                 serverName: spec.serverName,
@@ -635,7 +699,9 @@ export async function probeMarketplaceMcpItem(
                 latencyMs: Math.max(0, now() - startedAt),
                 hint: isAdminControlled
                     ? '目标地址指向受限回环或云元数据网段，服务端已拒绝探测'
-                    : '个人自定义 MCP 仅允许探测公网地址，禁止探测私网或受限网段',
+                    : target.isPersonalOwned
+                        ? '个人自定义 MCP 仅允许探测公网地址或本人已校验的绑定个人电脑地址，禁止探测其他私网或受限网段'
+                        : '个人自定义 MCP 仅允许探测公网地址，禁止探测私网或受限网段',
                 checkedAt,
             };
         }
@@ -657,7 +723,7 @@ export async function probeMarketplaceMcpItem(
                     checkedAt,
                 };
             }
-            if (resolvedAddrs.some((entry) => !isProbeAddressAllowed(entry.address, isAdminControlled))) {
+            if (resolvedAddrs.some((entry) => !isProbeAddressAllowed(entry.address, isAdminControlled, effectiveAllowedPrivateIps))) {
                 return {
                     itemId: target.itemId,
                     serverName: spec.serverName,
@@ -667,7 +733,9 @@ export async function probeMarketplaceMcpItem(
                     latencyMs: Math.max(0, now() - startedAt),
                     hint: isAdminControlled
                         ? '目标域名解析到受限回环或云元数据地址，服务端已拒绝探测'
-                        : '目标域名解析到私有或受限网段，个人 MCP 禁止服务端探测',
+                        : target.isPersonalOwned
+                            ? '目标域名解析到未授权的私网或受限网段，个人 MCP 仅允许公网地址或本人已校验的绑定个人电脑地址'
+                            : '目标域名解析到私有或受限网段，个人 MCP 禁止服务端探测',
                     checkedAt,
                 };
             }

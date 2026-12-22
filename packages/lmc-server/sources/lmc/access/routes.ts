@@ -2,11 +2,23 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { accountsService } from './accounts';
 import { OnboardingMachineGrantPresetSchema, OnboardingPresetSchema } from './onboarding';
-import { MEMBER_DEPARTMENT_ID_RE, MemberAdminNotePatchSchema, MemberGovernancePolicyPatchSchema } from './memberPolicies';
+import {
+    MEMBER_DEPARTMENT_ID_RE,
+    MEMBER_ROLE_PROFILE_ID_RE,
+    MemberAdminNotePatchSchema,
+    MemberGovernancePolicyPatchSchema,
+} from './memberPolicies';
+import {
+    RoleProfileApplyInputSchema,
+    RoleProfileFromMemberInputSchema,
+    RoleProfileUpsertInputSchema,
+    ROLE_PROFILE_ID_RE,
+} from './roleProfiles';
 
 /** Approve a pending member: every field optional, unknown keys refused. */
 export const ApproveMemberBodySchema = z.object({
     useDefaultPreset: z.boolean().optional(),
+    roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).optional(),
     grants: z.array(OnboardingMachineGrantPresetSchema).max(50).optional(),
     policy: MemberGovernancePolicyPatchSchema.optional(),
     extensions: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).max(32).optional(),
@@ -22,6 +34,7 @@ type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof a
     extraCapabilities?: () => Record<string, true> };
 const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
 const memberParams = z.object({ accountId: z.string().min(1).max(191) }).strict();
+const profileParams = z.object({ profileId: z.string().regex(ROLE_PROFILE_ID_RE) }).strict();
 const departmentBody = z.object({ deptId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable() }).strict();
 const role = z.enum(['admin', 'co_admin', 'member']);
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -161,6 +174,41 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const actorId = await user(req);
             const body = parse(z.object({ preset: OnboardingPresetSchema }).strict(), req.body);
             return deps.accounts.setOnboardingDefaults(actorId, body.preset);
+        });
+        // ── Reusable Role Profiles (admin-only governance & machine-grant templates) ──
+        scope.get('/v1/lmc/access/role-profiles', async req => deps.accounts.listRoleProfiles(await user(req)));
+        scope.post('/v1/lmc/access/role-profiles', { bodyLimit: 32 * 1024 }, async req => {
+            const actorId = await user(req);
+            const body = parse(RoleProfileUpsertInputSchema, req.body);
+            return deps.accounts.createRoleProfile(actorId, body);
+        });
+        scope.post('/v1/lmc/access/role-profiles/from-member/:accountId', { bodyLimit: 8 * 1024 }, async req => {
+            const actorId = await user(req);
+            const { accountId } = parse(memberParams, req.params);
+            const body = parse(RoleProfileFromMemberInputSchema, req.body);
+            return deps.accounts.createRoleProfileFromMember(actorId, accountId, body);
+        });
+        scope.put('/v1/lmc/access/role-profiles/:profileId', { bodyLimit: 32 * 1024 }, async req => {
+            const actorId = await user(req);
+            const { profileId } = parse(profileParams, req.params);
+            const body = parse(RoleProfileUpsertInputSchema, req.body);
+            return deps.accounts.updateRoleProfile(actorId, profileId, body);
+        });
+        scope.delete('/v1/lmc/access/role-profiles/:profileId', async req => {
+            const actorId = await user(req);
+            const { profileId } = parse(profileParams, req.params);
+            return deps.accounts.deleteRoleProfile(actorId, profileId);
+        });
+        scope.post('/v1/lmc/access/role-profiles/:profileId/apply', { bodyLimit: 16 * 1024 }, async req => {
+            const actorId = await user(req);
+            const { profileId } = parse(profileParams, req.params);
+            const body = parse(RoleProfileApplyInputSchema, req.body);
+            return deps.accounts.applyRoleProfile(actorId, profileId, body);
+        });
+        scope.post('/v1/lmc/access/role-profiles/:profileId/sync', { bodyLimit: 2048 }, async req => {
+            const actorId = await user(req);
+            const { profileId } = parse(profileParams, req.params);
+            return deps.accounts.syncRoleProfileMembers(actorId, profileId);
         });
         scope.get('/v1/lmc/invitations', async req => ({ invitations: await deps.accounts.invitations(await user(req)) }));
         scope.post('/v1/lmc/invitations', { bodyLimit: 32 * 1024 }, async req => {

@@ -91,6 +91,8 @@ export type MemberMultiPoolMode = (typeof MEMBER_MULTI_POOL_MODES)[number];
 export const MAX_MEMBER_EXTRA_POOLS = 16;
 /** DingTalk department id as stored on bindings and department rows. */
 export const MEMBER_DEPARTMENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** Reusable admin-defined Role Profile id (`rp_...` or lowercase slug). */
+export const MEMBER_ROLE_PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
 export const MemberClusterAccessSchema = z
     .object({
@@ -181,6 +183,8 @@ export const MemberGovernancePolicySchema = z
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
         /** Admin-set department that replaces the one synced from DingTalk (usage accounting and pool routing). */
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
+        /** Optional Role Profile template id currently linked to this member for one-click sync & labeling. */
+        roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).nullable().optional(),
         adminNote: z.string().max(64).optional(),
         /**
          * Immutable original username pinned on first rename so host workspaces,
@@ -222,6 +226,7 @@ export const MemberGovernancePolicyPatchSchema = z
         clusterAccess: MemberClusterAccessSchema.optional(),
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
+        roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).nullable().optional(),
     })
     .strict();
 
@@ -244,6 +249,7 @@ export interface EffectiveMemberPolicy {
     clusterAccess: MemberClusterAccess;
     dingtalkBotAccess: EffectiveDingtalkBotAccess;
     departmentOverrideId: string | null;
+    roleProfileId: string | null;
     updatedAt: number | null;
     updatedBy: string | null;
 }
@@ -458,6 +464,7 @@ export function resolveEffectiveMemberPolicy(
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
         departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
+        roleProfileId: normalizeRoleProfileId(record?.roleProfileId),
         updatedAt: record?.updatedAt ?? null,
         updatedBy: record?.updatedBy ?? null,
     };
@@ -465,6 +472,10 @@ export function resolveEffectiveMemberPolicy(
 
 function normalizeDepartmentOverrideId(raw: unknown): string | null {
     return typeof raw === 'string' && MEMBER_DEPARTMENT_ID_RE.test(raw) ? raw : null;
+}
+
+function normalizeRoleProfileId(raw: unknown): string | null {
+    return typeof raw === 'string' && MEMBER_ROLE_PROFILE_ID_RE.test(raw) ? raw : null;
 }
 
 export function hasEngineSpecificModelRestrictions(policy: EffectiveMemberPolicy): boolean {
@@ -854,9 +865,42 @@ export const memberPolicyStore = {
             if (parsed.departmentOverrideId === null) delete next.departmentOverrideId;
             else next.departmentOverrideId = parsed.departmentOverrideId;
         }
+        if (parsed.roleProfileId !== undefined) {
+            if (parsed.roleProfileId === null) delete next.roleProfileId;
+            else next.roleProfileId = parsed.roleProfileId;
+        }
         state.accounts[accountId] = next;
         writeState(state);
         return next;
+    },
+    listAccountIdsByRoleProfile(profileId: string): string[] {
+        if (!MEMBER_ROLE_PROFILE_ID_RE.test(profileId)) return [];
+        const state = readState();
+        const out: string[] = [];
+        for (const [accountId, record] of Object.entries(state.accounts)) {
+            if (record?.roleProfileId === profileId) out.push(accountId);
+        }
+        return out;
+    },
+    clearDeletedRoleProfile(profileId: string, actorId: string): string[] {
+        if (!MEMBER_ROLE_PROFILE_ID_RE.test(profileId)) return [];
+        const state = readStateForMutation();
+        const affected: string[] = [];
+        const now = Date.now();
+        const safeActor = SAFE_ID.test(actorId) ? actorId : 'system';
+        for (const [accountId, record] of Object.entries(state.accounts)) {
+            if (record?.roleProfileId !== profileId) continue;
+            const next: MemberGovernancePolicy = {
+                ...record,
+                updatedAt: now,
+                updatedBy: safeActor,
+            };
+            delete next.roleProfileId;
+            state.accounts[accountId] = next;
+            affected.push(accountId);
+        }
+        if (affected.length > 0) writeState(state);
+        return affected;
     },
     /** Normalised cluster access, including the member-level pool override (null = inherit). */
     getClusterAccess(accountId: string): MemberClusterAccess {

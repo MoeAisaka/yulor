@@ -354,7 +354,7 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['在成员管理里处理待审批的账号，或邀请新成员。', '分配角色：成员使用，协管员管能力、用量和反馈，管理员管全部。', '进入成员详情，设置可用设备、引擎、模型和思考强度上限。', '成本高的模型可以设为仅执行节点可用。'],
             en: ['Approve waiting accounts or invite people under Members.', 'Members use Yulor, co-admins look after capabilities, usage and feedback, and admins manage everything.', 'Open a member to set devices, engines, models and the highest thinking effort.', 'Costly models can be limited to workers.'],
         },
-        tips: { zh: ['离职或转岗时先停用账号，正在运行的访问会一并失效。', '「同族模型自动升级」默认开启：有新版本时换到同系列新版，不跨档位。要固定版本就关掉。'], en: ['When someone leaves, disable the account first. Access in progress ends too.', 'Auto-upgrade model families is on by default: sessions move to a newer version of the same tier. Turn it off to pin versions.'] },
+        tips: { zh: ['离职或转岗时先停用账号，正在运行的访问会一并失效。', '「同族模型自动升级」默认开启：有新版本时换到同系列新版，不跨档位。要固定版本就关掉。', '同一岗位的权限可以存成「角色配置」：一次套用给多位成员，改完角色再同步给已绑定的人。'], en: ['When someone leaves, disable the account first. Access in progress ends too.', 'Auto-upgrade model families is on by default: sessions move to a newer version of the same tier. Turn it off to pin versions.', 'Save the permissions for a job as a Role Profile: apply it to several members at once, then sync them after you change the role.'] },
     },
     {
         id: 'pools', category: 'governance', audience: 'admin_only', icon: 'git-branch-outline', action: 'devices',

@@ -6,7 +6,9 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { SettingsBadge, SettingsButton, useSettingsTokens } from '@/components/lmc/settings/settingsPrimitives';
 import { Switch } from '@/components/Switch';
-import type { ApproveMemberRequest, LmcAccount, OnboardingMachineGrantPreset, OnboardingPreset } from '@/sync/apiAccounts';
+import type { ApproveMemberRequest, LmcAccount, OnboardingMachineGrantPreset, OnboardingPreset, RoleProfile } from '@/sync/apiAccounts';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
+import { getRoleProfileCopy } from '@/utils/lmc/roleProfileCopy';
 import type { OnboardingMachineAction } from '@/utils/lmc/machineEngineGrants';
 import { machineDisplayName } from '@/utils/lmc/deviceEngineGroups';
 import type { Machine } from '@/sync/storageTypes';
@@ -71,6 +73,7 @@ export function PendingApprovalPanel({
     member,
     machines,
     defaultPreset,
+    roleProfiles,
     busy,
     onApprove,
     onReject,
@@ -79,6 +82,8 @@ export function PendingApprovalPanel({
     member: LmcAccount;
     machines: Machine[];
     defaultPreset: OnboardingPreset | null;
+    /** Absent on servers without Role Profiles. */
+    roleProfiles?: readonly RoleProfile[];
     busy: boolean;
     onApprove: (request: ApproveMemberRequest) => void;
     onReject: () => void;
@@ -90,6 +95,10 @@ export function PendingApprovalPanel({
     const copy = getMemberApprovalCopy(lang);
     const hasPreset = !presetIsEmpty(defaultPreset);
     const [useDefault, setUseDefault] = React.useState(hasPreset);
+    const [roleProfileId, setRoleProfileId] = React.useState('');
+    // A role decides permissions, devices and extensions by itself, so the manual controls give way to it.
+    const role = roleProfiles?.find((item) => item.id === roleProfileId);
+    const roleCopy = getRoleProfileCopy(lang);
     const [note, setNote] = React.useState(member.adminNote ?? '');
     const shareable = machines;
     const [selected, setSelected] = React.useState<Record<string, OnboardingMachineAction[]>>(
@@ -140,6 +149,10 @@ export function PendingApprovalPanel({
     const submit = () => {
         const trimmed = note.trim();
         const adminNote = trimmed ? trimmed.slice(0, 64) : null;
+        if (role) {
+            onApprove({ roleProfileId: role.id, adminNote });
+            return;
+        }
         // When matching the saved default preset unchanged, let the server apply
         // the complete preset verbatim without overriding grants or policy.
         if (matchesPreset) {
@@ -185,7 +198,7 @@ export function PendingApprovalPanel({
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
                     {t('dingtalk.approval.panelTitle', { name })}
                 </Text>
-                {hasPreset && !matchesPreset ? (
+                {hasPreset && !matchesPreset && !role ? (
                     <SettingsButton
                         testID={`member-approval-sync-defaults-${member.id}`}
                         size="sm"
@@ -198,101 +211,144 @@ export function PendingApprovalPanel({
                 ) : null}
             </View>
 
-            <View
-                style={{
-                    gap: 8,
-                    padding: 10,
-                    borderRadius: 10,
-                    borderWidth: 1,
-                    borderColor: matchesPreset ? tokens.tones.accent.border : tokens.border,
-                    backgroundColor: matchesPreset ? tokens.tones.accent.bg : tokens.cardBg,
-                }}
-            >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                            {t('dingtalk.approval.useDefaultPreset')}
-                        </Text>
-                        <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
-                            {!hasPreset
-                                ? t('dingtalk.approval.noDefaultPreset')
-                                : matchesPreset
-                                    ? copy.syncedWithDefaults
-                                    : useDefault
-                                        ? copy.customizedFromDefaults
-                                        : t('dingtalk.approval.useDefaultPresetHint')}
-                        </Text>
-                    </View>
-                    <Switch
-                        testID={`member-approval-default-${member.id}`}
-                        value={useDefault && hasPreset}
-                        disabled={busy || !hasPreset}
-                        accessibilityLabel={t('dingtalk.approval.useDefaultPreset')}
-                        onValueChange={handleToggleDefault}
-                    />
-                </View>
-                {hasPreset && presetBadges.length > 0 ? (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        {presetBadges.map((badge) => (
-                            <SettingsBadge key={badge} label={badge} tone={matchesPreset ? 'accent' : 'neutral'} />
-                        ))}
-                    </View>
-                ) : null}
-            </View>
-
-            <ClusterAccessSection
-                value={clusterAccess}
-                onChange={setClusterAccess}
-                disabled={busy}
-                testIDPrefix={`member-approval-cluster-${member.id}`}
-            />
-
-            <View style={{ gap: 6 }}>
-                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                    {clusterAccess.enabled ? getV290Copy(lang).access.pinnedHeading : t('dingtalk.approval.machines')}
-                </Text>
-                {shareable.length === 0 ? (
-                    <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>{t('dingtalk.approval.noMachines')}</Text>
-                ) : (
+            {roleProfiles && roleProfiles.length > 0 ? (
+                <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {roleCopy.approvalTitle}
+                    </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                        {shareable.map((machine) => {
-                            const checked = Boolean(selected[machine.id]);
-                            const label = machineDisplayName(machine, machine.id.slice(0, 8));
+                        {[{ id: '', name: roleCopy.approvalNone }, ...roleProfiles].map((option) => {
+                            const checked = (role?.id ?? '') === option.id;
                             return (
                                 <Pressable
-                                    key={machine.id}
-                                    testID={`member-approval-machine-${machine.id}`}
-                                    accessibilityRole="checkbox"
-                                    accessibilityLabel={label}
+                                    key={option.id}
+                                    testID={`member-approval-role-${option.id || 'none'}`}
+                                    accessibilityRole="radio"
+                                    accessibilityLabel={option.name}
                                     accessibilityState={{ checked, disabled: busy }}
                                     disabled={busy}
-                                    hitSlop={4}
-                                    onPress={() => toggle(machine.id)}
+                                    onPress={() => setRoleProfileId(option.id)}
                                     style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 6,
+                                        justifyContent: 'center',
                                         maxWidth: '100%',
                                         minHeight: 32,
                                         paddingHorizontal: 10,
-                                        paddingVertical: 6,
                                         borderRadius: tokens.radius.control,
                                         borderWidth: 1,
                                         borderColor: checked ? tokens.tones.accent.border : tokens.border,
                                         backgroundColor: checked ? tokens.tones.accent.bg : tokens.cardBg,
                                     }}
                                 >
-                                    <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={15} color={checked ? tokens.accentInk : theme.colors.textSecondary} />
-                                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, color: theme.colors.text, ...Typography.default(checked ? 'semiBold' : 'regular') }}>
-                                        {label}
-                                    </Text>
-                                    {!machine.active ? <Ionicons name="cloud-offline-outline" size={12} color={theme.colors.textSecondary} /> : null}
+                                    <StableTabLabel label={option.name} active={checked} color={checked ? tokens.accentInk : theme.colors.text} style={{ fontSize: 12, lineHeight: 16 }} />
                                 </Pressable>
                             );
                         })}
                     </View>
-                )}
-            </View>
+                    {role ? (
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>{roleCopy.approvalHint(role.name)}</Text>
+                    ) : null}
+                </View>
+            ) : null}
+
+            {role ? null : (
+                <>
+                <View
+                    style={{
+                        gap: 8,
+                        padding: 10,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: matchesPreset ? tokens.tones.accent.border : tokens.border,
+                        backgroundColor: matchesPreset ? tokens.tones.accent.bg : tokens.cardBg,
+                    }}
+                >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {t('dingtalk.approval.useDefaultPreset')}
+                            </Text>
+                            <Text style={{ fontSize: 11.5, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {!hasPreset
+                                    ? t('dingtalk.approval.noDefaultPreset')
+                                    : matchesPreset
+                                        ? copy.syncedWithDefaults
+                                        : useDefault
+                                            ? copy.customizedFromDefaults
+                                            : t('dingtalk.approval.useDefaultPresetHint')}
+                            </Text>
+                        </View>
+                        <Switch
+                            testID={`member-approval-default-${member.id}`}
+                            value={useDefault && hasPreset}
+                            disabled={busy || !hasPreset}
+                            accessibilityLabel={t('dingtalk.approval.useDefaultPreset')}
+                            onValueChange={handleToggleDefault}
+                        />
+                    </View>
+                    {hasPreset && presetBadges.length > 0 ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {presetBadges.map((badge) => (
+                                <SettingsBadge key={badge} label={badge} tone={matchesPreset ? 'accent' : 'neutral'} />
+                            ))}
+                        </View>
+                    ) : null}
+                </View>
+
+                <ClusterAccessSection
+                    value={clusterAccess}
+                    onChange={setClusterAccess}
+                    disabled={busy}
+                    testIDPrefix={`member-approval-cluster-${member.id}`}
+                />
+
+                <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                        {clusterAccess.enabled ? getV290Copy(lang).access.pinnedHeading : t('dingtalk.approval.machines')}
+                    </Text>
+                    {shareable.length === 0 ? (
+                        <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary }}>{t('dingtalk.approval.noMachines')}</Text>
+                    ) : (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            {shareable.map((machine) => {
+                                const checked = Boolean(selected[machine.id]);
+                                const label = machineDisplayName(machine, machine.id.slice(0, 8));
+                                return (
+                                    <Pressable
+                                        key={machine.id}
+                                        testID={`member-approval-machine-${machine.id}`}
+                                        accessibilityRole="checkbox"
+                                        accessibilityLabel={label}
+                                        accessibilityState={{ checked, disabled: busy }}
+                                        disabled={busy}
+                                        hitSlop={4}
+                                        onPress={() => toggle(machine.id)}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                            maxWidth: '100%',
+                                            minHeight: 32,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 6,
+                                            borderRadius: tokens.radius.control,
+                                            borderWidth: 1,
+                                            borderColor: checked ? tokens.tones.accent.border : tokens.border,
+                                            backgroundColor: checked ? tokens.tones.accent.bg : tokens.cardBg,
+                                        }}
+                                    >
+                                        <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={15} color={checked ? tokens.accentInk : theme.colors.textSecondary} />
+                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, color: theme.colors.text, ...Typography.default(checked ? 'semiBold' : 'regular') }}>
+                                            {label}
+                                        </Text>
+                                        {!machine.active ? <Ionicons name="cloud-offline-outline" size={12} color={theme.colors.textSecondary} /> : null}
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    )}
+                </View>
+                </>
+            )}
 
             <View style={{ gap: 6 }}>
                 <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>

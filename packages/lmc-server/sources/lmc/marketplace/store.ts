@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
-import type { MarketplaceProbeTarget } from './probe';
+import { canonicalizePrivateIpv4, type MarketplaceProbeTarget } from './probe';
 import {
     canonicalizeMcpResourceUrl,
     refreshOAuthAccessToken,
@@ -4615,6 +4615,7 @@ export const marketplaceStore = {
             serverName: resolved.serverName,
             spec: resolved,
             isAdminControlled: provenance.urlFromAdmin || role === 'admin',
+            isPersonalOwned: entry.scope === 'personal',
             oauthMode: entry.mcp.oauth?.mode ?? 'auto',
             ...(entry.mcp.oauth?.authorizationServer ? { oauthAuthorizationServer: entry.mcp.oauth.authorizationServer } : {}),
             hasOAuthGrant: Boolean(resolved.oauthAuth),
@@ -5038,10 +5039,27 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
-        options?: { groupSafeOnly?: boolean; skipCommunityUsage?: boolean; audienceContext?: AccountAudienceContext | null },
+        options?: {
+            groupSafeOnly?: boolean;
+            skipCommunityUsage?: boolean;
+            audienceContext?: AccountAudienceContext | null;
+            allowedPersonalPrivateIps?: readonly string[];
+        },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
         const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
+        const sanitizedAllowedPersonalPrivateIps: string[] = [];
+        if (!groupSafeOnly && Array.isArray(options?.allowedPersonalPrivateIps)) {
+            const seenPrivateIps = new Set<string>();
+            for (const rawIp of options.allowedPersonalPrivateIps) {
+                const canonical = canonicalizePrivateIpv4(String(rawIp ?? ''));
+                if (!canonical || seenPrivateIps.has(canonical)) continue;
+                seenPrivateIps.add(canonical);
+                sanitizedAllowedPersonalPrivateIps.push(canonical);
+                if (sanitizedAllowedPersonalPrivateIps.length >= 32) break;
+            }
+            sanitizedAllowedPersonalPrivateIps.sort();
+        }
         const state = readState();
         const storedAcct = state.accounts[accountId];
         const acct = groupSafeOnly ? undefined : storedAcct;
@@ -5189,6 +5207,15 @@ export const marketplaceStore = {
                         oauthCred,
                     );
                     if (fpMcp) {
+                        if (
+                            entry.scope === 'personal'
+                            && !groupSafeOnly
+                            && !fpMcp.adminManaged
+                            && (fpMcp.transport === 'http' || fpMcp.transport === 'sse')
+                            && sanitizedAllowedPersonalPrivateIps.length > 0
+                        ) {
+                            fpMcp.allowedPrivateIps = [...sanitizedAllowedPersonalPrivateIps];
+                        }
                         mcpFingerprintSpecs.push(fpMcp);
                         seenFingerprintServerNames.add(fpMcp.serverName);
                     }
@@ -5221,6 +5248,15 @@ export const marketplaceStore = {
                     oauthCred,
                 );
                 if (resolvedMcp) {
+                    if (
+                        entry.scope === 'personal'
+                        && !groupSafeOnly
+                        && !resolvedMcp.adminManaged
+                        && (resolvedMcp.transport === 'http' || resolvedMcp.transport === 'sse')
+                        && sanitizedAllowedPersonalPrivateIps.length > 0
+                    ) {
+                        resolvedMcp.allowedPrivateIps = [...sanitizedAllowedPersonalPrivateIps];
+                    }
                     mcpServers.push(resolvedMcp);
                     seenServerNames.add(resolvedMcp.serverName);
                     activeMcpsSummary.push({
@@ -5412,6 +5448,7 @@ export const marketplaceStore = {
                 args: s.args ?? null,
                 cwd: s.cwd ?? null,
                 url: s.url ?? null,
+                ...(s.allowedPrivateIps?.length ? { allowedPrivateIps: s.allowedPrivateIps } : {}),
                 headers: s.headers ? Object.entries(s.headers).sort(([a], [b]) => a.localeCompare(b)) : null,
                 env: s.env ? Object.entries(s.env).sort(([a], [b]) => a.localeCompare(b)) : null,
             })),
@@ -5492,7 +5529,11 @@ export const marketplaceStore = {
         accountId: string,
         role: AccountRole,
         identity?: MarketplaceRuntimeIdentity | null,
-        options?: { groupSafeOnly?: boolean; audienceContext?: AccountAudienceContext | null },
+        options?: {
+            groupSafeOnly?: boolean;
+            audienceContext?: AccountAudienceContext | null;
+            allowedPersonalPrivateIps?: readonly string[];
+        },
     ): MarketplaceRevisionsResponse {
         const bundle = this.resolveRuntimeBundle(accountId, role, identity, { ...options, skipCommunityUsage: true });
         return {
