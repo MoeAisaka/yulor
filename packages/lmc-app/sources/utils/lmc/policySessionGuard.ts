@@ -1,4 +1,4 @@
-import { findCatalogModel } from 'lmc-wire';
+import { findBestSameFamilyUpgrade, findCatalogModel } from 'lmc-wire';
 import {
     getAvailableModels,
     getCatalogDefaultEffort,
@@ -121,9 +121,13 @@ export function clampSessionModeToPolicy(input: {
             && !(policy.modelPolicy.allowedModels?.[engine]?.length);
         const stillAllowed = !reserved && (unlisted || Boolean(findAllowed(effectiveKey)));
         if (!stillAllowed) {
-            const fallback = findAllowed(input.defaultModelKey)
+            const usable = allowed.filter((model) => !model.disabled && !model.unavailable);
+            // A retired version moves up within its own family before any default, which may be another tier.
+            const upgrade = findBestSameFamilyUpgrade(pickedCatalog?.id ?? effectiveKey, usable.map((model) => model.key));
+            const fallback = usable.find((model) => model.key === upgrade)
+                ?? findAllowed(input.defaultModelKey)
                 ?? findAllowed(getDefaultModelKey(engine))
-                ?? allowed.find((model) => !model.disabled && !model.unavailable);
+                ?? usable[0];
             if (!fallback) return { ...unchanged, noAllowedModel: true };
             modelKey = fallback.key;
             modelChanged = modelKey !== selection.modelKey;

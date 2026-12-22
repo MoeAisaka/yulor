@@ -15,6 +15,8 @@ export type MemberModelPolicy = {
     workerMaxEffort?: Extract<EffortLevelName, 'low' | 'medium' | 'high'> | null;
     modelEffortLevels?: ModelEffortPolicyMap;
     allowFastMode?: boolean;
+    /** Move to a newer version of the same model family by itself (default true). Only `false` is sent. */
+    autoUpgradeModels?: boolean;
     /** Engines only delegated Worker sessions may run; interactive sessions cannot pick them. */
     workerOnlyEngines?: PolicyEngine[];
     /** Models only delegated Worker sessions may run, per engine. */
@@ -58,6 +60,8 @@ export type EffectiveMemberPolicy = {
         workerMaxEffort?: Extract<EffortLevelName, 'low' | 'medium' | 'high'> | null;
         modelEffortLevels?: ModelEffortPolicyMap;
         allowFastMode: boolean;
+        /** Older servers omit it; a missing value means on. */
+        autoUpgradeModels?: boolean;
         /** Older servers omit both worker-only fields; `normalizeEffectiveMemberPolicy` fills them in. */
         workerOnlyEngines: PolicyEngine[];
         workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;

@@ -8,7 +8,9 @@ import {
     normalizeClusterAccess,
     normalizeModelPolicy,
     type MemberGovernancePolicyPatch,
+    type PolicyEngine,
 } from './memberPolicies';
+import { applyModelFamilyUpgradesToPolicy, type ModelUpgradeChange } from './modelFamilyPolicy';
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
 
@@ -127,6 +129,7 @@ export function hasCustomOnboardingPolicy(policy: MemberGovernancePolicyPatch | 
     const mp = policy.modelPolicy;
     if (!mp) return false;
     if (mp.allowFastMode === false) return true;
+    if (mp.autoUpgradeModels === false) return true;
     if (Array.isArray(mp.allowedEffortLevels) && mp.allowedEffortLevels.length > 0) return true;
     if (mp.allowedModels) {
         for (const eng of POLICY_ENGINES) {
@@ -255,5 +258,52 @@ export const onboardingStore = {
             if (found && !isPresetEmpty(found)) out[id] = found;
         }
         return out;
+    },
+    /**
+     * Atomically migrates same-family model entries inside the default onboarding preset
+     * and any saved invitation presets for one engine.
+     */
+    applyModelFamilyUpgrades(
+        engine: PolicyEngine,
+        consensusModelIds: readonly string[],
+    ): { defaultUpdated: boolean; invitationsUpdated: number; upgrades: ModelUpgradeChange[] } {
+        if (consensusModelIds.length === 0) {
+            return { defaultUpdated: false, invitationsUpdated: 0, upgrades: [] };
+        }
+        const state = readState();
+        let defaultUpdated = false;
+        let invitationsUpdated = 0;
+        const upgradesByPair = new Map<string, ModelUpgradeChange>();
+
+        const migratePreset = (preset: OnboardingPreset): boolean => {
+            if (!preset?.policy?.modelPolicy) return false;
+            const res = applyModelFamilyUpgradesToPolicy(preset.policy.modelPolicy, engine, consensusModelIds);
+            if (!res.changed) return false;
+            preset.policy = {
+                ...preset.policy,
+                modelPolicy: normalizeModelPolicy(res.nextPolicy),
+            };
+            for (const u of res.upgrades) {
+                upgradesByPair.set(`${u.from.toLowerCase()}->${u.to.toLowerCase()}`, u);
+            }
+            return true;
+        };
+
+        if (migratePreset(state.defaultPreset)) {
+            defaultUpdated = true;
+        }
+        for (const preset of Object.values(state.invitations)) {
+            if (migratePreset(preset)) {
+                invitationsUpdated += 1;
+            }
+        }
+        if (defaultUpdated || invitationsUpdated > 0) {
+            writeState(state);
+        }
+        return {
+            defaultUpdated,
+            invitationsUpdated,
+            upgrades: Array.from(upgradesByPair.values()),
+        };
     },
 };

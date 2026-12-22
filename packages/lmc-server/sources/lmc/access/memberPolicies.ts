@@ -3,8 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from './policy';
+import { applyModelFamilyUpgradesToPolicy, type ModelUpgradeChange } from './modelFamilyPolicy';
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,191}$/;
+export const AUTO_UPGRADE_ACTOR_ID = 'system_auto_upgrade';
 
 export const PROMPT_REVIEW_LEVELS = ['strict', 'none'] as const;
 export type PromptReviewLevel = (typeof PROMPT_REVIEW_LEVELS)[number];
@@ -47,6 +49,11 @@ export const MemberModelPolicySchema = z
             .optional(),
         /** Whether Fast Mode is permitted for this account (defaults to true). */
         allowFastMode: z.boolean().optional(),
+        /**
+         * Whether same-family model allowlists/worker-only/effort rules automatically migrate to newer
+         * versions once all trusted online nodes for that engine advertise the new version (defaults to true).
+         */
+        autoUpgradeModels: z.boolean().optional(),
         /**
          * CLI engines restricted strictly to Hub-dispatched Worker execution nodes for non-admin accounts
          * (members & co-admins). Hidden from interactive New Session & switcher UIs; admins bypass.
@@ -229,6 +236,7 @@ export interface EffectiveMemberPolicy {
         allowedEffortLevels: EffortLevelName[];
         modelEffortLevels: Partial<Record<PolicyEngine, Record<string, EffortLevelName[]>>>;
         allowFastMode: boolean;
+        autoUpgradeModels: boolean;
         workerOnlyEngines: PolicyEngine[];
         workerOnlyModels: Partial<Record<PolicyEngine, string[]>>;
         workerMaxEffort: 'low' | 'medium' | 'high' | null;
@@ -321,6 +329,7 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
         ...(allowedEffortLevels ? { allowedEffortLevels } : {}),
         ...(Object.keys(modelEffortLevels).length > 0 ? { modelEffortLevels } : {}),
         allowFastMode: raw.allowFastMode !== false,
+        ...(raw.autoUpgradeModels === false ? { autoUpgradeModels: false } : {}),
         ...(workerOnlyEngines && workerOnlyEngines.length > 0 ? { workerOnlyEngines } : {}),
         ...(Object.keys(workerOnlyModels).length > 0 ? { workerOnlyModels } : {}),
         ...(workerMaxEffort ? { workerMaxEffort } : {}),
@@ -441,6 +450,7 @@ export function resolveEffectiveMemberPolicy(
             allowedEffortLevels: normalizedModel.allowedEffortLevels ?? [],
             modelEffortLevels: normalizedModel.modelEffortLevels ?? {},
             allowFastMode: normalizedModel.allowFastMode !== false,
+            autoUpgradeModels: normalizedModel.autoUpgradeModels !== false,
             workerOnlyEngines: normalizedModel.workerOnlyEngines ?? [],
             workerOnlyModels: normalizedModel.workerOnlyModels ?? {},
             workerMaxEffort: normalizedModel.workerMaxEffort ?? null,
@@ -916,5 +926,40 @@ export const memberPolicyStore = {
     getDingtalkBotAccess(accountId: string): MemberDingtalkBotAccess | null {
         if (!SAFE_ID.test(accountId)) return null;
         return readState().accounts[accountId]?.dingtalkBotAccess ?? null;
+    },
+    /**
+     * Atomically migrates same-family model entries across all stored member policies
+     * for one engine when every trusted online host advertises the newer consensus catalog.
+     */
+    applyModelFamilyUpgrades(
+        engine: PolicyEngine,
+        consensusModelIds: readonly string[],
+    ): { updatedAccounts: number; updatedAccountIds: string[]; upgrades: ModelUpgradeChange[] } {
+        if (consensusModelIds.length === 0) return { updatedAccounts: 0, updatedAccountIds: [], upgrades: [] };
+        const state = readStateForMutation();
+        const updatedAccountIds: string[] = [];
+        const upgradesByPair = new Map<string, ModelUpgradeChange>();
+        const now = Date.now();
+        for (const [accountId, record] of Object.entries(state.accounts)) {
+            if (!record?.modelPolicy) continue;
+            const res = applyModelFamilyUpgradesToPolicy(record.modelPolicy, engine, consensusModelIds);
+            if (!res.changed) continue;
+            state.accounts[accountId] = {
+                ...record,
+                modelPolicy: normalizeModelPolicy(res.nextPolicy),
+                updatedAt: now,
+                updatedBy: AUTO_UPGRADE_ACTOR_ID,
+            };
+            updatedAccountIds.push(accountId);
+            for (const u of res.upgrades) {
+                upgradesByPair.set(`${u.from.toLowerCase()}->${u.to.toLowerCase()}`, u);
+            }
+        }
+        if (updatedAccountIds.length > 0) writeState(state);
+        return {
+            updatedAccounts: updatedAccountIds.length,
+            updatedAccountIds,
+            upgrades: Array.from(upgradesByPair.values()),
+        };
     },
 };

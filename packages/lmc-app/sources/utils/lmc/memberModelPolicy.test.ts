@@ -270,6 +270,9 @@ describe('memberModelPolicy', () => {
             expect(filled.modelPolicy.workerOnlyEngines).toEqual([]);
             expect(filled.modelPolicy.workerOnlyModels).toEqual({});
             expect(filled.modelPolicy.allowedModels).toEqual({ claude: ['model-a'] });
+            // Upgrades are on unless a policy says otherwise.
+            expect(filled.modelPolicy.autoUpgradeModels).toBe(true);
+            expect(normalizeEffectiveMemberPolicy(policyWith({ autoUpgradeModels: false })).modelPolicy.autoUpgradeModels).toBe(false);
             expect(normalizeEffectiveMemberPolicy(null)).toBeNull();
             expect(normalizeEffectiveMemberPolicy(undefined)).toBeUndefined();
 

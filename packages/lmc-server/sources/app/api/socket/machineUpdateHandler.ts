@@ -6,6 +6,7 @@ import { db } from "@/storage/db";
 import { Socket } from "socket.io";
 import { allocateUserSeq } from "@/storage/seq";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
+import { scheduleAutoModelUpgradeReconcile } from "@/lmc/access/modelFamilyUpgrade";
 
 export function machineUpdateHandler(userId: string, socket: Socket) {
     const labels = getMetricsLabelsFromSocket(socket);
@@ -138,6 +139,9 @@ export function machineUpdateHandler(userId: string, socket: Socket) {
                 version: expectedVersion + 1,
                 metadata: metadata
             });
+
+            // Non-blocking check for trusted admin/cluster catalog upgrades across model families.
+            scheduleAutoModelUpgradeReconcile({ actorAccountId: userId });
         } catch (error) {
             log({ module: 'websocket', level: 'error' }, `Error in machine-update-metadata: ${error}`);
             if (callback) {

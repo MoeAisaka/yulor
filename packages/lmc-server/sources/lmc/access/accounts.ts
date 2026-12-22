@@ -31,6 +31,7 @@ import {
     resolveEffectiveMemberPolicy,
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
+import { listRecentModelUpgrades, reconcileAutoModelUpgrades } from './modelFamilyUpgrade';
 import { portableSshStore } from './portableSsh';
 import { resolveAccountClusterPoolAccess, resolveAccountClusterPoolAccessBatch, type AccountClusterPoolAccess } from './clusterPools';
 import { isKnownDepartment, resolveAccountDepartment, resolveAccountDepartments, type AccountDepartmentInfo } from './dingtalk/departments';
@@ -952,5 +953,13 @@ export const accountsService = {
             if ((error as { code?: string }).code === 'P2002') throw new AccessError(409, 'username_taken', '此用户名不可用');
             throw error;
         }
+    },
+    async listModelUpgrades(actorId: string, limit = 30) {
+        requireAdmin(await loadActor(actorId));
+        return { entries: listRecentModelUpgrades(limit) };
+    },
+    async reconcileModelUpgrades(actorId: string) {
+        requireAdmin(await loadActor(actorId));
+        return reconcileAutoModelUpgrades({ trigger: 'admin_manual' });
     },
 };

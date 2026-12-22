@@ -25,6 +25,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { findBestSameFamilyUpgrade } from 'lmc-wire';
 import type { SessionObserverEvent } from '@/app/events/eventRouter';
 import { assertModelSelectionAllowed, type EffectiveMemberPolicy } from '../memberPolicies';
 import { AccessError, type AccountRole } from '../policy';
@@ -517,12 +518,19 @@ export function selectBotRouting(input: {
     const engines = Array.from(new Set<DingtalkBotEngine>([...(input.defaultEngine ? [input.defaultEngine] : []), ...BOT_ENGINES]))
         .filter((engine) => input.allowedEngines.includes(engine) && (isAdmin || !mp.workerOnlyEngines.includes(engine)));
     for (const engine of engines) {
+        const allowedForEngine = mp.allowedModels[engine] ?? [];
+        const upgradeCandidate = (id: string | null | undefined, preferExactFirst: boolean): string[] => {
+            if (!id) return [];
+            const upgraded = findBestSameFamilyUpgrade(id, allowedForEngine);
+            if (!upgraded) return [id];
+            return preferExactFirst ? [id, upgraded] : [upgraded, id];
+        };
         const models = Array.from(new Set<string | null>([
-            ...(input.dm?.model ? [input.dm.model] : []),
+            ...upgradeCandidate(input.dm?.model, true),
             // The admin's fixed model belongs to the admin's default engine only.
-            ...(input.defaultModel && input.defaultEngine !== null && engine === input.defaultEngine ? [input.defaultModel] : []),
-            ...BOT_PREFERRED_MODELS[engine],
-            ...(mp.allowedModels[engine] ?? []),
+            ...(input.defaultModel && input.defaultEngine !== null && engine === input.defaultEngine ? upgradeCandidate(input.defaultModel, true) : []),
+            ...BOT_PREFERRED_MODELS[engine].flatMap((pref) => upgradeCandidate(pref, false)),
+            ...allowedForEngine,
             null,
         ]));
         for (const model of models) {

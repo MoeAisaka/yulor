@@ -145,6 +145,7 @@ export function applyModelAccessChange(input: {
 export function buildMemberGovernancePolicyPatch(input: {
     promptReviewLevel: PromptReviewLevel;
     allowFastMode: boolean;
+    autoUpgradeModels?: boolean;
     allowedEffortLevels: readonly EffortLevelName[];
     workerMaxEffort?: 'low' | 'medium' | 'high' | null;
     allowedModelsByEngine: Record<PolicyEngine, readonly string[]>;
@@ -197,6 +198,8 @@ export function buildMemberGovernancePolicyPatch(input: {
             ...(input.workerMaxEffort !== undefined ? { workerMaxEffort: input.workerMaxEffort } : {}),
             ...(Object.keys(modelEffortPayload).length > 0 ? { modelEffortLevels: modelEffortPayload } : {}),
             allowFastMode: input.allowFastMode,
+            // On is the default and stays off the wire, so older servers never see an unknown field.
+            ...(input.autoUpgradeModels === false ? { autoUpgradeModels: false } : {}),
             ...(workerOnlyEnginesPayload.length > 0 ? { workerOnlyEngines: workerOnlyEnginesPayload } : {}),
             ...(Object.keys(workerOnlyModelsPayload).length > 0 ? { workerOnlyModels: workerOnlyModelsPayload } : {}),
         },
@@ -225,6 +228,9 @@ export function summarizeOnboardingPolicyBadges(
     if (mp) {
         if (mp.allowFastMode === false) {
             badges.push(zh ? '禁 Fast' : 'No Fast');
+        }
+        if (mp.autoUpgradeModels === false) {
+            badges.push(zh ? '锁定模型版本' : 'Pinned versions');
         }
         if (Array.isArray(mp.allowedEffortLevels) && mp.allowedEffortLevels.length > 0) {
             badges.push(zh ? `默认思考:${mp.allowedEffortLevels.join('/')}` : `Effort:${mp.allowedEffortLevels.join('/')}`);
@@ -264,6 +270,8 @@ export function MemberPolicyFields({
     onChangePromptReviewLevel,
     allowFastMode,
     onChangeAllowFastMode,
+    autoUpgradeModels,
+    onChangeAutoUpgradeModels,
     allowedEffortLevels,
     onChangeAllowedEffortLevels,
     workerMaxEffort,
@@ -285,6 +293,8 @@ export function MemberPolicyFields({
     onChangePromptReviewLevel: (level: PromptReviewLevel) => void;
     allowFastMode: boolean;
     onChangeAllowFastMode: (allowed: boolean) => void;
+    autoUpgradeModels: boolean;
+    onChangeAutoUpgradeModels: (enabled: boolean) => void;
     allowedEffortLevels: readonly EffortLevelName[];
     onChangeAllowedEffortLevels: (next: EffortLevelName[] | ((prev: EffortLevelName[]) => EffortLevelName[])) => void;
     workerMaxEffort?: 'low' | 'medium' | 'high' | null;
@@ -646,6 +656,36 @@ export function MemberPolicyFields({
                         />
                         <Text numberOfLines={1} style={chipTextStyle(allowFastMode)}>
                             {allowFastMode ? t('lmc.sharing.policyAllowed') : t('lmc.sharing.policyBlocked')}
+                        </Text>
+                    </Pressable>
+                </View>
+
+                {/* Same-family upgrades */}
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {zh ? '同族模型自动升级' : 'Auto-upgrade model families'}
+                        </Text>
+                        <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>
+                            {zh ? '有新版本时换到同系列新版，不跨档位' : 'Moves to a newer version of the same tier'}
+                        </Text>
+                    </View>
+                    <Pressable
+                        testID={tid('auto-upgrade')}
+                        accessibilityRole="switch"
+                        accessibilityLabel={zh ? '同族模型自动升级' : 'Auto-upgrade model families'}
+                        accessibilityState={{ checked: autoUpgradeModels }}
+                        disabled={disabled}
+                        onPress={() => onChangeAutoUpgradeModels(!autoUpgradeModels)}
+                        style={chipStyle(autoUpgradeModels)}
+                    >
+                        <Ionicons
+                            name={autoUpgradeModels ? 'arrow-up-circle-outline' : 'lock-closed-outline'}
+                            size={12}
+                            color={autoUpgradeModels ? tokens.accentInk : theme.colors.textSecondary}
+                        />
+                        <Text numberOfLines={1} style={chipTextStyle(autoUpgradeModels)}>
+                            {autoUpgradeModels ? (zh ? '开启' : 'On') : (zh ? '关闭' : 'Off')}
                         </Text>
                     </Pressable>
                 </View>

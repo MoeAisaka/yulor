@@ -11,7 +11,7 @@ vi.mock('@/text', () => ({
     t: (key: string) => key,
 }));
 
-import { buildMemberGovernancePolicyPatch } from './MemberPolicyFields';
+import { buildMemberGovernancePolicyPatch, summarizeOnboardingPolicyBadges } from './MemberPolicyFields';
 
 const base = {
     promptReviewLevel: 'strict' as const,
@@ -37,5 +37,20 @@ describe('member governance policy patch: DingTalk robot permissions', () => {
         expect(partial({})).toEqual({ companyBot: true, personalBot: false });
         expect(partial({ personalBot: true })).toEqual({ companyBot: true, personalBot: true });
         expect(partial({ companyBot: false, personalBot: 'yes' })).toEqual({ companyBot: false, personalBot: false });
+    });
+});
+
+describe('member governance policy patch: same-family model upgrades', () => {
+    it('keeps the default off the wire, so older servers never see the field', () => {
+        expect(buildMemberGovernancePolicyPatch(base).modelPolicy).not.toHaveProperty('autoUpgradeModels');
+        expect(buildMemberGovernancePolicyPatch({ ...base, autoUpgradeModels: true }).modelPolicy).not.toHaveProperty('autoUpgradeModels');
+    });
+
+    it('sends an explicit false and badges it as pinned', () => {
+        const pinned = buildMemberGovernancePolicyPatch({ ...base, autoUpgradeModels: false });
+        expect(pinned.modelPolicy?.autoUpgradeModels).toBe(false);
+        expect(summarizeOnboardingPolicyBadges(pinned, true)).toContain('锁定模型版本');
+        expect(summarizeOnboardingPolicyBadges(pinned, false)).toContain('Pinned versions');
+        expect(summarizeOnboardingPolicyBadges(buildMemberGovernancePolicyPatch(base), true)).not.toContain('锁定模型版本');
     });
 });

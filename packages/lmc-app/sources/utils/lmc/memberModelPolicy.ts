@@ -122,7 +122,8 @@ export function normalizeEffectiveMemberPolicy<T extends EffectiveMemberPolicy |
             if (cleaned.length > 0) workerOnlyModels[engine] = cleaned;
         }
     }
-    return { ...policy, modelPolicy: { ...policy.modelPolicy, workerOnlyEngines, workerOnlyModels } };
+    const autoUpgradeModels = raw.autoUpgradeModels !== false;
+    return { ...policy, modelPolicy: { ...policy.modelPolicy, workerOnlyEngines, workerOnlyModels, autoUpgradeModels } };
 }
 
 export type ModelPolicySessionRole = 'interactive' | 'worker';

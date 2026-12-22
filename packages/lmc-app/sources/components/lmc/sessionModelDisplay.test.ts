@@ -11,7 +11,7 @@ const session = (flavor: string, metadata: Record<string, unknown> = {}, picks: 
 } as Session);
 
 describe('sidebar model display before any manual selection', () => {
-    it.each([['codex', 'GPT-6.1 Sol'], ['claude', 'Opus 5.5']])('shows the %s configured default on first load', (flavor, modelName) => {
+    it.each([['codex', 'GPT-6.1 Sol'], ['claude', 'Opus 5.6']])('shows the %s configured default on first load', (flavor, modelName) => {
         expect(resolveSessionModelDisplay(session(flavor), {}, translate)).toEqual({ modelName, effortName: 'Medium', fastMode: false });
     });
 

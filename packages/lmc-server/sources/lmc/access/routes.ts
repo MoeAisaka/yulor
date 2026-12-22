@@ -113,6 +113,18 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
         // v2.10.50 member governance paths. They share the handlers above: the list carries each
         // member's department and compute pool, and the policy patch takes robot permissions.
         scope.get('/v1/lmc/access/members', async req => ({ members: await deps.accounts.list(await user(req)) }));
+        scope.get('/v1/lmc/access/model-upgrades', async req => {
+            const actorId = await user(req);
+            if (typeof deps.accounts.listModelUpgrades !== 'function') return { entries: [] };
+            return deps.accounts.listModelUpgrades(actorId);
+        });
+        scope.post('/v1/lmc/access/model-upgrades/reconcile', { bodyLimit: 1024 }, async req => {
+            const actorId = await user(req);
+            if (typeof deps.accounts.reconcileModelUpgrades !== 'function') {
+                throw new AccessError(501, 'not_supported', '当前服务端版本暂不支持手动同步模型版本');
+            }
+            return deps.accounts.reconcileModelUpgrades(actorId);
+        });
         const patchMemberPolicy = async (req: FastifyRequest) => {
             const actorId = await user(req);
             const { accountId } = parse(memberParams, req.params);

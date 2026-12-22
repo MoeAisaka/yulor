@@ -100,6 +100,36 @@ describe('clampSessionModeToPolicy', () => {
     });
 });
 
+describe('clampSessionModeToPolicy same-family upgrade', () => {
+    const nextMeta = {
+        ...claudeMeta,
+        modelCatalogs: { claude: { models: [
+            { id: 'claude-opus-5-6', name: 'Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high', supportsFastMode: true, isDefault: true },
+            { id: 'claude-sonnet-5-6', name: 'Sonnet', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+            { id: 'claude-haiku-5-5', name: 'Haiku', efforts: ['low'] },
+        ] } },
+    } as any;
+    const upgrade = (modelKey: string, allowed: string[]) =>
+        clamp({ modelKey, effort: 'high' }, policyWith({ allowedModels: { claude: allowed } }), {}, nextMeta);
+    const everything = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
+
+    it('moves a retired version up within its family, not to the engine default', () => {
+        expect(upgrade('claude-sonnet-5-5', everything)).toMatchObject({ modelKey: 'claude-sonnet-5-6', modelChanged: true, effort: 'high', noAllowedModel: false });
+        expect(upgrade('claude-opus-5-5', ['claude-sonnet-5-6', 'claude-opus-5-6'])).toMatchObject({ modelKey: 'claude-opus-5-6', modelChanged: true });
+    });
+
+    it('never jumps tiers: with no newer version of that family it falls back as before', () => {
+        expect(upgrade('claude-sonnet-5-5', ['claude-haiku-5-5', 'claude-opus-5-6'])).toMatchObject({ modelKey: 'claude-opus-5-6' });
+        // No newer Opus: the engine default takes over, not whichever newer model happens to be listed.
+        expect(upgrade('claude-opus-5-5', ['claude-haiku-5-5', 'claude-sonnet-5-6'])).toMatchObject({ modelKey: 'claude-sonnet-5-6' });
+        expect(upgrade('claude-haiku-5-1', ['claude-opus-5-6', 'claude-haiku-5-5'])).toMatchObject({ modelKey: 'claude-haiku-5-5' });
+    });
+
+    it('leaves a version that is still allowed where it is', () => {
+        expect(upgrade('claude-haiku-5-5', everything)).toMatchObject({ modelKey: 'claude-haiku-5-5', modelChanged: false });
+    });
+});
+
 describe('resolveSessionAccess', () => {
     const machine = (id: string, engines: string[], patch: Partial<PolicyGuardMachine> = {}): PolicyGuardMachine => (
         { id, name: id.toUpperCase(), active: true, canExecute: true, allowedEngines: engines, ...patch }

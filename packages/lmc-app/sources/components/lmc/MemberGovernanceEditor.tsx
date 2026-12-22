@@ -135,6 +135,9 @@ export function MemberGovernanceEditor({
     const [allowFastMode, setAllowFastMode] = React.useState<boolean>(
         member.effectivePolicy?.modelPolicy.allowFastMode !== false,
     );
+    const [autoUpgradeModels, setAutoUpgradeModels] = React.useState<boolean>(
+        member.effectivePolicy?.modelPolicy.autoUpgradeModels !== false,
+    );
     const [allowedEffortLevels, setAllowedEffortLevels] = React.useState<EffortLevelName[]>(
         member.effectivePolicy?.modelPolicy.allowedEffortLevels ?? [],
     );
@@ -187,6 +190,7 @@ export function MemberGovernanceEditor({
                 setBotAccess(loadedBotAccess);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
+                setAutoUpgradeModels(policyRes.policy.modelPolicy.autoUpgradeModels !== false);
                 setAllowedEffortLevels(policyRes.policy.modelPolicy.allowedEffortLevels ?? []);
                 setWorkerMaxEffort(policyRes.policy.modelPolicy.workerMaxEffort ?? null);
                 setAllowedModelsByEngine({
@@ -338,6 +342,7 @@ export function MemberGovernanceEditor({
                     buildMemberGovernancePolicyPatch({
                         promptReviewLevel,
                         allowFastMode,
+                        autoUpgradeModels,
                         allowedEffortLevels,
                         workerMaxEffort,
                         allowedModelsByEngine,
@@ -449,6 +454,7 @@ export function MemberGovernanceEditor({
             const mp = defaultPreset.policy.modelPolicy;
             if (mp) {
                 setAllowFastMode(mp.allowFastMode !== false);
+                setAutoUpgradeModels(mp.autoUpgradeModels !== false);
                 setAllowedEffortLevels(mp.allowedEffortLevels ? [...mp.allowedEffortLevels] : []);
                 setAllowedModelsByEngine({
                     claude: [...(mp.allowedModels?.claude ?? [])],
@@ -816,6 +822,8 @@ export function MemberGovernanceEditor({
                 onChangePromptReviewLevel={setPromptReviewLevel}
                 allowFastMode={allowFastMode}
                 onChangeAllowFastMode={setAllowFastMode}
+                autoUpgradeModels={autoUpgradeModels}
+                onChangeAutoUpgradeModels={setAutoUpgradeModels}
                 allowedEffortLevels={allowedEffortLevels}
                 onChangeAllowedEffortLevels={setAllowedEffortLevels}
                 workerMaxEffort={workerMaxEffort}

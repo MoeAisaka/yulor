@@ -117,6 +117,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
     const [availableExtensions, setAvailableExtensions] = React.useState<OnboardingExtensionOption[]>([]);
     const [presetPromptReviewLevel, setPresetPromptReviewLevel] = React.useState<PromptReviewLevel>('strict');
     const [presetAllowFastMode, setPresetAllowFastMode] = React.useState<boolean>(true);
+    const [presetAutoUpgradeModels, setPresetAutoUpgradeModels] = React.useState<boolean>(true);
     const [presetAllowedEffortLevels, setPresetAllowedEffortLevels] = React.useState<EffortLevelName[]>([]);
     const [presetAllowedModelsByEngine, setPresetAllowedModelsByEngine] = React.useState<Record<PolicyEngine, string[]>>({
         claude: [],
@@ -172,6 +173,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
         setPresetClusterAccess(normalizeClusterAccess(preset.policy?.clusterAccess));
         setPresetPromptReviewLevel(preset.policy?.promptReviewLevel ?? 'strict');
         setPresetAllowFastMode(preset.policy?.modelPolicy?.allowFastMode !== false);
+        setPresetAutoUpgradeModels(preset.policy?.modelPolicy?.autoUpgradeModels !== false);
         setPresetAllowedEffortLevels(preset.policy?.modelPolicy?.allowedEffortLevels ?? []);
         setPresetAllowedModelsByEngine({
             claude: preset.policy?.modelPolicy?.allowedModels?.claude ?? [],
@@ -218,6 +220,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             policy: buildMemberGovernancePolicyPatch({
                 promptReviewLevel: presetPromptReviewLevel,
                 allowFastMode: presetAllowFastMode,
+                autoUpgradeModels: presetAutoUpgradeModels,
                 allowedEffortLevels: presetAllowedEffortLevels,
                 allowedModelsByEngine: presetAllowedModelsByEngine,
                 modelEffortLevelsByEngine: presetModelEffortLevelsByEngine,
@@ -233,6 +236,7 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
             selectedExtensionIds,
             presetPromptReviewLevel,
             presetAllowFastMode,
+            presetAutoUpgradeModels,
             presetAllowedEffortLevels,
             presetAllowedModelsByEngine,
             presetModelEffortLevelsByEngine,
@@ -1094,6 +1098,11 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                         onChangeAllowFastMode={(allowed) => {
                                             setDefaultsSavedNotice(false);
                                             setPresetAllowFastMode(allowed);
+                                        }}
+                                        autoUpgradeModels={presetAutoUpgradeModels}
+                                        onChangeAutoUpgradeModels={(enabled) => {
+                                            setDefaultsSavedNotice(false);
+                                            setPresetAutoUpgradeModels(enabled);
                                         }}
                                         allowedEffortLevels={presetAllowedEffortLevels}
                                         onChangeAllowedEffortLevels={(levels) => {
