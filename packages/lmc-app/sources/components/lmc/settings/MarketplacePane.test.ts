@@ -360,6 +360,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     setAdminMarketplaceAudience: setAudienceMock,
     MARKETPLACE_CHANGE_NOTE_MAX: 240,
     startMarketplaceItemOAuth: vi.fn(),
+    completeMarketplaceItemOAuth: vi.fn(),
     fetchMarketplaceItemOAuthStatus: vi.fn(),
     disconnectMarketplaceItemOAuth: vi.fn(),
 }));

@@ -12,6 +12,15 @@ import {
 } from './probe';
 
 export type OAuthTokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+export type OAuthDeliveryMode = 'web_callback' | 'manual_loopback';
+
+/**
+ * Dedicated RFC 8252 loopback redirect URI used strictly as an automatic fallback when a
+ * remote OAuth provider restricts DCR `redirect_uris` to a loopback/IDE host whitelist
+ * (e.g. rejecting self-hosted HTTPS web origins with `400 invalid_redirect_uri`).
+ * Uses a high unassigned port on 127.0.0.1 so local dev servers never receive or strip `?code=`.
+ */
+export const LOOPBACK_OAUTH_REDIRECT_URI = 'http://127.0.0.1:41939/yulor/oauth/callback';
 
 export interface ParsedWwwAuthenticateBearer {
     scheme: 'bearer';
@@ -61,6 +70,7 @@ export interface PendingOAuthTransaction {
     state: string;
     accountId: string;
     itemId: string;
+    deliveryMode: OAuthDeliveryMode;
     isAdminControlled: boolean;
     /** Trust boundary for authorization server endpoints (discovery/DCR/token exchange); never elevated by member-supplied body overrides. */
     allowPrivateAuthEndpoints: boolean;
@@ -538,6 +548,50 @@ function chooseRegistrationAuthMethod(supported: readonly string[]): OAuthTokenE
     return 'client_secret_post';
 }
 
+function sanitizeOAuthDisplayText(raw: unknown, maxLen: number): string {
+    if (typeof raw !== 'string') return '';
+    return raw
+        .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+function isRedirectUriDcrRejection(status: number, errorCode: string, errorDescription: string): boolean {
+    if (status !== 400) return false;
+    if (errorCode === 'invalid_redirect_uri') return true;
+    const desc = errorDescription.toLowerCase();
+    if (errorCode === 'invalid_client_metadata') {
+        return /redirect_uri|whitelist|allowlist|localhost|127\.0\.0\.1|loopback|callback|host|domain/.test(desc);
+    }
+    return !errorCode
+        && desc.includes('redirect_uri')
+        && /whitelist|allowlist|localhost|127\.0\.0\.1|loopback|not allowed|invalid|unsupported/.test(desc);
+}
+
+export function parseManualOAuthCallbackUrl(
+    rawUrl: string,
+    expectedRedirectUri: string,
+): { state: string; code: string; error: string; iss: string } {
+    let parsed: URL;
+    let expected: URL;
+    try {
+        parsed = new URL(rawUrl.trim());
+        expected = new URL(expectedRedirectUri);
+    } catch {
+        throw new AccessError(400, 'oauth_invalid_callback_url', '回调链接格式无效，请完整复制浏览器地址栏中的跳转地址');
+    }
+    if (parsed.origin !== expected.origin || parsed.pathname !== expected.pathname) {
+        throw new AccessError(400, 'oauth_invalid_callback_url', '回调链接与本次授权的回环地址不匹配，请确认复制了跳转后的完整地址');
+    }
+    return {
+        state: parsed.searchParams.get('state')?.trim() ?? '',
+        code: parsed.searchParams.get('code')?.trim() ?? '',
+        error: parsed.searchParams.get('error')?.trim() ?? '',
+        iss: parsed.searchParams.get('iss')?.trim() ?? '',
+    };
+}
+
 export async function registerOAuthClient(opts: {
     registrationEndpoint: string;
     redirectUri: string;
@@ -564,7 +618,27 @@ export async function registerOAuthClient(opts: {
         'OAuth Dynamic Client Registration',
     );
     if (res.status < 200 || res.status >= 300) {
-        throw new AccessError(502, 'oauth_dcr_failed', `动态客户端注册失败 (HTTP ${res.status})`);
+        const errObj = tryParseJsonObject(res.body);
+        const rawCode = typeof errObj?.error === 'string' ? errObj.error.trim().toLowerCase() : '';
+        const safeCode = rawCode.replace(/[^a-z0-9._-]/g, '').slice(0, 64);
+        const safeDesc = sanitizeOAuthDisplayText(errObj?.error_description, 160);
+        const redirectUriRejected = isRedirectUriDcrRejection(res.status, safeCode, safeDesc);
+        const detailPart = safeCode
+            ? (safeDesc ? `${safeCode}: ${safeDesc}` : safeCode)
+            : safeDesc;
+        throw new AccessError(
+            502,
+            'oauth_dcr_failed',
+            detailPart
+                ? `动态客户端注册失败 (HTTP ${res.status} · ${detailPart})`
+                : `动态客户端注册失败 (HTTP ${res.status})`,
+            {
+                upstreamStatus: res.status,
+                ...(safeCode ? { upstreamError: safeCode } : {}),
+                ...(safeDesc ? { upstreamDescription: safeDesc } : {}),
+                ...(redirectUriRejected ? { redirectUriRejected: true } : {}),
+            },
+        );
     }
     const json = tryParseJsonObject(res.body);
     const clientId = typeof json?.client_id === 'string' ? json.client_id.trim() : '';
@@ -773,7 +847,9 @@ export class MarketplaceOAuthTransactionStore {
     private readonly pending = new Map<string, PendingOAuthTransaction>();
 
     create(
-        input: Omit<PendingOAuthTransaction, 'state' | 'codeVerifier' | 'upstreamAuthorizeUrl' | 'createdAt' | 'expiresAt'>,
+        input: Omit<PendingOAuthTransaction, 'state' | 'codeVerifier' | 'upstreamAuthorizeUrl' | 'createdAt' | 'expiresAt' | 'deliveryMode'> & {
+            deliveryMode?: OAuthDeliveryMode;
+        },
         nowMs = Date.now(),
     ): {
         tx: PendingOAuthTransaction;
@@ -812,6 +888,7 @@ export class MarketplaceOAuthTransactionStore {
 
         const tx: PendingOAuthTransaction = {
             ...input,
+            deliveryMode: input.deliveryMode ?? 'web_callback',
             state,
             codeVerifier,
             upstreamAuthorizeUrl,
@@ -852,6 +929,24 @@ export class MarketplaceOAuthTransactionStore {
         // Single-use: always delete immediately before any async token exchange.
         this.pending.delete(clean);
         if (tx.expiresAt <= nowMs) return null;
+        return tx;
+    }
+
+    /** Consumes only a standard browser-callback transaction without disturbing manual-loopback states. */
+    consumeWebCallback(state: string, nowMs = Date.now()): PendingOAuthTransaction | null {
+        const tx = this.peek(state, nowMs);
+        if (!tx || tx.deliveryMode !== 'web_callback') return null;
+        this.pending.delete(tx.state);
+        return tx;
+    }
+
+    /** Consumes only a manual-loopback transaction owned by `accountId` for `itemId`. */
+    consumeManualLoopback(state: string, accountId: string, itemId: string, nowMs = Date.now()): PendingOAuthTransaction | null {
+        const tx = this.peek(state, nowMs);
+        if (!tx || tx.deliveryMode !== 'manual_loopback' || tx.accountId !== accountId || tx.itemId !== itemId) {
+            return null;
+        }
+        this.pending.delete(tx.state);
         return tx;
     }
 

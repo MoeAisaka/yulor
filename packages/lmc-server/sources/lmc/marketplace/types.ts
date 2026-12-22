@@ -94,6 +94,11 @@ export const McpOAuthStartInputSchema = z.object({
 }).strict();
 export type McpOAuthStartInput = z.infer<typeof McpOAuthStartInputSchema>;
 
+export const McpOAuthCompleteInputSchema = z.object({
+    callbackUrl: z.string().trim().min(1).max(8192),
+}).strict();
+export type McpOAuthCompleteInput = z.infer<typeof McpOAuthCompleteInputSchema>;
+
 export const SAFE_ITEM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const SAFE_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;

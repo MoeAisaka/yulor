@@ -4,11 +4,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${1:-${ROOT_DIR}/dist}"
+mkdir -p "${DIST_DIR}"
+DIST_DIR="$(cd "${DIST_DIR}" && pwd)"
 APP_DIR="${DIST_DIR}/Yulor Connect.app"
 OUT_ZIP="${DIST_DIR}/YulorConnect-macos.zip"
 ICON_PNG="${ROOT_DIR}/../lmc-app/sources/assets/images/yulor-icon.png"
 
-mkdir -p "${DIST_DIR}"
 rm -rf "${APP_DIR}" "${OUT_ZIP}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
@@ -50,6 +51,12 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
+  <key>NSLocalNetworkUsageDescription</key><string>Yulor Connect 需要访问局域网内的 Yulor 服务以完成本机免密绑定。</string>
   <key>CFBundleExecutable</key><string>YulorConnect</string>
   <key>CFBundleIdentifier</key><string>com.yulor.connect</string>
   <key>CFBundleName</key><string>Yulor Connect</string>
@@ -84,8 +91,8 @@ codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
 # Self-test the compiled universal binary
 "${APP_DIR}/Contents/MacOS/YulorConnect" --self-test
 
-# Package cleanly into zip (preserving .app permissions and symlinks)
-(cd "${DIST_DIR}" && ditto -c -k --sequesterRsrc --keepParent "Yulor Connect.app" "${OUT_ZIP}")
+# Package cleanly into zip (preserving .app permissions and symlinks, without __MACOSX junk)
+(cd "${DIST_DIR}" && ditto -c -k --norsrc --keepParent "Yulor Connect.app" "${OUT_ZIP}")
 SHA=$(shasum -a 256 "${OUT_ZIP}" | awk '{print $1}')
 SIZE=$(stat -f %z "${OUT_ZIP}")
 echo "BUILT_MACOS_CONNECT_APP=${OUT_ZIP} size=${SIZE} sha256=${SHA}"

@@ -171,9 +171,34 @@ namespace YulorConnect
             }
         }
 
+        private static bool IsFakeIpRange(string ip)
+        {
+            if (!ip.StartsWith("198.")) return false;
+            var parts = ip.Split('.');
+            int second;
+            return parts.Length == 4 && int.TryParse(parts[1], out second) && (second == 18 || second == 19);
+        }
+
+        private static bool IsVirtualAdapter(NetworkInterface ni)
+        {
+            var combined = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
+            if (combined.Contains("vethernet") || combined.Contains("wsl") || combined.Contains("hyper-v") ||
+                combined.Contains("vmware") || combined.Contains("vmnet") || combined.Contains("virtualbox") ||
+                combined.Contains("docker") || combined.Contains("wintun") || combined.Contains("wireguard") ||
+                combined.Contains("tailscale") || combined.Contains("zerotier") || combined.Contains("clash") ||
+                combined.Contains("meta") || combined.Contains("mihomo") || combined.Contains("sing-box") ||
+                combined.Contains("tap-windows") || combined.Contains("vpn") || combined.Contains("loopback"))
+            {
+                return true;
+            }
+            return (int)ni.NetworkInterfaceType == 53; // PropVirtual
+        }
+
         internal static List<string> CollectLanIpv4s()
         {
-            var privateIps = new List<string>();
+            var gatewayPrivateIps = new List<string>();
+            var physicalPrivateIps = new List<string>();
+            var virtualPrivateIps = new List<string>();
             var otherIps = new List<string>();
             try
             {
@@ -182,19 +207,33 @@ namespace YulorConnect
                     if (ni.OperationalStatus != OperationalStatus.Up) continue;
                     if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
                         ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
-                    var desc = (ni.Description ?? "").ToLowerInvariant();
-                    if (desc.Contains("loopback")) continue;
                     var props = ni.GetIPProperties();
+                    var isVirtual = IsVirtualAdapter(ni);
+                    var hasIpv4Gateway = props.GatewayAddresses != null && props.GatewayAddresses.Any(g =>
+                        g != null && g.Address != null &&
+                        g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        !IPAddress.Any.Equals(g.Address));
                     foreach (var ua in props.UnicastAddresses)
                     {
                         if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         var ip = ua.Address.ToString();
-                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.") || ip == "0.0.0.0") continue;
+                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.") || ip == "0.0.0.0" || IsFakeIpRange(ip)) continue;
                         if (IsPrivateIpv4(ip))
                         {
-                            if (!privateIps.Contains(ip)) privateIps.Add(ip);
+                            if (!isVirtual && hasIpv4Gateway)
+                            {
+                                if (!gatewayPrivateIps.Contains(ip)) gatewayPrivateIps.Add(ip);
+                            }
+                            else if (!isVirtual)
+                            {
+                                if (!physicalPrivateIps.Contains(ip)) physicalPrivateIps.Add(ip);
+                            }
+                            else
+                            {
+                                if (!virtualPrivateIps.Contains(ip)) virtualPrivateIps.Add(ip);
+                            }
                         }
-                        else
+                        else if (!isVirtual)
                         {
                             if (!otherIps.Contains(ip)) otherIps.Add(ip);
                         }
@@ -202,8 +241,15 @@ namespace YulorConnect
                 }
             }
             catch { }
-            privateIps.AddRange(otherIps);
-            return privateIps.Take(8).ToList();
+            var merged = new List<string>();
+            foreach (var bucket in new[] { gatewayPrivateIps, physicalPrivateIps, virtualPrivateIps, otherIps })
+            {
+                foreach (var ip in bucket)
+                {
+                    if (!merged.Contains(ip)) merged.Add(ip);
+                }
+            }
+            return merged.Take(8).ToList();
         }
 
         private static bool IsPrivateIpv4(string ip)
@@ -753,9 +799,11 @@ namespace YulorConnect
                     var claim = serializer.Deserialize<ClaimPayload>(claimText);
                     if (!claimRes.IsSuccessStatusCode || claim == null || string.IsNullOrWhiteSpace(claim.publicKey))
                     {
-                        var errMsg = claim != null && !string.IsNullOrWhiteSpace(claim.message)
-                            ? claim.message
-                            : (_zh ? "绑定码无效或已过期，请在网页端刷新后重试。" : "Invalid or expired pairing code.");
+                        var errMsg = claim != null && !string.IsNullOrWhiteSpace(claim.error)
+                            ? claim.error
+                            : (claim != null && !string.IsNullOrWhiteSpace(claim.message)
+                                ? claim.message
+                                : (_zh ? "绑定码无效或已过期，请在网页端刷新后重试。" : "Invalid or expired pairing code."));
                         _steps[0].SetState("error", errMsg);
                         ShowBanner(false, errMsg);
                         return;
@@ -812,6 +860,10 @@ namespace YulorConnect
             }
             catch (Exception ex)
             {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (_steps[i].Icon.Text == "…") _steps[i].SetState("error", ex.Message);
+                }
                 ShowBanner(false, ex.Message);
             }
             finally

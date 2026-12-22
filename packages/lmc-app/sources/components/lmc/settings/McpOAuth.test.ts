@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarketplaceItemView } from '@/sync/apiMarketplace';
 
-const mocks = vi.hoisted(() => ({ start: vi.fn(), status: vi.fn(), disconnect: vi.fn(), confirm: vi.fn(), alert: vi.fn() }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), complete: vi.fn(), status: vi.fn(), disconnect: vi.fn(), confirm: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', () => ({ View: 'View', Platform: { OS: 'web' }, AppState: { addEventListener: () => ({ remove() {} }) }, Linking: { openURL: vi.fn() } }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { divider: '#eee', textSecondary: '#666' } } }) }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
@@ -13,6 +13,7 @@ vi.mock('@/components/ui/tokens', () => ({ uiFont: { caption: {} }, uiSpace: { s
 vi.mock('@/modal', () => ({ Modal: { confirm: mocks.confirm, alert: mocks.alert } }));
 vi.mock('@/sync/apiMarketplace', () => ({
     startMarketplaceItemOAuth: mocks.start,
+    completeMarketplaceItemOAuth: mocks.complete,
     fetchMarketplaceItemOAuthStatus: mocks.status,
     disconnectMarketplaceItemOAuth: mocks.disconnect,
 }));
@@ -195,6 +196,69 @@ describe('OAuth popup round trip', () => {
         expect(mocks.disconnect).toHaveBeenCalledWith('mcp-a');
         // With nowhere left to write the reason, it is still said.
         expect(mocks.alert).toHaveBeenCalledWith('断开授权失败', 'offline');
+    });
+
+    it('handles manual loopback fallback: opens provider page, submits pasted URL, and clears on success', async () => {
+        const window = popup();
+        win.open.mockReturnValue(window);
+        mocks.start.mockResolvedValueOnce({
+            itemId: 'mcp-a',
+            authorizeUrl: 'https://auth.example.com/authorize?state=loop1',
+            deliveryMode: 'manual_loopback',
+            callbackHintRedirectUri: 'http://127.0.0.1:41939/yulor/oauth/callback',
+        });
+        mocks.complete.mockRejectedValueOnce(new Error('回调链接缺少 code')).mockResolvedValueOnce({
+            ok: true,
+            itemId: 'mcp-a',
+            oauthStatus: { connected: true },
+        });
+        const tree = await render();
+        await press(tree, 'marketplace-oauth-connect');
+        expect(window.location.href).toBe('https://auth.example.com/authorize?state=loop1');
+        expect(handlers.onNeedsAttention).toHaveBeenCalledWith('mcp-a');
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeDefined();
+        expect(get(tree, 'marketplace-oauth-connect').props.busy).toBe(false);
+        expect(get(tree, 'marketplace-oauth-callback-submit').props.disabled).toBe(true);
+
+        // Closing the loopback popup does not cancel the manual paste form or poll server status
+        window.closed = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(mocks.status).not.toHaveBeenCalled();
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeDefined();
+
+        // First submit fails -> shows error and keeps paste form open
+        await act(async () => { get(tree, 'marketplace-oauth-callback-url').props.onChangeText(' http://127.0.0.1:41939/yulor/oauth/callback?state=loop1 '); });
+        await press(tree, 'marketplace-oauth-callback-submit');
+        expect(mocks.complete).toHaveBeenCalledWith('mcp-a', 'http://127.0.0.1:41939/yulor/oauth/callback?state=loop1');
+        expect(get(tree, 'marketplace-oauth-error').props.text).toContain('缺少 code');
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeDefined();
+
+        // Second submit succeeds -> clears manual form and notifies onConnected
+        await act(async () => { get(tree, 'marketplace-oauth-callback-url').props.onChangeText('http://127.0.0.1:41939/yulor/oauth/callback?code=ok&state=loop1'); });
+        await press(tree, 'marketplace-oauth-callback-submit');
+        expect(handlers.onConnected).toHaveBeenCalledWith('mcp-a');
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeUndefined();
+    });
+
+    it('lets the user reopen or cancel a manual loopback flow even when popup was blocked', async () => {
+        win.open.mockReturnValueOnce(null).mockReturnValue(popup());
+        mocks.start.mockResolvedValueOnce({
+            itemId: 'mcp-a',
+            authorizeUrl: 'https://auth.example.com/authorize?state=loop2',
+            deliveryMode: 'manual_loopback',
+            callbackHintRedirectUri: 'http://127.0.0.1:41939/yulor/oauth/callback',
+        });
+        const tree = await render();
+        await press(tree, 'marketplace-oauth-connect');
+        expect(get(tree, 'marketplace-oauth-open')).toBeDefined();
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeDefined();
+        await press(tree, 'marketplace-oauth-open');
+        expect(get(tree, 'marketplace-oauth-open')).toBeUndefined();
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeDefined();
+        await press(tree, 'marketplace-oauth-callback-reopen');
+        expect(win.open.mock.calls.at(-1)?.[0]).toBe('https://auth.example.com/authorize?state=loop2');
+        await press(tree, 'marketplace-oauth-callback-cancel');
+        expect(get(tree, 'marketplace-oauth-manual-form')).toBeUndefined();
     });
 
     it('draws nothing for a plain MCP, and no button where authorization is refused', async () => {

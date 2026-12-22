@@ -100,8 +100,16 @@ enum ConnectCore {
         return res == 0
     }
 
+    static func isFakeIpRange(_ ip: String) -> Bool {
+        guard ip.hasPrefix("198.") else { return false }
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4, let second = Int(parts[1]) else { return false }
+        return second == 18 || second == 19
+    }
+
     static func collectLanIpv4s() -> [String] {
         var preferred: [String] = []
+        var secondary: [String] = []
         var others: [String] = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
@@ -116,13 +124,16 @@ enum ConnectCore {
                 if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
                     let ip = String(cString: hostBuf)
                     let ifName = cur.pointee.ifa_name.map { String(cString: $0) } ?? ""
-                    if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") && ip != "0.0.0.0" {
+                    if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") && ip != "0.0.0.0" && !isFakeIpRange(ip) {
                         let isPrivate = ip.hasPrefix("192.168.") || ip.hasPrefix("10.") || is172Private(ip)
+                        let isVirtualIf = ifName.hasPrefix("utun") || ifName.hasPrefix("bridge") || ifName.hasPrefix("vmenet") || ifName.hasPrefix("docker") || ifName.hasPrefix("awdl") || ifName.hasPrefix("llw")
                         if (ifName == "en0" || ifName == "en1") && isPrivate {
                             if !preferred.contains(ip) { preferred.insert(ip, at: 0) }
-                        } else if isPrivate {
+                        } else if isPrivate && !isVirtualIf {
                             if !preferred.contains(ip) { preferred.append(ip) }
-                        } else if !others.contains(ip) {
+                        } else if isPrivate {
+                            if !secondary.contains(ip) { secondary.append(ip) }
+                        } else if !isVirtualIf && !others.contains(ip) {
                             others.append(ip)
                         }
                     }
@@ -130,7 +141,7 @@ enum ConnectCore {
             }
             ptr = cur.pointee.ifa_next
         }
-        return Array((preferred + others).prefix(8))
+        return Array((preferred + secondary + others).prefix(8))
     }
 
     private static func is172Private(_ ip: String) -> Bool {
@@ -200,6 +211,30 @@ enum ConnectCore {
             }
         }
     }
+
+    static func openLocalNetworkPrivacySettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+            "x-apple.systempreferences:com.apple.preference.security",
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
+    static func isLocalNetworkBlockedError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorNotConnectedToInternet || ns.code == NSURLErrorCannotConnectToHost) {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && (ns.code == Int(EHOSTUNREACH) || ns.code == Int(EPERM)) {
+            return true
+        }
+        return false
+    }
 }
 
 final class ConnectViewModel: ObservableObject {
@@ -211,10 +246,16 @@ final class ConnectViewModel: ObservableObject {
     @Published var clipboardNoticeOk: Bool = false
     @Published var bannerText: String? = nil
     @Published var bannerOk: Bool = false
+    @Published var showLocalNetworkHint: Bool = false
     @Published var stepStates: [StepState] = [.idle, .idle, .idle]
     @Published var stepDetails: [String] = ["", "", ""]
 
-    let zh: Bool = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
+    let zh: Bool = {
+        let lang = (UserDefaults.standard.stringArray(forKey: "AppleLanguages")?.first
+            ?? Locale.preferredLanguages.first
+            ?? "zh").lowercased()
+        return lang.hasPrefix("zh")
+    }()
     private var lastAutoClipboard: String = ""
     private var pollTimer: Timer?
 
@@ -275,6 +316,7 @@ final class ConnectViewModel: ObservableObject {
         pairingCode = code
         busy = true
         bannerText = nil
+        showLocalNetworkHint = false
         stepStates = [.running, .idle, .idle]
         stepDetails = [zh ? "正在连接 \(origin)…" : "Connecting to \(origin)...", "", ""]
 
@@ -296,7 +338,7 @@ final class ConnectViewModel: ObservableObject {
                       let pubKey = claim?.publicKey?.trimmingCharacters(in: .whitespacesAndNewlines),
                       let reportUrlStr = claim?.reportUrl,
                       ConnectCore.matches(pubKey, pattern: ConnectCore.strictKeyPattern) else {
-                    let msg = claim?.message ?? (zh ? "绑定码无效或已过期，请在 Yulor 网页重新获取。" : "Invalid or expired pairing code.")
+                    let msg = claim?.error ?? claim?.message ?? (zh ? "绑定码无效或已过期，请在 Yulor 网页重新获取。" : "Invalid or expired pairing code.")
                     await MainActor.run {
                         self.stepStates[0] = .failed
                         self.stepDetails[0] = msg
@@ -362,8 +404,19 @@ final class ConnectViewModel: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
+                    let localNetBlocked = ConnectCore.isLocalNetworkBlockedError(error)
+                    let errMsg = localNetBlocked
+                        ? (self.zh
+                            ? "macOS 拦截了本助手访问局域网服务：请在「系统设置 → 隐私与安全性 → 本地网络」中允许 Yulor Connect，然后再点重试。"
+                            : "macOS blocked local-network access: allow Yulor Connect in System Settings > Privacy & Security > Local Network, then retry.")
+                        : error.localizedDescription
+                    for idx in 0..<self.stepStates.count where self.stepStates[idx] == .running {
+                        self.stepStates[idx] = .failed
+                        self.stepDetails[idx] = errMsg
+                    }
+                    self.showLocalNetworkHint = localNetBlocked
                     self.bannerOk = false
-                    self.bannerText = error.localizedDescription
+                    self.bannerText = errMsg
                     self.busy = false
                 }
             }
@@ -474,13 +527,22 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.1), lineWidth: 1))
 
             if let banner = vm.bannerText {
-                Text(banner)
-                    .font(.system(size: 12))
-                    .foregroundColor(vm.bannerOk ? .green : .red)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(vm.bannerOk ? Color.green.opacity(0.08) : Color.red.opacity(0.08)))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(banner)
+                        .font(.system(size: 12))
+                        .foregroundColor(vm.bannerOk ? .green : .red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if vm.showLocalNetworkHint && !vm.bannerOk {
+                        Button(vm.zh ? "打开「本地网络」设置" : "Open Local Network Settings") {
+                            ConnectCore.openLocalNetworkPrivacySettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(vm.bannerOk ? Color.green.opacity(0.08) : Color.red.opacity(0.08)))
             }
 
             Button(action: { vm.runBind() }) {
@@ -541,6 +603,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        if args.count > 1 {
+            var idx = 1
+            while idx < args.count {
+                let a = args[idx]
+                if a.lowercased().hasPrefix("yulor-connect://") {
+                    vm.applyPairingInput(a)
+                    break
+                } else if a == "--pair" && idx + 1 < args.count {
+                    vm.applyPairingInput(args[idx + 1])
+                    break
+                }
+                idx += 1
+            }
+        }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 448, height: 540),
             styleMask: [.titled, .closable, .miniaturizable],

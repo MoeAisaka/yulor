@@ -10,6 +10,7 @@ import { uiFont, uiSpace, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import {
+    completeMarketplaceItemOAuth,
     disconnectMarketplaceItemOAuth,
     fetchMarketplaceItemOAuthStatus,
     startMarketplaceItemOAuth,
@@ -27,8 +28,13 @@ export interface McpOAuthController {
     blocked: { itemId: string; url: string } | null;
     /** The authorization server wants a client registered by hand. */
     needsClient: string | null;
+    /** The provider only allows loopback redirects; the person pastes the redirected URL back here. */
+    manualCallback: { itemId: string; url: string; redirectUri: string } | null;
     connect: (itemId: string, input?: OAuthClientInput) => Promise<void>;
     openBlocked: () => void;
+    completeManual: (itemId: string, callbackUrl: string) => Promise<void>;
+    reopenManual: () => void;
+    cancelManual: () => void;
     disconnect: (itemId: string, name: string) => Promise<void>;
 }
 
@@ -57,6 +63,7 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
     const [errors, setErrors] = React.useState<Record<string, string>>({});
     const [blocked, setBlocked] = React.useState<{ itemId: string; url: string } | null>(null);
     const [needsClient, setNeedsClient] = React.useState<string | null>(null);
+    const [manualCallback, setManualCallback] = React.useState<{ itemId: string; url: string; redirectUri: string } | null>(null);
     const handlers = React.useRef({ zh, onConnected, onDisconnected, onNeedsAttention });
     handlers.current = { zh, onConnected, onDisconnected, onNeedsAttention };
     const mounted = React.useRef(true);
@@ -82,6 +89,7 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
         setError(itemId, null);
         setBlocked(null);
         setNeedsClient(null);
+        setManualCallback(null);
         await handlers.current.onConnected(itemId);
     }, [setError]);
 
@@ -133,12 +141,27 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
         setBusyId(itemId);
         setError(itemId, null);
         setBlocked(null);
+        setManualCallback(null);
         try {
             const res = await startMarketplaceItemOAuth(itemId, input ?? {});
             const url = safeAuthorizeUrl(res.authorizeUrl);
             if (!url) throw new Error(words ? '授权地址无效' : 'The authorization address is not valid');
             if (!mounted.current) { popup?.close(); return; }
             setNeedsClient(null);
+            if (res.deliveryMode === 'manual_loopback') {
+                const redirectUri = res.callbackHintRedirectUri || 'http://127.0.0.1:41939/yulor/oauth/callback';
+                setManualCallback({ itemId, url, redirectUri });
+                stopWaiting();
+                if (!isWeb()) {
+                    await Linking.openURL(url);
+                } else if (popup && !popup.closed) {
+                    popup.location.href = url;
+                } else {
+                    setBlocked({ itemId, url });
+                }
+                handlers.current.onNeedsAttention(itemId);
+                return;
+            }
             if (!isWeb()) {
                 await Linking.openURL(url);
                 stopWaiting();
@@ -175,11 +198,55 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
         // No noopener: the callback page has to reach this window.
         const popup = window.open(blocked.url, POPUP_NAME, POPUP_FEATURES);
         if (!popup) return;
+        const isManual = manualCallback?.itemId === blocked.itemId;
+        setBlocked(null);
+        if (isManual) return;
         busyRef.current = blocked.itemId;
         setBusyId(blocked.itemId);
-        setBlocked(null);
         watch(blocked.itemId, popup);
-    }, [blocked, watch]);
+    }, [blocked, manualCallback, watch]);
+
+    const completeManual = React.useCallback(async (itemId: string, callbackUrl: string) => {
+        const clean = callbackUrl.trim();
+        if (!clean || busyRef.current) return;
+        const words = handlers.current.zh;
+        busyRef.current = itemId;
+        setBusyId(itemId);
+        setError(itemId, null);
+        try {
+            await completeMarketplaceItemOAuth(itemId, clean);
+            stopWaiting();
+            await succeeded(itemId);
+        } catch (err) {
+            stopWaiting();
+            const failure = err as { status?: number; code?: string; message?: string };
+            setError(itemId, failure.status === 404 && !failure.code
+                ? (words ? '当前服务端版本还不支持回环回调提交' : 'This server does not support manual callback completion yet')
+                : failure.message || (words ? '提交回调链接失败，请核对后重试' : 'Could not finish authorization'));
+        }
+    }, [setError, stopWaiting, succeeded]);
+
+    const reopenManual = React.useCallback(() => {
+        if (!manualCallback) return;
+        if (!isWeb()) {
+            void Linking.openURL(manualCallback.url);
+            return;
+        }
+        const popup = window.open(manualCallback.url, POPUP_NAME, POPUP_FEATURES);
+        if (!popup) {
+            setBlocked({ itemId: manualCallback.itemId, url: manualCallback.url });
+        } else {
+            setBlocked(null);
+        }
+    }, [manualCallback]);
+
+    const cancelManual = React.useCallback(() => {
+        if (manualCallback) {
+            setError(manualCallback.itemId, null);
+            if (blocked?.itemId === manualCallback.itemId) setBlocked(null);
+        }
+        setManualCallback(null);
+    }, [blocked, manualCallback, setError]);
 
     const disconnect = React.useCallback(async (itemId: string, name: string) => {
         if (busyRef.current) return;
@@ -205,7 +272,58 @@ export function useMcpOAuth({ zh, onConnected, onDisconnected, onNeedsAttention 
         }
     }, [setError, stopWaiting]);
 
-    return { busyId, errors, blocked, needsClient, connect, openBlocked, disconnect };
+    return { busyId, errors, blocked, needsClient, manualCallback, connect, openBlocked, completeManual, reopenManual, cancelManual, disconnect };
+}
+
+function ManualCallbackForm({ itemId, redirectUri, oauth, zh }: { itemId: string; redirectUri: string; oauth: McpOAuthController; zh: boolean }) {
+    const [callbackUrl, setCallbackUrl] = React.useState('');
+    const busy = oauth.busyId === itemId;
+    const submit = () => {
+        if (!callbackUrl.trim()) return;
+        void oauth.completeManual(itemId, callbackUrl);
+    };
+    return (
+        <View testID="marketplace-oauth-manual-form" style={{ gap: uiSpace.sm }}>
+            <Notice
+                text={zh
+                    ? '该服务方仅允许回调至本机回环地址。请在弹出的授权页完成登录并同意；跳转到 127.0.0.1 显示「无法访问」属正常现象，直接复制该页面地址栏中的完整链接并粘贴到下方即可，后续将由服务端长期自动续签。'
+                    : 'This provider only allows loopback redirects. Finish signing in on the opened page; seeing a connection error at 127.0.0.1 is expected. Copy the full URL from that address bar and paste it below. Tokens refresh automatically afterward.'}
+            />
+            <FieldInput
+                testID="marketplace-oauth-callback-url"
+                label={zh ? '跳转后的完整回调链接' : 'Redirected callback URL'}
+                placeholder={`${redirectUri}?code=...&state=...`}
+                value={callbackUrl}
+                onChangeText={setCallbackUrl}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                onSubmitEditing={submit}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <DialogButton
+                    testID="marketplace-oauth-callback-submit"
+                    label={zh ? '完成授权' : 'Complete authorization'}
+                    primary
+                    busy={busy}
+                    disabled={!callbackUrl.trim() || oauth.busyId !== null}
+                    onPress={submit}
+                />
+                <DialogButton
+                    testID="marketplace-oauth-callback-reopen"
+                    label={zh ? '重新打开授权页' : 'Reopen sign-in page'}
+                    disabled={oauth.busyId !== null}
+                    onPress={oauth.reopenManual}
+                />
+                <DialogButton
+                    testID="marketplace-oauth-callback-cancel"
+                    label={zh ? '取消' : 'Cancel'}
+                    disabled={oauth.busyId !== null}
+                    onPress={oauth.cancelManual}
+                />
+            </View>
+        </View>
+    );
 }
 
 function ClientForm({ itemId, oauth, zh }: { itemId: string; oauth: McpOAuthController; zh: boolean }) {
@@ -255,7 +373,8 @@ export function McpOAuthSection({ item, probeStatus, oauth, zh }: {
     const error = oauth.errors[item.id];
     const needsClient = oauth.needsClient === item.id;
     const blocked = oauth.blocked?.itemId === item.id;
-    if (!summary && !needsClient && !blocked && !error) return null;
+    const manual = oauth.manualCallback?.itemId === item.id ? oauth.manualCallback : null;
+    if (!summary && !needsClient && !blocked && !manual && !error) return null;
     const tones = uiTones(theme);
     const tone = tones[summary?.tone === 'ok' ? 'success' : summary?.tone === 'danger' ? 'danger' : summary?.tone === 'warn' ? 'warning' : 'neutral'];
     const issuer = (() => {
@@ -297,6 +416,7 @@ export function McpOAuthSection({ item, probeStatus, oauth, zh }: {
                     </View>
                 </>
             ) : null}
+            {manual ? <ManualCallbackForm itemId={item.id} redirectUri={manual.redirectUri} oauth={oauth} zh={zh} /> : null}
             {needsClient ? <ClientForm itemId={item.id} oauth={oauth} zh={zh} /> : null}
             {error ? <Notice testID="marketplace-oauth-error" tone="danger" icon="alert-circle-outline" text={error} /> : null}
         </View>

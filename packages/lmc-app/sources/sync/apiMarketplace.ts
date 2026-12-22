@@ -620,15 +620,34 @@ const oauthPath = (itemId: string) => `/v1/lmc/marketplace/items/${encodeURIComp
 export const fetchMarketplaceItemOAuthStatus = (itemId: string) =>
     accountRequest<{ itemId: string; oauthStatus: McpOAuthStatusView }>(`${oauthPath(itemId)}/status`);
 
+export type McpOAuthDeliveryMode = 'web_callback' | 'manual_loopback';
+
 /**
  * Begins authorization and returns the page to send the person to. The response also sets the
  * cookie the callback checks, so the request must keep same-origin cookies.
  */
 export const startMarketplaceItemOAuth = (itemId: string, input: { clientId?: string; clientSecret?: string; scopes?: string[] } = {}) =>
-    accountRequest<{ itemId: string; authorizeUrl: string; stateExpiresAt?: number; issuer?: string; resource?: string; scopes?: string[]; supportsDcr?: boolean }>(
+    accountRequest<{
+        itemId: string;
+        authorizeUrl: string;
+        stateExpiresAt?: number;
+        issuer?: string;
+        resource?: string;
+        scopes?: string[];
+        supportsDcr?: boolean;
+        deliveryMode?: McpOAuthDeliveryMode;
+        callbackHintRedirectUri?: string;
+    }>(
         `${oauthPath(itemId)}/start`,
         { method: 'POST', credentials: 'same-origin', body: JSON.stringify(input), signal: AbortSignal.timeout(30_000) },
     );
+
+/** Completes a loopback-fallback OAuth flow by submitting the full redirected callback URL. */
+export const completeMarketplaceItemOAuth = (itemId: string, callbackUrl: string) =>
+    tracked(accountRequest<{ ok: boolean; itemId: string; oauthStatus: McpOAuthStatusView } & MarketplaceRevisions>(
+        `${oauthPath(itemId)}/complete`,
+        { method: 'POST', credentials: 'same-origin', body: JSON.stringify({ callbackUrl: callbackUrl.trim() }), signal: AbortSignal.timeout(30_000) },
+    ), true);
 
 export const disconnectMarketplaceItemOAuth = (itemId: string) =>
     tracked(accountRequest<{ success: boolean } & MarketplaceRevisions>(oauthPath(itemId), { method: 'DELETE' }), true);

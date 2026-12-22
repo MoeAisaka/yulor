@@ -111,28 +111,35 @@ def is_private_ipv4(ip: str) -> bool:
     return False
 
 
+def is_fake_ip_range(ip: str) -> bool:
+    if not ip.startswith("198."):
+        return False
+    parts = ip.split(".")
+    return len(parts) == 4 and parts[1].isdigit() and int(parts[1]) in (18, 19)
+
+
 def collect_lan_ipv4s():
-    found = []
+    primary = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith(("127.", "169.254.")) and ip != "0.0.0.0" and not is_fake_ip_range(ip):
+            primary.append(ip)
+    except Exception:
+        pass
+    rest = []
     try:
         out = subprocess.check_output(["hostname", "-I"], stderr=subprocess.DEVNULL, text=True, timeout=3)
         for token in out.split():
-            if "." in token and not token.startswith(("127.", "169.254.")) and token != "0.0.0.0":
-                if token not in found:
-                    found.append(token)
+            if "." in token and not token.startswith(("127.", "169.254.")) and token != "0.0.0.0" and not is_fake_ip_range(token):
+                if token not in primary and token not in rest:
+                    rest.append(token)
     except Exception:
         pass
-    if not found:
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("192.0.2.1", 80))
-            ip = s.getsockname()[0]
-            s.close()
-            if ip and not ip.startswith(("127.", "169.254.")):
-                found.append(ip)
-        except Exception:
-            pass
-    found.sort(key=lambda ip: (0 if is_private_ipv4(ip) else 1))
-    return found[:8]
+    rest.sort(key=lambda ip: (0 if (ip.startswith("192.168.") or ip.startswith("10.")) else (1 if is_private_ipv4(ip) else 2)))
+    return (primary + rest)[:8]
 
 
 def install_authorized_key(public_key: str):
@@ -193,7 +200,7 @@ def perform_bind(server_raw: str, code_raw: str, progress_cb=None):
         progress_cb(0, "running", f"连接 {origin}…" if zh else f"Connecting to {origin}...")
     status, claim = post_json(f"{origin}/v1/lmc/ssh/connect/claim", {"code": code})
     if status < 200 or status >= 300 or not claim.get("publicKey"):
-        msg = claim.get("message") or ("绑定码无效或已过期，请在网页重新获取" if zh else "Invalid or expired pairing code")
+        msg = claim.get("error") or claim.get("message") or ("绑定码无效或已过期，请在网页重新获取" if zh else "Invalid or expired pairing code")
         if progress_cb:
             progress_cb(0, "error", msg)
         raise RuntimeError(msg)

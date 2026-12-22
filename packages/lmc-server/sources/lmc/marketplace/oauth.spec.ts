@@ -4,7 +4,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerMarketplaceRoutes } from './routes';
-import { marketplaceOAuthTransactions, parseWwwAuthenticateBearer, type OAuthHttpDeps } from './oauth';
+import { LOOPBACK_OAUTH_REDIRECT_URI, marketplaceOAuthTransactions, parseWwwAuthenticateBearer, type OAuthHttpDeps } from './oauth';
 import { resetMarketplaceOAuthRuntimeStateForTests } from './store';
 import type { PinnedProbeHttpRequest, PinnedProbeHttpResponse } from './probe';
 
@@ -35,6 +35,17 @@ function extractSetCookieValue(setCookieHeader: string | string[] | undefined, n
         }
     }
     return null;
+}
+
+function createApp(oauthHttpDeps: OAuthHttpDeps) {
+    const app = Fastify();
+    registerMarketplaceRoutes(app, {
+        origin: ORIGIN,
+        verifyToken: async (tok) => TOKENS[tok] ?? null,
+        loadAccountRole: async (uid) => ACCOUNTS[uid] ?? null,
+        oauthHttpDeps,
+    });
+    return app;
 }
 
 describe('Remote MCP Standard OAuth 2.0 (RFC 9728 / 8414 / 7591 / PKCE S256 / Auto-Refresh)', () => {
@@ -685,6 +696,320 @@ describe('Remote MCP Standard OAuth 2.0 (RFC 9728 / 8414 / 7591 / PKCE S256 / Au
             })).json();
             const srv = rt.mcpServers.find((s: any) => s.itemId === 'my-url-change-mcp');
             expect(srv?.headers?.Authorization).toBeUndefined();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('falls back to RFC 8252 loopback DCR + authenticated /oauth/complete when provider whitelists redirect_uri hosts', async () => {
+        const dcrRedirectUris: string[] = [];
+        let exchangedRedirectUri = '';
+        let exchangedClientId = '';
+        let exchangedClientSecret = '';
+
+        const oauthHttpDeps: OAuthHttpDeps = {
+            lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+            requestImpl: async (req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> => {
+                const full = req.url.toString();
+                if (full === 'https://mcp-gw.example.com/.well-known/oauth-protected-resource/oauth/server/ding') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            resource: 'https://mcp-gw.example.com/oauth/server/ding',
+                            authorization_servers: ['https://auth-gw2.example.com'],
+                            scopes_supported: ['user'],
+                        }),
+                    };
+                }
+                if (full === 'https://auth-gw2.example.com/.well-known/oauth-authorization-server') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            issuer: 'https://auth-gw2.example.com',
+                            authorization_endpoint: 'https://auth-gw2.example.com/oauth/authorize',
+                            token_endpoint: 'https://auth-gw2.example.com/oauth/token',
+                            registration_endpoint: 'https://auth-gw2.example.com/oauth/register',
+                            token_endpoint_auth_methods_supported: ['client_secret_post'],
+                            code_challenge_methods_supported: ['S256'],
+                            scopes_supported: ['user'],
+                        }),
+                    };
+                }
+                if (full === 'https://auth-gw2.example.com/oauth/register' && req.method === 'POST') {
+                    const body = JSON.parse(req.body ?? '{}');
+                    const uri = String(body.redirect_uris?.[0] ?? '');
+                    dcrRedirectUris.push(uri);
+                    if (!uri.startsWith('http://127.0.0.1:')) {
+                        return {
+                            status: 400,
+                            headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify({
+                                error: 'invalid_redirect_uri',
+                                error_description: 'redirect_uri host is not in the whitelist',
+                            }),
+                        };
+                    }
+                    return {
+                        status: 201,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            client_id: 'loopback_dcr_client_01',
+                            client_secret: 'loopback_dcr_secret_01',
+                            token_endpoint_auth_method: 'client_secret_post',
+                            redirect_uris: [uri],
+                        }),
+                    };
+                }
+                if (full === 'https://auth-gw2.example.com/oauth/token' && req.method === 'POST') {
+                    const params = new URLSearchParams(req.body ?? '');
+                    exchangedRedirectUri = params.get('redirect_uri') ?? '';
+                    exchangedClientId = params.get('client_id') ?? '';
+                    exchangedClientSecret = params.get('client_secret') ?? '';
+                    expect(params.get('code')).toBe('loopback_code_42');
+                    expect(params.get('code_verifier')).toBeTruthy();
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            access_token: 'loopback_access_token_v1',
+                            refresh_token: 'loopback_refresh_token_v1',
+                            token_type: 'Bearer',
+                            expires_in: 7200,
+                            scope: 'user',
+                        }),
+                    };
+                }
+                return { status: 404, headers: {}, body: 'not found' };
+            },
+        };
+
+        const app = createApp(oauthHttpDeps);
+        await app.ready();
+        try {
+            await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {
+                    id: 'my-ding-oauth',
+                    kind: 'mcp',
+                    name: 'Ding OAuth MCP',
+                    category: 'collaboration',
+                    mcp: {
+                        serverName: 'ding-oauth',
+                        transport: 'http',
+                        url: 'https://mcp-gw.example.com/oauth/server/ding',
+                        fields: [],
+                    },
+                },
+            });
+
+            // 1. Start transparently retries DCR with LOOPBACK_OAUTH_REDIRECT_URI
+            const startRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/start',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {},
+            });
+            expect(startRes.statusCode).toBe(200);
+            expect(dcrRedirectUris).toEqual([
+                `${ORIGIN}/v1/lmc/marketplace/oauth/callback`,
+                LOOPBACK_OAUTH_REDIRECT_URI,
+            ]);
+            expect(extractSetCookieValue(startRes.headers['set-cookie'], 'lmc_mcp_oauth_bind')).toBeNull();
+            const startBody = startRes.json();
+            expect(startBody.deliveryMode).toBe('manual_loopback');
+            expect(startBody.callbackHintRedirectUri).toBe(LOOPBACK_OAUTH_REDIRECT_URI);
+            const authUrl = new URL(startBody.authorizeUrl);
+            expect(authUrl.origin + authUrl.pathname).toBe('https://auth-gw2.example.com/oauth/authorize');
+            expect(authUrl.searchParams.get('redirect_uri')).toBe(LOOPBACK_OAUTH_REDIRECT_URI);
+            const state = authUrl.searchParams.get('state')!;
+
+            // 2. Group bot is strictly denied from /oauth/complete
+            const groupComplete = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer group-bot-session' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?code=loopback_code_42&state=${encodeURIComponent(state)}` },
+            });
+            expect(groupComplete.statusCode).toBe(403);
+
+            // 3. Another account (admin) or wrong itemId cannot complete OR consume member's pending state
+            const wrongAcct = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer admin-web' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?code=loopback_code_42&state=${encodeURIComponent(state)}` },
+            });
+            expect(wrongAcct.statusCode).toBe(400);
+            expect(wrongAcct.json().code).toBe('invalid_state');
+
+            const wrongItem = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/other-item/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?code=loopback_code_42&state=${encodeURIComponent(state)}` },
+            });
+            expect(wrongItem.statusCode).toBe(400);
+            expect(wrongItem.json().code).toBe('invalid_state');
+
+            // 4. GET /oauth/callback refuses manual_loopback state WITHOUT consuming it
+            const webCbWrongMode = await app.inject({
+                method: 'GET',
+                url: `/v1/lmc/marketplace/oauth/callback?code=loopback_code_42&state=${encodeURIComponent(state)}`,
+            });
+            expect(webCbWrongMode.statusCode).toBe(400);
+            expect(webCbWrongMode.body).toContain('invalid_state');
+
+            // 5. Wrong origin/pathname or missing code returns 400 WITHOUT burning the state
+            const wrongOrigin = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: { callbackUrl: `https://evil.example.com/cb?code=loopback_code_42&state=${encodeURIComponent(state)}` },
+            });
+            expect(wrongOrigin.statusCode).toBe(400);
+            expect(wrongOrigin.json().code).toBe('oauth_invalid_callback_url');
+
+            const missingCode = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?state=${encodeURIComponent(state)}` },
+            });
+            expect(missingCode.statusCode).toBe(400);
+            expect(missingCode.json().code).toBe('missing_code');
+
+            // 6. Valid pasted loopback URL completes token exchange & seals encrypted grant
+            const okRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {
+                    callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?code=loopback_code_42&state=${encodeURIComponent(state)}&iss=${encodeURIComponent('https://auth-gw2.example.com')}`,
+                },
+            });
+            expect(okRes.statusCode).toBe(200);
+            expect(okRes.json()).toMatchObject({
+                ok: true,
+                itemId: 'my-ding-oauth',
+                oauthStatus: { connected: true, status: 'connected', hasRefreshToken: true },
+            });
+            expect(exchangedRedirectUri).toBe(LOOPBACK_OAUTH_REDIRECT_URI);
+            expect(exchangedClientId).toBe('loopback_dcr_client_01');
+            expect(exchangedClientSecret).toBe('loopback_dcr_secret_01');
+
+            const rawDisk = readFileSync(join(tempDir, 'lmc-marketplace.json'), 'utf8');
+            expect(rawDisk).not.toContain('loopback_access_token_v1');
+            expect(rawDisk).not.toContain('loopback_refresh_token_v1');
+            expect(rawDisk).not.toContain('loopback_dcr_secret_01');
+
+            // 7. Replaying consumed state fails cleanly
+            const replay = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?code=loopback_code_42&state=${encodeURIComponent(state)}` },
+            });
+            expect(replay.statusCode).toBe(400);
+            expect(replay.json().code).toBe('invalid_state');
+
+            // 8. Re-authorizing reuses existing loopback DCR client without hitting /register again
+            const countBeforeReauth = dcrRedirectUris.length;
+            const reauth = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/start',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {},
+            });
+            expect(reauth.statusCode).toBe(200);
+            expect(dcrRedirectUris.length).toBe(countBeforeReauth);
+            expect(reauth.json().deliveryMode).toBe('manual_loopback');
+            const reauthState = new URL(reauth.json().authorizeUrl).searchParams.get('state')!;
+
+            // Provider denial in pasted URL consumes state and returns oauth_provider_denied
+            const denied = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-ding-oauth/oauth/complete',
+                headers: { authorization: 'Bearer member-web' },
+                payload: { callbackUrl: `${LOOPBACK_OAUTH_REDIRECT_URI}?error=access_denied&state=${encodeURIComponent(reauthState)}` },
+            });
+            expect(denied.statusCode).toBe(400);
+            expect(denied.json().code).toBe('oauth_provider_denied');
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('surfaces sanitized upstream DCR error details and does not retry loopback on unrelated 400 errors', async () => {
+        let dcrCalls = 0;
+        const oauthHttpDeps: OAuthHttpDeps = {
+            lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+            requestImpl: async (req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> => {
+                const full = req.url.toString();
+                if (full === 'https://strict.example.com/.well-known/oauth-authorization-server') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            issuer: 'https://strict.example.com',
+                            authorization_endpoint: 'https://strict.example.com/authorize',
+                            token_endpoint: 'https://strict.example.com/token',
+                            registration_endpoint: 'https://strict.example.com/register',
+                            code_challenge_methods_supported: ['S256'],
+                        }),
+                    };
+                }
+                if (full === 'https://strict.example.com/register' && req.method === 'POST') {
+                    dcrCalls += 1;
+                    return {
+                        status: 400,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            error: 'invalid_software_statement',
+                            error_description: 'software statement required',
+                        }),
+                    };
+                }
+                return { status: 404, headers: {}, body: 'not found' };
+            },
+        };
+
+        const app = createApp(oauthHttpDeps);
+        await app.ready();
+        try {
+            const createStrict = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {
+                    id: 'my-strict-mcp',
+                    kind: 'mcp',
+                    name: 'Strict MCP',
+                    category: 'collaboration',
+                    mcp: {
+                        serverName: 'strict-mcp',
+                        transport: 'http',
+                        url: 'https://strict.example.com/mcp',
+                        fields: [],
+                    },
+                },
+            });
+            expect(createStrict.statusCode).toBe(200);
+
+            const res = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-strict-mcp/oauth/start',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {},
+            });
+            expect(res.statusCode).toBe(502);
+            expect(dcrCalls).toBe(1);
+            expect(res.json().code).toBe('oauth_dcr_failed');
+            expect(res.json().error).toContain('invalid_software_statement');
+            expect(res.json().upstreamError).toBe('invalid_software_statement');
         } finally {
             await app.close();
         }

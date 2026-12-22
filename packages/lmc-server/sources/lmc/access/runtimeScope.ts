@@ -145,7 +145,7 @@ export async function allowsRuntimeHttp(
     if (method === 'GET' && /^\/v1\/lmc\/marketplace\/(?:custom|community)\/[A-Za-z0-9._-]{1,64}\/versions$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/custom\/[A-Za-z0-9._-]{1,64}\/rollback$/.test(pathname)) return true;
     if (method === 'GET' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/status$/.test(pathname)) return true;
-    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/start$/.test(pathname)) return true;
+    if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/(?:start|complete)$/.test(pathname)) return true;
     if (method === 'DELETE' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
     // Usage counting for team-shared capabilities, and the read-only team contribution leaderboard.

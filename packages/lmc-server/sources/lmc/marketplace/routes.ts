@@ -9,10 +9,13 @@ import type { MarketplaceRuntimeIdentity } from './identityToken';
 import {
     discoverMcpOAuthMetadata,
     exchangeOAuthAuthorizationCode,
+    LOOPBACK_OAUTH_REDIRECT_URI,
     marketplaceOAuthTransactions,
+    parseManualOAuthCallbackUrl,
     registerOAuthClient,
     renderOAuthCallbackHtml,
     renderOAuthHandoffConfirmHtml,
+    type OAuthDeliveryMode,
     type OAuthHttpDeps,
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
@@ -36,6 +39,7 @@ import {
     LocalInventoryReportSchema,
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
+    McpOAuthCompleteInputSchema,
     McpOAuthStartInputSchema,
     SAFE_ACCOUNT_ID_RE,
     SAFE_ITEM_ID_RE,
@@ -461,11 +465,22 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 );
             }
 
-            const redirectUri = `${deps.origin.replace(/\/+$/, '')}/v1/lmc/marketplace/oauth/callback`;
+            const webRedirectUri = `${deps.origin.replace(/\/+$/, '')}/v1/lmc/marketplace/oauth/callback`;
+            let redirectUri = webRedirectUri;
+            let deliveryMode: OAuthDeliveryMode = 'web_callback';
             let clientId = body.clientId?.trim() || target.oauthConfig?.clientId?.trim();
             let clientSecret = body.clientSecret?.trim();
             let tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod = 'none';
             let dynamicallyRegistered = false;
+
+            const canReuseDynamicClient = (expectedRedirectUri: string): boolean => Boolean(
+                target.existingOAuth?.clientId
+                && target.existingOAuth.issuer === discovered.issuer
+                && target.existingOAuth.tokenEndpoint === discovered.tokenEndpoint
+                && target.existingOAuth.redirectUri === expectedRedirectUri
+                && target.existingOAuth.dynamicallyRegistered
+                && (!target.existingOAuth.sealedClientSecret || Boolean(target.existingClientSecret)),
+            );
 
             if (clientId) {
                 if (!clientSecret && target.existingOAuth?.clientId === clientId && target.existingClientSecret) {
@@ -479,31 +494,57 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 } else {
                     tokenEndpointAuthMethod = 'none';
                 }
-            } else if (
-                target.existingOAuth?.clientId
-                && target.existingOAuth.issuer === discovered.issuer
-                && target.existingOAuth.tokenEndpoint === discovered.tokenEndpoint
-                && target.existingOAuth.redirectUri === redirectUri
-                && target.existingOAuth.dynamicallyRegistered
-            ) {
-                clientId = target.existingOAuth.clientId;
+            } else if (canReuseDynamicClient(webRedirectUri)) {
+                clientId = target.existingOAuth!.clientId;
                 clientSecret = target.existingClientSecret;
-                tokenEndpointAuthMethod = target.existingOAuth.tokenEndpointAuthMethod;
+                tokenEndpointAuthMethod = target.existingOAuth!.tokenEndpointAuthMethod;
                 dynamicallyRegistered = true;
+            } else if (canReuseDynamicClient(LOOPBACK_OAUTH_REDIRECT_URI)) {
+                clientId = target.existingOAuth!.clientId;
+                clientSecret = target.existingClientSecret;
+                tokenEndpointAuthMethod = target.existingOAuth!.tokenEndpointAuthMethod;
+                dynamicallyRegistered = true;
+                redirectUri = LOOPBACK_OAUTH_REDIRECT_URI;
+                deliveryMode = 'manual_loopback';
             } else if (discovered.registrationEndpoint) {
-                const reg = await registerOAuthClient(
-                    {
-                        registrationEndpoint: discovered.registrationEndpoint,
-                        redirectUri,
-                        tokenEndpointAuthMethodsSupported: discovered.tokenEndpointAuthMethodsSupported,
-                        isAdminControlled: allowPrivateAuthEndpoints,
-                    },
-                    deps.oauthHttpDeps,
-                );
-                clientId = reg.clientId;
-                clientSecret = reg.clientSecret;
-                tokenEndpointAuthMethod = reg.tokenEndpointAuthMethod;
-                dynamicallyRegistered = true;
+                try {
+                    const reg = await registerOAuthClient(
+                        {
+                            registrationEndpoint: discovered.registrationEndpoint,
+                            redirectUri: webRedirectUri,
+                            tokenEndpointAuthMethodsSupported: discovered.tokenEndpointAuthMethodsSupported,
+                            isAdminControlled: allowPrivateAuthEndpoints,
+                        },
+                        deps.oauthHttpDeps,
+                    );
+                    clientId = reg.clientId;
+                    clientSecret = reg.clientSecret;
+                    tokenEndpointAuthMethod = reg.tokenEndpointAuthMethod;
+                    dynamicallyRegistered = true;
+                } catch (err) {
+                    const rejectedRedirect = err instanceof AccessError
+                        && err.code === 'oauth_dcr_failed'
+                        && err.details?.redirectUriRejected === true
+                        && webRedirectUri !== LOOPBACK_OAUTH_REDIRECT_URI;
+                    if (!rejectedRedirect) throw err;
+                    // Upstream DCR enforces a loopback/IDE redirect_uri whitelist (rejecting self-hosted web origins):
+                    // retry once with the dedicated RFC 8252 loopback URI and complete via authenticated URL paste.
+                    const reg = await registerOAuthClient(
+                        {
+                            registrationEndpoint: discovered.registrationEndpoint,
+                            redirectUri: LOOPBACK_OAUTH_REDIRECT_URI,
+                            tokenEndpointAuthMethodsSupported: discovered.tokenEndpointAuthMethodsSupported,
+                            isAdminControlled: allowPrivateAuthEndpoints,
+                        },
+                        deps.oauthHttpDeps,
+                    );
+                    clientId = reg.clientId;
+                    clientSecret = reg.clientSecret;
+                    tokenEndpointAuthMethod = reg.tokenEndpointAuthMethod;
+                    dynamicallyRegistered = true;
+                    redirectUri = LOOPBACK_OAUTH_REDIRECT_URI;
+                    deliveryMode = 'manual_loopback';
+                }
             } else {
                 throw new AccessError(
                     400,
@@ -517,8 +558,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 : (target.oauthConfig?.scopes?.length ? target.oauthConfig.scopes : discovered.scopesSupported);
 
             let browserBindHash: string | undefined;
-            const requiresHandoff = actor.tokenKind !== 'web';
-            if (!requiresHandoff) {
+            const requiresHandoff = deliveryMode === 'web_callback' && actor.tokenKind !== 'web';
+            if (deliveryMode === 'web_callback' && !requiresHandoff) {
                 const bindToken = randomBytes(32).toString('base64url');
                 browserBindHash = hashOAuthBindToken(bindToken);
                 const secureFlag = deps.origin.startsWith('https:') ? '; Secure' : '';
@@ -531,6 +572,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { tx, authorizeUrl: upstreamAuthorizeUrl } = marketplaceOAuthTransactions.create({
                 accountId: actor.id,
                 itemId: target.itemId,
+                deliveryMode,
                 isAdminControlled: target.isAdminControlled,
                 allowPrivateAuthEndpoints,
                 resourceUrl: target.resourceUrl,
@@ -549,9 +591,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(browserBindHash ? { browserBindHash } : {}),
             });
 
-            // Non-web starts (device/session tokens) route through a same-origin authenticated handoff
-            // endpoint that verifies the browser's `lmc_session` belongs to `tx.accountId` and mints the
-            // HttpOnly `lmc_mcp_oauth_bind` cookie before redirecting to the IdP (eliminates Login CSRF).
+            // Non-web starts (device/session tokens) in web_callback mode route through a same-origin
+            // authenticated handoff endpoint that verifies `lmc_session` and mints `lmc_mcp_oauth_bind`.
             const authorizeUrl = requiresHandoff
                 ? `${deps.origin.replace(/\/+$/, '')}/v1/lmc/marketplace/oauth/handoff?state=${encodeURIComponent(tx.state)}`
                 : upstreamAuthorizeUrl;
@@ -564,6 +605,106 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 resource: discovered.resource,
                 scopes: requestedScopes,
                 supportsDcr: discovered.supportsDcr,
+                deliveryMode,
+                ...(deliveryMode === 'manual_loopback' ? { callbackHintRedirectUri: redirectUri } : {}),
+            };
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/oauth/complete', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可完成个人 OAuth 2.0 授权');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            assertProbeRateLimit(actor.id);
+            const body = parse(McpOAuthCompleteInputSchema, req.body ?? {});
+
+            let parsedUrl: URL;
+            try {
+                parsedUrl = new URL(body.callbackUrl.trim());
+            } catch {
+                throw new AccessError(400, 'oauth_invalid_callback_url', '回调链接格式无效，请完整复制浏览器地址栏中的跳转地址');
+            }
+            const rawState = parsedUrl.searchParams.get('state')?.trim() ?? '';
+            if (!rawState) {
+                throw new AccessError(400, 'oauth_invalid_callback_url', '回调链接缺少 state 参数，请确认复制了跳转后的完整地址');
+            }
+            const peeked = marketplaceOAuthTransactions.peek(rawState);
+            if (
+                !peeked
+                || peeked.deliveryMode !== 'manual_loopback'
+                || peeked.accountId !== actor.id
+                || peeked.itemId !== id
+            ) {
+                throw new AccessError(400, 'invalid_state', '本次授权状态已过期或与当前账号不匹配，请重新点击「去授权」后粘贴最新跳转链接');
+            }
+
+            const { code: rawCode, error: rawError, iss: rawIss } = parseManualOAuthCallbackUrl(body.callbackUrl, peeked.redirectUri);
+
+            if (rawError) {
+                marketplaceOAuthTransactions.consumeManualLoopback(rawState, actor.id, id);
+                const safeErr = rawError.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64) || 'access_denied';
+                throw new AccessError(400, 'oauth_provider_denied', `授权未完成：服务方返回取消或拒绝 (${safeErr})`);
+            }
+            if (rawIss && rawIss.replace(/\/+$/, '') !== peeked.issuer.replace(/\/+$/, '')) {
+                marketplaceOAuthTransactions.consumeManualLoopback(rawState, actor.id, id);
+                throw new AccessError(400, 'issuer_mismatch', '回调中的授权服务器标识与发起方不一致，已拒绝保存令牌');
+            }
+            if (!rawCode || rawCode.length > 4096) {
+                throw new AccessError(400, 'missing_code', '回调链接中未包含有效的授权码 (code)，请确认复制了跳转后的完整地址');
+            }
+
+            const tx = marketplaceOAuthTransactions.consumeManualLoopback(rawState, actor.id, id);
+            if (!tx) {
+                throw new AccessError(400, 'invalid_state', '本次授权状态已使用或已过期，请重新发起授权');
+            }
+
+            const token = await exchangeOAuthAuthorizationCode({ tx, code: rawCode }, deps.oauthHttpDeps);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const oauthStatus = marketplaceStore.saveAccountMcpOAuthGrant(
+                actor.id,
+                actor.role,
+                tx.itemId,
+                {
+                    resourceUrl: tx.resourceUrl,
+                    resource: tx.resource,
+                    issuer: tx.issuer,
+                    authorizationEndpoint: tx.authorizationEndpoint,
+                    tokenEndpoint: tx.tokenEndpoint,
+                    registrationEndpoint: tx.registrationEndpoint,
+                    redirectUri: tx.redirectUri,
+                    allowPrivateEndpoints: tx.allowPrivateAuthEndpoints,
+                    tokenEndpointAuthMethod: tx.tokenEndpointAuthMethod,
+                    clientId: tx.clientId,
+                    clientSecret: tx.clientSecret,
+                    dynamicallyRegistered: tx.dynamicallyRegistered,
+                    scopes: token.scopes?.length ? token.scopes : tx.scopes,
+                    accessToken: token.accessToken,
+                    refreshToken: token.refreshToken,
+                    tokenType: token.tokenType,
+                    expiresAt: token.expiresAt,
+                },
+                identity,
+                audienceCtx,
+            );
+            return {
+                ok: true,
+                itemId: tx.itemId,
+                oauthStatus,
+                ...marketplaceStore.getRevisions(
+                    actor.id,
+                    actor.role,
+                    identity,
+                    audienceCtx ? { audienceContext: audienceCtx } : undefined,
+                ),
             };
         });
 
@@ -686,7 +827,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     .send(html);
             };
 
-            const tx = marketplaceOAuthTransactions.consume(rawState);
+            const tx = marketplaceOAuthTransactions.consumeWebCallback(rawState);
             if (!tx) {
                 return sendHtml({
                     ok: false,

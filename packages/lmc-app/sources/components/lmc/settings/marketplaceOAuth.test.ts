@@ -5,7 +5,7 @@ const { accountRequest } = vi.hoisted(() => ({ accountRequest: vi.fn(async (..._
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => null } }));
 
-import { disconnectMarketplaceItemOAuth, fetchMarketplaceItemOAuthStatus, startMarketplaceItemOAuth } from '@/sync/apiMarketplace';
+import { completeMarketplaceItemOAuth, disconnectMarketplaceItemOAuth, fetchMarketplaceItemOAuthStatus, startMarketplaceItemOAuth } from '@/sync/apiMarketplace';
 import { buildOAuthConfig, createOAuthDraft, describeOAuth } from './marketplaceOAuth';
 import { buildEditPatch, createEditDraft, describeVersionChanges } from './marketplaceVersions';
 
@@ -20,6 +20,9 @@ describe('OAuth requests', () => {
         await startMarketplaceItemOAuth('a', { clientId: 'c' });
         expect(last()[0]).toBe('/v1/lmc/marketplace/items/a/oauth/start');
         expect(last()[1]).toMatchObject({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ clientId: 'c' }) });
+        await completeMarketplaceItemOAuth('a', ' http://127.0.0.1:41939/yulor/oauth/callback?code=1&state=2 ');
+        expect(last()[0]).toBe('/v1/lmc/marketplace/items/a/oauth/complete');
+        expect(last()[1]).toMatchObject({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ callbackUrl: 'http://127.0.0.1:41939/yulor/oauth/callback?code=1&state=2' }) });
         await disconnectMarketplaceItemOAuth('a');
         expect(last()).toEqual(['/v1/lmc/marketplace/items/a/oauth', { method: 'DELETE' }]);
     });

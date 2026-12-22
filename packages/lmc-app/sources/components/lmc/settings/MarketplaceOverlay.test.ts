@@ -87,6 +87,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     fetchAdminMarketplaceAudienceOptions: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),
     startMarketplaceItemOAuth: vi.fn(),
+    completeMarketplaceItemOAuth: vi.fn(),
     fetchMarketplaceItemOAuthStatus: vi.fn(),
     disconnectMarketplaceItemOAuth: vi.fn(),
     MARKETPLACE_CHANGE_NOTE_MAX: 240,
