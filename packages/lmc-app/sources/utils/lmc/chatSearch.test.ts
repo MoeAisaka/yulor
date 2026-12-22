@@ -26,4 +26,9 @@ describe('chatSearch', () => {
         expect(findMatchingDisplayItemIndices(items, '   ')).toEqual([]);
         expect(findMatchingDisplayItemIndices(items, 'notfound')).toEqual([]);
     });
+
+    it('finds a merged prompt by the names of its attachments', () => {
+        const merged = [{ ...items[2], attachedFiles: [{ tool: { name: 'file', input: { name: 'Quarterly-Plan.pdf' } } }] }] as unknown as DisplayItem[];
+        expect(findMatchingDisplayItemIndices(merged, 'quarterly-plan')).toEqual([0]);
+    });
 });

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, TextInput, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { hapticsLight } from '@/components/haptics';
 import { Ionicons } from '@expo/vector-icons';
@@ -9,7 +9,11 @@ import { MessageCopyButton } from '@/components/MessageCopyButton';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, t } from '@/text';
-import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type SteerState } from '@/sync/turnQueue';
+import { orphanWithdrawableAt, type QueueMode, type QueuedPrompt, type QueuedPromptAttachment, type SteerState } from '@/sync/turnQueue';
+import { FileIcon } from '@/components/FileIcon';
+import { openImagePreview } from '@/components/ImagePreviewModal';
+import { useAttachmentImage } from '@/hooks/useAttachmentImage';
+import { thumbhashToDataUri } from '@/utils/thumbhash';
 import { getQueueFeedbackCopy } from '@/utils/lmc/queueFeedbackCopy';
 import { lmcColors } from './lmcColors';
 import { describeQueueEntry, type QueueEntryKind, type QueuePreviewKind } from './queuePreview';
@@ -34,6 +38,8 @@ import {
  * that turn so this one goes next, 撤回 takes it back.
  */
 export interface QueueStripProps {
+    /** Session that owns the attachments; needed to decrypt thumbnails. */
+    sessionId: string;
     items: QueuedPrompt[];
     /** Optimistic rows displayed immediately while a queued send is in flight. */
     optimisticItems?: readonly OptimisticQueueEntry[];
@@ -71,6 +77,57 @@ const QUEUE_KIND_SHORT_LABEL = {
     handoff: 'lmc.queue.kindShortHandoff',
     routine: 'lmc.queue.kindShortRoutine',
 } as const satisfies Record<QueuePreviewKind, string>;
+
+const QUEUE_INLINE_ATTACHMENTS = 3;
+
+function AttachmentSquare({ sessionId, attachment }: { sessionId: string; attachment: QueuedPromptAttachment }) {
+    const image = useAttachmentImage(sessionId, attachment.isImage ? attachment.ref : undefined);
+    const thumbhash = attachment.image?.thumbhash;
+    const placeholder = React.useMemo(() => (thumbhash ? thumbhashToDataUri(thumbhash) : undefined), [thumbhash]);
+    if (!attachment.isImage) {
+        return (
+            <View testID={`queue-file-${attachment.id}`} style={styles.attachment} accessibilityLabel={attachment.name}>
+                <FileIcon fileName={attachment.name} size={12} />
+            </View>
+        );
+    }
+    // The box is fixed, so placeholder and decrypted picture swap without a jump.
+    const uri = image.uri ?? placeholder;
+    return (
+        <Pressable
+            testID={`queue-thumb-${attachment.id}`}
+            accessibilityRole="imagebutton"
+            accessibilityLabel={attachment.name}
+            accessibilityState={{ busy: image.loading }}
+            // Only the real picture is worth a lightbox; a blurred placeholder is not.
+            onPress={() => { if (image.uri) openImagePreview(image.uri, attachment.name); }}
+            hitSlop={6}
+            style={styles.attachment}
+        >
+            {uri
+                ? <Image source={{ uri }} style={styles.attachmentImage} resizeMode="cover" />
+                : <FileIcon fileName={attachment.name} size={12} />}
+        </Pressable>
+    );
+}
+
+function AttachmentSquares({ sessionId, attachments, limit }: { sessionId: string; attachments: QueuedPromptAttachment[]; limit?: number }) {
+    const shown = limit ? attachments.slice(0, limit) : attachments;
+    const rest = attachments.length - shown.length;
+    return (
+        <View style={styles.attachments}>
+            {shown.map((attachment) => <AttachmentSquare key={attachment.id} sessionId={sessionId} attachment={attachment} />)}
+            {rest > 0 ? <Text testID="queue-attachment-more" style={styles.attachmentMore}>{`+${rest}`}</Text> : null}
+        </View>
+    );
+}
+
+function keptAttachmentsCaption(attachments: QueuedPromptAttachment[]): string {
+    const values = { count: attachments.length };
+    return attachments.every((attachment) => attachment.isImage)
+        ? t('lmc.queue.keptImages', values)
+        : t('lmc.queue.keptFiles', values);
+}
 
 /** Below this strip width copy/edit fold behind a ··· button so a 390px phone never clips. */
 const QUEUE_NARROW_WIDTH = 520;
@@ -243,7 +300,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const saveEdit = React.useCallback(async (key: string) => {
         if (!props.onSaveEdit || isQueueItemLocked(actionByKeyRef.current[key])) return;
         const trimmed = draftText.trim();
-        if (!trimmed) return;
+        // Words are optional only when files travel with the prompt.
+        if (!trimmed && !props.items.find((item) => item.key === key)?.attachments?.length) return;
         hapticsLight();
         setRowAction(key, { kind: 'save', phase: 'pending', startedAt: Date.now() });
         try {
@@ -255,7 +313,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         } finally {
             setRowAction(key, null);
         }
-    }, [props.onSaveEdit, draftText, setRowAction]);
+    }, [props.onSaveEdit, props.items, draftText, setRowAction]);
 
     const handleSteer = React.useCallback((key: string) => {
         void runRowAction(key, 'steer', () => props.onSteer(key));
@@ -425,7 +483,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                 const rowAction = actionByKey[item.key];
                 const rowLocked = isQueueItemLocked(rowAction);
                 const isEditBusy = rowAction?.kind === 'edit' || rowAction?.kind === 'save' || rowAction?.kind === 'cancel';
-                const canSave = draftText.trim().length > 0 && !rowLocked;
+                const attachments = item.attachments ?? [];
+                const canSave = (draftText.trim().length > 0 || attachments.length > 0) && !rowLocked;
 
                 const seqNumber = <Text style={styles.seqText}>{index + 1}</Text>;
 
@@ -458,6 +517,12 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                             : <Ionicons name="close" size={15} color={colors.tertiary} />}
                                     </Pressable>
                                 </View>
+                                {attachments.length > 0 ? (
+                                    <View testID={`queue-edit-attachments-${item.key}`} style={styles.editAttachments}>
+                                        <AttachmentSquares sessionId={props.sessionId} attachments={attachments} />
+                                        <Text style={styles.editAttachmentsText}>{keptAttachmentsCaption(attachments)}</Text>
+                                    </View>
+                                ) : null}
                                 <TextInput
                                     value={draftText}
                                     onChangeText={setDraftText}
@@ -605,12 +670,18 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                         >
                                             <Text numberOfLines={1} style={styles.tagText}>{shortTag}</Text>
                                         </View>
+                                        {attachments.length > 0 ? <AttachmentSquares sessionId={props.sessionId} attachments={attachments} limit={QUEUE_INLINE_ATTACHMENTS} /> : null}
                                         {entry.title && entry.title !== entry.duty ? (
                                             <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{entry.title}</Text>
                                         ) : null}
                                     </>
                                 ) : (
-                                    <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>{item.preview}</Text>
+                                    <>
+                                        {attachments.length > 0 ? <AttachmentSquares sessionId={props.sessionId} attachments={attachments} limit={QUEUE_INLINE_ATTACHMENTS} /> : null}
+                                        <Text numberOfLines={1} style={[styles.preview, isWithdrawing && styles.previewDim]}>
+                                            {item.preview || attachments.length > 0 ? item.preview : getCurrentLanguage().startsWith('zh') ? '附件' : 'Attachment'}
+                                        </Text>
+                                    </>
                                 )}
                             </View>
                             {isHeld && (
@@ -947,6 +1018,47 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
+    },
+    attachments: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: 4,
+    },
+    attachment: {
+        width: 18,
+        height: 18,
+        borderRadius: 4,
+        borderWidth: 1,
+        borderColor: theme.dark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.14)',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.04)',
+        overflow: 'hidden',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    attachmentImage: {
+        width: 16,
+        height: 16,
+    },
+    attachmentMore: {
+        fontSize: 11,
+        lineHeight: 14,
+        color: theme.colors.textSecondary,
+        ...Typography.default('semiBold'),
+    },
+    editAttachments: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 8,
+    },
+    editAttachmentsText: {
+        flexShrink: 1,
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     tag: {
         flexShrink: 0,

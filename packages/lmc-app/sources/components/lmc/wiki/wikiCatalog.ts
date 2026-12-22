@@ -319,7 +319,10 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
             en: ['Search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
         },
-        tips: { zh: ['附带的环境信息只有版本、平台、主题、窗口尺寸和语言，不含会话内容。'], en: ['The attached details cover version, platform, theme, window size and language, never your conversations.'] },
+        tips: {
+            zh: ['附带的环境信息只有版本、平台、主题、窗口尺寸和语言，不含会话内容。', '反馈在未被管理员认领或回复前，提出人可以随时编辑内容、增删截图或撤回删除。'],
+            en: ['The attached details cover version, platform, theme, window size and language, never your conversations.', 'Before an admin picks up or replies to a report, the reporter can edit it, update screenshots, or withdraw it.'],
+        },
     },
     {
         id: 'changelog', category: 'team', audience: 'all', icon: 'newspaper-outline', action: 'changelog',

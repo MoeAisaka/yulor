@@ -51,7 +51,9 @@ export function collectChatPrompts(
         const summary = parsed.kind === 'text' ? parsed.text
             : parsed.kind === 'goal-run' ? parsed.goal
                 : [`/${parsed.commandName}`, parsed.args].filter(Boolean).join(' ');
-        const compact = summary.replace(/\s+/g, ' ').trim();
+        const compact = summary.replace(/\s+/g, ' ').trim()
+            // Attachment-only prompts are known by what was sent.
+            || (item.attachedFiles ?? []).map((file) => String(file.tool.input?.name ?? '')).filter(Boolean).join(', ');
         const characters = Array.from(compact.slice(0, 242));
         entries.push({
             id,

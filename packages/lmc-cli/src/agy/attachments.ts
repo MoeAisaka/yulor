@@ -16,14 +16,24 @@ export function registerAgyAttachments(session: ApiSessionClient, cwd: string): 
     });
 }
 
-export async function prepareAgyAttachmentPrompt(session: ApiSessionClient, text: string, cwd: string): Promise<string> {
+export async function prepareAgyAttachmentParts(
+    session: ApiSessionClient,
+    text: string,
+    cwd: string,
+): Promise<{ text: string; attachmentNote?: string }> {
     const attachments = await session.drainAttachmentsForUserMessage();
-    if (!attachments.length) return text;
+    if (!attachments.length) return { text };
     const saved = await saveAttachmentsToInbox(attachments, { projectPath: cwd, sessionId: session.sessionId });
     if (saved.length !== attachments.length) {
         session.sendSessionEvent({ type: 'message', message: '部分附件未能保存到设备，请重新发送；未保存的文件不会交给 Agent。' });
     }
-    return text + formatInboxNote(saved);
+    const note = formatInboxNote(saved);
+    return note ? { text, attachmentNote: note } : { text };
+}
+
+export async function prepareAgyAttachmentPrompt(session: ApiSessionClient, text: string, cwd: string): Promise<string> {
+    const parts = await prepareAgyAttachmentParts(session, text, cwd);
+    return parts.text + (parts.attachmentNote ?? '');
 }
 
 export {

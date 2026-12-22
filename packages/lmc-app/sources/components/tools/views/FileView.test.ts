@@ -1,6 +1,11 @@
+import * as React from 'react';
+// @ts-ignore - react-test-renderer types are not installed in this workspace
+import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web' } }));
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 1280, height: 800 }) }));
 vi.mock('react-native-unistyles', () => ({
     StyleSheet: { create: (fn: (t: any) => any) => fn({}) },
     useUnistyles: () => ({ theme: { dark: false, colors: { divider: '#ccc', surface: '#fff', surfaceHigh: '#eee', text: '#111', textSecondary: '#666' } } }),
@@ -21,7 +26,7 @@ vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: vi.fn() }))
 vi.mock('@/text', () => ({ t: (k: string) => k }));
 
 import { resolveCustomFileIcon } from '@/components/FileIcon';
-import { isImageAttachmentInput } from './FileView';
+import { BubbleAttachments, isImageAttachmentInput } from './FileView';
 
 describe('FileIcon custom format coverage & FileView attachment classification', () => {
     it('provides dedicated non-blank icons for archives, office docs, PDF, media, installers, and empty names', () => {
@@ -48,5 +53,27 @@ describe('FileIcon custom format coverage & FileView attachment classification',
         expect(isImageAttachmentInput({ name: 'screenshot.png' })).toBe(true);
         expect(isImageAttachmentInput({ name: 'photo.webp' })).toBe(true);
         expect(isImageAttachmentInput({ name: 'blob-without-ext', image: { width: 800, height: 600 } })).toBe(true);
+    });
+});
+
+describe('BubbleAttachments layout', () => {
+    const files = (names: string[]) => names.map((name, index) => ({ id: `f${index}`, tool: { input: { ref: `r${index}`, name } } })) as any;
+    const layout = (names: string[]) => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(BubbleAttachments, { sessionId: 's', files: files(names) })); });
+        const hosts = (prefix: string) => tree.root.findAll((node: any) => node.type === 'Pressable' && String(node.props.testID).startsWith(prefix));
+        const widths = hosts('bubble-image-').map((node: any) => node.props.style[1].width);
+        const result = { widths, cards: hosts('bubble-file-').length };
+        act(() => tree.unmount());
+        return result;
+    };
+
+    it('shows one large picture, a 2-column or 3-column grid, and cards for other files', () => {
+        expect(layout(['a.png'])).toEqual({ widths: [260], cards: 0 });
+        expect(layout(['a.png', 'b.png']).widths).toEqual([128, 128]);
+        expect(layout(['a.png', 'b.png', 'c.png']).widths).toEqual([84, 84, 84]);
+        expect(layout(['a.png', 'b.png', 'c.png', 'd.png']).widths).toEqual([128, 128, 128, 128]);
+        expect(layout(['a.png', 'b.png', 'c.png', 'd.png', 'e.png']).widths).toEqual([84, 84, 84, 84, 84]);
+        expect(layout(['a.png', 'report.pdf'])).toEqual({ widths: [260], cards: 1 });
     });
 });

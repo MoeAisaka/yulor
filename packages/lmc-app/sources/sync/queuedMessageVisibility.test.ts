@@ -311,3 +311,54 @@ describe('redundant hub and duplicate agent-event collapsing', () => {
         expect(visibleTranscriptMessages(newestFirst).map(m => m.id)).toEqual(['thinking-hidden', 'abort-2', 'u2', 'abort-1']);
     });
 });
+
+describe('queued prompt attachments', () => {
+    const note = '[用户随消息发来的文件已保存到本机，可直接读取]';
+    const file = (id: string, seq: number, key: string, input: Record<string, unknown>): Message => ({
+        kind: 'tool-call', id, localId: null, createdAt: seq, serverSeq: seq, meta: { queueKey: key }, children: [],
+        tool: { name: 'file', input, state: 'completed', createdAt: seq, startedAt: seq, completedAt: seq, description: null },
+    });
+    const prompt = (key: string, seq: number, text: string): Message => ({ ...user(`prompt-${key}`, key, text), createdAt: seq, serverSeq: seq, meta: { queueKey: key } });
+    const newestFirst = (...messages: Message[]) => messages.sort(compareDisplayMessages);
+
+    it('pairs files by queue key, oldest first, leaving saved assets out', () => {
+        const messages = newestFirst(
+            file('f2', 2, 'k', { ref: 'r2', name: 'notes.pdf', size: 5 }),
+            file('f1', 1, 'k', { ref: 'r1', name: 'blob', image: { width: 3, height: 2, thumbhash: 'h' } }),
+            file('saved', 3, 'k', { ref: 'r3', name: 'out.png', assetId: 'asset' }),
+            file('other', 3, 'else', { ref: 'r4', name: 'x.png' }),
+            prompt('k', 4, ''),
+        );
+        const [item] = pendingQueuePrompts(messages, [{ key: 'k', preview: '', createdAt: 4 }]);
+        expect(item.attachments).toEqual([
+            { id: 'f1', ref: 'r1', name: 'blob', isImage: true, image: { width: 3, height: 2, thumbhash: 'h' } },
+            { id: 'f2', ref: 'r2', name: 'notes.pdf', size: 5, isImage: false },
+        ]);
+    });
+
+    it('never shows inbox paths, multiline, flattened or cut off', () => {
+        for (const [raw, clean] of [
+            [`look\n\n${note}\n- /home/x/.lmc-inbox/a.png (8 B)`, 'look'],
+            [`look ${note} - /home/x/.lmc-inbox/a.png (8 B)`, 'look'],
+            [`look ${note} - /home/x/.lmc-inb…`, 'look'],
+            ['look [用户随消息发来的文件已保…', 'look'],
+            [`${note}\n- /tmp/a (1 B)`, ''],
+            [`why does it say ${note} here?`, `why does it say ${note} here?`],
+        ]) {
+            const [item] = pendingQueuePrompts([prompt('k', 1, raw)], [{ key: 'k', preview: raw, createdAt: 1 }]);
+            expect([item.preview, item.copyText]).toEqual([clean, clean]);
+        }
+    });
+
+    it('releases an edited prompt together with its files', () => {
+        const messages = newestFirst(
+            file('f1', 1, 'k', { ref: 'r1', name: 'a.png' }),
+            prompt('k', 2, 'before'),
+            { kind: 'agent-event', id: 'updated', createdAt: 3, serverSeq: 3, event: { type: 'queue-updated', key: 'k', text: '' } },
+            { kind: 'agent-event', id: 'released', createdAt: 4, serverSeq: 4, event: { type: 'queue-released', keys: ['k'] } },
+        );
+        const visible = visibleTranscriptMessages(messages);
+        expect(visible.map(message => message.id)).toEqual(['prompt-k', 'f1']);
+        expect(visible[0]).toMatchObject({ text: '', displayText: '' });
+    });
+});

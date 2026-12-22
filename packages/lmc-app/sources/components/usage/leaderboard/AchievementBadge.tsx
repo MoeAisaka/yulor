@@ -139,7 +139,7 @@ export function TrophyCabinet({ items, columns = 4 }: { items: readonly Leaderbo
     return (
         <View testID="leaderboard-trophy-cabinet" style={[styles.cabinet, { borderColor: theme.colors.divider }]}>
             {items.map((item) => (
-                <View key={item.key} style={{ width: columns === 4 ? '25%' : '50%', padding: 4 }}>
+                <View key={item.key} style={[styles.tileCell, { width: columns === 4 ? '25%' : '50%' }]}>
                     <TrophyTile item={item} />
                 </View>
             ))}
@@ -196,8 +196,9 @@ const styles = StyleSheet.create(() => ({
     list: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     pill: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 22, paddingHorizontal: 8, borderRadius: 11, borderWidth: 1, flexShrink: 0 },
     text: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    cabinet: { flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderRadius: 14, padding: 4 },
-    tile: { borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 6, alignItems: 'center', gap: 4, minHeight: 112 },
+    cabinet: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', borderWidth: 1, borderRadius: 14, padding: 4 },
+    tileCell: { padding: 4 },
+    tile: { flexGrow: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 6, alignItems: 'center', gap: 4, minHeight: 124 },
     tileMedal: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
     tileLabel: { fontSize: 11, lineHeight: 15, textAlign: 'center', ...Typography.default('semiBold') },
     tileHint: { fontSize: 11, lineHeight: 14, textAlign: 'center', ...Typography.default() },

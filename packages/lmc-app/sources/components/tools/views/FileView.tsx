@@ -11,7 +11,7 @@ import { Text } from '@/components/StyledText';
  *   and one-click decrypted download — never a blank image box.
  */
 import * as React from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { ActivityIndicator, Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,12 +23,13 @@ import { thumbhashToDataUri } from '@/utils/thumbhash';
 import { openImagePreview } from '@/components/ImagePreviewModal';
 import { SavedFileCard } from '@/components/SavedFileCard';
 import { FileIcon } from '@/components/FileIcon';
-import { resolveFileImageMime } from '@/utils/lmc/fileKinds';
+import { isImageAttachmentInput } from '@/utils/lmc/isImageAttachment';
 import { fileSize } from '@/utils/fileSize';
 import { encodeBase64 } from '@/encryption/base64';
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
 import { t } from '@/text';
+import type { ToolCallMessage } from '@/sync/typesMessage';
 
 const fileInputSchema = z.object({
     ref: z.string(),
@@ -46,10 +47,7 @@ const MAX_IMAGE_WIDTH = 280;
 const MAX_IMAGE_HEIGHT = 360;
 const DEFAULT_ASPECT = 4 / 3; // when wire-format omits image{} dimensions
 
-export function isImageAttachmentInput(input: { name: string; image?: { width: number; height: number } }): boolean {
-    if (input.image && input.image.width > 0 && input.image.height > 0) return true;
-    return Boolean(resolveFileImageMime(input.name, '', true));
-}
+export { isImageAttachmentInput };
 
 export const FileView = React.memo<ToolViewProps>((props) => {
     const saved = z.object({ assetId: z.string().uuid(), name: z.string(), size: z.number() }).safeParse(props.tool.input);
@@ -71,13 +69,8 @@ export const FileView = React.memo<ToolViewProps>((props) => {
     return <ImageFileView {...props} />;
 });
 
-const GenericFileAttachmentCard = React.memo<{
-    sessionId?: string;
-    fileRef: string;
-    name: string;
-    size?: number;
-}>(({ sessionId, fileRef, name, size }) => {
-    const { theme } = useUnistyles();
+/** Caption and decrypted Web download shared by the standalone and in-bubble file cards. */
+function useFileAttachment(sessionId: string | undefined, fileRef: string, name: string, size?: number) {
     const [downloading, setDownloading] = React.useState(false);
     const extension = name.match(/\.([a-z0-9]{1,10})$/i)?.[1]?.toUpperCase();
     const metaParts = [extension || t('lmc.savedFiles.fileFallback')];
@@ -104,6 +97,29 @@ const GenericFileAttachmentCard = React.memo<{
         }
     }, [canDownload, sessionId, downloading, fileRef, name]);
 
+    return { meta: metaParts.join(' · '), canDownload, downloading, handleDownload };
+}
+
+/** Decrypted picture plus its instant thumbhash placeholder. */
+function useAttachmentPicture(sessionId: string | undefined, fileRef: string, thumbhash?: string) {
+    const placeholder = React.useMemo(() => {
+        if (!thumbhash) return undefined;
+        const uri = thumbhashToDataUri(thumbhash);
+        return uri ? { uri } : undefined;
+    }, [thumbhash]);
+    const state = useAttachmentImage(sessionId ?? '', sessionId ? fileRef : undefined);
+    return { ...state, placeholder };
+}
+
+const GenericFileAttachmentCard = React.memo<{
+    sessionId?: string;
+    fileRef: string;
+    name: string;
+    size?: number;
+}>(({ sessionId, fileRef, name, size }) => {
+    const { theme } = useUnistyles();
+    const { meta, canDownload, downloading, handleDownload } = useFileAttachment(sessionId, fileRef, name, size);
+
     return (
         <View style={styles.inlineContainer}>
             <Pressable
@@ -128,7 +144,7 @@ const GenericFileAttachmentCard = React.memo<{
                         {name}
                     </Text>
                     <Text numberOfLines={1} style={[styles.fileCardMeta, { color: theme.colors.textSecondary }]}>
-                        {metaParts.join(' · ')}
+                        {meta}
                     </Text>
                 </View>
                 {canDownload ? (
@@ -152,13 +168,7 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
 
     const { name, image, ref } = parsed.data;
 
-    const placeholder = React.useMemo(() => {
-        if (!image?.thumbhash) return undefined;
-        const uri = thumbhashToDataUri(image.thumbhash);
-        return uri ? { uri } : undefined;
-    }, [image?.thumbhash]);
-
-    const { uri, loading, error } = useAttachmentImage(sessionId ?? '', sessionId ? ref : undefined);
+    const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, ref, image?.thumbhash);
 
     // Pick display dimensions. Real w/h drives the aspect ratio when present,
     // but a missing image{} block (older messages, iOS picker that didn't
@@ -208,7 +218,155 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     );
 });
 
+//
+// Attachments drawn inside the user's own message bubble
+//
+
+const BUBBLE_IMAGE_WIDTH = 260;
+const BUBBLE_IMAGE_HEIGHT = 320;
+const BUBBLE_GRID_GAP = 4;
+
+type BubbleFile = z.infer<typeof fileInputSchema> & { id: string };
+
+function BubblePicture({ sessionId, file, width, height }: { sessionId: string; file: BubbleFile; width: number; height: number }) {
+    const { theme } = useUnistyles();
+    const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, file.ref, file.image?.thumbhash);
+    return (
+        <Pressable
+            testID={`bubble-image-${file.id}`}
+            accessibilityRole="imagebutton"
+            accessibilityLabel={file.name}
+            disabled={!uri}
+            onPress={() => { if (uri) openImagePreview(uri, file.name); }}
+            style={[styles.bubblePicture, { width, height }]}
+        >
+            <Image source={uri ? { uri } : undefined} placeholder={placeholder} style={{ width: '100%', height: '100%' }} contentFit="cover" transition={150} />
+            {!uri && !placeholder && !error ? (
+                <View style={styles.placeholderCenter} pointerEvents="none">
+                    {loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <FileIcon fileName={file.name} size={24} />}
+                </View>
+            ) : null}
+            {error && !uri ? (
+                // Only a picture that cannot be shown needs its name.
+                <View style={[styles.placeholderCenter, styles.bubblePictureError, { backgroundColor: theme.colors.surfaceHigh }]} pointerEvents="none">
+                    <Ionicons name="alert-circle-outline" size={18} color={theme.colors.textSecondary} />
+                    <Text numberOfLines={1} style={[styles.fileCardMeta, { color: theme.colors.textSecondary }]}>{file.name}</Text>
+                </View>
+            ) : null}
+        </Pressable>
+    );
+}
+
+function BubbleFileCard({ sessionId, file }: { sessionId: string; file: BubbleFile }) {
+    const { theme } = useUnistyles();
+    const { meta, canDownload, downloading, handleDownload } = useFileAttachment(sessionId, file.ref, file.name, file.size);
+    return (
+        <Pressable
+            testID={`bubble-file-${file.id}`}
+            accessibilityRole={canDownload ? 'button' : undefined}
+            accessibilityLabel={file.name}
+            disabled={!canDownload || downloading}
+            onPress={handleDownload}
+            // Translucent, so it reads on every bubble colour in both themes.
+            style={({ pressed }) => [styles.bubbleFile, {
+                backgroundColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.72)',
+                borderColor: theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.10)',
+                opacity: pressed && canDownload ? 0.78 : 1,
+            }]}
+        >
+            <FileIcon fileName={file.name} size={24} />
+            <View style={styles.fileCardBody}>
+                <Text numberOfLines={2} style={[styles.fileCardName, { color: theme.colors.text }]}>{file.name}</Text>
+                <Text numberOfLines={1} style={[styles.fileCardMeta, { color: theme.colors.textSecondary }]}>{meta}</Text>
+            </View>
+            {canDownload ? (
+                <View style={styles.fileCardAction}>
+                    {downloading
+                        ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                        : <Ionicons name="download-outline" size={16} color={theme.colors.textSecondary} />}
+                </View>
+            ) : null}
+        </Pressable>
+    );
+}
+
+/** Pictures first (one large, several as a grid), then the other files. */
+export const BubbleAttachments = React.memo(function BubbleAttachments({ sessionId, files }: { sessionId: string; files: readonly ToolCallMessage[] }) {
+    const { width: windowWidth } = useWindowDimensions();
+    // Room left beside the transcript gutter and bubble padding on a small phone.
+    const maxWidth = Math.min(BUBBLE_IMAGE_WIDTH, Math.max(160, Math.round((windowWidth - 32) * 0.88) - 30));
+    const parsed = files.flatMap((message): BubbleFile[] => {
+        const input = fileInputSchema.safeParse(message.tool.input);
+        return input.success ? [{ ...input.data, id: message.id }] : [];
+    });
+    const pictures = parsed.filter(isImageAttachmentInput);
+    const others = parsed.filter((file) => !isImageAttachmentInput(file));
+    const columns = pictures.length === 2 || pictures.length === 4 ? 2 : 3;
+    const cell = Math.floor((maxWidth - BUBBLE_GRID_GAP * (columns - 1)) / columns);
+
+    let single: React.ReactNode = null;
+    if (pictures.length === 1) {
+        const { image } = pictures[0];
+        const sized = image && image.width > 0 && image.height > 0 ? image : null;
+        const aspect = sized ? sized.width / sized.height : DEFAULT_ASPECT;
+        let width = Math.min(sized?.width ?? maxWidth, maxWidth);
+        let height = width / aspect;
+        if (height > BUBBLE_IMAGE_HEIGHT) {
+            height = BUBBLE_IMAGE_HEIGHT;
+            width = height * aspect;
+        }
+        single = <BubblePicture sessionId={sessionId} file={pictures[0]} width={Math.round(width)} height={Math.round(height)} />;
+    }
+
+    return (
+        <View testID="bubble-attachments" style={styles.bubbleAttachments}>
+            {single}
+            {pictures.length > 1 ? (
+                <View testID="bubble-image-grid" style={[styles.bubbleGrid, { width: cell * columns + BUBBLE_GRID_GAP * (columns - 1) }]}>
+                    {pictures.map((file) => <BubblePicture key={file.id} sessionId={sessionId} file={file} width={cell} height={cell} />)}
+                </View>
+            ) : null}
+            {others.length > 0 ? (
+                <View style={[styles.bubbleFiles, { width: maxWidth }]}>
+                    {others.map((file) => <BubbleFileCard key={file.id} sessionId={sessionId} file={file} />)}
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
 const styles = StyleSheet.create(() => ({
+    bubbleAttachments: {
+        alignItems: 'flex-end',
+        gap: 6,
+        maxWidth: '100%',
+    },
+    bubbleGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: BUBBLE_GRID_GAP,
+    },
+    bubblePicture: {
+        borderRadius: 10,
+        overflow: 'hidden',
+    },
+    bubblePictureError: {
+        gap: 4,
+        paddingHorizontal: 6,
+    },
+    bubbleFiles: {
+        gap: 4,
+        maxWidth: '100%',
+    },
+    bubbleFile: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 10,
+        borderWidth: 1,
+    },
     inlineContainer: {
         alignItems: 'flex-end',
         paddingHorizontal: 0,

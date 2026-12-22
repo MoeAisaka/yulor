@@ -77,6 +77,7 @@ export interface FeedbackItemView {
     comments: FeedbackCommentRecord[];
     fixedInVersion: string | null;
     adminNote: string | null;
+    canEdit: boolean;
     canDelete: boolean;
     createdAt: number;
     updatedAt: number;

@@ -155,11 +155,30 @@ export async function reserveInboxPath(name: string, opts: { projectPath: string
     }
 }
 
+export const INBOX_NOTE_MARKER = '[用户随消息发来的文件已保存到本机，可直接读取]';
+
+const INBOX_NOTE_SUFFIX_RE = /(?:^|(?:\r?\n){1,2})\[用户随消息发来的文件已保存到本机，可直接读取\]\r?\n(?:- .+ \(\d+(?:\.\d+)? (?:B|KB|MB|GB)\)(?:\r?\n|$))+$/;
+
 /** Text appended to the user's message so the agent knows where the files are. */
 export function formatInboxNote(saved: SavedAttachment[]): string {
     if (saved.length === 0) return '';
     const lines = saved.map((s) => `- ${s.path} (${formatBytes(s.size)})`);
-    return `\n\n[用户随消息发来的文件已保存到本机，可直接读取]\n${lines.join('\n')}`;
+    return `\n\n${INBOX_NOTE_MARKER}\n${lines.join('\n')}`;
+}
+
+/** Splits a trailing `formatInboxNote` block from user text without disturbing ordinary mentions. */
+export function extractInboxNote(raw: string): { text: string; note: string } {
+    const match = INBOX_NOTE_SUFFIX_RE.exec(raw);
+    if (!match) return { text: raw, note: '' };
+    return {
+        text: raw.slice(0, match.index),
+        note: match[0],
+    };
+}
+
+/** Strips a trailing `formatInboxNote` block so queue previews never display raw local file paths. */
+export function stripInboxNote(raw: string): string {
+    return extractInboxNote(raw).text;
 }
 
 function formatBytes(n: number): string {

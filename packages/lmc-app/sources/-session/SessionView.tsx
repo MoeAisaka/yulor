@@ -2503,6 +2503,7 @@ export function SessionViewLoaded({
     const queueProps = React.useMemo(() => (
         queueSupported
             ? {
+                sessionId,
                 items: queuedPrompts ?? [],
                 optimisticItems: optimisticQueueEntries,
                 mode: queueMode,
@@ -2519,7 +2520,7 @@ export function SessionViewLoaded({
                 onDismissNotice: dismissQueueNotice,
             }
             : undefined
-    ), [queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, optimisticQueueEntries, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
+    ), [sessionId, queueNotice, dismissQueueNotice, queueSupported, queuedPrompts, optimisticQueueEntries, queueMode, session.metadata, handleQueueSteer, handleQueueWithdraw, handleQueuePromote, handleQueueHoldEdit, handleQueueSaveEdit, handleQueueCancelEdit, handleQueueModeChange]);
 
     const workingHubWorkers = useWorkingHubWorkers(sessionId);
     const hasWorkingHubWorkers = workingHubWorkers.length > 0;

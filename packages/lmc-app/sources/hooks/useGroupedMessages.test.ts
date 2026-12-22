@@ -574,3 +574,55 @@ describe('useGroupedMessages', () => {
         expect(ungrouped.map((item) => item.id)).toContain('orphan-report-mail');
     });
 });
+
+describe('user attachments share their prompt bubble', () => {
+    const file = (id: string, createdAt: number, input: Record<string, unknown> = {}, meta?: Record<string, unknown>): Message => ({
+        ...namedToolMessage(id, 'file', createdAt),
+        tool: { ...namedToolMessage(id, 'file', createdAt).tool, input: { ref: `ref-${id}`, name: `${id}.png`, ...input } },
+        ...(meta ? { meta } : {}),
+    } as Message);
+    const prompt = (id: string, createdAt: number, text: string, meta?: Record<string, unknown>): Message => ({
+        kind: 'user-text', id, localId: id, createdAt, text, ...(meta ? { meta } : {}),
+    } as Message);
+    const reply = (id: string, createdAt: number): Message => ({ kind: 'agent-text', id, localId: null, createdAt, text: id });
+    /** Newest-first input, summarised as `id(attached,…)`. */
+    const shape = (messages: Message[], enabled = true) => groupMessagesForDisplay(messages, enabled).map((item) => (
+        item.type === 'message' && item.attachedFiles ? `${item.id}(${item.attachedFiles.map((f) => f.id).join(',')})` : item.id
+    ));
+
+    it.each([true, false])('merges images and files in send order (grouping=%s)', (enabled) => {
+        expect(shape([prompt('p', 5, 'look'), file('a', 4)], enabled)).toEqual(['p(a)']);
+        expect(shape([prompt('p', 5, 'look'), file('c', 4, { name: 'c.pdf' }), file('b', 3), file('a', 2), reply('old', 1)], enabled))
+            .toEqual(['p(a,b,c)', 'old']);
+    });
+
+    it('merges into attachment-only, goal and command prompts', () => {
+        expect(shape([prompt('p', 5, ''), file('a', 4)])).toEqual(['p(a)']);
+        expect(shape([prompt('p', 5, '<command-name>/review</command-name>\n<command-args>this</command-args>'), file('a', 4)])).toEqual(['p(a)']);
+        expect(shape([prompt('p', 5, 'queued', { queueKey: 'k' }), file('a', 4, {}, { queueKey: 'k' })])).toEqual(['p(a)']);
+    });
+
+    it('keeps the attached array stable while a reply streams in above it', () => {
+        const sent = [prompt('p', 5, 'x'), file('a', 4)];
+        const files = (messages: Message[]) => groupMessagesForDisplay(messages).flatMap((item) => (
+            item.type === 'message' && item.attachedFiles ? [item.attachedFiles] : []
+        ))[0];
+        expect(files([reply('streaming', 6), ...sent])).toBe(files(sent));
+    });
+
+    it('never absorbs an agent delivery', () => {
+        expect(shape([prompt('p', 5, 'thanks'), file('saved', 4, { assetId: '00000000-0000-0000-0000-000000000000' })]))
+            .toEqual(['p', 'saved']);
+        expect(shape([prompt('p', 5, 'x'), file('a', 4), file('saved', 3, { assetId: 'asset' })])).toEqual(['p(a)', 'saved']);
+    });
+
+    it('keeps separate sends apart', () => {
+        expect(shape([prompt('p', 5, 'x', { queueKey: 'k2' }), file('a', 4, {}, { queueKey: 'k1' })])).toEqual(['p', 'a']);
+        expect(shape([prompt('p', 5, 'x'), file('a', 4, {}, { queueKey: 'k1' })])).toEqual(['p', 'a']);
+        expect(shape([prompt('p', 200_000, 'x'), file('a', 4)])).toEqual(['p', 'a']);
+        expect(shape([prompt('p', 5, 'x', { actor: { id: '1', name: 'A' } }), file('a', 4, {}, { actor: { id: '2', name: 'B' } })])).toEqual(['p', 'a']);
+        expect(shape([prompt('p', 5, 'x'), reply('between', 4), file('a', 3)])).toEqual(['p', 'between', 'a']);
+        expect(shape([prompt('p', 5, '<local-command-caveat>c</local-command-caveat>'), file('a', 4)])).toEqual(['p', 'a']);
+        expect(shape([prompt('p', 5, '/compact'), file('a', 4)])).toEqual(['p', 'a']);
+    });
+});

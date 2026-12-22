@@ -45,6 +45,7 @@ export interface FeedbackRouteDeps {
 
 const CREATE_WINDOW_MS = 60 * 60 * 1000;
 const CREATE_MAX_PER_WINDOW = 20;
+const EDIT_MAX_PER_WINDOW = 60;
 const COMMENT_MAX_PER_WINDOW = 60;
 const RATE_LIMIT_MAP_MAX = 2_000;
 const SMALL_JSON_BODY_LIMIT = 64 * 1024;
@@ -52,10 +53,12 @@ const FEEDBACK_CREATE_BODY_LIMIT = 90 * 1024 * 1024; // up to 6 x 10 MiB base64 
 const MAX_BASE64_INPUT_LEN = 14_000_000; // > 10 MiB raw base64 (~13.98M chars)
 
 const createRateWindows = new Map<string, number[]>();
+const editRateWindows = new Map<string, number[]>();
 const commentRateWindows = new Map<string, number[]>();
 
 export function resetFeedbackRateLimitsForTests(): void {
     createRateWindows.clear();
+    editRateWindows.clear();
     commentRateWindows.clear();
 }
 
@@ -122,6 +125,19 @@ const createFeedbackSchema = z.object({
     }).strict()).max(MAX_FEEDBACK_ATTACHMENTS_PER_ITEM).optional().default([]),
 }).strict();
 
+const updateFeedbackSchema = z.object({
+    category: z.enum(FEEDBACK_CATEGORIES).optional(),
+    title: z.string().trim().min(2).max(120).optional(),
+    description: z.string().trim().max(4_000).optional(),
+    keepAttachmentIds: z.array(z.string().min(1).max(128)).max(MAX_FEEDBACK_ATTACHMENTS_PER_ITEM).optional(),
+    attachments: z.array(z.object({
+        mimeType: z.enum(FEEDBACK_ATTACHMENT_MIMES),
+        base64: z.string().min(8).max(MAX_BASE64_INPUT_LEN),
+    }).strict()).max(MAX_FEEDBACK_ATTACHMENTS_PER_ITEM).optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field must be provided',
+});
+
 const createCommentSchema = z.object({
     body: z.string().trim().min(1).max(2_000),
 }).strict();
@@ -180,11 +196,22 @@ function decodeAndValidateAttachments(
     return decoded;
 }
 
+function isFeedbackUnclaimed(item: FeedbackItemRecord): boolean {
+    return item.status === 'open'
+        && item.statusUpdatedAt === null
+        && item.statusUpdatedBy === null
+        && !item.adminNote
+        && !item.fixedInVersion
+        && !item.comments.some((comment) => comment.isOfficial || comment.authorAccountId !== item.authorAccountId);
+}
+
+function canEditItem(item: FeedbackItemRecord, actor: { id: string; role: AccountRole }): boolean {
+    return item.authorAccountId === actor.id && isFeedbackUnclaimed(item);
+}
+
 function canDeleteItem(item: FeedbackItemRecord, actor: { id: string; role: AccountRole }): boolean {
     if (canManageFeedback(actor.role)) return true;
-    return item.authorAccountId === actor.id
-        && item.status === 'open'
-        && !item.comments.some((comment) => comment.authorAccountId !== item.authorAccountId);
+    return item.authorAccountId === actor.id && isFeedbackUnclaimed(item);
 }
 
 function toItemView(
@@ -220,6 +247,7 @@ function toItemView(
         })),
         fixedInVersion: item.fixedInVersion,
         adminNote: item.adminNote,
+        canEdit: canEditItem(item, actor),
         canDelete: canDeleteItem(item, actor),
         createdAt: item.createdAt,
         updatedAt: item.updatedAt,
@@ -535,6 +563,109 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                 void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
             }
             return { item: toItemView(item, actor, memberMap) };
+        });
+
+        scope.patch<{ Params: { id: string } }>('/v1/lmc/feedback/:id', {
+            bodyLimit: FEEDBACK_CREATE_BODY_LIMIT,
+            onRequest: async (req, reply) => {
+                const actor = await requireAuth(req, ['web', 'device']);
+                const slot = feedbackCreateAdmission.acquire(req, reply);
+                if (!slot.ok) {
+                    throw slot.reason === 'closed'
+                        ? new AccessError(400, 'client_closed', '连接已断开')
+                        : new AccessError(503, 'feedback_busy', '当前反馈编辑繁忙，请稍后重试');
+                }
+                feedbackCreateAdmissions.set(req, { actor, release: slot.release });
+            },
+        }, async (req) => {
+            const admitted = feedbackCreateAdmissions.get(req);
+            try {
+                const actor = admitted?.actor ?? await requireAuth(req, ['web', 'device']);
+                const body = updateFeedbackSchema.parse(req.body ?? {});
+                const decodedAttachments = body.attachments ? decodeAndValidateAttachments(body.attachments) : [];
+                const memberMap = await loadMemberMap();
+                const nowMs = now();
+                assertRateLimit(editRateWindows, actor.id, nowMs, EDIT_MAX_PER_WINDOW, '反馈编辑过于频繁，请稍后再试');
+
+                const items = feedbackStore.list();
+                const item = items.find((entry) => entry.id === req.params.id);
+                if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+                if (!canEditItem(item, actor)) {
+                    throw new AccessError(403, 'forbidden', '仅可编辑本人尚未被认领处理且无他人回复的反馈');
+                }
+
+                let keptAttachments: FeedbackAttachmentRecord[] = item.attachments;
+                let removedAttachments: FeedbackAttachmentRecord[] = [];
+                if (body.keepAttachmentIds !== undefined) {
+                    const byId = new Map(item.attachments.map((att) => [att.id, att]));
+                    const keptIds = new Set<string>();
+                    const orderedKept: FeedbackAttachmentRecord[] = [];
+                    for (const rawId of body.keepAttachmentIds) {
+                        if (keptIds.has(rawId)) continue;
+                        const found = byId.get(rawId);
+                        if (!found) {
+                            throw new AccessError(400, 'invalid_attachment', '保留的截图标识无效');
+                        }
+                        keptIds.add(rawId);
+                        orderedKept.push(found);
+                    }
+                    keptAttachments = orderedKept;
+                    removedAttachments = item.attachments.filter((att) => !keptIds.has(att.id));
+                }
+
+                if (keptAttachments.length + decodedAttachments.length > MAX_FEEDBACK_ATTACHMENTS_PER_ITEM) {
+                    throw new AccessError(400, 'too_many_attachments', `最多只能上传 ${MAX_FEEDBACK_ATTACHMENTS_PER_ITEM} 张截图`);
+                }
+
+                const incomingBytes = decodedAttachments.reduce((sum, att) => sum + att.buffer.length, 0);
+                const removedBytes = removedAttachments.reduce((sum, att) => sum + att.size, 0);
+                const netDelta = Math.max(0, incomingBytes - removedBytes);
+                if (netDelta > 0 && feedbackStore.totalAttachmentBytes() + netDelta > MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES) {
+                    throw new AccessError(413, 'attachment_storage_full', '反馈截图总存储已达上限，请联系管理员清理历史反馈后再试');
+                }
+
+                const addedAttachments: FeedbackAttachmentRecord[] = [];
+                const writtenPaths: string[] = [];
+                try {
+                    if (decodedAttachments.length > 0) {
+                        const dir = feedbackStore.ensureAttachmentDir();
+                        for (const att of decodedAttachments) {
+                            const fileName = `${randomBytes(16).toString('hex')}.${att.ext}`;
+                            const targetPath = join(dir, fileName);
+                            writeFileSync(targetPath, att.buffer, { mode: 0o600, flag: 'wx' });
+                            writtenPaths.push(targetPath);
+                            addedAttachments.push({
+                                id: randomUUID(),
+                                fileName,
+                                mimeType: att.mimeType,
+                                size: att.buffer.length,
+                                createdAt: nowMs,
+                            });
+                        }
+                    }
+
+                    if (body.category !== undefined) item.category = body.category;
+                    if (body.title !== undefined) item.title = body.title;
+                    if (body.description !== undefined) item.description = body.description;
+                    if (body.keepAttachmentIds !== undefined || decodedAttachments.length > 0) {
+                        item.attachments = [...keptAttachments, ...addedAttachments];
+                    }
+                    item.updatedAt = nowMs;
+                    feedbackStore.save(items);
+                } catch (err) {
+                    for (const filePath of writtenPaths) {
+                        try { unlinkSync(filePath); } catch { /* best-effort */ }
+                    }
+                    throw err;
+                }
+
+                if (removedAttachments.length > 0) {
+                    feedbackStore.removeAttachments(removedAttachments);
+                }
+                return { item: toItemView(item, actor, memberMap) };
+            } finally {
+                admitted?.release();
+            }
         });
 
         scope.delete<{ Params: { id: string } }>('/v1/lmc/feedback/:id', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {

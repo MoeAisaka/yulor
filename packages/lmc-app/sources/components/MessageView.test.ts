@@ -27,6 +27,7 @@ vi.mock('./ChatWidthContext', () => ({ useChatMaxWidth: () => 800 }));
 vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown }: any) => React.createElement('Markdown', null, markdown) }));
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
+vi.mock('./tools/views/FileView', () => ({ BubbleAttachments: 'BubbleAttachments' }));
 vi.mock('./lmc/InlineBrowserPreviewCard', () => ({ InlineBrowserPreviewCard: 'BrowserCard', useBrowserRun: () => null }));
 vi.mock('./lmc/SmoothCollapsible', () => ({ SmoothChevron: 'Chevron', SmoothCollapsible: 'Collapsible' }));
 vi.mock('./lmc/settings/settingsPrimitives', () => ({
@@ -127,5 +128,42 @@ describe('MessageView engine turn errors', () => {
         const tree = render(ERROR, { isThinking: true });
         expect(host(tree, 'turn-error-callout')).toHaveLength(0);
         act(() => tree.unmount());
+    });
+});
+
+describe('user bubble with attachments', () => {
+    const files = [{ kind: 'tool-call', id: 'f1' }];
+    const renderPrompt = (text: string, attachedFiles?: unknown[]) => {
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, {
+                message: { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text } as any,
+                metadata: null,
+                sessionId: 's1',
+                attachedFiles: attachedFiles as any,
+            }));
+        });
+        return tree;
+    };
+
+    it('draws files above the text in one bubble with a single copy button', () => {
+        const tree = renderPrompt('look at this', files);
+        const bubbles = tree.root.findAll((node: any) => node.type === 'View' && node.props.dataSet?.lmcPromptBubble === 'true');
+        expect(bubbles).toHaveLength(1);
+        const order = bubbles[0].findAll((node: any) => node.type === 'BubbleAttachments' || node.type === 'Markdown').map((node: any) => node.type);
+        expect(order).toEqual(['BubbleAttachments', 'Markdown']);
+        expect(tree.root.findAllByType('CopyButton')).toHaveLength(1);
+        act(() => tree.unmount());
+    });
+
+    it('keeps an attachment-only send as a bubble with no text and no copy button', () => {
+        const tree = renderPrompt('', files);
+        expect(tree.root.findAllByType('BubbleAttachments')).toHaveLength(1);
+        expect(tree.root.findAllByType('Markdown')).toHaveLength(0);
+        expect(tree.root.findAllByType('CopyButton')).toHaveLength(0);
+        act(() => tree.unmount());
+        const blank = renderPrompt('');
+        expect(blank.toJSON()).toBeNull();
+        act(() => blank.unmount());
     });
 });

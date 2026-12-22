@@ -80,6 +80,8 @@ export interface FeedbackItemView {
     voteCount: number;
     votedByMe: boolean;
     commentCount: number;
+    /** The reporter may still change it. Older servers omit this. */
+    canEdit?: boolean;
     canDelete: boolean;
     statusUpdatedByName: string | null;
 }
@@ -103,6 +105,16 @@ export interface FeedbackCreateInput {
     title: string;
     description?: string;
     env?: FeedbackEnvSnapshot | null;
+    attachments?: FeedbackAttachmentInput[];
+}
+
+export interface FeedbackUpdateInput {
+    category?: FeedbackCategory;
+    title?: string;
+    description?: string;
+    /** Ids of the existing screenshots to keep; omit to keep them all. */
+    keepAttachmentIds?: string[];
+    /** New screenshots to append. */
     attachments?: FeedbackAttachmentInput[];
 }
 
@@ -152,6 +164,17 @@ export const createFeedback = (input: FeedbackCreateInput) =>
             attachments: input.attachments ?? [],
         }),
         // Screenshots (up to 6 × 10 MB as base64) need more than the default 15s on slow links.
+        signal: AbortSignal.timeout(120_000),
+    });
+
+export const updateFeedback = (id: string, input: FeedbackUpdateInput) =>
+    accountRequest<{ item: FeedbackItemView }>(itemPath(id), {
+        method: 'PATCH',
+        body: JSON.stringify({
+            ...input,
+            ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+            ...(input.description !== undefined ? { description: input.description.trim() } : {}),
+        }),
         signal: AbortSignal.timeout(120_000),
     });
 

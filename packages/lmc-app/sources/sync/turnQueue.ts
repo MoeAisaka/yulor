@@ -9,6 +9,15 @@ import { isVersionSupported } from '@/utils/versionUtils';
  */
 export type MessageIntent = 'queue' | 'steer' | 'interrupt';
 export type QueueMode = 'batch' | 'sequential';
+/** A file sent together with a waiting prompt, joined from message history. */
+export type QueuedPromptAttachment = {
+    id: string;
+    ref: string;
+    name: string;
+    size?: number;
+    isImage: boolean;
+    image?: { width: number; height: number; thumbhash?: string };
+};
 export type QueuedPrompt = {
     key: string;
     preview: string;
@@ -18,6 +27,7 @@ export type QueuedPrompt = {
     editing?: boolean;
     /** Full sender text joined from message history, never the truncated preview. */
     copyText?: string;
+    attachments?: QueuedPromptAttachment[];
 };
 
 /** The CLI publishes its queue and answers dequeue / promote. */

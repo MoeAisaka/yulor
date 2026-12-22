@@ -18,7 +18,8 @@ function extractMessageText(message: Message): string {
 
 export function extractDisplayItemSearchText(item: DisplayItem): string {
     if (item.type === 'message') {
-        return extractMessageText(item.message);
+        const files = item.attachedFiles?.map((file) => String(file.tool.input?.name ?? '')) ?? [];
+        return [extractMessageText(item.message), ...files].join('\n');
     }
     if (item.type === 'tool-group') {
         return item.messages.map((m) => extractMessageText(m)).join('\n');

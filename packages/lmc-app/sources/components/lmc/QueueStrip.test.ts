@@ -11,6 +11,7 @@ vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },
     TextInput: (props: Record<string, unknown>) => React.createElement('TextInput', props),
     View: ({ children, ...rest }: { children?: React.ReactNode } & Record<string, unknown>) => React.createElement('View', rest, children),
+    Image: (props: Record<string, unknown>) => React.createElement('Image', props),
 }));
 
 vi.mock('@expo/vector-icons', () => ({
@@ -82,6 +83,22 @@ vi.mock('./lmcColors', () => ({
     }),
 }));
 
+vi.mock('@/components/FileIcon', () => ({
+    FileIcon: (props: Record<string, unknown>) => React.createElement('FileIcon', props),
+}));
+
+vi.mock('@/components/ImagePreviewModal', () => ({
+    openImagePreview: vi.fn(),
+}));
+
+vi.mock('@/hooks/useAttachmentImage', () => ({
+    useAttachmentImage: (_sessionId: string, ref: string | undefined) => ({ uri: ref === 'ready' ? 'data:image/png;base64,AA==' : null, loading: ref !== 'ready', error: null }),
+}));
+
+vi.mock('@/utils/thumbhash', () => ({
+    thumbhashToDataUri: () => 'data:image/png;base64,HASH',
+}));
+
 vi.mock('@/sync/turnQueue', () => ({
     orphanWithdrawableAt: () => null,
 }));
@@ -90,6 +107,7 @@ import { QueueStrip, type QueueStripProps } from './QueueStrip';
 
 function makeProps(overrides: Partial<QueueStripProps> = {}): QueueStripProps {
     return {
+        sessionId: 's1',
         items: [
             {
                 key: 'k1',
@@ -607,6 +625,50 @@ describe('send feedback and canvas seam (static source guards)', () => {
             expect(tree.root.findAllByType('Ionicons').filter((n: any) => n.props.name === 'alarm-outline')).toHaveLength(0);
         } finally {
             await act(async () => tree?.unmount());
+        }
+    });
+});
+
+describe('QueueStrip attachments', () => {
+    const image = (id: string, ref: string) => ({ id, ref, name: `${id}.png`, isImage: true, image: { width: 4, height: 4, thumbhash: 'abc' } });
+    const withFiles = (attachments: ReturnType<typeof image>[], overrides: Partial<QueueStripProps> = {}) => makeProps({
+        items: [{ key: 'k1', preview: '', copyText: '', createdAt: 1000, attachments }],
+        ...overrides,
+    });
+    const hostByTestID = (renderer: ReturnType<typeof create>, testID: string) =>
+        renderer.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === testID);
+
+    it('shows at most three squares, a +N badge, and previews only a decrypted picture', async () => {
+        const { openImagePreview } = await import('@/components/ImagePreviewModal');
+        let renderer!: ReturnType<typeof create>;
+        const files = [image('a', 'ready'), image('b', 'slow'), image('c', 'slow'), image('d', 'slow'), image('e', 'slow')];
+        await act(async () => { renderer = create(React.createElement(QueueStrip, withFiles(files))); });
+
+        expect(hostByTestID(renderer, 'queue-thumb-c')).toHaveLength(1);
+        expect(hostByTestID(renderer, 'queue-thumb-d')).toHaveLength(0);
+        expect(hostByTestID(renderer, 'queue-attachment-more')[0].props.children).toBe('+2');
+        // Still decrypting: the thumbhash stands in and a click does nothing.
+        await act(async () => { hostByTestID(renderer, 'queue-thumb-b')[0].props.onPress(); });
+        expect(openImagePreview).not.toHaveBeenCalled();
+        await act(async () => { hostByTestID(renderer, 'queue-thumb-a')[0].props.onPress(); });
+        expect(openImagePreview).toHaveBeenCalledWith('data:image/png;base64,AA==', 'a.png');
+        renderer.unmount();
+    });
+
+    it('saves an emptied prompt only when files travel with it', async () => {
+        for (const [attachments, saves] of [[[image('a', 'ready')], true], [[], false]] as const) {
+            const onSaveEdit = vi.fn(async () => true);
+            const props = withFiles([...attachments], { onHoldEdit: vi.fn(async () => true), onSaveEdit, onCancelEdit: vi.fn(async () => {}) });
+            let renderer!: ReturnType<typeof create>;
+            await act(async () => { renderer = create(React.createElement(QueueStrip, props)); });
+            await act(async () => { hostByTestID(renderer, 'queue-edit-button-k1')[0].props.onPress(); });
+            expect(hostByTestID(renderer, 'queue-edit-attachments-k1')).toHaveLength(saves ? 1 : 0);
+            const save = hostByTestID(renderer, 'queue-save-button-k1')[0];
+            expect(save.props.disabled).toBe(!saves);
+            await act(async () => { save.props.onPress(); });
+            if (saves) expect(onSaveEdit).toHaveBeenCalledWith('k1', '');
+            else expect(onSaveEdit).not.toHaveBeenCalled();
+            renderer.unmount();
         }
     });
 });

@@ -30,6 +30,7 @@ import {
     stripDataUrlPrefix,
     toggleFeedbackVote,
     triageFeedback,
+    updateFeedback,
     validateFeedbackImage,
 } from './apiFeedback';
 
@@ -41,6 +42,17 @@ describe('apiFeedback contract', () => {
     });
     afterEach(() => {
         vi.unstubAllGlobals();
+    });
+
+    it('patches only the fields it was given, trimmed, with a long upload timeout', async () => {
+        const timeout = vi.spyOn(AbortSignal, 'timeout');
+        await updateFeedback('a/b', { title: '  New  ', keepAttachmentIds: [] });
+        const [path, options] = accountRequest.mock.calls[0];
+        expect(path).toBe('/v1/lmc/feedback/a%2Fb');
+        expect(options.method).toBe('PATCH');
+        expect(JSON.parse(options.body)).toEqual({ title: 'New', keepAttachmentIds: [] });
+        expect(timeout).toHaveBeenCalledWith(120_000);
+        timeout.mockRestore();
     });
 
     it('freezes the server enums', () => {

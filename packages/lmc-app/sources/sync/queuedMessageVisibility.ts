@@ -1,7 +1,8 @@
 import type { Message } from './typesMessage';
-import type { QueuedPrompt } from './turnQueue';
+import type { QueuedPrompt, QueuedPromptAttachment } from './turnQueue';
 import { compareDisplayMessages } from './messageDisplayOrder';
 import { getDuplicateQuestionTextIds, getReplayedNativeQuestionIds } from './nativeQuestions';
+import { isImageAttachmentInput } from '@/utils/lmc/isImageAttachment';
 
 // Existing Agents persist this success receipt as a generic event. The queue
 // already acknowledges acceptance by removing the item; replaying these receipts
@@ -178,6 +179,51 @@ function queueReceipts(messages: Message[]) {
     return { released, withdrawn, updated };
 }
 
+const INBOX_NOTE_MARKER = '[用户随消息发来的文件已保存到本机，可直接读取]';
+// The marker followed by its path list, whether kept on separate lines or
+// flattened onto one. A person merely quoting the marker is left alone.
+const INBOX_NOTE = /\s*\[用户随消息发来的文件已保存到本机，可直接读取\](?=\s*(?:-\s|…?\s*$))[\s\S]*$/;
+
+/** Agents append local inbox paths to a prompt for the engine; people never need them. */
+export function stripInboxNote(text: string): string {
+    const stripped = text.replace(INBOX_NOTE, '');
+    if (stripped !== text) return stripped;
+    // A short preview can cut the marker itself in half.
+    if (text.endsWith('…')) {
+        const start = text.lastIndexOf('[用户随');
+        if (start >= 0 && INBOX_NOTE_MARKER.startsWith(text.slice(start, -1))) return text.slice(0, start).trimEnd();
+    }
+    return text;
+}
+
+/** Files sent with a waiting prompt, keyed by its queue identity, oldest first. */
+function queuedAttachments(messages: Message[]): Map<string, QueuedPromptAttachment[]> {
+    const result = new Map<string, QueuedPromptAttachment[]>();
+    const seen = new Set<string>();
+    const files = messages.filter(message => message.kind === 'tool-call' && message.tool.name === 'file' && message.meta?.queueKey);
+    for (const message of files.reverse().sort((a, b) => compareDisplayMessages(b, a))) {
+        if (message.kind !== 'tool-call') continue;
+        const input = message.tool.input as { ref?: unknown; name?: unknown; size?: unknown; assetId?: unknown; image?: QueuedPromptAttachment['image'] } | null | undefined;
+        // Saved assets are deliveries from the agent, not part of a sent prompt.
+        if (!input || input.assetId || typeof input.ref !== 'string' || !input.ref) continue;
+        const key = message.meta!.queueKey!;
+        if (seen.has(`${key}\n${input.ref}`)) continue;
+        seen.add(`${key}\n${input.ref}`);
+        const name = typeof input.name === 'string' ? input.name : '';
+        const group = result.get(key) ?? [];
+        group.push({
+            id: message.id,
+            ref: input.ref,
+            name,
+            ...(typeof input.size === 'number' ? { size: input.size } : {}),
+            isImage: isImageAttachmentInput({ name, image: input.image }),
+            ...(input.image ? { image: input.image } : {}),
+        });
+        result.set(key, group);
+    }
+    return result;
+}
+
 /** The same durable identity drives the strip and transcript, even when message
  * and agentState updates arrive in either order, or a fast consumer skips the
  * waiting snapshot entirely. Never infer consumption from a missing queue row.
@@ -217,7 +263,16 @@ export function pendingQueuePrompts(messages: Message[], queue?: readonly Queued
         const preview = (message.displayText ?? message.text).replace(/\s+/g, ' ').trim();
         items.set(key, { key, preview: preview.length > 120 ? preview.slice(0, 119) + '…' : preview, createdAt: message.createdAt, awaitingAgent: true, copyText: fullText.get(key) });
     }
-    return [...items.values()];
+    const attachments = queuedAttachments(messages);
+    return [...items.values()].map((item) => {
+        const files = attachments.get(item.key);
+        return {
+            ...item,
+            preview: stripInboxNote(item.preview),
+            ...(item.copyText !== undefined ? { copyText: stripInboxNote(item.copyText) } : {}),
+            ...(files ? { attachments: files } : {}),
+        };
+    });
 }
 
 function isLater(a: Message, b: Message): boolean {

@@ -523,6 +523,7 @@ const ChatListInternal = React.memo((props: {
                 metadata={props.metadata}
                 sessionId={props.sessionId}
                 copyText={agentCopyTextByMessageId.get(item.message.id)}
+                attachedFiles={item.attachedFiles}
             />
         );
     }, [agentCopyTextByMessageId, props.metadata, props.sessionId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);

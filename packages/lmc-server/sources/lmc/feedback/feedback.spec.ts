@@ -654,4 +654,152 @@ describe('feedback board store and Fastify routes', () => {
             await app.close();
         }
     });
+
+    it('lets the reporter edit and withdraw an unclaimed feedback item (including screenshots), and locks both once claimed or replied to', async () => {
+        const app = buildApp();
+        try {
+            const createRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: {
+                    category: 'ux',
+                    title: 'Initial feedback title',
+                    description: 'Initial details',
+                    attachments: [
+                        { mimeType: 'image/png', base64: VALID_PNG.toString('base64') },
+                        { mimeType: 'image/webp', base64: VALID_WEBP.toString('base64') },
+                    ],
+                },
+            });
+            expect(createRes.statusCode).toBe(201);
+            const created = createRes.json().item;
+            expect(created.canEdit).toBe(true);
+            expect(created.canDelete).toBe(true);
+            const [att1, att2] = created.attachments;
+
+            // Other member and even admin cannot edit someone else's feedback via reporter PATCH /:id.
+            for (const token of ['member-b-web', 'admin-web', 'coadmin-web', 'member-a-session']) {
+                const denied = await app.inject({
+                    method: 'PATCH',
+                    url: `/v1/lmc/feedback/${created.id}`,
+                    headers: { authorization: `Bearer ${token}`, origin: ORIGIN },
+                    payload: { title: 'Hijacked title' },
+                });
+                expect(denied.statusCode, token).toBe(403);
+            }
+
+            // Reporter edits category, title, description, drops att1, keeps att2, and appends a JPEG.
+            clock += 5_000;
+            const editRes = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: {
+                    category: 'bug',
+                    title: 'Updated feedback title',
+                    description: 'Updated details with repro steps',
+                    keepAttachmentIds: [att2.id],
+                    attachments: [{ mimeType: 'image/jpeg', base64: VALID_JPEG.toString('base64') }],
+                },
+            });
+            expect(editRes.statusCode).toBe(200);
+            const edited = editRes.json().item;
+            expect(edited.category).toBe('bug');
+            expect(edited.title).toBe('Updated feedback title');
+            expect(edited.description).toBe('Updated details with repro steps');
+            expect(edited.canEdit).toBe(true);
+            expect(edited.attachments).toHaveLength(2);
+            expect(edited.attachments[0].id).toBe(att2.id);
+            expect(edited.attachments[1].mimeType).toBe('image/jpeg');
+            // Removed attachment file is cleaned from disk; kept and newly added files exist.
+            const filesDir = join(tempDir, 'lmc-feedback-attachments');
+            expect(existsSync(join(filesDir, att1.fileName))).toBe(false);
+            expect(existsSync(join(filesDir, att2.fileName))).toBe(true);
+            expect(existsSync(join(filesDir, edited.attachments[1].fileName))).toBe(true);
+
+            // Unknown attachment ID or exceeding max 6 attachments is rejected with 400.
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { keepAttachmentIds: ['nonexistent-att-id'] },
+            })).statusCode).toBe(400);
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: {
+                    attachments: Array.from({ length: 5 }, () => ({ mimeType: 'image/png', base64: VALID_PNG.toString('base64') })),
+                },
+            })).statusCode).toBe(400);
+
+            // Reporter's own follow-up comment still keeps it unclaimed (canEdit & canDelete stay true).
+            const selfComment = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${created.id}/comments`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { body: 'Adding one more note' },
+            });
+            expect(selfComment.statusCode).toBe(201);
+            expect(selfComment.json().item.canEdit).toBe(true);
+            expect(selfComment.json().item.canDelete).toBe(true);
+
+            // Once triaged (admin sets note or claims status), both edit and reporter withdraw lock immediately.
+            const triageRes = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}/triage`,
+                headers: { authorization: 'Bearer coadmin-web', origin: ORIGIN },
+                payload: { status: 'confirmed', adminNote: '已认领处理' },
+            });
+            expect(triageRes.statusCode).toBe(200);
+
+            const listAsReporter = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?mine=1',
+                headers: { authorization: 'Bearer member-a-web' },
+            });
+            expect(listAsReporter.json().items[0]).toMatchObject({ id: created.id, canEdit: false, canDelete: false });
+
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { title: 'Too late edit' },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${created.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+            })).statusCode).toBe(403);
+
+            // Second fresh item: admin adds only adminNote while keeping status open -> still treated as claimed & locked.
+            const secondRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { category: 'feature', title: 'Second unclaimed item' },
+            });
+            const secondId = secondRes.json().item.id as string;
+            await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${secondId}/triage`,
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { adminNote: '正在看' },
+            });
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${secondId}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { title: 'Blocked by adminNote' },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${secondId}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+            })).statusCode).toBe(403);
+        } finally {
+            await app.close();
+        }
+    });
 });

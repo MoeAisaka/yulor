@@ -1,5 +1,9 @@
 import * as React from 'react';
-import { Message } from '@/sync/typesMessage';
+import { Message, ToolCallMessage, UserTextMessage } from '@/sync/typesMessage';
+import { isHandoffDelivery } from '@/sync/engineHandoff';
+import { isEngineSwitchRequest } from '@/sync/engineSwitchProgress';
+import { isMailDelivery } from '@/sync/orchestrationTasks';
+import { isUserSlashCommandEcho, parseLocalCommandMessage } from '@/components/parseLocalCommandMessage';
 import { knownTools } from '@/components/tools/knownTools';
 import { getToolSummaryCategory, isInteractiveQuestionToolName } from '@/utils/toolDisplay';
 import { buildBrowserRunIndex, isBrowserRunMessage } from '@/utils/lmc/browserToolRuns';
@@ -12,6 +16,8 @@ export type TextItem = {
     type: 'message';
     id: string;
     message: Message;
+    /** Files the user sent with this prompt, in send order; drawn inside its bubble. */
+    attachedFiles?: ToolCallMessage[];
 };
 
 export type ToolGroupItem = {
@@ -71,9 +77,9 @@ export function groupMessagesForDisplay(
 ): DisplayItem[] {
     const absorbedMessageIds = options.absorbedMessageIds ?? collectAbsorbedMessageIds(messages);
     if (!enabled) {
-        return messages
+        return mergeUserAttachments(messages
             .filter((msg) => !absorbedMessageIds.has(msg.id))
-            .map((msg) => ({ type: 'message', id: msg.id, message: msg } as TextItem));
+            .map((msg) => ({ type: 'message', id: msg.id, message: msg } as TextItem)));
     }
 
     const collapseCurrentTurn = options.collapseCurrentTurn ?? true;
@@ -150,6 +156,73 @@ export function groupMessagesForDisplay(
         result.push({ type: 'message', id: msg.id, message: msg });
     }
 
+    return mergeUserAttachments(result);
+}
+
+/** One send stamps its files and text within moments of each other. */
+const ATTACHMENT_MERGE_WINDOW_MS = 120_000;
+
+/** A file the user sent. Deliveries from the agent carry an `assetId` and stay on their own. */
+export function isUserSentFileAttachment(msg: Message): msg is ToolCallMessage {
+    if (msg.kind !== 'tool-call' || msg.tool.name !== 'file') return false;
+    const input = msg.tool.input as { ref?: unknown; name?: unknown; assetId?: unknown } | null | undefined;
+    return !!input && typeof input.ref === 'string' && input.ref.length > 0
+        && typeof input.name === 'string' && input.assetId == null;
+}
+
+/** Whether this prompt is drawn as the user's own bubble, so files can live inside it. */
+function canHostAttachments(msg: Message): msg is UserTextMessage {
+    if (msg.kind !== 'user-text') return false;
+    const { text, displayText, localId } = msg;
+    if (isEngineSwitchRequest(text) || isMailDelivery(text)) return false;
+    if (isHandoffDelivery(text, localId != null, displayText)) return false;
+    // A raw slash-command echo may be hidden altogether; never hide files with it.
+    if (isUserSlashCommandEcho(text, localId != null)) return false;
+    const kind = parseLocalCommandMessage(displayText || text).kind;
+    return kind !== 'caveat' && kind !== 'goal-confirmation';
+}
+
+function isSentWith(file: ToolCallMessage, host: UserTextMessage): boolean {
+    // Both halves of one send carry the same queue identity, or neither does.
+    if (file.meta?.queueKey !== host.meta?.queueKey) return false;
+    const fileActor = file.meta?.actor?.id;
+    const hostActor = host.meta?.actor?.id;
+    if (fileActor && hostActor && fileActor !== hostActor) return false;
+    return Math.abs(host.createdAt - file.createdAt) <= ATTACHMENT_MERGE_WINDOW_MS;
+}
+
+// Regrouping happens on every message change. Handing back the same array keeps
+// an unchanged bubble's memoised row from re-rendering while a reply streams.
+const attachedFilesByHost = new WeakMap<Message, ToolCallMessage[]>();
+
+function stableAttachedFiles(host: Message, files: ToolCallMessage[]): ToolCallMessage[] {
+    const previous = attachedFilesByHost.get(host);
+    if (previous && previous.length === files.length && previous.every((file, index) => file === files[index])) return previous;
+    attachedFilesByHost.set(host, files);
+    return files;
+}
+
+/**
+ * Items are newest-first, so a prompt's files directly follow it. Purely a
+ * display projection: stored messages keep their identities.
+ */
+function mergeUserAttachments(items: DisplayItem[]): DisplayItem[] {
+    const result: DisplayItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type !== 'message' || !canHostAttachments(item.message)) {
+            result.push(item);
+            continue;
+        }
+        const files: ToolCallMessage[] = [];
+        while (i + 1 < items.length) {
+            const next = items[i + 1];
+            if (next.type !== 'message' || !isUserSentFileAttachment(next.message) || !isSentWith(next.message, item.message)) break;
+            files.push(next.message);
+            i++;
+        }
+        result.push(files.length > 0 ? { ...item, attachedFiles: stableAttachedFiles(item.message, files.reverse()) } : item);
+    }
     return result;
 }
 

@@ -43,6 +43,7 @@ import {
     stripDataUrlPrefix,
     toggleFeedbackVote,
     triageFeedback,
+    updateFeedback,
     validateFeedbackImage,
     type FeedbackAttachmentView,
     type FeedbackCategory,
@@ -98,7 +99,7 @@ export const feedbackRelativeTime = (ts: number | string | null | undefined): st
     return Number.isFinite(at) ? formatRelativeShort(at, Date.now()) : '';
 };
 
-type PaneView = 'list' | 'detail' | 'compose';
+type PaneView = 'list' | 'detail' | 'compose' | 'edit';
 type PaneDir = 'left' | 'right';
 
 /** Web only: the pane slides in from `dir`, or settles upward without one. */
@@ -149,6 +150,9 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
         return () => { cancelled = true; };
     }, [filter, category, sort, debouncedSearch, reloadNonce]);
 
+    // A snapshot, so the form survives a list reload underneath it.
+    const [editing, setEditing] = React.useState<FeedbackItemView | null>(null);
+
     const items = data?.items ?? [];
     const selected = React.useMemo(() => items.find((item) => item.id === selectedId) ?? null, [items, selectedId]);
     const canManage = data?.viewer.canManage === true;
@@ -188,6 +192,20 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
         setView('list', 'left');
     }, [setView]);
 
+    const startEdit = React.useCallback((item: FeedbackItemView) => {
+        setEditing(item);
+        setView('edit', 'right');
+    }, [setView]);
+
+    const onSaved = React.useCallback((item: FeedbackItemView) => {
+        replaceItem(item);
+        setSelectedId(item.id);
+        setView('detail', 'left');
+    }, [replaceItem, setView]);
+
+    // The server refused a change: someone picked the item up meanwhile.
+    const reload = React.useCallback(() => setReloadNonce((n) => n + 1), []);
+
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
         if (next > 0) setMeasuredWidth(next);
@@ -221,9 +239,20 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
         />
     );
 
-    const composer = <FeedbackComposer onCreated={onCreated} onCancel={() => setView(selected ? 'detail' : 'list', 'left')} />;
+    const editTarget = view === 'edit' ? editing : null;
+    const composing = view === 'compose' || editTarget !== null;
+    const composer = (
+        <FeedbackComposer
+            key={editTarget ? `edit:${editTarget.id}` : 'new'}
+            editing={editTarget}
+            onCreated={onCreated}
+            onSaved={onSaved}
+            onStale={reload}
+            onCancel={() => setView(selected ? 'detail' : 'list', 'left')}
+        />
+    );
     const detail = selected
-        ? <FeedbackDetail key={selected.id} item={selected} canManage={canManage} onVote={vote} onUpdated={replaceItem} onDeleted={onDeleted} />
+        ? <FeedbackDetail key={selected.id} item={selected} viewerAccountId={data?.viewer.accountId ?? null} canManage={canManage} onVote={vote} onEdit={startEdit} onUpdated={replaceItem} onDeleted={onDeleted} onStale={reload} />
         : null;
 
     if (wide) {
@@ -235,12 +264,12 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
                     <View style={styles.detailPane}>
                         {/* Keyed by what it shows, so each newly picked item settles in; the first hint just appears. */}
                         <View
-                            key={view === 'compose' ? 'compose' : selected ? `item:${selected.id}` : 'empty'}
+                            key={composing ? view : selected ? `item:${selected.id}` : 'empty'}
                             testID="feedback-split-panel"
                             style={styles.flex}
                             {...(dir ? panelMotion() : {})}
                         >
-                            {view === 'compose' ? composer : detail ?? (
+                            {composing ? composer : detail ?? (
                                 <View style={styles.placeholder}>
                                     <Ionicons name="chatbox-ellipses-outline" size={28} color={theme.colors.textSecondary} />
                                     <Text style={styles.placeholderText}>{t('lmc.feedback.selectHint')}</Text>
@@ -269,7 +298,7 @@ export const FeedbackPanel = React.memo(function FeedbackPanel() {
                             <Text style={styles.backText}>{t('lmc.feedback.back')}</Text>
                         </Pressable>
                     </View>
-                    {stacked === 'compose' ? composer : detail}
+                    {composing ? composer : detail}
                 </View>
             )}
         </View>
@@ -784,12 +813,15 @@ function AttachmentThumb({ attachment }: { attachment: FeedbackAttachmentView })
     );
 }
 
-function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
+function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUpdated, onDeleted, onStale }: {
     item: FeedbackItemView;
+    viewerAccountId: string | null;
     canManage: boolean;
     onVote: (item: FeedbackItemView) => void;
+    onEdit: (item: FeedbackItemView) => void;
     onUpdated: (item: FeedbackItemView) => void;
     onDeleted: (id: string) => void;
+    onStale: () => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -819,24 +851,36 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
         }
     };
 
+    // Taking back your own untouched report reads differently from removing one.
+    const withdrawing = item.canDelete && item.status === 'open' && item.authorAccountId === viewerAccountId;
+    const deleteLabel = withdrawing ? t('lmc.feedback.withdrawItem') : t('lmc.feedback.deleteItem');
+    // Confirmed in place: on Web a confirm modal would unmount the dialog holding this view.
+    const [removal, setRemoval] = React.useState<'idle' | 'confirming' | 'removing'>('idle');
+    const [removalError, setRemovalError] = React.useState<string | null>(null);
+    const scrollRef = React.useRef<ScrollView>(null);
     const remove = async () => {
-        const ok = await Modal.confirm(t('lmc.feedback.deleteConfirmTitle'), t('lmc.feedback.deleteConfirmBody'), {
-            cancelText: t('common.cancel'),
-            confirmText: t('lmc.feedback.deleteItem'),
-            destructive: true,
-        });
-        if (!ok) return;
+        setRemoval('removing');
+        setRemovalError(null);
         try {
             await deleteFeedback(item.id);
             onDeleted(item.id);
             refreshOpenFeedbackCountIfWatched();
         } catch (error) {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('lmc.feedback.actionFailed'));
+            if ((error as { status?: number })?.status === 403) onStale();
+            setRemoval('idle');
+            setRemovalError(error instanceof Error ? error.message : t('lmc.feedback.actionFailed'));
         }
     };
 
     return (
-        <ScrollView testID="feedback-detail" style={styles.flex} contentContainerStyle={styles.detailContent}>
+        <ScrollView
+            ref={scrollRef}
+            testID="feedback-detail"
+            style={styles.flex}
+            contentContainerStyle={styles.detailContent}
+            // The confirmation opens at the very bottom; bring it into view.
+            onContentSizeChange={removal === 'confirming' ? () => scrollRef.current?.scrollToEnd({ animated: true }) : undefined}
+        >
             <View style={styles.cardTags}>
                 <CategoryTag category={item.category} />
                 <StatusPill status={item.status} />
@@ -904,11 +948,35 @@ function FeedbackDetail({ item, canManage, onVote, onUpdated, onDeleted }: {
                     <Text style={styles.secondaryButtonText}>{t('lmc.feedback.sendComment')}</Text>
                 </Pressable>
             </View>
-            {item.canDelete ? (
-                <Pressable testID="feedback-delete" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.deleteItem')} onPress={remove} style={styles.deleteButton}>
-                    <Ionicons name="trash-outline" size={14} color={theme.colors.textDestructive} />
-                    <Text style={[styles.secondaryButtonText, { color: theme.colors.textDestructive }]}>{t('lmc.feedback.deleteItem')}</Text>
-                </Pressable>
+            {removalError ? <Text testID="feedback-delete-error" style={[styles.metaText, { color: theme.colors.textDestructive }]}>{removalError}</Text> : null}
+            {removal !== 'idle' && item.canDelete ? (
+                <View testID="feedback-delete-confirm" style={[styles.callout, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
+                    <Text style={styles.sectionTitle}>{withdrawing ? t('lmc.feedback.withdrawConfirmTitle') : t('lmc.feedback.deleteConfirmTitle')}</Text>
+                    <Text style={styles.metaText}>{withdrawing ? t('lmc.feedback.withdrawConfirmBody') : t('lmc.feedback.deleteConfirmBody')}</Text>
+                    <View style={styles.composerActions}>
+                        <Pressable testID="feedback-delete-cancel" accessibilityRole="button" accessibilityLabel={t('common.cancel')} disabled={removal === 'removing'} onPress={() => setRemoval('idle')} style={[styles.secondaryButton, { borderColor: colors.border }]}>
+                            <Text style={styles.secondaryButtonText}>{t('common.cancel')}</Text>
+                        </Pressable>
+                        <Pressable testID="feedback-delete-submit" accessibilityRole="button" accessibilityLabel={deleteLabel} accessibilityState={{ busy: removal === 'removing' }} disabled={removal === 'removing'} onPress={remove} style={[styles.secondaryButton, { borderColor: theme.colors.textDestructive, opacity: removal === 'removing' ? 0.5 : 1 }]}>
+                            <Text style={[styles.secondaryButtonText, { color: theme.colors.textDestructive }]}>{deleteLabel}</Text>
+                        </Pressable>
+                    </View>
+                </View>
+            ) : item.canEdit === true || item.canDelete ? (
+                <View style={styles.itemActions}>
+                    {item.canEdit === true ? (
+                        <Pressable testID="feedback-edit" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.editItem')} onPress={() => onEdit(item)} style={[styles.secondaryButton, styles.editButton, { borderColor: colors.border }]}>
+                            <Ionicons name="create-outline" size={14} color={theme.colors.text} />
+                            <Text style={styles.secondaryButtonText}>{t('lmc.feedback.editItem')}</Text>
+                        </Pressable>
+                    ) : null}
+                    {item.canDelete ? (
+                        <Pressable testID="feedback-delete" accessibilityRole="button" accessibilityLabel={deleteLabel} onPress={() => { setRemovalError(null); setRemoval('confirming'); }} style={styles.deleteButton}>
+                            <Ionicons name="trash-outline" size={14} color={theme.colors.textDestructive} />
+                            <Text style={[styles.secondaryButtonText, { color: theme.colors.textDestructive }]}>{deleteLabel}</Text>
+                        </Pressable>
+                    ) : null}
+                </View>
             ) : null}
         </ScrollView>
     );
@@ -991,13 +1059,43 @@ function readFileAsDataUrl(file: Blob): Promise<string> {
 
 let draftImageSeq = 0;
 
-export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: FeedbackItemView) => void; onCancel: () => void }) {
+/** A screenshot already on the server, shown while editing until removed. */
+function KeptAttachment({ attachment, onRemove }: { attachment: FeedbackAttachmentView; onRemove: () => void }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    return (
+        <View style={styles.keptThumb}>
+            <AttachmentThumb attachment={attachment} />
+            <Pressable
+                testID={`feedback-remove-attachment-${attachment.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={t('lmc.feedback.removeImage')}
+                onPress={onRemove}
+                style={[styles.thumbRemove, { backgroundColor: theme.colors.surface, borderColor: colors.border }]}
+            >
+                <Ionicons name="close" size={12} color={theme.colors.text} />
+            </Pressable>
+        </View>
+    );
+}
+
+export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, onCancel }: {
+    /** When set, the form changes this item instead of filing a new one. */
+    editing?: FeedbackItemView | null;
+    onCreated: (item: FeedbackItemView) => void;
+    onSaved?: (item: FeedbackItemView) => void;
+    onStale?: () => void;
+    onCancel: () => void;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { width, height } = useWindowDimensions();
-    const [category, setCategory] = React.useState<FeedbackCategory>('ux');
-    const [title, setTitle] = React.useState('');
-    const [description, setDescription] = React.useState('');
+    const [category, setCategory] = React.useState<FeedbackCategory>(editing?.category ?? 'ux');
+    const [title, setTitle] = React.useState(editing?.title ?? '');
+    const [description, setDescription] = React.useState(editing?.description ?? '');
+    const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);
+    const keptRef = React.useRef(kept);
+    keptRef.current = kept;
     const [images, setImages] = React.useState<DraftImage[]>([]);
     const [includeEnv, setIncludeEnv] = React.useState(true);
     const [submitting, setSubmitting] = React.useState(false);
@@ -1016,7 +1114,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
     }), [theme.dark, width, height]);
 
     const addFiles = React.useCallback(async (files: Array<Blob & { type: string; size: number }>) => {
-        let count = imagesRef.current.length;
+        let count = keptRef.current.length + imagesRef.current.length;
         for (const file of files) {
             const rejection = validateFeedbackImage(file, count);
             if (rejection) {
@@ -1031,7 +1129,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                 const dataUrl = await readFileAsDataUrl(file);
                 draftImageSeq += 1;
                 const next: DraftImage = { id: `draft-${draftImageSeq}`, mimeType: file.type as FeedbackImageType, base64: stripDataUrlPrefix(dataUrl), dataUrl, size: file.size };
-                setImages((prev) => prev.length >= FEEDBACK_MAX_IMAGES ? prev : [...prev, next]);
+                setImages((prev) => keptRef.current.length + prev.length >= FEEDBACK_MAX_IMAGES ? prev : [...prev, next]);
             } catch {
                 count -= 1;
                 setNotice(t('lmc.feedback.imageWrongType'));
@@ -1076,18 +1174,36 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
         }
         setSubmitting(true);
         setNotice(null);
+        const attachments = images.map((image) => ({ mimeType: image.mimeType, base64: image.base64 }));
         try {
-            const result = await createFeedback({
-                category,
-                title,
-                description,
-                env: includeEnv ? env : null,
-                attachments: images.map((image) => ({ mimeType: image.mimeType, base64: image.base64 })),
-            });
-            onCreated(result.item);
-            refreshOpenFeedbackCountIfWatched();
+            if (editing) {
+                const result = await updateFeedback(editing.id, {
+                    category,
+                    title,
+                    description,
+                    keepAttachmentIds: kept.map((attachment) => attachment.id),
+                    attachments,
+                });
+                onSaved?.(result.item);
+            } else {
+                const result = await createFeedback({
+                    category,
+                    title,
+                    description,
+                    env: includeEnv ? env : null,
+                    attachments,
+                });
+                onCreated(result.item);
+                refreshOpenFeedbackCountIfWatched();
+            }
         } catch (error) {
-            setNotice(error instanceof Error && error.message ? error.message : t('lmc.feedback.submitFailed'));
+            // The draft stays put either way; only the explanation differs.
+            if (editing && (error as { status?: number })?.status === 403) {
+                setNotice(t('lmc.feedback.editLocked'));
+                onStale?.();
+            } else {
+                setNotice(error instanceof Error && error.message ? error.message : t('lmc.feedback.submitFailed'));
+            }
         } finally {
             setSubmitting(false);
         }
@@ -1096,7 +1212,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
     return (
         <ScrollView testID="feedback-composer" style={styles.flex} contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled">
             <View ref={rootRef} style={styles.composerBody}>
-                <Text style={styles.detailTitle}>{t('lmc.feedback.composerTitle')}</Text>
+                <Text style={styles.detailTitle}>{editing ? t('lmc.feedback.editTitle') : t('lmc.feedback.composerTitle')}</Text>
                 <View style={styles.tabsWrap}>
                     {FEEDBACK_CATEGORIES.map((key) => (
                         <Chip key={key} testID={`feedback-composer-category-${key}`} label={tk(CATEGORY_LABEL[key])} active={category === key} onPress={() => setCategory(key)} />
@@ -1122,6 +1238,9 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                     style={[styles.input, styles.descriptionInput, { color: theme.colors.text, borderColor: colors.border }]}
                 />
                 <View style={styles.thumbRow}>
+                    {kept.map((attachment) => (
+                        <KeptAttachment key={attachment.id} attachment={attachment} onRemove={() => setKept((prev) => prev.filter((row) => row.id !== attachment.id))} />
+                    ))}
                     {images.map((image) => (
                         <View key={image.id} {...ITEM_ENTER} style={[styles.thumb, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
                             <Pressable accessibilityRole="imagebutton" accessibilityLabel={t('lmc.feedback.openScreenshot')} onPress={() => openImagePreview(image.dataUrl, t('lmc.feedback.openScreenshot'))} style={styles.thumbPress}>
@@ -1138,7 +1257,7 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                             </Pressable>
                         </View>
                     ))}
-                    {Platform.OS === 'web' && images.length < FEEDBACK_MAX_IMAGES ? (
+                    {Platform.OS === 'web' && kept.length + images.length < FEEDBACK_MAX_IMAGES ? (
                         <Pressable testID="feedback-add-image" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.addImage')} onPress={pickFiles} style={[styles.thumb, styles.thumbAdd, { borderColor: colors.border }]}>
                             <Ionicons name="image-outline" size={18} color={theme.colors.textSecondary} />
                             <Text style={styles.metaText}>{t('lmc.feedback.addImage')}</Text>
@@ -1146,20 +1265,24 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                     ) : null}
                 </View>
                 <Text style={styles.metaText}>{t('lmc.feedback.imageHint', { max: FEEDBACK_MAX_IMAGES })}</Text>
-                <Pressable
-                    testID="feedback-include-env"
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: includeEnv }}
-                    accessibilityLabel={t('lmc.feedback.includeEnv')}
-                    onPress={() => setIncludeEnv((v) => !v)}
-                    style={styles.envToggle}
-                >
-                    <Ionicons name={includeEnv ? 'checkbox' : 'square-outline'} size={16} color={theme.colors.textSecondary} />
-                    <Text numberOfLines={2} style={[styles.metaText, styles.flexShrink]}>
-                        {includeEnv ? `${t('lmc.feedback.includeEnv')} · ${formatFeedbackEnv(env)}` : t('lmc.feedback.includeEnv')}
-                    </Text>
-                </Pressable>
-                <Text style={styles.metaText}>{t('lmc.feedback.envPrivacy')}</Text>
+                {editing ? null : (
+                    <>
+                    <Pressable
+                        testID="feedback-include-env"
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: includeEnv }}
+                        accessibilityLabel={t('lmc.feedback.includeEnv')}
+                        onPress={() => setIncludeEnv((v) => !v)}
+                        style={styles.envToggle}
+                    >
+                        <Ionicons name={includeEnv ? 'checkbox' : 'square-outline'} size={16} color={theme.colors.textSecondary} />
+                        <Text numberOfLines={2} style={[styles.metaText, styles.flexShrink]}>
+                            {includeEnv ? `${t('lmc.feedback.includeEnv')} · ${formatFeedbackEnv(env)}` : t('lmc.feedback.includeEnv')}
+                        </Text>
+                    </Pressable>
+                    <Text style={styles.metaText}>{t('lmc.feedback.envPrivacy')}</Text>
+                    </>
+                )}
                 {notice ? <Text testID="feedback-composer-notice" style={[styles.metaText, { color: theme.colors.textDestructive }]}>{notice}</Text> : null}
                 <View style={styles.composerActions}>
                     <Pressable testID="feedback-cancel" accessibilityRole="button" accessibilityLabel={t('common.cancel')} onPress={onCancel} style={[styles.secondaryButton, { borderColor: colors.border }]}>
@@ -1168,8 +1291,8 @@ export function FeedbackComposer({ onCreated, onCancel }: { onCreated: (item: Fe
                     <FeedbackCta
                         testID="feedback-submit"
                         icon="paper-plane"
-                        label={submitting ? t('lmc.feedback.submitting') : t('lmc.feedback.submit')}
-                        accessibilityLabel={t('lmc.feedback.submit')}
+                        label={submitting ? t('lmc.feedback.submitting') : editing ? t('lmc.feedback.saveChanges') : t('lmc.feedback.submit')}
+                        accessibilityLabel={editing ? t('lmc.feedback.saveChanges') : t('lmc.feedback.submit')}
                         disabled={submitting}
                         dimmed={submitting || !titleValid}
                         onPress={submit}
@@ -1248,7 +1371,10 @@ const styles = StyleSheet.create((theme) => ({
     input: { minHeight: 36, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14 },
     commentInput: { minHeight: 64, textAlignVertical: 'top' },
     descriptionInput: { minHeight: 120, textAlignVertical: 'top' },
-    deleteButton: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 32, paddingVertical: 6, paddingHorizontal: 8, marginLeft: -8, borderRadius: 8 },
+    deleteButton: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 32, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
+    itemActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16 },
+    editButton: { flexDirection: 'row', gap: 6 },
+    keptThumb: { position: 'relative' },
     triage: { padding: 12, borderRadius: 10, borderWidth: 1, gap: 8 },
     composerBody: { gap: 12 },
     envToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28, borderRadius: 6 },

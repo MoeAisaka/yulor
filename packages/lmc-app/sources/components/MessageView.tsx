@@ -12,6 +12,7 @@ import { t, getDateLocale } from '@/text';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { ToolView } from "./tools/ToolView";
+import { BubbleAttachments } from './tools/views/FileView';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { isAbortedByUserEventMessage } from '@/utils/stoppedByUserNotice';
 import { AgentEvent } from "@/sync/typesRaw";
@@ -73,6 +74,8 @@ export const MessageView = React.memo((props: {
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
   copyText?: string;
+  /** Files sent with this user prompt, drawn inside its bubble. */
+  attachedFiles?: ToolCallMessage[];
   /** Already inside a transcript column, such as a turn timeline. */
   withinChatColumn?: boolean;
 }) => {
@@ -80,9 +83,10 @@ export const MessageView = React.memo((props: {
   const animateEntry = React.useRef(Date.now() - props.message.createdAt < 10_000).current;
   // Attachment-only sends emit an empty trailing user-text trigger so the agent
   // receives the turn; skip rendering the outer container so no blank bubble or
-  // stray vertical padding appears below the file/image card.
+  // stray vertical padding appears, unless the files are drawn on it.
   if (
     props.message.kind === 'user-text'
+    && !props.attachedFiles?.length
     && !isEngineSwitchRequest(props.message.text)
     && !isMailDelivery(props.message.text)
     && isBlankUserText(props.message.text, props.message.displayText)
@@ -102,6 +106,7 @@ export const MessageView = React.memo((props: {
           sessionId={props.sessionId}
           getMessageById={props.getMessageById}
           copyText={props.copyText}
+          attachedFiles={props.attachedFiles}
         />
       </View>
     </View>
@@ -115,6 +120,7 @@ function RenderBlock(props: {
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
   copyText?: string;
+  attachedFiles?: ToolCallMessage[];
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -123,6 +129,7 @@ function RenderBlock(props: {
           message={props.message}
           metadata={props.metadata}
           sessionId={props.sessionId}
+          attachedFiles={props.attachedFiles}
         />
       );
 
@@ -152,6 +159,7 @@ function UserTextBlock(props: {
   message: UserTextMessage;
   metadata: Metadata | null;
   sessionId: string;
+  attachedFiles?: ToolCallMessage[];
 }) {
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title, { source: 'option' });
@@ -208,11 +216,16 @@ function UserTextBlock(props: {
   if (parsed.kind === 'goal-confirmation') {
     return null;
   }
+  const hasFiles = Boolean(props.attachedFiles?.length);
+  const attachments = hasFiles
+    ? <BubbleAttachments sessionId={props.sessionId} files={props.attachedFiles!} />
+    : null;
   if (parsed.kind === 'goal-run') {
     return (
       <View style={styles.userMessageContainer}>
         <LongPressCopyable style={styles.userCopyTarget} text={parsed.goal}>
           <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true'}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, styles.goalMessageBubble]}>
+            {attachments ? <View style={styles.bubbleAttachmentsAboveText}>{attachments}</View> : null}
             <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.goal} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
           </View>
           <View style={styles.goalSentRow}>
@@ -229,9 +242,10 @@ function UserTextBlock(props: {
     return (
       <View style={styles.userMessageContainer}>
         <LongPressCopyable style={styles.userCopyTarget} text={commandText}>
-          {parsed.args ? (
+          {parsed.args || attachments ? (
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true'}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, styles.commandMessageBubble]}>
-              <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.args} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
+              {attachments ? <View style={parsed.args ? styles.bubbleAttachmentsAboveText : undefined}>{attachments}</View> : null}
+              {parsed.args ? <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.args} onOptionPress={handleOptionPress} sessionId={props.sessionId} /> : null}
             </View>
           ) : null}
           <View {...(Platform.OS === 'web' ? {dataSet: {lmcPromptBubble: 'true'}} : {})} style={[styles.commandChip, styles.userMessageBubbleSolid, bubbleStyle]}>
@@ -243,21 +257,28 @@ function UserTextBlock(props: {
     );
   }
 
-  if (parsed.kind === 'text' && parsed.text.trim().length === 0) {
+  const hasText = parsed.text.trim().length > 0;
+  if (!hasText && !hasFiles) {
     return null;
   }
+  const bubble = (
+    <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, hasFiles && styles.userMessageBubbleWithFiles]}>
+      {attachments ? <View style={hasText ? styles.bubbleAttachmentsAboveText : undefined}>{attachments}</View> : null}
+      {hasText ? <View style={hasFiles ? styles.bubbleTextUnderFiles : undefined}>
+        <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.text} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
+      </View> : null}
+    </View>
+  );
 
   return (
     <View style={styles.userMessageContainer}>
       {props.message.meta?.actor && <Text style={{ color: theme.colors.textSecondary, fontSize: 12, marginBottom: 6 }}>{props.message.meta.actor.name}</Text>}
       {/* Native long-press remains available; the visible button also works in
           phone browsers, where the OS can swallow long-press gestures. */}
-      <LongPressCopyable style={styles.userCopyTarget} text={parsed.text}>
-        <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle]}>
-          <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.text} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
-        </View>
-      </LongPressCopyable>
-      {parsed.text ? <MessageCopyButton text={parsed.text} style={styles.userCopyAction} /> : null}
+      {hasText
+        ? <LongPressCopyable style={styles.userCopyTarget} text={parsed.text}>{bubble}</LongPressCopyable>
+        : <View style={styles.userCopyTarget}>{bubble}</View>}
+      {hasText ? <MessageCopyButton text={parsed.text} style={styles.userCopyAction} /> : null}
     </View>
   );
 }
@@ -611,6 +632,18 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 16,
     marginBottom: 4,
     maxWidth: '100%',
+  },
+  userMessageBubbleWithFiles: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+  },
+  bubbleAttachmentsAboveText: {
+    marginBottom: 8,
+    alignItems: 'flex-end',
+  },
+  bubbleTextUnderFiles: {
+    paddingHorizontal: 8,
+    paddingBottom: 3,
   },
   userMessageBubbleSolid: {
     borderWidth: Platform.select({ web: 1, default: StyleSheet.hairlineWidth }),

@@ -149,6 +149,15 @@ describe('ChatPromptNavigation', () => {
         expect(prompts.map((p) => p.id)).toEqual(['u1']);
     });
 
+    it('names an attachment-only prompt after its files', () => {
+        const items = [{
+            type: 'message', id: 'f1',
+            message: { kind: 'user-text', id: 'f1', localId: 'f1', createdAt: 1, text: '' },
+            attachedFiles: [{ tool: { input: { name: 'a.png' } } }, { tool: { input: { name: 'b.pdf' } } }],
+        }] as unknown as DisplayItem[];
+        expect(collectChatPrompts(items, null, 'agy').map((entry) => entry.summary)).toEqual(['a.png, b.pdf']);
+    });
+
     it('keeps button disabled with loading label across multi-page scan and prevents duplicate clicks', async () => {
         let resolveLoad!: () => void;
         const onLoadOlder = vi.fn(() => new Promise<void>((resolve) => { resolveLoad = resolve; }));

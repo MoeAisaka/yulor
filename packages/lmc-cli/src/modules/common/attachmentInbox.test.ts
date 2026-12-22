@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const home = await mkdtemp(join(tmpdir(), 'lmc-inbox-home-'));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }));
 vi.mock('@/configuration', () => ({ configuration: { lmcHomeDir: home } }));
-const { saveAttachmentsToInbox, formatInboxNote, safeAttachmentName, looksLikeImage } = await import('./attachmentInbox');
+const { saveAttachmentsToInbox, formatInboxNote, extractInboxNote, stripInboxNote, safeAttachmentName, looksLikeImage } = await import('./attachmentInbox');
 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -39,6 +39,13 @@ describe('attachment inbox', () => {
         expect((await readdir(join(dir, '.lmc-inbox'))).sort()).toEqual(['.gitignore', '20260908-130509-1-a.pdf', '20260908-130509-2-b.csv']);
         expect(formatInboxNote(saved)).toBe(`\n\n[用户随消息发来的文件已保存到本机，可直接读取]\n- ${saved[0].path} (2.0 KB)\n- ${saved[1].path} (10 B)`);
         expect(formatInboxNote([])).toBe('');
+        const note = formatInboxNote(saved);
+        expect(extractInboxNote('请看这两张图' + note)).toEqual({ text: '请看这两张图', note });
+        expect(stripInboxNote('请看这两张图' + note)).toBe('请看这两张图');
+        expect(extractInboxNote(note)).toEqual({ text: '', note });
+        // Ordinary user text mentioning the marker phrase without a trailing file list stays untouched.
+        const plainMention = '为什么排队条里会显示 [用户随消息发来的文件已保存到本机，可直接读取]？';
+        expect(extractInboxNote(plainMention)).toEqual({ text: plainMention, note: '' });
     });
 
     it('sanitises names and detects images by magic bytes', () => {

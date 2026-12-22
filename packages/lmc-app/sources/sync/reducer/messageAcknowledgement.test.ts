@@ -89,7 +89,9 @@ describe('acknowledged prompt turn boundary', () => {
                 ? m.text : m.kind === 'tool-call' ? m.tool.name : m.kind);
             expect(labels(visible)).toEqual(['Bash', '我来改成可下载的附件', '我在MacBook上看不到', 'file', '上一轮已结束']);
             const grouped = groupMessagesForDisplay(visible, true, { collapseCurrentTurn: false, timelineCurrentTurn: true });
-            expect(grouped.map(item => item.type)).toEqual(['agent-work-group', 'message', 'message', 'message']);
+            // The image is drawn inside its prompt's bubble, not as a row of its own.
+            expect(grouped.map(item => item.type)).toEqual(['agent-work-group', 'message', 'message']);
+            expect(grouped[1]).toMatchObject({ id: promptRow.id, attachedFiles: [{ id: fileRow.id }] });
             if (grouped[0].type === 'agent-work-group') {
                 expect(labels(grouped[0].messages)).toEqual(['Bash', '我来改成可下载的附件']);
             }

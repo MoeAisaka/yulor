@@ -100,7 +100,7 @@ import {
   type DynamicSessionMissionController,
   type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
-import { prepareAgyAttachmentPrompt, registerAgyAttachments } from './attachments';
+import { prepareAgyAttachmentParts, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
 import { isEngineAuthError, registerEngineAuth } from '@/utils/engineAuth';
@@ -1196,22 +1196,23 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     clearIdleAcpHibernateTimer();
     agentMail.autoArchive.touchActivity();
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
-    const prompt = await prepareAgyAttachmentPrompt(session, message.content.text ?? '', process.cwd());
-    if (!prompt.trim()) return;
+    const parts = await prepareAgyAttachmentParts(session, message.content.text ?? '', process.cwd());
+    if (!parts.text.trim() && !parts.attachmentNote) return;
     hadUserInteraction = true;
     displayedModel = mode.model;
     currentEffort = mode.effort;
     permissionMode = mode.permissionMode;
     messageBuffer.addMessage(message.content.text, 'user');
     const intent = readMessageIntent(message.meta);
-    const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(prompt);
+    const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(parts.text);
+    const queueOpts = { key: message.localKey, ...(parts.attachmentNote ? { attachmentNote: parts.attachmentNote } : {}) };
     if (intent === 'interrupt') {
-      messageQueue.unshift(prompt, mode, undefined, { key: message.localKey });
+      messageQueue.unshift(parts.text, mode, undefined, queueOpts);
       if (turnActive || autonomousTurnActive) await handleAbort();
     } else if (isMissionMsg) {
-      messageQueue.pushIsolated(prompt, mode, undefined, { key: message.localKey });
+      messageQueue.pushIsolated(parts.text, mode, undefined, queueOpts);
     } else {
-      messageQueue.push(prompt, mode, undefined, { key: message.localKey });
+      messageQueue.push(parts.text, mode, undefined, queueOpts);
       if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
         session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
       }

@@ -137,10 +137,13 @@ export function registerQueueControlHandlers<T>(
         const key = readQueueKey(request);
         if (!key) throw new Error('queue-edit needs { key, text }');
         const rawText = request && typeof request === 'object' ? (request as Record<string, unknown>).text : undefined;
-        if (typeof rawText !== 'string' || !rawText.trim()) {
+        if (typeof rawText !== 'string') {
             throw new Error('queue-edit needs non-empty { text }');
         }
         if (!queue.snapshot().some(item => item.key === key)) return { updated: false };
+        if (!rawText.trim() && !queue.hasAttachments(key)) {
+            throw new Error('queue-edit needs non-empty { text }');
+        }
         // Emit durable edit receipt before releasing the hold so transcript
         // projection matches the updated prompt once it is later consumed.
         client.sendSessionEvent({ type: 'queue-updated', key, text: rawText });

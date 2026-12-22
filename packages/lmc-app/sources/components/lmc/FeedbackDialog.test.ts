@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     addFeedbackComment: vi.fn(),
     triageFeedback: vi.fn(),
     deleteFeedback: vi.fn(),
+    updateFeedback: vi.fn(),
     fetchFeedbackAttachmentBlobUrl: vi.fn(),
     revokeFeedbackAttachmentBlobUrl: vi.fn(),
     dims: { width: 1200, height: 800 },
@@ -89,6 +90,7 @@ vi.mock('@/sync/apiFeedback', async (importOriginal) => {
         addFeedbackComment: mocks.addFeedbackComment,
         triageFeedback: mocks.triageFeedback,
         deleteFeedback: mocks.deleteFeedback,
+        updateFeedback: mocks.updateFeedback,
         fetchFeedbackAttachmentBlobUrl: mocks.fetchFeedbackAttachmentBlobUrl,
         revokeFeedbackAttachmentBlobUrl: mocks.revokeFeedbackAttachmentBlobUrl,
     };
@@ -316,10 +318,13 @@ describe('FeedbackDialog', () => {
         await act(async () => byTestId(tree, 'feedback-triage-version')[0].props.onChangeText('2.10/61'));
         expect(byTestId(tree, 'feedback-triage-save')[0].props.disabled).toBe(true);
 
-        mocks.modalConfirm.mockResolvedValueOnce(true);
+        // Confirmed in place, so the dialog underneath is never swapped out.
         mocks.deleteFeedback.mockResolvedValueOnce({ ok: true, id: 'a' });
         await act(async () => byTestId(tree, 'feedback-delete')[0].props.onPress());
+        expect(mocks.deleteFeedback).not.toHaveBeenCalled();
+        await act(async () => byTestId(tree, 'feedback-delete-submit')[0].props.onPress());
         await flush();
+        expect(mocks.modalConfirm).not.toHaveBeenCalled();
         expect(mocks.deleteFeedback).toHaveBeenCalledWith('a');
         expect(byTestId(tree, 'feedback-card-a')).toHaveLength(0);
         await act(async () => tree.unmount());
@@ -482,6 +487,84 @@ describe('FeedbackDialog', () => {
         expect(headerRight.props.testID).toBe('feedback-open-changelog');
         headerRight.props.onPress();
         expect(mocks.openChangelog).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+    });
+});
+
+describe('reporter edit and withdraw', () => {
+    const shot = (id: string) => ({ id, fileName: `${id}.png`, mimeType: 'image/png' as const, size: 10, createdAt: 1, url: `/v1/lmc/feedback/attachments/${id}.png` });
+    const press = async (tree: any, testID: string) => {
+        await act(async () => { byTestId(tree, testID)[0].props.onPress(); });
+        await flush();
+    };
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        for (const fn of Object.values(mocks)) if (typeof fn === 'function' && 'mockReset' in fn) (fn as any).mockReset();
+        mocks.dims.width = 1200;
+        mocks.fetchFeedbackAttachmentBlobUrl.mockResolvedValue('blob:shot');
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    async function open(entry: FeedbackItemView) {
+        mocks.fetchFeedbackList.mockResolvedValue(list([entry]));
+        const tree = await mountPanel();
+        await press(tree, `feedback-card-${entry.id}`);
+        return tree;
+    }
+
+    it('offers edit only when the server says so, and calls the own open item a withdrawal', async () => {
+        const older = await open(item('old', { canDelete: true }));
+        expect(byTestId(older, 'feedback-edit')).toHaveLength(0);
+        expect(byTestId(older, 'feedback-delete')[0].props.accessibilityLabel).toBe('lmc.feedback.withdrawItem');
+        await act(async () => older.unmount());
+
+        const others = await open(item('other', { authorAccountId: 'acc-2', canDelete: true }));
+        expect(byTestId(others, 'feedback-delete')[0].props.accessibilityLabel).toBe('lmc.feedback.deleteItem');
+        await act(async () => others.unmount());
+    });
+
+    it('prefills the form, keeps only the screenshots left in it, and returns to the updated detail', async () => {
+        const entry = item('e1', { canEdit: true, canDelete: true, attachments: [shot('s1'), shot('s2')] });
+        const tree = await open(entry);
+        await press(tree, 'feedback-edit');
+        expect(byTestId(tree, 'feedback-title-input')[0].props.value).toBe('Title e1');
+        expect(byTestId(tree, 'feedback-include-env')).toHaveLength(0);
+        await press(tree, 'feedback-remove-attachment-s1');
+        await act(async () => { byTestId(tree, 'feedback-title-input')[0].props.onChangeText('Changed title'); });
+        mocks.updateFeedback.mockResolvedValue({ item: { ...entry, title: 'Changed title', attachments: [shot('s2')] } });
+        await press(tree, 'feedback-submit');
+        expect(mocks.updateFeedback).toHaveBeenCalledWith('e1', { category: 'bug', title: 'Changed title', description: 'Description e1', keepAttachmentIds: ['s2'], attachments: [] });
+        expect(mocks.createFeedback).not.toHaveBeenCalled();
+        expect(byTestId(tree, 'feedback-composer')).toHaveLength(0);
+        expect(texts(tree).filter((value) => value === 'Changed title').length).toBeGreaterThanOrEqual(2);
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps the draft and explains when the item was claimed meanwhile', async () => {
+        const tree = await open(item('e2', { canEdit: true, canDelete: true }));
+        await press(tree, 'feedback-edit');
+        await act(async () => { byTestId(tree, 'feedback-title-input')[0].props.onChangeText('My unsaved words'); });
+        mocks.updateFeedback.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }));
+        const loads = mocks.fetchFeedbackList.mock.calls.length;
+        await press(tree, 'feedback-submit');
+        expect(byTestId(tree, 'feedback-title-input')[0].props.value).toBe('My unsaved words');
+        expect(texts(tree)).toContain('lmc.feedback.editLocked');
+        expect(mocks.fetchFeedbackList.mock.calls.length).toBe(loads + 1);
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps the item and says why when withdrawal fails', async () => {
+        const tree = await open(item('e3', { canDelete: true }));
+        await press(tree, 'feedback-delete');
+        await press(tree, 'feedback-delete-cancel');
+        expect(mocks.deleteFeedback).not.toHaveBeenCalled();
+        mocks.deleteFeedback.mockRejectedValue(new Error('offline'));
+        await press(tree, 'feedback-delete');
+        await press(tree, 'feedback-delete-submit');
+        expect(texts(tree)).toContain('offline');
+        expect(byTestId(tree, 'feedback-detail')).toHaveLength(1);
+        expect(mocks.modalAlert).not.toHaveBeenCalled();
         await act(async () => tree.unmount());
     });
 });

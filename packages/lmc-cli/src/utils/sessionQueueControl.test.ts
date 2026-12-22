@@ -258,6 +258,46 @@ describe('steer handler', () => {
         const thirdBatch = await waiting3;
         expect(thirdBatch?.message).toBe('third keep');
     });
+
+    it('preserves inbox attachmentNote and binary attachments when editing queued prompts, strips raw paths from preview, and allows empty text on attached prompts', async () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const f = fakeClient();
+        attachQueuePublisher(queue, f.client, 'sequential');
+        registerQueueControlHandlers(f.client, queue, { ...busy });
+
+        const note = '\n\n[用户随消息发来的文件已保存到本机，可直接读取]\n- /tmp/.lmc-inbox/20261222-shot.png (128.0 KB)';
+        queue.push('帮我看下这张截图', 'm', undefined, { key: 'k-agy-img', attachmentNote: note });
+        // Also verify defensive split when a legacy caller passes an embedded note in message.
+        queue.push('第二条带图' + note, 'm', undefined, { key: 'k-legacy-img' });
+        queue.push('纯文本排队', 'm', undefined, { key: 'k-text-only' });
+
+        // Snapshots must NEVER expose the local inbox file paths.
+        expect(queue.snapshot()).toMatchObject([
+            { key: 'k-agy-img', preview: '帮我看下这张截图' },
+            { key: 'k-legacy-img', preview: '第二条带图' },
+            { key: 'k-text-only', preview: '纯文本排队' },
+        ]);
+
+        // Editing text on k-agy-img must keep the attachmentNote intact on delivery.
+        expect(await f.handlers.get('queue-hold')!({ key: 'k-agy-img' })).toEqual({ held: true });
+        expect(await f.handlers.get('queue-edit')!({ key: 'k-agy-img', text: '改成看右下角圆角' })).toEqual({ updated: true });
+        expect(queue.snapshot()[0]).toMatchObject({ key: 'k-agy-img', preview: '改成看右下角圆角' });
+        const b1 = await queue.waitForMessagesAndGetAsString();
+        expect(b1?.message).toBe('改成看右下角圆角' + note);
+
+        // Editing text to empty string is allowed when attachmentNote exists (image-only delivery).
+        expect(await f.handlers.get('queue-hold')!({ key: 'k-legacy-img' })).toEqual({ held: true });
+        expect(await f.handlers.get('queue-edit')!({ key: 'k-legacy-img', text: '' })).toEqual({ updated: true });
+        const b2 = await queue.waitForMessagesAndGetAsString();
+        expect(b2?.message).toBe(note);
+
+        // Text-only prompt still rejects empty text edit.
+        expect(await f.handlers.get('queue-hold')!({ key: 'k-text-only' })).toEqual({ held: true });
+        await expect(f.handlers.get('queue-edit')!({ key: 'k-text-only', text: '   ' })).rejects.toThrow(/non-empty/);
+        expect(await f.handlers.get('queue-release')!({ key: 'k-text-only' })).toEqual({ released: true });
+        const b3 = await queue.waitForMessagesAndGetAsString();
+        expect(b3?.message).toBe('纯文本排队');
+    });
 });
 
 describe('queue controls a runner can call itself', () => {

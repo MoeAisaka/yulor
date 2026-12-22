@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { logger } from "@/ui/logger";
+import { extractInboxNote, stripInboxNote } from "@/modules/common/attachmentInbox";
 
 /** `file` is set for a large attachment already written to the session's inbox; `data` is then empty. */
 export type PendingAttachment = { data: Uint8Array; mimeType: string; name: string; file?: { path: string; size: number } };
@@ -24,12 +25,14 @@ export type QueueSnapshotItem = { key: string; preview: string; createdAt: numbe
 export type QueueInsertOptions = {
     /** Caller-chosen identity, echoed back in snapshots and accepted by removeByKey/promote. */
     key?: string;
+    /** Local inbox attachment note preserved separately from editable user text. */
+    attachmentNote?: string;
 };
 
 const PREVIEW_LENGTH = 120;
 
 function previewOf(message: string): string {
-    const flat = message.replace(/\s+/g, ' ').trim();
+    const flat = stripInboxNote(message).replace(/\s+/g, ' ').trim();
     return flat.length > PREVIEW_LENGTH ? flat.slice(0, PREVIEW_LENGTH - 1) + '…' : flat;
 }
 
@@ -43,6 +46,8 @@ export interface QueueItem<T> {
     editing?: boolean;
     /** Decoded image attachments owned by *this* message (per-message ownership). */
     attachments?: PendingAttachment[];
+    /** Local inbox file note appended only on delivery so editing text never wipes attached images/files. */
+    attachmentNote?: string;
     createdAt: number;
 }
 
@@ -166,7 +171,7 @@ export class MessageQueue2<T> {
      * attachments that travel with this message.
      */
     push(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('push', message, mode, { isolate: false, attachments, key: options?.key });
+        this.insert('push', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
     }
 
     /**
@@ -174,7 +179,7 @@ export class MessageQueue2<T> {
      * Does not clear the queue or enforce isolation.
      */
     pushImmediate(message: string, mode: T, options?: QueueInsertOptions): void {
-        this.insert('pushImmediate', message, mode, { isolate: false, key: options?.key });
+        this.insert('pushImmediate', message, mode, { isolate: false, key: options?.key, attachmentNote: options?.attachmentNote });
     }
 
     /**
@@ -190,7 +195,7 @@ export class MessageQueue2<T> {
         if (this.queue.length) this.onDiscardHandler?.(this.queue.map(item => item.key));
         // Clear any pending messages to ensure this message is processed in complete isolation
         this.queue = [];
-        this.insert('pushIsolateAndClear', message, mode, { isolate: true, attachments, key: options?.key });
+        this.insert('pushIsolateAndClear', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
     }
 
     /**
@@ -198,14 +203,14 @@ export class MessageQueue2<T> {
      * already-queued user prompts.
      */
     pushIsolated(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('pushIsolated', message, mode, { isolate: true, attachments, key: options?.key });
+        this.insert('pushIsolated', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
     }
 
     /**
      * Push a message to the beginning of the queue with a mode.
      */
     unshift(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('unshift', message, mode, { isolate: false, attachments, key: options?.key, front: true });
+        this.insert('unshift', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote, front: true });
     }
 
     /**
@@ -223,13 +228,25 @@ export class MessageQueue2<T> {
         return true;
     }
 
+    /** True when the waiting entry carries binary attachments or a saved-inbox file note. */
+    hasAttachments(key: string): boolean {
+        const item = this.queue.find((entry) => entry.key === key);
+        if (!item) return false;
+        return Boolean((item.attachments?.length ?? 0) > 0 || item.attachmentNote || extractInboxNote(item.message).note);
+    }
+
     /**
      * Save edited text for a waiting prompt and release its edit hold so it
-     * re-enters normal queue delivery. False if already consumed.
+     * re-enters normal queue delivery. Preserves any attached images/files and
+     * inbox attachment notes. False if already consumed.
      */
     updateMessageByKey(key: string, message: string): boolean {
         const item = this.queue.find((entry) => entry.key === key);
         if (!item) return false;
+        if (!item.attachmentNote) {
+            const extracted = extractInboxNote(item.message);
+            if (extracted.note) item.attachmentNote = extracted.note;
+        }
         item.message = message;
         item.editing = false;
         logger.debug(`[MessageQueue2] updateMessageByKey(${key})`);
@@ -392,7 +409,7 @@ export class MessageQueue2<T> {
         origin: string,
         message: string,
         mode: T,
-        opts: { isolate: boolean; attachments?: PendingAttachment[]; key?: string; front?: boolean },
+        opts: { isolate: boolean; attachments?: PendingAttachment[]; key?: string; attachmentNote?: string; front?: boolean },
     ): void {
         if (this.closed) {
             throw new Error(`Cannot ${origin === 'unshift' ? 'unshift' : 'push'} to closed queue`);
@@ -403,13 +420,24 @@ export class MessageQueue2<T> {
         const modeHash = this.modeHasher(mode);
         logger.debug(`[MessageQueue2] ${origin}() called with mode hash: ${modeHash}`);
 
+        let bodyText = message;
+        let attachmentNote = opts.attachmentNote || undefined;
+        if (!attachmentNote) {
+            const extracted = extractInboxNote(message);
+            if (extracted.note) {
+                bodyText = extracted.text;
+                attachmentNote = extracted.note;
+            }
+        }
+
         const item: QueueItem<T> = {
             key: opts.key ?? randomUUID(),
-            message,
+            message: bodyText,
             mode,
             modeHash,
             isolate: opts.isolate || opts.key?.startsWith('lmc-shared:'),
             attachments: opts.attachments,
+            ...(attachmentNote ? { attachmentNote } : {}),
             createdAt: Date.now(),
         };
         if (this.autoConsumePredicate?.(item)) {
@@ -476,7 +504,7 @@ export class MessageQueue2<T> {
         // queue is sequential.
         if (firstItem.isolate || this.queueMode === 'sequential') {
             const item = this.queue.shift()!;
-            sameModeMessages.push(item.message);
+            sameModeMessages.push(item.message + (item.attachmentNote ?? ''));
             if (item.attachments) collectedAttachments.push(...item.attachments);
             logger.debug(`[MessageQueue2] Collected single message (${firstItem.isolate ? 'isolated' : 'sequential'}) with mode hash: ${targetModeHash}`);
         } else {
@@ -486,7 +514,7 @@ export class MessageQueue2<T> {
                 !this.queue[0].isolate &&
                 !this.queue[0].editing) {
                 const item = this.queue.shift()!;
-                sameModeMessages.push(item.message);
+                sameModeMessages.push(item.message + (item.attachmentNote ?? ''));
                 if (item.attachments) collectedAttachments.push(...item.attachments);
             }
             logger.debug(`[MessageQueue2] Collected batch of ${sameModeMessages.length} messages with mode hash: ${targetModeHash}`);
