@@ -11,10 +11,15 @@
  * softCap(B) = B<=30 ? B : 30 + 15*ln(1+(B-30)/15); crystalPurity uses smoothed purity, importance, and sharedAll credit.
  * ecosystemPoints = min(publishedSharedCount, 15)*20 + promotedCount*50 + uniqueSubscribers*15
  *                 + effectiveInvocations*4 + receivedLikes*12
+ *                 + min(feedbackResolvedCount, 20)*40
+ *                 + min(feedbackAdoptedCount, max(0, 20 - min(feedbackResolvedCount, 20)))*20
+ *                 + feedbackSupporters*6
  *
  * What keeps it hard to game: requests are capped at 200 per active day, tokens count on a log
  * scale, active time merges bursts and is capped at 8 hours a day, published items are capped at
- * 15, and an invocation counts at most 3 times per caller per item per day (never the author's own).
+ * 15, an invocation counts at most 3 times per caller per item per day (never the author's own),
+ * and product feedback scores only after admin confirmation/scheduling (+20) or resolution (+40)
+ * up to 20 items per period (peer supporters exclude the author and cap at 10 per item).
  */
 
 export const LEADERBOARD_AXES = ['focus', 'throughput', 'reach', 'crystals', 'purity', 'influence'] as const;
@@ -26,6 +31,11 @@ export const ACTIVITY_MIN_SEGMENT_MS = 30_000;
 export const ACTIVITY_DAILY_CAP_MS = 8 * 3_600_000;
 export const REQUESTS_CAP_PER_ACTIVE_DAY = 200;
 export const PUBLISHED_SHARED_CAP = 15;
+export const FEEDBACK_SCORED_CAP = 20;
+export const FEEDBACK_SUPPORTERS_PER_ITEM_CAP = 10;
+export const FEEDBACK_ADOPTED_POINTS = 20;
+export const FEEDBACK_RESOLVED_POINTS = 40;
+export const FEEDBACK_SUPPORTER_POINTS = 6;
 const DAY_MS = 86_400_000;
 
 export const LEADERBOARD_TIERS = [
@@ -189,6 +199,12 @@ export interface EcosystemScoreInput {
     /** Invocations by other members, at most 3 per caller per item per day. */
     effectiveInvocations: number;
     receivedLikes: number;
+    /** Admin-confirmed or planned product feedback items authored by this member. */
+    feedbackAdoptedCount?: number;
+    /** Shipped/resolved product feedback items authored by this member. */
+    feedbackResolvedCount?: number;
+    /** Distinct teammate votes (excluding author, capped per item) on adopted/resolved feedback. */
+    feedbackSupporters?: number;
 }
 
 export interface EcosystemScoreParts {
@@ -197,17 +213,30 @@ export interface EcosystemScoreParts {
     subscribers: number;
     invocations: number;
     likes: number;
+    feedback: number;
 }
 
 export function computeEcosystemPoints(input: EcosystemScoreInput): { points: number; parts: EcosystemScoreParts } {
+    const resolvedCapped = Math.min(nonNegativeInt(input.feedbackResolvedCount ?? 0), FEEDBACK_SCORED_CAP);
+    const adoptedCapped = Math.min(nonNegativeInt(input.feedbackAdoptedCount ?? 0), Math.max(0, FEEDBACK_SCORED_CAP - resolvedCapped));
+    const supporters = Math.min(
+        nonNegativeInt(input.feedbackSupporters ?? 0),
+        (resolvedCapped + adoptedCapped) * FEEDBACK_SUPPORTERS_PER_ITEM_CAP,
+    );
     const parts: EcosystemScoreParts = {
         published: Math.min(nonNegativeInt(input.publishedSharedCount), PUBLISHED_SHARED_CAP) * 20,
         promoted: nonNegativeInt(input.promotedCount) * 50,
         subscribers: nonNegativeInt(input.uniqueSubscribers) * 15,
         invocations: nonNegativeInt(input.effectiveInvocations) * 4,
         likes: nonNegativeInt(input.receivedLikes) * 12,
+        feedback: resolvedCapped * FEEDBACK_RESOLVED_POINTS
+            + adoptedCapped * FEEDBACK_ADOPTED_POINTS
+            + supporters * FEEDBACK_SUPPORTER_POINTS,
     };
-    return { points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes, parts };
+    return {
+        points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes + parts.feedback,
+        parts,
+    };
 }
 
 export interface MemberScore {

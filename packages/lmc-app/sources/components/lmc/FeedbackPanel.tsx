@@ -14,6 +14,7 @@ import { useTactilePop } from '@/hooks/useTactilePop';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { getSessionListSortCopy } from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
+import { clearFeedbackDraft, hasFeedbackDraft, loadFeedbackDraft, saveFeedbackDraft, subscribeFeedbackDraft, type FeedbackDraftImage } from '@/utils/lmc/feedbackDraft';
 import { lmcPopoverRowSelected, lmcPopoverSurface, lmcSurfaceBorder } from './elevation';
 import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 import {
@@ -642,6 +643,7 @@ function FeedbackHeader(props: {
     const colors = lmcColors(theme);
     const filterLabels = FEEDBACK_FILTERS.map((key) => tk(FILTER_LABEL[key]));
     const filterThumb = useSlidingThumb(props.filter, filterLabels.join('|'));
+    const hasDraft = React.useSyncExternalStore(subscribeFeedbackDraft, hasFeedbackDraft, hasFeedbackDraft);
     return (
         <View style={[styles.header, { borderBottomColor: theme.colors.divider }]}>
             <View style={styles.headerRow}>
@@ -651,7 +653,7 @@ function FeedbackHeader(props: {
                         <Chip key={key} testID={`feedback-filter-${key}`} label={filterLabels[index]} active={props.filter === key} onPress={() => props.onFilter(key)} segment={filterThumb.segmentProps(key)} thumbed={filterThumb.box !== null} />
                     ))}
                 </ScrollView>
-                <FeedbackCta testID="feedback-compose" icon="sparkles" label={t('lmc.feedback.newFeedback')} onPress={props.onCompose} />
+                <FeedbackCta testID="feedback-compose" icon={hasDraft ? 'create' : 'sparkles'} label={hasDraft ? t('lmc.feedback.continueDraft') : t('lmc.feedback.newFeedback')} onPress={props.onCompose} />
             </View>
             <View style={styles.headerRow}>
                 <View style={[styles.searchBox, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
@@ -1046,7 +1048,7 @@ function TriageBar({ item, onUpdated }: { item: FeedbackItemView; onUpdated: (it
     );
 }
 
-type DraftImage = { id: string; mimeType: FeedbackImageType; base64: string; dataUrl: string; size: number };
+type DraftImage = FeedbackDraftImage;
 
 function readFileAsDataUrl(file: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -1090,19 +1092,38 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { width, height } = useWindowDimensions();
-    const [category, setCategory] = React.useState<FeedbackCategory>(editing?.category ?? 'ux');
-    const [title, setTitle] = React.useState(editing?.title ?? '');
-    const [description, setDescription] = React.useState(editing?.description ?? '');
+    // Only a new report is drafted; editing starts from what the server holds.
+    const [draft] = React.useState(() => (editing ? null : loadFeedbackDraft()));
+    const [restored, setRestored] = React.useState(draft !== null);
+    const [category, setCategory] = React.useState<FeedbackCategory>(editing?.category ?? draft?.category ?? 'ux');
+    const [title, setTitle] = React.useState(editing?.title ?? draft?.title ?? '');
+    const [description, setDescription] = React.useState(editing?.description ?? draft?.description ?? '');
     const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);
     const keptRef = React.useRef(kept);
     keptRef.current = kept;
-    const [images, setImages] = React.useState<DraftImage[]>([]);
-    const [includeEnv, setIncludeEnv] = React.useState(true);
+    const [images, setImages] = React.useState<DraftImage[]>(draft?.images ?? []);
+    const [includeEnv, setIncludeEnv] = React.useState(draft?.includeEnv ?? true);
     const [submitting, setSubmitting] = React.useState(false);
     const [notice, setNotice] = React.useState<string | null>(null);
     const imagesRef = React.useRef<DraftImage[]>([]);
     imagesRef.current = images;
     const rootRef = React.useRef<any>(null);
+    const isNew = !editing;
+
+    React.useEffect(() => {
+        if (isNew) saveFeedbackDraft({ category, title, description, includeEnv, images });
+    }, [isNew, category, title, description, includeEnv, images]);
+
+    const discardDraft = () => {
+        clearFeedbackDraft();
+        setRestored(false);
+        setCategory('ux');
+        setTitle('');
+        setDescription('');
+        setIncludeEnv(true);
+        setImages([]);
+        setNotice(null);
+    };
 
     const env = React.useMemo(() => buildFeedbackEnvSnapshot({
         appVersion: Constants.expoConfig?.version ?? null,
@@ -1193,6 +1214,7 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
                     env: includeEnv ? env : null,
                     attachments,
                 });
+                clearFeedbackDraft();
                 onCreated(result.item);
                 refreshOpenFeedbackCountIfWatched();
             }
@@ -1213,6 +1235,14 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
         <ScrollView testID="feedback-composer" style={styles.flex} contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled">
             <View ref={rootRef} style={styles.composerBody}>
                 <Text style={styles.detailTitle}>{editing ? t('lmc.feedback.editTitle') : t('lmc.feedback.composerTitle')}</Text>
+                {restored ? (
+                    <View testID="feedback-draft-notice" style={styles.draftNotice}>
+                        <Text style={[styles.metaText, styles.flexShrink]}>{t('lmc.feedback.draftRestored')}</Text>
+                        <Pressable testID="feedback-draft-clear" accessibilityRole="button" accessibilityLabel={t('lmc.feedback.clearDraft')} onPress={discardDraft} hitSlop={8} style={styles.draftClear}>
+                            <Text style={[styles.metaText, { color: theme.colors.text }]}>{t('lmc.feedback.clearDraft')}</Text>
+                        </Pressable>
+                    </View>
+                ) : null}
                 <View style={styles.tabsWrap}>
                     {FEEDBACK_CATEGORIES.map((key) => (
                         <Chip key={key} testID={`feedback-composer-category-${key}`} label={tk(CATEGORY_LABEL[key])} active={category === key} onPress={() => setCategory(key)} />
@@ -1377,6 +1407,8 @@ const styles = StyleSheet.create((theme) => ({
     keptThumb: { position: 'relative' },
     triage: { padding: 12, borderRadius: 10, borderWidth: 1, gap: 8 },
     composerBody: { gap: 12 },
+    draftNotice: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    draftClear: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
     envToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28, borderRadius: 6 },
     composerActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
     backBar: { height: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, borderBottomWidth: 1 },

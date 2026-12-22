@@ -126,6 +126,7 @@ describe('session action shortcuts', () => {
             'copy-metadata',
             'copy-metadata-and-logs',
             'open-split',
+            'open-new-tab',
             'lock-session',
             'archive',
         ]);

@@ -36,6 +36,7 @@ export type SessionActionShortcutId =
     | 'copy-metadata'
     | 'copy-metadata-and-logs'
     | 'open-split'
+    | 'open-new-tab'
     | 'lock-session'
     | 'archive';
 
@@ -64,6 +65,7 @@ export const SESSION_ACTION_SHORTCUTS: Readonly<Record<SessionActionShortcutId, 
     'copy-metadata': { key: 'm', code: 'KeyM', keyLabel: 'M', altKey: true },
     'copy-metadata-and-logs': { key: 'm', code: 'KeyM', keyLabel: 'M', altKey: true, shiftKey: true },
     'open-split': { key: 'v', code: 'KeyV', keyLabel: 'V', altKey: true },
+    'open-new-tab': { key: 'b', code: 'KeyB', keyLabel: 'B', altKey: true, shiftKey: true },
     'lock-session': { key: 'l', code: 'KeyL', keyLabel: 'L', altKey: true, shiftKey: true },
     archive: { key: 'a', code: 'KeyA', keyLabel: 'A', shiftKey: true },
 };

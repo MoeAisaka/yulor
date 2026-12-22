@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { registerFeedbackRoutes, resetFeedbackRateLimitsForTests } from '../feedback/routes';
 import { invocationStore } from '../marketplace/invocations';
 import { marketplaceStore } from '../marketplace/store';
 import { communityItemIdFor } from '../marketplace/communityShare';
@@ -97,8 +98,32 @@ describe('leaderboard scoring', () => {
 
         expect(computeEcosystemPoints({ publishedSharedCount: 20, promotedCount: 2, uniqueSubscribers: 4, effectiveInvocations: 9, receivedLikes: 3 })).toEqual({
             points: 300 + 100 + 60 + 36 + 36,
-            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36 },
+            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36, feedback: 0 },
         });
+        expect(computeEcosystemPoints({
+            publishedSharedCount: 0,
+            promotedCount: 0,
+            uniqueSubscribers: 0,
+            effectiveInvocations: 0,
+            receivedLikes: 0,
+            feedbackResolvedCount: 4,
+            feedbackAdoptedCount: 2,
+            feedbackSupporters: 3,
+        })).toEqual({
+            points: 4 * 40 + 2 * 20 + 3 * 6,
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 218 },
+        });
+        // Period feedback cap (20 items) prioritizes resolved (+40) before adopted (+20)
+        expect(computeEcosystemPoints({
+            publishedSharedCount: 0,
+            promotedCount: 0,
+            uniqueSubscribers: 0,
+            effectiveInvocations: 0,
+            receivedLikes: 0,
+            feedbackResolvedCount: 15,
+            feedbackAdoptedCount: 12,
+            feedbackSupporters: 0,
+        }).parts.feedback).toBe(15 * 40 + 5 * 20);
         expect(computeEcosystemPoints({ publishedSharedCount: -3, promotedCount: Number.NaN, uniqueSubscribers: 0, effectiveInvocations: 0, receivedLikes: 0 }).points).toBe(0);
     });
 
@@ -266,7 +291,16 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(alice.inputs).toEqual({
             usage: { activeDays: 2, netActiveHours: 0.08, requests: 3, totalTokens: 100_000, activeChannels: 2 },
             knowledge: { businessMemories: 0, purityRatio: 0, sharedAllContributions: 0, totalMemories: 0, highImportanceMemories: null, crystalPurity: 0 },
-            ecosystem: { publishedSharedCount: 1, promotedCount: 1, uniqueSubscribers: 1, effectiveInvocations: 3, receivedLikes: 1 },
+            ecosystem: {
+                publishedSharedCount: 1,
+                promotedCount: 1,
+                uniqueSubscribers: 1,
+                effectiveInvocations: 3,
+                receivedLikes: 1,
+                feedbackAdoptedCount: 0,
+                feedbackResolvedCount: 0,
+                feedbackSupporters: 0,
+            },
         });
         // usage: 24 + round(0.075*10)=1 + round(3*0.15)=0 + round(log10(2)*18)=5 + 15; ecosystem: 20 + 50 + 15 + 12 + 12
         expect(alice).toMatchObject({ usagePoints: 45, knowledgePoints: 0, ecosystemPoints: 109, totalPoints: 154, rank: 1 });
@@ -280,7 +314,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
 
         const forBob = presentLeaderboard(board, { accountId: 'acct_bob', canSeeAllInputs: false }, 'dept-eng');
         expect(forBob.entries.map((e) => [e.displayName, e.rank, e.isMe, 'inputs' in e])).toEqual([['Alice', 1, false, false], ['Lead', 2, false, false]]);
-        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12 });
+        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12, feedback: 0 });
         expect(forBob.me).toMatchObject({ accountId: 'acct_bob', rank: 2, isMe: true, inputs: { knowledge: { businessMemories: 4 } } });
         expect(forBob.departments).toEqual([
             { topDeptId: 'dept-eng', topDeptName: 'Engineering', memberCount: 2 },
@@ -403,7 +437,16 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         ]);
         // usage: 12 + 0 + 0 + 5 + 0; ecosystem: 20 published + 15 subscriber + 3 effective invocations*4 + 12 like
         expect(alice).toMatchObject({ accountId: 'acct_alice', displayName: 'Alice', isMe: true, rank: 1, usagePoints: 17, ecosystemPoints: 59, totalPoints: 76 });
-        expect(alice.inputs.ecosystem).toEqual({ publishedSharedCount: 1, promotedCount: 0, uniqueSubscribers: 1, effectiveInvocations: 3, receivedLikes: 1 });
+        expect(alice.inputs.ecosystem).toEqual({
+            publishedSharedCount: 1,
+            promotedCount: 0,
+            uniqueSubscribers: 1,
+            effectiveInvocations: 3,
+            receivedLikes: 1,
+            feedbackAdoptedCount: 0,
+            feedbackResolvedCount: 0,
+            feedbackSupporters: 0,
+        });
         expect(body.me).toEqual(alice);
         expect(body.entries.slice(1).every((e: any) => e.inputs !== undefined && e.isMe === false)).toBe(true);
 
@@ -823,5 +866,162 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         const corruptRead = await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web');
         expect(corruptRead.statusCode).toBe(200);
         expect(corruptRead.json().entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 0, cheeredByMe: false });
+    });
+
+    it('scores confirmed/planned (+20) and resolved (+40) product feedback plus peer supporters (+6) with anti-gaming caps', () => {
+        const nowMs = Date.UTC(2026, 11, 22, 10, 0, 0);
+        const members = [
+            { id: 'acct_alice', displayName: 'Alice', department: null },
+            { id: 'acct_bob', displayName: 'Bob', department: null },
+            ...Array.from({ length: 12 }, (_, idx) => ({ id: `acct_p${idx}`, displayName: `Peer${idx}`, department: null })),
+        ];
+        const feedbackItems = [
+            // Open and wont_fix must score 0 (even with votes)
+            { id: 'fb_open', authorAccountId: 'acct_alice', status: 'open', createdAt: nowMs - 1000, updatedAt: nowMs - 1000, statusUpdatedAt: null, voterIds: ['acct_alice', 'acct_bob'] },
+            { id: 'fb_wont', authorAccountId: 'acct_alice', status: 'wont_fix', createdAt: nowMs - 1000, updatedAt: nowMs - 500, statusUpdatedAt: nowMs - 500, voterIds: ['acct_bob'] },
+            // Planned (+20) + 1 valid peer supporter (+6); self-vote and unknown voter excluded
+            { id: 'fb_plan', authorAccountId: 'acct_alice', status: 'planned', createdAt: nowMs - 10 * 86_400_000, updatedAt: nowMs - 1000, statusUpdatedAt: nowMs - 1000, voterIds: ['acct_alice', 'acct_bob', 'acct_ghost'] },
+            // Resolved (+40) + 12 peer supporters capped at 10 (+60)
+            { id: 'fb_res', authorAccountId: 'acct_alice', status: 'resolved', createdAt: nowMs - 1000, updatedAt: nowMs - 500, statusUpdatedAt: nowMs - 500, voterIds: ['acct_alice', ...Array.from({ length: 12 }, (_, i) => `acct_p${i}`)] },
+            // Outside weekly window (20 days ago) -> excluded on week, included on month
+            { id: 'fb_old', authorAccountId: 'acct_alice', status: 'resolved', createdAt: nowMs - 20 * 86_400_000, updatedAt: nowMs - 20 * 86_400_000, statusUpdatedAt: nowMs - 20 * 86_400_000, voterIds: ['acct_bob'] },
+            // Period cap check for Bob: 25 confirmed items with 1 supporter each -> capped at 20 items & 20 supporters
+            ...Array.from({ length: 25 }, (_, i) => ({
+                id: `fb_bob_${i}`,
+                authorAccountId: 'acct_bob',
+                status: 'confirmed',
+                createdAt: nowMs - 2000,
+                updatedAt: nowMs - 1000 + i,
+                statusUpdatedAt: nowMs - 1000 + i,
+                voterIds: ['acct_bob', 'acct_alice'],
+            })),
+        ];
+
+        const weekBoard = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs,
+            members,
+            usageEvents: [],
+            communityItems: [],
+            feedbackItems,
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        const aliceWeek = weekBoard.entries.find((e) => e.accountId === 'acct_alice')!;
+        // planned(20) + resolved(40) + supporters(1 + 10 = 11)*6 = 126
+        expect(aliceWeek.ecosystemPoints).toBe(126);
+        expect(aliceWeek.parts.ecosystem.feedback).toBe(126);
+        expect(aliceWeek.inputs.ecosystem).toMatchObject({
+            feedbackAdoptedCount: 1,
+            feedbackResolvedCount: 1,
+            feedbackSupporters: 11,
+        });
+        expect(aliceWeek.axes.influence.raw).toBe(126);
+
+        const bobWeek = weekBoard.entries.find((e) => e.accountId === 'acct_bob')!;
+        // Capped at 20 confirmed items (400) + 20 supporters (120) = 520
+        expect(bobWeek.parts.ecosystem.feedback).toBe(520);
+        expect(bobWeek.inputs.ecosystem).toMatchObject({
+            feedbackAdoptedCount: 20,
+            feedbackResolvedCount: 0,
+            feedbackSupporters: 20,
+        });
+
+        const monthBoard = buildLeaderboardBoard({
+            period: 'month',
+            tzOffsetMinutes: 0,
+            nowMs,
+            members,
+            usageEvents: [],
+            communityItems: [],
+            feedbackItems,
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        const aliceMonth = monthBoard.entries.find((e) => e.accountId === 'acct_alice')!;
+        // Adds fb_old: +40 + 6 = +46 -> 172
+        expect(aliceMonth.parts.ecosystem.feedback).toBe(172);
+        expect(aliceMonth.inputs.ecosystem).toMatchObject({
+            feedbackAdoptedCount: 1,
+            feedbackResolvedCount: 2,
+            feedbackSupporters: 12,
+        });
+    });
+
+    it('invalidates leaderboard cache immediately when feedback triage, vote, or deletion changes points', async () => {
+        resetFeedbackRateLimitsForTests();
+        const app = buildApp();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => MEMBERS,
+            now: () => nowMs,
+        });
+
+        // 1. Create open feedback by Alice -> scores 0
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/feedback',
+            headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+            payload: { category: 'ux', title: 'Add new tab action', description: 'Open sessions in new tab' },
+        });
+        expect(created.statusCode).toBe(201);
+        const fbId = created.json().item.id as string;
+
+        let board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(0);
+
+        // 2. Admin triages to planned -> immediately +20 without waiting for 30s cache expiry
+        const triagePlan = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/feedback/${fbId}/triage`,
+            headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            payload: { status: 'planned' },
+        });
+        expect(triagePlan.statusCode).toBe(200);
+        board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(20);
+
+        // 3. Peer Bob upvotes -> immediately +26 (+20 planned + 6 peer supporter)
+        const vote = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/feedback/${fbId}/vote`,
+            headers: { authorization: 'Bearer bob-web', origin: ORIGIN },
+            payload: {},
+        });
+        expect(vote.statusCode).toBe(200);
+        board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(26);
+
+        // 4. Admin marks resolved -> upgrades to +46 (+40 resolved + 6 peer supporter)
+        const triageRes = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/feedback/${fbId}/triage`,
+            headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            payload: { status: 'resolved', fixedInVersion: '2.10.108' },
+        });
+        expect(triageRes.statusCode).toBe(200);
+        board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(46);
+
+        // 5. Reversing to wont_fix drops back to 0 immediately
+        const triageWont = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/feedback/${fbId}/triage`,
+            headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            payload: { status: 'wont_fix' },
+        });
+        expect(triageWont.statusCode).toBe(200);
+        board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(0);
+
+        // 6. Corrupt feedback JSON on disk fails safe on read-only leaderboard GET
+        writeFileSync(join(tempDir, 'lmc-feedback.json'), '{broken', { mode: 0o600 });
+        resetLeaderboardCacheForTests();
+        const corruptBoardRes = await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web');
+        expect(corruptBoardRes.statusCode).toBe(200);
+        expect(corruptBoardRes.json().entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(0);
     });
 });

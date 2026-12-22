@@ -15,6 +15,7 @@ import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { Platform } from 'react-native';
 import { useLmcAction } from '@/hooks/useLmcAction';
+import { canOpenInNewTab, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
 import { closeSplitView, openSessionInSplitView, SPLIT_PANE_MIN_WIDTH } from '@/utils/lmc/splitPane';
 import { isSessionLocked, toggleLockedSessionId, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
@@ -476,6 +477,14 @@ export function useSessionQuickActions(
                 icon: 'browsers-outline',
                 label: splitSessionId === session.id ? t('lmc.workspace.closeSplit') : t('lmc.workspace.openInSplit'),
                 onPress: toggleSplitView,
+            });
+        }
+        if (canOpenInNewTab()) {
+            items.push({
+                id: 'open-new-tab',
+                icon: 'open-outline',
+                label: t('lmc.workspace.openInNewTab'),
+                onPress: () => openInNewTab(sessionTabPath(session.id)),
             });
         }
         if (!session.shared) {

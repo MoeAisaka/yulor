@@ -72,6 +72,9 @@ export interface EcosystemScoreInput {
     uniqueSubscribers: number;
     effectiveInvocations: number;
     receivedLikes: number;
+    feedbackAdoptedCount?: number;
+    feedbackResolvedCount?: number;
+    feedbackSupporters?: number;
 }
 export interface EcosystemScoreParts {
     published: number;
@@ -79,6 +82,7 @@ export interface EcosystemScoreParts {
     subscribers: number;
     invocations: number;
     likes: number;
+    feedback?: number;
 }
 
 export interface LeaderboardInputs {

@@ -259,7 +259,11 @@ describe('leaderboard v3 craft components', () => {
         expect(inlineTree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-flex')).toHaveLength(1);
         expect(inlineTree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-locate')).toHaveLength(0);
         const cabinet = inlineTree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-trophy-cabinet')[0];
-        expect(cabinet.children[0].props.style.width).toBe('50%');
+        const firstSlotStyle = cabinet.children[0].props.style;
+        const slotWidth = Array.isArray(firstSlotStyle)
+            ? firstSlotStyle.find((s: any) => s && typeof s === 'object' && 'width' in s)?.width
+            : firstSlotStyle?.width;
+        expect(slotWidth).toBe('50%');
     });
 
     it('marks the current tier in the gallery and zones the ledger', async () => {

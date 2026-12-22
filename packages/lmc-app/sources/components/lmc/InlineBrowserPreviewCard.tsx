@@ -250,7 +250,7 @@ export const InlineBrowserPreviewCard = React.memo(function InlineBrowserPreview
                 accessibilityState={{ expanded: stepsOpen }}
                 aria-expanded={stepsOpen}
                 onPress={toggleSteps}
-                style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 32, paddingHorizontal: uiSpace.sm, borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 1 })}
+                style={({ pressed }) => ({ flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 32, paddingHorizontal: uiSpace.sm, borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 1 })}
             >
                 <View style={{ width: 18, flexShrink: 0, alignItems: 'center' }}>{browserIcon(15)}</View>
                 <Text testID="browser-card-title" numberOfLines={1} style={{ flexShrink: hostPill ? 0 : 1, minWidth: 0, maxWidth: hostPill ? '75%' : '100%', ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>{title}</Text>

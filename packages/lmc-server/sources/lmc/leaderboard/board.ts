@@ -4,6 +4,8 @@ import type { StoredKnowledgeSnapshot } from './knowledgeStore';
 import {
     ACTIVITY_MERGE_GAP_MS,
     computeActivity,
+    FEEDBACK_SCORED_CAP,
+    FEEDBACK_SUPPORTERS_PER_ITEM_CAP,
     LEADERBOARD_TIERS,
     LEADERBOARD_AXES,
     MEDAL_MIN_PURITY_SAMPLE,
@@ -58,6 +60,16 @@ export interface LeaderboardCommunityItem {
     promotedAt: number | null;
     likes: Record<string, number>;
     subscribers: Array<{ accountId: string; updatedAt: number }>;
+}
+
+export interface LeaderboardFeedbackItem {
+    id: string;
+    authorAccountId: string;
+    status: string;
+    createdAt: number;
+    updatedAt: number;
+    statusUpdatedAt: number | null;
+    voterIds: readonly string[];
 }
 
 export interface LeaderboardWindow {
@@ -158,10 +170,11 @@ function scoreMembersForWindow(params: {
     memberIds: ReadonlySet<string>;
     usageEvents: readonly LeaderboardUsageEvent[];
     communityItems: readonly LeaderboardCommunityItem[];
+    feedbackItems: readonly LeaderboardFeedbackItem[];
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
 }): WindowScoredMember[] {
-    const { window, tzOffsetMinutes, members, memberIds, usageEvents, communityItems, invocations, knowledge } = params;
+    const { window, tzOffsetMinutes, members, memberIds, usageEvents, communityItems, feedbackItems, invocations, knowledge } = params;
     const inWindow = (ts: number | null | undefined): boolean =>
         typeof ts === 'number' && (window.sinceMs === null || ts >= window.sinceMs) && ts < window.untilMs;
 
@@ -232,6 +245,41 @@ function scoreMembersForWindow(params: {
         ecosystemByAuthor.set(item.authorAccountId, bucket);
     }
 
+    type ScoredFeedbackCandidate = { resolved: boolean; supporters: number; eventAt: number };
+    const feedbackCandidatesByAuthor = new Map<string, ScoredFeedbackCandidate[]>();
+    for (const fb of feedbackItems) {
+        if (!memberIds.has(fb.authorAccountId)) continue;
+        const isResolved = fb.status === 'resolved';
+        const isAdopted = fb.status === 'confirmed' || fb.status === 'planned';
+        if (!isResolved && !isAdopted) continue;
+        const eventAt = fb.statusUpdatedAt ?? fb.updatedAt ?? fb.createdAt;
+        if (!inWindow(eventAt)) continue;
+        const peerSupporters = new Set<string>();
+        for (const voterId of fb.voterIds) {
+            if (voterId !== fb.authorAccountId && memberIds.has(voterId)) {
+                peerSupporters.add(voterId);
+                if (peerSupporters.size >= FEEDBACK_SUPPORTERS_PER_ITEM_CAP) break;
+            }
+        }
+        const list = feedbackCandidatesByAuthor.get(fb.authorAccountId) ?? [];
+        list.push({ resolved: isResolved, supporters: peerSupporters.size, eventAt });
+        feedbackCandidatesByAuthor.set(fb.authorAccountId, list);
+    }
+    const feedbackByAuthor = new Map<string, { adopted: number; resolved: number; supporters: number }>();
+    for (const [authorId, list] of feedbackCandidatesByAuthor.entries()) {
+        list.sort((a, b) => Number(b.resolved) - Number(a.resolved) || b.supporters - a.supporters || b.eventAt - a.eventAt);
+        const top = list.slice(0, FEEDBACK_SCORED_CAP);
+        let adopted = 0;
+        let resolved = 0;
+        let supporters = 0;
+        for (const item of top) {
+            if (item.resolved) resolved += 1;
+            else adopted += 1;
+            supporters += item.supporters;
+        }
+        feedbackByAuthor.set(authorId, { adopted, resolved, supporters });
+    }
+
     const rows: WindowScoredMember[] = members.map((member) => {
         const usageRaw = usageByAccount.get(member.id);
         const activity = usageRaw ? computeActivity(usageRaw.stamps, tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
@@ -251,12 +299,16 @@ function scoreMembersForWindow(params: {
             highImportanceMemories: snapshot?.highImportanceMemories ?? null,
         };
         const eco = ecosystemByAuthor.get(member.id);
+        const fb = feedbackByAuthor.get(member.id);
         const ecosystem: EcosystemScoreInput = {
             publishedSharedCount: eco?.publishedSharedCount ?? 0,
             promotedCount: eco?.promotedCount ?? 0,
             uniqueSubscribers: eco?.uniqueSubscribers ?? 0,
             effectiveInvocations: eco?.effectiveInvocations ?? 0,
             receivedLikes: eco?.receivedLikes ?? 0,
+            feedbackAdoptedCount: fb?.adopted ?? 0,
+            feedbackResolvedCount: fb?.resolved ?? 0,
+            feedbackSupporters: fb?.supporters ?? 0,
         };
         const score = scoreMember({ usage, knowledge: knowledgeInput, ecosystem });
         const crystalPurity = computeCrystalPurity(knowledgeInput);
@@ -289,6 +341,8 @@ export function buildLeaderboardBoard(input: {
     members: readonly LeaderboardMember[];
     usageEvents: readonly LeaderboardUsageEvent[];
     communityItems: readonly LeaderboardCommunityItem[];
+    /** Product feedback records scored once confirmed/planned (+20) or resolved (+40). */
+    feedbackItems?: readonly LeaderboardFeedbackItem[];
     /** Per shared item, already limited to the same window. */
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     /** Per shared item for the immediately preceding window (used for `rankDelta`). */
@@ -300,6 +354,7 @@ export function buildLeaderboardBoard(input: {
     const window = resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
     const memberIds = new Set(input.members.map((m) => m.id));
     const memberById = new Map(input.members.map((m) => [m.id, m]));
+    const feedbackItems = input.feedbackItems ?? [];
 
     // Pre-filter usage events to the scoring horizon (current + up to 3 previous weekly windows)
     // so scoreMembersForWindow does not rescan all 90–365 days of history up to 4 times.
@@ -323,6 +378,7 @@ export function buildLeaderboardBoard(input: {
         memberIds,
         usageEvents: scoringUsageEvents,
         communityItems: input.communityItems,
+        feedbackItems,
         invocations: input.invocations,
         knowledge: input.knowledge,
     });
@@ -399,6 +455,7 @@ export function buildLeaderboardBoard(input: {
             memberIds,
             usageEvents: scoringUsageEvents,
             communityItems: input.communityItems,
+            feedbackItems,
             invocations: input.previousInvocations ?? new Map(),
             knowledge: input.knowledge,
         });
@@ -421,6 +478,7 @@ export function buildLeaderboardBoard(input: {
                     memberIds,
                     usageEvents: scoringUsageEvents,
                     communityItems: input.communityItems,
+                    feedbackItems,
                     invocations: emptyInv,
                     knowledge: input.knowledge,
                 });

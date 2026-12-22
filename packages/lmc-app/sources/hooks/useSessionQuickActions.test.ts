@@ -50,6 +50,11 @@ vi.mock('@/sync/sessionRefreshProgress', () => ({ refreshProgress: vi.fn() }));
 vi.mock('@/sync/sessionRename', () => ({ promptSessionRename: vi.fn(), resetSessionCustomName: vi.fn() }));
 vi.mock('@/components/modelModeOptions', () => ({ UnsupportedCodexEffortError: class extends Error {} }));
 vi.mock('@/hooks/useLmcAction', () => ({ useLmcAction: () => [false, vi.fn()] }));
+vi.mock('@/utils/lmc/openInNewTab', () => ({
+    canOpenInNewTab: () => mocks.os === 'web',
+    openInNewTab: vi.fn(),
+    sessionTabPath: (id: string) => `/session/${id}`,
+}));
 vi.mock('@/utils/lmc/splitPane', () => ({
     SPLIT_PANE_MIN_WIDTH: 960,
     openSessionInSplitView: vi.fn(),
@@ -162,5 +167,16 @@ describe('useSessionQuickActions migrate-machine gating', () => {
     it('does not offer migrate for rig or non-switchable engines', async () => {
         expect(await actionIds(ownSession({ sharedDevice: true, client: { id: 'rig' } }))).not.toContain('migrate-machine');
         expect(await actionIds(ownSession({ sharedDevice: true, flavor: 'openclaw' }))).not.toContain('migrate-machine');
+    });
+});
+
+describe('useSessionQuickActions open-new-tab', () => {
+    afterEach(() => { mocks.os = 'web'; mocks.width = 1280; });
+
+    it('sits right after the split entry on web and is absent on native', async () => {
+        const ids = await actionIds();
+        expect(ids.indexOf('open-new-tab')).toBe(ids.indexOf('open-split') + 1);
+        mocks.os = 'ios';
+        expect(await actionIds()).not.toContain('open-new-tab');
     });
 });

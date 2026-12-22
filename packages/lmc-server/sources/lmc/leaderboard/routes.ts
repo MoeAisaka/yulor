@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { feedbackStore } from '../feedback/store';
 import { invocationStore } from '../marketplace/invocations';
 import { marketplaceStore } from '../marketplace/store';
 import {
@@ -148,6 +149,12 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                     : undefined;
                 const currentWeekKey = resolveCheerWeekKey(nowMs, tzOffsetMinutes);
                 const cheers = summarizeCheers({ window, currentWeekKey });
+                let feedbackItems: ReturnType<typeof feedbackStore.list> = [];
+                try {
+                    feedbackItems = feedbackStore.list();
+                } catch {
+                    // Fail safe on read-only board view if feedback file is unreadable.
+                }
                 return buildLeaderboardBoard({
                     period,
                     tzOffsetMinutes,
@@ -155,6 +162,7 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                     members,
                     usageEvents,
                     communityItems: marketplaceStore.listCommunityContributions(),
+                    feedbackItems,
                     invocations: invocationStore.summarize({
                         ...(window.sinceMs !== null ? { sinceMs: window.sinceMs } : {}),
                         untilMs: window.untilMs,

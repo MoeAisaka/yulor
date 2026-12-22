@@ -54,6 +54,7 @@ vi.mock('@/text', () => ({
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
     getCurrentLanguage: () => 'en',
 }));
+vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ profile: { id: 'acc-1' } }) } }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
 vi.mock('./ChangelogDialog', () => ({ openChangelog: mocks.openChangelog }));
 vi.mock('./lmcColors', async (importOriginal) => ({
@@ -565,6 +566,36 @@ describe('reporter edit and withdraw', () => {
         expect(texts(tree)).toContain('offline');
         expect(byTestId(tree, 'feedback-detail')).toHaveLength(1);
         expect(mocks.modalAlert).not.toHaveBeenCalled();
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps an unsent draft across closing the dialog, until it is cleared or submitted', async () => {
+        mocks.fetchFeedbackList.mockResolvedValue(list([]));
+        const open = async () => {
+            const tree = await mountPanel();
+            await act(async () => byTestId(tree, 'feedback-compose')[0].props.onPress());
+            return tree;
+        };
+        let tree = await open();
+        await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('Draft title'));
+        await act(async () => tree.unmount());
+
+        tree = await mountPanel();
+        expect(texts(tree)).toContain('lmc.feedback.continueDraft');
+        await act(async () => byTestId(tree, 'feedback-compose')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-title-input')[0].props.value).toBe('Draft title');
+        expect(byTestId(tree, 'feedback-draft-notice')).toHaveLength(1);
+        await act(async () => byTestId(tree, 'feedback-draft-clear')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-title-input')[0].props.value).toBe('');
+        expect(byTestId(tree, 'feedback-draft-notice')).toHaveLength(0);
+
+        await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('Ready to send'));
+        mocks.createFeedback.mockResolvedValueOnce({ item: item('new') });
+        await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
+        await flush();
+        await act(async () => tree.unmount());
+        tree = await open();
+        expect(byTestId(tree, 'feedback-title-input')[0].props.value).toBe('');
         await act(async () => tree.unmount());
     });
 });

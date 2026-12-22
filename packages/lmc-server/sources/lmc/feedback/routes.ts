@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { invalidateLeaderboardBoardCache } from '../leaderboard/routes';
 import {
     feedbackStore,
     MAX_FEEDBACK_ATTACHMENT_BYTES,
@@ -490,6 +491,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                 ? item.voterIds.filter((id) => id !== actor.id)
                 : [...item.voterIds, actor.id];
             feedbackStore.save(items);
+            if (item.status === 'confirmed' || item.status === 'planned' || item.status === 'resolved') {
+                invalidateLeaderboardBoardCache();
+            }
             return {
                 id: item.id,
                 votedByMe: !alreadyVoted,
@@ -560,6 +564,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             item.updatedAt = nowMs;
             feedbackStore.save(items);
             if (statusChanged) {
+                invalidateLeaderboardBoardCache();
                 void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
             }
             return { item: toItemView(item, actor, memberMap) };
@@ -678,6 +683,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             }
             feedbackStore.save(items.filter((entry) => entry.id !== item.id));
             feedbackStore.removeAttachments(item.attachments);
+            invalidateLeaderboardBoardCache();
             if (item.status === 'open') {
                 void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
             }

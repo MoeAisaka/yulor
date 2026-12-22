@@ -65,6 +65,11 @@ export function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; nar
                 [t('lmc.leaderboard.inSubscribers'), formatLeaderboardNumber(inputs.ecosystem.uniqueSubscribers), entry.parts.ecosystem.subscribers],
                 [t('lmc.leaderboard.inInvocations'), formatLeaderboardNumber(inputs.ecosystem.effectiveInvocations), entry.parts.ecosystem.invocations],
                 [t('lmc.leaderboard.inLikes'), formatLeaderboardNumber(inputs.ecosystem.receivedLikes), entry.parts.ecosystem.likes],
+                [
+                    t('lmc.leaderboard.inFeedback'),
+                    formatLeaderboardNumber((inputs.ecosystem.feedbackResolvedCount ?? 0) + (inputs.ecosystem.feedbackAdoptedCount ?? 0)),
+                    entry.parts.ecosystem.feedback ?? 0,
+                ],
             ],
         },
     ];

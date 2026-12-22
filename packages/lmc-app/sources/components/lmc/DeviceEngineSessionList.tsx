@@ -93,6 +93,8 @@ import { AccountSettingsRow } from './AccountSettingsRow';
 import { DingtalkLinkPrompt } from './dingtalk/DingtalkLinkPrompt';
 import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { NewSessionButton } from './NewSessionButton';
+import { isNewTabGesture, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
 import { t, getCurrentLanguage } from '@/text';
 import { SessionStatusFilterBar } from './SessionStatusFilterBar';
 import {
@@ -293,10 +295,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
     return (
         <View style={styles.searchRow} onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}>
             <Animated.View style={[{ flex: 1, minWidth: 0 }, composeStyle]} pointerEvents={open ? 'none' : 'auto'}>
-                <Pressable
-                    accessibilityRole="button"
-                    {...(Platform.OS === 'web' ? {dataSet: {lmcAccentAction: 'true'}} : {})}
-                    accessibilityLabel={t('lmc.list.newSession')}
+                <NewSessionButton
                     onPress={() => { onNavigate?.(); router.navigate('/new'); }}
                     style={({ pressed }) => [
                         styles.composePrimary,
@@ -306,7 +305,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
                 >
                     <Ionicons name="create-outline" size={18} color={colors.onBrand} />
                     <Text style={[styles.composeLabel, { color: colors.onBrand }]}>{t('lmc.list.newSession')}</Text>
-                </Pressable>
+                </NewSessionButton>
             </Animated.View>
             <Pressable
                 accessibilityRole="button"
@@ -425,8 +424,18 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     const title = getSessionName(session);
     const secondLine = meta && (meta.device || meta.engine || (meta.extras && meta.extras.length) || meta.toggle);
     const hasNestedToggle = Platform.OS === 'web' && !!meta?.toggle;
+    const tabProps = Platform.OS === 'web' ? {
+        // A middle press would otherwise start the browser's autoscroll.
+        onMouseDown: (e: any) => { if (e.button === 1) e.preventDefault?.(); outerProps.onMouseDown?.(e); },
+        onAuxClick: (e: any) => {
+            outerProps.onAuxClick?.(e);
+            if (e.button !== 1 || !isNewTabGesture(e)) return;
+            e.preventDefault?.();
+            openInNewTab(sessionTabPath(session.id));
+        },
+    } : {};
     return (
-        <View {...outerProps} {...(Platform.OS === 'web' ? { dataSet: { ...outerProps.dataSet, lmcSessionRow: session.id } } : {})} style={{ width: '100%', minWidth: 0, paddingVertical: 2 }}>
+        <View {...outerProps} {...(tabProps as object)} {...(Platform.OS === 'web' ? { dataSet: { ...outerProps.dataSet, lmcSessionRow: session.id } } : {})} style={{ width: '100%', minWidth: 0, paddingVertical: 2 }}>
             <Pressable
                 {...(Platform.OS === 'web' && selected ? { dataSet: { lmcTourAnchor: 'active-session-row' } } : {})}
                 accessibilityRole="button"
@@ -435,6 +444,11 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                     if (Platform.OS === 'web' && e?.nativeEvent?.altKey) {
                         e.preventDefault?.();
                         openSessionInSplitView(session.id);
+                        return;
+                    }
+                    if (isNewTabGesture(e)) {
+                        e.preventDefault?.();
+                        openInNewTab(sessionTabPath(session.id));
                         return;
                     }
                     onNavigate?.();

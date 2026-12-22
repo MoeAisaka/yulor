@@ -60,6 +60,11 @@ describe('InlineBrowserPreviewCard', () => {
         const live = await render(runOf(open({ state: 'running' })), true);
         expect(words(get(live, 'browser-card-title'))).toBe('正在打开 example.com');
         expect(get(live, 'browser-card-compact')).toBeDefined();
+        // The pill hugs its text: it may shrink for narrow screens but never stretches across the row.
+        const pill = get(live, 'browser-card-steps-toggle').props.style({ pressed: false });
+        expect(pill).toMatchObject({ flexShrink: 1, minWidth: 0 });
+        expect(pill.flex).toBeUndefined();
+        expect(pill.flexGrow).toBeUndefined();
         for (const id of ['browser-card-preview', 'browser-card-placeholder', 'browser-card-viewport', 'browser-card-address']) expect(get(live, id)).toBeUndefined();
         expect(words(get(live, 'browser-card-open'))).toBe('打开浏览器');
         expect(live.root.findAllByType('Ring').length).toBeGreaterThan(0);
