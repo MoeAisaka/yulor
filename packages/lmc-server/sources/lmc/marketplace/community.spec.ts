@@ -280,7 +280,8 @@ describe('team-shared (community) capabilities', () => {
         const storedRaw = readFileSync(join(tempDir, 'lmc-marketplace.json'), 'utf8');
         const storedShared = JSON.parse(storedRaw).communityItems[sharedId];
         expect(storedShared.sealedSecretFields).toBeUndefined();
-        expect(storedShared.mcp.headers).toBeUndefined();
+        // Hardcoded secret Authorization header is stripped while safe `${FIELD_KEY}` placeholder header survives sharing.
+        expect(storedShared.mcp.headers).toEqual({ 'X-Team': '${TEAM_ID}' });
         expect(storedShared.mcp.fields.find((f: any) => f.key === 'API_KEY').defaultValue).toBeUndefined();
         expect(JSON.stringify(storedShared)).not.toMatch(/hardcoded-super-secret|author-private-key|default-secret/);
         expect(sanitizeMcpSpecForCommunity({

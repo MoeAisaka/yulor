@@ -24,6 +24,11 @@ export function sortCommunityItems<T extends MarketplaceItemView>(items: readonl
         || a.id.localeCompare(b.id));
 }
 
+/** The server decides who may: absent for co-admins, members and older servers. */
+export function canPromoteCommunityToTeam(item: MarketplaceItemView): boolean {
+    return isCommunityItem(item) && item.community?.canPromoteToTeam === true;
+}
+
 /** The author can never like their own item, and only published items take likes. */
 export function canLikeCommunityItem(item: MarketplaceItemView): boolean {
     return Boolean(item.community && !item.community.isAuthor && item.community.status === 'published');

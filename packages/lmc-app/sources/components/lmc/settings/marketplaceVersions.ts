@@ -5,6 +5,7 @@
 import { countContentStats } from '@/components/diff/engine/stats';
 import type {
     MarketplaceEditableScope,
+    MarketplaceFieldSpec,
     MarketplaceItemPatch,
     MarketplaceItemView,
     MarketplaceMcpSpec,
@@ -13,6 +14,7 @@ import type {
 import { extractWorkflowPlaceholders, formatArgsText, tokenizeArgsLine } from '@/utils/lmc/customCapabilityParser';
 import { buildOAuthConfig, createOAuthDraft, type OAuthDraft } from './marketplaceOAuth';
 import { buildContextMeta, createContextDraft, type ContextDraft } from './contextInjection';
+import { cleanMcpFields } from './mcpFields';
 
 /** Only these keep a history, and only on servers that number versions. */
 export function hasVersionHistory(item: MarketplaceItemView): item is MarketplaceItemView & { scope: 'personal' | 'community' | 'team'; version: number } {
@@ -57,6 +59,8 @@ export interface EditDraft extends ContextDraft {
     /** Further headers or variables, one per line. */
     addedText: string;
     oauth: OAuthDraft;
+    /** What each subscriber fills in for themselves. */
+    fields: MarketplaceFieldSpec[];
     content: string;
 }
 
@@ -82,6 +86,7 @@ export function createEditDraft(item: MarketplaceItemView): EditDraft {
         removedHeaders: [],
         addedText: '',
         oauth: createOAuthDraft(item.mcp?.oauth),
+        fields: (item.mcp?.fields ?? []).map((field) => ({ ...field })),
         content: contentOf(item),
         ...createContextDraft(item.context),
     };
@@ -114,17 +119,19 @@ function mergeSecretRecord(stored: Record<string, string> | undefined, draft: Ed
     const added = parseKeyValueLines(draft.addedText, separator);
     const same = (a: string, b: string) => (isHeader ? a.toLowerCase() === b.toLowerCase() : a === b);
     const next: Record<string, string> = {};
-    for (const key of Object.keys(stored ?? {})) {
+    for (const [key, storedVal] of Object.entries(stored ?? {})) {
         if (isHeader && draft.removedHeaders.includes(key)) continue;
-        next[key] = draft.secrets[key]?.trim() ?? '';
+        next[key] = draft.secrets[key]?.trim() || storedVal || '';
     }
     for (const [key, value] of Object.entries(added)) next[Object.keys(next).find((known) => same(known, key)) ?? key] = value;
     return stored || Object.keys(next).length > 0 ? next : undefined;
 }
 
 function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpSpec {
-    const { url, headers, command, args, env, cwd, oauth, ...rest } = stored;
-    const base = { ...rest, transport: draft.transport };
+    const { url, headers, command, args, env, cwd, oauth, fields, ...rest } = stored;
+    // Untouched fields stay exactly as stored.
+    const nextFields = stable(draft.fields) === stable(fields ?? []) ? fields : cleanMcpFields(draft.fields);
+    const base = { ...rest, transport: draft.transport, ...(nextFields ? { fields: nextFields } : {}) } as Omit<MarketplaceMcpSpec, 'url' | 'headers' | 'command' | 'args' | 'env' | 'cwd' | 'oauth'>;
     if (draft.transport === 'stdio') {
         const unchangedArgs = draft.argsText.trim() === formatArgsText(args ?? []).trim();
         const nextArgs = unchangedArgs ? args : tokenizeArgsLine(draft.argsText.trim());
@@ -270,10 +277,11 @@ export function describeCredentialEffect(older: MarketplaceVersionSnapshot, curr
 
 /** The connection of an MCP as label and value pairs; credentials appear by name only. */
 export function describeMcp(mcp: MarketplaceMcpSpec, zh: boolean): Array<{ label: string; value: string }> {
+    const askedAddress = mcp.fields.some((field) => field.target === 'url' && !field.secret);
     const rows: Array<[string, string, string | undefined]> = [
         ['标识', 'Name', mcp.serverName],
         ['传输方式', 'Transport', mcp.transport.toUpperCase()],
-        ['地址', 'Address', mcp.url ?? (mcp.transport !== 'stdio' ? (zh ? '由凭据提供，已隐藏' : 'Kept in a credential') : undefined)],
+        ['地址', 'Address', mcp.url ?? (mcp.transport === 'stdio' ? undefined : askedAddress ? (zh ? '由订阅者填写' : 'Filled in by each subscriber') : (zh ? '由凭据提供，已隐藏' : 'Kept in a credential'))],
         ['命令', 'Command', mcp.command],
         ['参数', 'Arguments', mcp.args?.length ? formatArgsText(mcp.args) : undefined],
         ['请求头', 'Headers', Object.keys(mcp.headers ?? {}).join(zh ? '、' : ', ')],

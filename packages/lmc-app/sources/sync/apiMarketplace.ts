@@ -206,6 +206,8 @@ export interface CommunityItemMetaView {
     invocationCount: number;
     isAuthor: boolean;
     publishedAt: number | null;
+    /** Set for full administrators while the item can still become a team capability; missing on older servers. */
+    canPromoteToTeam?: boolean;
 }
 
 export interface MarketplaceItemView {
@@ -726,6 +728,16 @@ export const reviewCommunityMarketplaceItem = (
             method: 'POST',
             body: JSON.stringify({ action: input.action, ...(input.reason?.trim() ? { reason: input.reason.trim().slice(0, 240) } : {}) }),
         },
+    ), true);
+
+/** Makes a shared item an official team capability, keeping its subscribers. Full administrators only. */
+export const promoteCommunityMarketplaceItemToTeam = (
+    sharedItemId: string,
+    input: { policy?: Extract<MarketplacePolicy, 'required' | 'default_on' | 'optional'>; audience?: MarketplaceAudience; expectedVersion?: number } = {},
+) =>
+    tracked(accountRequest<{ item?: MarketplaceItemView; teamItemId: string; migratedSubscribers: number } & MarketplaceRevisions>(
+        `/v1/lmc/marketplace/admin/community/${encodeURIComponent(sharedItemId)}/promote-to-team`,
+        { method: 'POST', body: JSON.stringify(input) },
     ), true);
 
 /** Reports one use of a team-shared item so its author gets credit. */

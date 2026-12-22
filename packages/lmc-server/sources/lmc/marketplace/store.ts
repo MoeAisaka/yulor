@@ -10,7 +10,7 @@ import {
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
-import { communityItemIdFor, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
+import { communityItemIdFor, isFieldPlaceholderValue, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
 import { invocationStore, type ItemInvocationSummary } from './invocations';
 import {
     interpolateSecretTemplates,
@@ -46,6 +46,7 @@ import {
     type CapabilityVersionsResponse,
     type CommunityItemMetaView,
     type CommunityItemStatus,
+    type CommunityPromoteToTeamInput,
     type CommunityReviewAction,
     type CommunityShareStateView,
     COMMUNITY_ITEM_STATUSES,
@@ -549,10 +550,41 @@ function validateItemPayload(
             throw new AccessError(403, 'stdio_admin_only', '本地 Stdio MCP 涉及宿主机命令执行，仅限管理员发布或配置；成员可创建远程 HTTP/SSE MCP');
         }
         assertValidCustomHeaders(input.mcp.headers, input.secretValues, input.mcp.fields);
+        const seenFieldKeys = new Set<string>();
+        let urlFieldCount = 0;
         for (const field of input.mcp.fields ?? []) {
+            if (seenFieldKeys.has(field.key)) {
+                throw new AccessError(400, 'duplicate_field_key', `配置项标识 ${field.key} 重复`);
+            }
+            seenFieldKeys.add(field.key);
+            if (field.target === 'command' && opts.allowStdio === false) {
+                throw new AccessError(403, 'stdio_admin_only', '命令配置项涉及宿主机执行，仅限管理员配置');
+            }
+            if (field.target === 'url') {
+                urlFieldCount += 1;
+                if (urlFieldCount > 1) {
+                    throw new AccessError(400, 'duplicate_url_field', '单个 MCP 最多只能定义一个服务地址 (URL) 配置项');
+                }
+                if (field.defaultValue !== undefined && field.defaultValue.trim().length > 0 && !field.defaultValue.includes('${secret:')) {
+                    const allowDirectSql = input.mcp.transport === 'http';
+                    if (!isValidMarketplaceUrlValue(field.defaultValue.trim(), { allowDirectSql })) {
+                        throw new AccessError(400, 'invalid_url', `字段 ${field.label || field.key} 的默认地址格式无效`);
+                    }
+                    if (opts.blockInternalUrls && isRestrictedMarketplaceUrl(field.defaultValue)) {
+                        throw new AccessError(400, 'restricted_url', '个人自定义远程 MCP 禁止指向宿主机本机回环地址或云元数据地址');
+                    }
+                }
+            }
+            if (field.target === 'env') {
+                const envName = (field.targetName ?? '').trim() || field.key.trim();
+                if (isProtectedEnvKey(envName)) {
+                    throw new AccessError(400, 'protected_env_key', `环境变量 ${envName || field.key} 为系统受保护变量，不可配置`);
+                }
+            }
             if (field.target !== 'header') continue;
-            if (field.targetName && !isValidMarketplaceHeaderName(field.targetName)) {
-                throw new AccessError(400, 'invalid_header_name', `字段 ${field.label || field.key} 的目标请求头名称无效`);
+            const effectiveHeaderName = (field.targetName ?? '').trim() || field.key.trim();
+            if (!effectiveHeaderName || !isValidMarketplaceHeaderName(effectiveHeaderName)) {
+                throw new AccessError(400, 'invalid_header_name', `字段 ${field.label || field.key} 必须填写有效的目标请求头名称`);
             }
             if (field.valuePrefix !== undefined && field.valuePrefix.length > 0 && !isValidMarketplaceHeaderValue(field.valuePrefix)) {
                 throw new AccessError(400, 'invalid_header_value', `字段 ${field.label || field.key} 的请求头前缀包含非法字符`);
@@ -601,12 +633,13 @@ function validateItemPayload(
 }
 
 function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
-    // Strip any inline header/env secret values from client views; non-secret defaults & field specs remain.
+    // Strip any inline header/env secret values from client views; pure `${FIELD_KEY}` placeholders,
+    // non-secret defaults & field specs remain.
     const cleanHeaders = spec.headers
-        ? Object.fromEntries(Object.keys(spec.headers).map((k) => [k, '']))
+        ? Object.fromEntries(Object.entries(spec.headers).map(([k, v]) => [k, isFieldPlaceholderValue(v) ? v.trim() : '']))
         : undefined;
     const cleanEnv = spec.env
-        ? Object.fromEntries(Object.keys(spec.env).map((k) => [k, '']))
+        ? Object.fromEntries(Object.entries(spec.env).map(([k, v]) => [k, isFieldPlaceholderValue(v) ? v.trim() : '']))
         : undefined;
     const urlIsSecret = spec.fields.some((f) => f.target === 'url' && f.secret);
     return {
@@ -828,9 +861,15 @@ function pruneSealedSecretsForMcp(
     const kept: Record<string, string> = {};
     for (const [k, v] of Object.entries(existingSecrets)) {
         if (k.startsWith('header:')) {
-            if (allowedHeaders.has(k.slice('header:'.length))) kept[k] = v;
+            const headerName = k.slice('header:'.length);
+            if (allowedHeaders.has(headerName) && !isFieldPlaceholderValue(restoredMcp.headers?.[headerName] ?? '')) {
+                kept[k] = v;
+            }
         } else if (k.startsWith('env:')) {
-            if (allowedEnv.has(k.slice('env:'.length))) kept[k] = v;
+            const envName = k.slice('env:'.length);
+            if (allowedEnv.has(envName) && !isFieldPlaceholderValue(restoredMcp.env?.[envName] ?? '')) {
+                kept[k] = v;
+            }
         } else if (allowedFieldKeys.has(k)) {
             kept[k] = v;
         }
@@ -1135,6 +1174,7 @@ function buildCommunityMeta(
     item: StoredCommunitySharedItem,
     accountId: string,
     invocations: ReadonlyMap<string, ItemInvocationSummary>,
+    role: AccountRole = 'member',
 ): CommunityItemMetaView {
     return {
         sharedItemId: item.id,
@@ -1150,6 +1190,9 @@ function buildCommunityMeta(
         invocationCount: invocations.get(item.id)?.total ?? 0,
         isAuthor: item.authorAccountId === accountId,
         publishedAt: item.publishedAt,
+        ...(role === 'admin' && (item.status === 'pending_review' || item.status === 'published')
+            ? { canPromoteToTeam: true }
+            : {}),
     };
 }
 
@@ -1175,6 +1218,7 @@ function decorateCommunityViews(
     state: StoredMarketplaceFile,
     accountId: string,
     views: ResolvedMarketplaceItemView[],
+    role: AccountRole = 'member',
 ): void {
     const shared = state.communityItems ?? {};
     let invocations: ReadonlyMap<string, ItemInvocationSummary> | null = null;
@@ -1189,7 +1233,7 @@ function decorateCommunityViews(
             };
         } else if (view.scope === 'community') {
             const item = shared[view.id];
-            if (item) view.community = buildCommunityMeta(state, item, accountId, loadInvocations());
+            if (item) view.community = buildCommunityMeta(state, item, accountId, loadInvocations(), role);
         }
     }
 }
@@ -1899,7 +1943,12 @@ function resolveRuntimeMcpServer(
     secretLookup: ReadonlyMap<string, string>,
     role: AccountRole = 'member',
     identity?: MarketplaceRuntimeIdentity | null,
-    provenance?: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; invalidHeaderName?: string },
+    provenance?: {
+        urlFromAdmin: boolean;
+        hasAdminSecretHeaders: boolean;
+        urlFromSubscriberField?: boolean;
+        invalidHeaderName?: string;
+    },
     options?: { deterministicIdentitySentinel?: boolean; forProbe?: boolean },
     oauthCred?: StoredMcpOAuthState,
 ): RuntimeMcpServerSpec | null {
@@ -1909,14 +1958,17 @@ function resolveRuntimeMcpServer(
     let blindProxy = false;
     const isLocked = entry.coreLocked || entry.policy === 'required' || Boolean(managed?.locked);
 
+    const declaredFieldKeys = new Set(spec.fields.map((f) => f.key));
     const fieldValues: Record<string, string> = {};
     const fieldRawValues: Record<string, string> = {};
     const fieldSourceFromAdmin: Record<string, boolean> = {};
+    const fieldSourceFromSubscriber: Record<string, boolean> = {};
     const fieldUsedManagedSecret: Record<string, boolean> = {};
     const fieldFromAdmin: Record<string, boolean> = {};
     for (const field of spec.fields) {
         let rawVal: string | undefined;
         let fromAdmin = false;
+        let fromSubscriber = false;
         if (field.secret) {
             if (managed?.sealedSecrets?.[field.key]) {
                 try {
@@ -1934,6 +1986,7 @@ function resolveRuntimeMcpServer(
                         sub.sealedSecrets[field.key],
                         aadFor(accountId, `sub-item:${entry.id}`, field.key),
                     );
+                    if (rawVal !== undefined && rawVal.length > 0) fromSubscriber = true;
                 } catch {
                     rawVal = undefined;
                 }
@@ -1955,6 +2008,7 @@ function resolveRuntimeMcpServer(
                 fromAdmin = true;
             } else if (typeof sub?.config?.[field.key] === 'string' && sub.config[field.key].trim().length > 0) {
                 rawVal = sub.config[field.key].trim();
+                fromSubscriber = true;
             } else if (typeof field.defaultValue === 'string' && field.defaultValue.trim().length > 0) {
                 rawVal = field.defaultValue.trim();
                 if (entry.scope === 'team') fromAdmin = true;
@@ -1976,6 +2030,7 @@ function resolveRuntimeMcpServer(
         fieldValues[field.key] = interpolated.value;
         fieldRawValues[field.key] = rawVal.trim();
         fieldSourceFromAdmin[field.key] = fromAdmin;
+        fieldSourceFromSubscriber[field.key] = fromSubscriber;
         fieldUsedManagedSecret[field.key] = interpolated.usedManagedSecret;
         fieldFromAdmin[field.key] = fromAdmin || interpolated.usedManagedSecret;
     }
@@ -1990,6 +2045,7 @@ function resolveRuntimeMcpServer(
         let urlFromAdmin = entry.scope === 'team';
         let urlUsedManagedSecret = false;
         let urlFromField = false;
+        let urlFromSubscriberField = false;
         for (const field of spec.fields) {
             const val = fieldValues[field.key];
             if (!val) continue;
@@ -2000,6 +2056,9 @@ function resolveRuntimeMcpServer(
                 urlUsedManagedSecret = Boolean(fieldUsedManagedSecret[field.key]);
                 urlFromAdmin = Boolean(fieldSourceFromAdmin[field.key])
                     || (urlUsedManagedSecret && PURE_SECRET_REF_RE.test(rawUrlTemplate));
+                urlFromSubscriberField = Boolean(fieldSourceFromSubscriber[field.key])
+                    && !urlFromAdmin
+                    && !urlUsedManagedSecret;
             }
         }
         if (!urlFromField) {
@@ -2109,9 +2168,56 @@ function resolveRuntimeMcpServer(
             };
         };
 
+        // Single-pass template expansion for declared `${FIELD_KEY}` placeholders inside headers:
+        // static segments are resolved independently BEFORE splicing user field values verbatim so
+        // field values can never double-interpolate `${secret:...}` or `${yulor:identityToken}`.
+        const FIELD_TOKEN_RE = /\$\{([A-Za-z][A-Za-z0-9_-]{0,63})\}/g;
+        const resolveHeaderWithFieldPlaceholders = (rawTemplate: string, fromTeamScope = false): { value: string; failed: boolean } => {
+            if (declaredFieldKeys.size === 0 || !rawTemplate.includes('${')) {
+                return resolveHeaderTemplate(rawTemplate, fromTeamScope);
+            }
+            // A pure `${FIELD_KEY}` placeholder template (e.g. `Bearer ${API_KEY}`) carries no admin secret
+            // of its own; taint `hasAdminSecretHeaders` only if the resolved field value itself came from admin
+            // (checked below via `fieldFromAdmin[key]`), or if the template is mixed/sealed.
+            const taintStaticSegments = fromTeamScope && !isFieldPlaceholderValue(rawTemplate);
+            const parts: string[] = [];
+            let lastIdx = 0;
+            let matchedDeclaredField = false;
+            FIELD_TOKEN_RE.lastIndex = 0;
+            for (let match = FIELD_TOKEN_RE.exec(rawTemplate); match !== null; match = FIELD_TOKEN_RE.exec(rawTemplate)) {
+                const key = match[1];
+                if (!declaredFieldKeys.has(key)) continue;
+                matchedDeclaredField = true;
+                const val = fieldValues[key];
+                if (!val) {
+                    // Optional declared field is unset: omit this header instead of emitting literal `${KEY}`.
+                    return { value: '', failed: false };
+                }
+                const staticPrefix = rawTemplate.slice(lastIdx, match.index);
+                if (staticPrefix) {
+                    const segRes = resolveHeaderTemplate(staticPrefix, taintStaticSegments);
+                    if (segRes.failed) return { value: '', failed: true };
+                    parts.push(segRes.value);
+                }
+                parts.push(val);
+                if (fieldFromAdmin[key]) hasAdminSecretHeaders = true;
+                lastIdx = match.index + match[0].length;
+            }
+            if (!matchedDeclaredField) {
+                return resolveHeaderTemplate(rawTemplate, fromTeamScope);
+            }
+            const staticSuffix = rawTemplate.slice(lastIdx);
+            if (staticSuffix) {
+                const segRes = resolveHeaderTemplate(staticSuffix, taintStaticSegments);
+                if (segRes.failed) return { value: '', failed: true };
+                parts.push(segRes.value);
+            }
+            return { value: parts.join(''), failed: false };
+        };
+
         if (spec.headers) {
             for (const [hk, hv] of Object.entries(spec.headers)) {
-                const res = resolveHeaderTemplate(hv, entry.scope === 'team');
+                const res = resolveHeaderWithFieldPlaceholders(hv, entry.scope === 'team');
                 if (res.failed) return null;
                 if (res.value) headers[hk] = res.value;
             }
@@ -2125,7 +2231,7 @@ function resolveRuntimeMcpServer(
                 if (!headerName) continue;
                 try {
                     const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
-                    const res = resolveHeaderTemplate(plain, entry.scope === 'team');
+                    const res = resolveHeaderWithFieldPlaceholders(plain, entry.scope === 'team');
                     if (res.failed) return null;
                     if (res.value) headers[headerName] = res.value;
                     blindProxy = true;
@@ -2137,11 +2243,13 @@ function resolveRuntimeMcpServer(
         for (const field of spec.fields) {
             const val = fieldValues[field.key];
             if (!val) continue;
-            if (field.target === 'header' && field.targetName) {
+            if (field.target === 'header') {
+                const headerName = (field.targetName ?? '').trim() || field.key.trim();
+                if (!headerName) continue;
                 const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
                     ? `${field.valuePrefix}${val}`
                     : val;
-                headers[field.targetName] = prefixed;
+                headers[headerName] = prefixed;
                 if (fieldFromAdmin[field.key]) hasAdminSecretHeaders = true;
             }
         }
@@ -2158,6 +2266,7 @@ function resolveRuntimeMcpServer(
         if (provenance) {
             provenance.urlFromAdmin = urlFromAdmin;
             provenance.hasAdminSecretHeaders = hasAdminSecretHeaders;
+            provenance.urlFromSubscriberField = urlFromSubscriberField;
         }
         // Defense in depth: never forward admin/team-managed secret headers to a member-overridden URL.
         if (!urlFromAdmin && role !== 'admin' && hasAdminSecretHeaders) {
@@ -2238,11 +2347,36 @@ function resolveRuntimeMcpServer(
     let command = spec.command?.trim() ?? '';
     const args = [...(spec.args ?? [])];
     const env: Record<string, string> = {};
+    const ENV_FIELD_TOKEN_RE = /\$\{([A-Za-z][A-Za-z0-9_-]{0,63})\}/g;
+    const resolveEnvTemplate = (rawTemplate: string): string => {
+        if (declaredFieldKeys.size === 0 || !rawTemplate.includes('${')) {
+            return interpolateSecretTemplates(rawTemplate, secretLookup).value;
+        }
+        const parts: string[] = [];
+        let lastIdx = 0;
+        let matchedDeclared = false;
+        ENV_FIELD_TOKEN_RE.lastIndex = 0;
+        for (let match = ENV_FIELD_TOKEN_RE.exec(rawTemplate); match !== null; match = ENV_FIELD_TOKEN_RE.exec(rawTemplate)) {
+            const key = match[1];
+            if (!declaredFieldKeys.has(key)) continue;
+            matchedDeclared = true;
+            const val = fieldValues[key];
+            if (!val) return '';
+            const staticPrefix = rawTemplate.slice(lastIdx, match.index);
+            if (staticPrefix) parts.push(interpolateSecretTemplates(staticPrefix, secretLookup).value);
+            parts.push(val);
+            lastIdx = match.index + match[0].length;
+        }
+        if (!matchedDeclared) return interpolateSecretTemplates(rawTemplate, secretLookup).value;
+        const staticSuffix = rawTemplate.slice(lastIdx);
+        if (staticSuffix) parts.push(interpolateSecretTemplates(staticSuffix, secretLookup).value);
+        return parts.join('');
+    };
     if (spec.env) {
         for (const [ek, ev] of Object.entries(spec.env)) {
             if (isProtectedEnvKey(ek)) continue;
-            const res = interpolateSecretTemplates(ev, secretLookup);
-            if (res.value) env[ek] = res.value;
+            const resolved = resolveEnvTemplate(ev);
+            if (resolved) env[ek] = resolved;
         }
     }
     if (entry.sealedSecretFields) {
@@ -2253,8 +2387,8 @@ function resolveRuntimeMcpServer(
             if (!envName || isProtectedEnvKey(envName)) continue;
             try {
                 const plain = openMarketplaceSecret(sealed, aadFor(ownerScope, `custom-item:${entry.id}`, sk));
-                const res = interpolateSecretTemplates(plain, secretLookup);
-                env[envName] = res.value;
+                const resolved = resolveEnvTemplate(plain);
+                if (resolved) env[envName] = resolved;
             } catch {
                 // ignore
             }
@@ -2267,7 +2401,7 @@ function resolveRuntimeMcpServer(
             if (role !== 'admin') continue;
             command = val;
         } else if (field.target === 'env') {
-            const envKey = field.targetName || field.key;
+            const envKey = (field.targetName ?? '').trim() || field.key.trim();
             if (isProtectedEnvKey(envKey)) continue;
             const prefixed = field.valuePrefix && !val.startsWith(field.valuePrefix)
                 ? `${field.valuePrefix}${val}`
@@ -2797,7 +2931,7 @@ export const marketplaceStore = {
             return 5;
         };
         items.sort((a, b) => rank(a) - rank(b));
-        decorateCommunityViews(state, accountId, items);
+        decorateCommunityViews(state, accountId, items, role);
 
         const managedSecrets: ManagedSecretSlotView[] = acct
             ? Object.values(acct.managedSecrets)
@@ -3036,7 +3170,7 @@ export const marketplaceStore = {
         writeState(state);
 
         const view = buildResolvedItemView(entry, acct.subscriptions[itemId], managed, role, accountId, audienceCtx, acct.oauthCredentials?.[itemId]);
-        decorateCommunityViews(state, accountId, [view]);
+        decorateCommunityViews(state, accountId, [view], role);
         return view;
     },
 
@@ -3066,9 +3200,13 @@ export const marketplaceStore = {
         if (cleanMcp?.headers) {
             const keptHeaders: Record<string, string> = {};
             for (const [hk, hv] of Object.entries(cleanMcp.headers)) {
-                if (hv.trim()) {
+                const trimmed = hv.trim();
+                if (!trimmed) continue;
+                if (isFieldPlaceholderValue(trimmed)) {
+                    keptHeaders[hk] = trimmed;
+                } else {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
-                        hv.trim(),
+                        trimmed,
                         aadFor(accountId, `custom-item:${id}`, `header:${hk}`),
                     );
                     keptHeaders[hk] = '';
@@ -3079,9 +3217,13 @@ export const marketplaceStore = {
         if (cleanMcp?.env) {
             const keptEnv: Record<string, string> = {};
             for (const [ek, ev] of Object.entries(cleanMcp.env)) {
-                if (ev.trim()) {
+                const trimmed = ev.trim();
+                if (!trimmed) continue;
+                if (isFieldPlaceholderValue(trimmed)) {
+                    keptEnv[ek] = trimmed;
+                } else {
                     sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
-                        ev.trim(),
+                        trimmed,
                         aadFor(accountId, `custom-item:${id}`, `env:${ek}`),
                     );
                     keptEnv[ek] = '';
@@ -3135,7 +3277,7 @@ export const marketplaceStore = {
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const createdEntry = entries.find((e) => e.id === id)!;
         const view = buildResolvedItemView(createdEntry, acct.subscriptions[id], acct.managedItemOverrides[id], role, accountId, undefined, acct.oauthCredentials?.[id]);
-        decorateCommunityViews(state, accountId, [view]);
+        decorateCommunityViews(state, accountId, [view], role);
         return view;
     },
 
@@ -3190,26 +3332,40 @@ export const marketplaceStore = {
                 }
             }
             for (const [hk, hv] of Object.entries(patch.mcp.headers)) {
-                if (hv.trim()) {
+                const trimmed = hv.trim();
+                if (trimmed && isFieldPlaceholderValue(trimmed)) {
+                    delete sealedSecretFields[`header:${hk}`];
+                    keptHeaders[hk] = trimmed;
+                } else if (trimmed) {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
-                        hv.trim(),
+                        trimmed,
                         aadFor(accountId, `custom-item:${itemId}`, `header:${hk}`),
                     );
+                    keptHeaders[hk] = '';
+                } else {
+                    const prevVal = existing.mcp?.headers?.[hk] ?? '';
+                    keptHeaders[hk] = isFieldPlaceholderValue(prevVal) ? prevVal.trim() : '';
                 }
-                keptHeaders[hk] = '';
             }
             nextMcp.headers = keptHeaders;
         }
         if (patch.mcp?.env && nextMcp) {
             const keptEnv: Record<string, string> = {};
             for (const [ek, ev] of Object.entries(patch.mcp.env)) {
-                if (ev.trim()) {
+                const trimmed = ev.trim();
+                if (trimmed && isFieldPlaceholderValue(trimmed)) {
+                    delete sealedSecretFields[`env:${ek}`];
+                    keptEnv[ek] = trimmed;
+                } else if (trimmed) {
                     sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
-                        ev.trim(),
+                        trimmed,
                         aadFor(accountId, `custom-item:${itemId}`, `env:${ek}`),
                     );
+                    keptEnv[ek] = '';
+                } else {
+                    const prevVal = existing.mcp?.env?.[ek] ?? '';
+                    keptEnv[ek] = isFieldPlaceholderValue(prevVal) ? prevVal.trim() : '';
                 }
-                keptEnv[ek] = '';
             }
             nextMcp.env = keptEnv;
         }
@@ -3268,7 +3424,7 @@ export const marketplaceStore = {
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
         const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
-        decorateCommunityViews(state, accountId, [view]);
+        decorateCommunityViews(state, accountId, [view], role);
         return view;
     },
 
@@ -3389,7 +3545,7 @@ export const marketplaceStore = {
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const updatedEntry = entries.find((e) => e.id === itemId)!;
         const view = buildResolvedItemView(updatedEntry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
-        decorateCommunityViews(state, accountId, [view]);
+        decorateCommunityViews(state, accountId, [view], role);
         return { item: view, currentVersion: nextVersion, rolledBackFromVersion: targetVersion };
     },
 
@@ -3541,7 +3697,7 @@ export const marketplaceStore = {
 
         const entry = collectCatalogEntriesForAccount(state, accountId, false).find((e) => e.id === itemId && e.scope === 'personal')!;
         const view = buildResolvedItemView(entry, acct.subscriptions[itemId], acct.managedItemOverrides[itemId], role, accountId, undefined, acct.oauthCredentials?.[itemId]);
-        decorateCommunityViews(state, accountId, [view]);
+        decorateCommunityViews(state, accountId, [view], role);
         return view;
     },
 
@@ -3641,6 +3797,7 @@ export const marketplaceStore = {
         sharedItemId: string,
         action: CommunityReviewAction,
         reason?: string,
+        actorRole: AccountRole = 'admin',
     ): { item: CommunityItemMetaView } {
         const state = readState();
         const item = state.communityItems?.[sharedItemId];
@@ -3705,7 +3862,186 @@ export const marketplaceStore = {
         item.reviewedAt = now;
         if (item.status !== before) state.revision += 1;
         writeState(state);
-        return { item: buildCommunityMeta(state, item, actorId, invocationStore.summarize()) };
+        return { item: buildCommunityMeta(state, item, actorId, invocationStore.summarize(), actorRole) };
+    },
+
+    /**
+     * Full-admin one-click promotion of a community-shared capability (`pending_review` or `published`)
+     * into an official Team catalog item (`scope: 'team'`). Migrates all existing member subscriptions,
+     * per-member sealed field secrets, and OAuth grants seamlessly while removing the duplicate community copy.
+     */
+    promoteCommunityItemToTeam(
+        actorId: string,
+        actorRole: AccountRole,
+        sharedItemId: string,
+        input: CommunityPromoteToTeamInput = { policy: 'optional' },
+        actorMeta?: { actorName?: string },
+    ): {
+        teamItem: StoredCatalogItem;
+        teamItemId: string;
+        authorAccountId: string;
+        migratedSubscribers: number;
+    } {
+        if (actorRole !== 'admin') {
+            throw new AccessError(403, 'admin_required', '将共享能力转为团队能力仅限管理员操作');
+        }
+        const state = readState();
+        const shared = state.communityItems?.[sharedItemId];
+        if (!shared) {
+            throw new AccessError(404, 'not_found', '共享能力项不存在');
+        }
+        if (shared.status !== 'pending_review' && shared.status !== 'published') {
+            throw new AccessError(409, 'invalid_community_state', '仅待审核或已发布的共享能力可转为团队能力');
+        }
+        if (input.expectedVersion !== undefined && (shared.version ?? 1) !== input.expectedVersion) {
+            throw new AccessError(409, 'community_version_changed', '该共享能力刚刚更新到新版本，请刷新核对后再转为团队能力');
+        }
+        if (Object.keys(state.adminItems).length >= 1000) {
+            throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 1000 个自定义能力项');
+        }
+
+        const clonedMcp = shared.mcp ? cloneJsonValue(shared.mcp) : undefined;
+        const clonedSkill = shared.skill ? cloneJsonValue(shared.skill) : undefined;
+        const clonedWorkflow = shared.workflow ? cloneJsonValue(shared.workflow) : undefined;
+        const clonedContext = shared.context ? normalizeContextSpec(cloneJsonValue(shared.context)) : undefined;
+
+        validateItemPayload(
+            {
+                kind: shared.kind,
+                mcp: clonedMcp,
+                skill: clonedSkill,
+                workflow: clonedWorkflow,
+                context: clonedContext,
+            },
+            { allowStdio: true },
+        );
+
+        let teamItemId = slugifyId(`team-${shared.kind}`, shared.name);
+        while (!SAFE_ITEM_ID_RE.test(teamItemId) || BUILTIN_MARKETPLACE_BY_ID.has(teamItemId) || state.adminItems[teamItemId]) {
+            teamItemId = slugifyId(`team-${shared.kind}`, `${shared.name}-${randomUUID().slice(0, 4)}`);
+        }
+
+        const now = Date.now();
+        const actorName = normalizeActorName(actorMeta?.actorName);
+        const normalizedAudience = normalizeMarketplaceAudience(input.audience);
+        const note = '由团队共享能力转为团队能力';
+        const stored: StoredCatalogItem = {
+            id: teamItemId,
+            kind: shared.kind,
+            name: shared.name,
+            ...(shared.nameEn ? { nameEn: shared.nameEn } : {}),
+            description: shared.description,
+            ...(shared.descriptionEn ? { descriptionEn: shared.descriptionEn } : {}),
+            category: shared.category,
+            ...(shared.icon ? { icon: shared.icon } : {}),
+            ...(shared.docsUrl ? { docsUrl: shared.docsUrl } : {}),
+            policy: input.policy ?? 'optional',
+            ...(normalizedAudience && normalizedAudience.mode === 'targeted' ? { audience: normalizedAudience } : {}),
+            ...(clonedMcp ? { mcp: clonedMcp } : {}),
+            ...(clonedSkill ? { skill: clonedSkill } : {}),
+            ...(clonedWorkflow ? { workflow: clonedWorkflow } : {}),
+            ...(clonedContext ? { context: clonedContext } : {}),
+            version: 1,
+            changeNote: note,
+            createdAt: now,
+            updatedAt: now,
+            createdBy: actorId,
+        };
+        stored.versions = [
+            {
+                version: 1,
+                createdAt: now,
+                actorId,
+                ...(actorName ? { actorName } : {}),
+                changeNote: note,
+                snapshot: buildCapabilityVersionSnapshot(stored),
+            },
+        ];
+
+        // Migrate every existing subscriber's toggle, config, per-member sealed field secrets, and OAuth grant.
+        let migratedSubscribers = 0;
+        for (const [acctId, acct] of Object.entries(state.accounts)) {
+            const prevSub = acct.subscriptions?.[sharedItemId];
+            if (prevSub) {
+                const resealedSecrets: Record<string, string> = {};
+                for (const [fk, sealed] of Object.entries(prevSub.sealedSecrets ?? {})) {
+                    try {
+                        const plain = openMarketplaceSecret(sealed, aadFor(acctId, `sub-item:${sharedItemId}`, fk));
+                        resealedSecrets[fk] = sealMarketplaceSecret(plain, aadFor(acctId, `sub-item:${teamItemId}`, fk));
+                    } catch {
+                        // Skip corrupted legacy secret rather than aborting promotion.
+                    }
+                }
+                acct.subscriptions[teamItemId] = {
+                    enabled: prevSub.enabled,
+                    config: { ...(prevSub.config ?? {}) },
+                    sealedSecrets: resealedSecrets,
+                    updatedAt: prevSub.updatedAt,
+                };
+                delete acct.subscriptions[sharedItemId];
+                if (prevSub.enabled) migratedSubscribers += 1;
+            }
+            const prevOAuth = acct.oauthCredentials?.[sharedItemId];
+            if (prevOAuth && acct.oauthCredentials) {
+                try {
+                    const accessPlain = prevOAuth.sealedAccessToken
+                        ? openMarketplaceSecret(prevOAuth.sealedAccessToken, aadFor(acctId, `oauth-item:${sharedItemId}`, 'access_token'))
+                        : undefined;
+                    if (accessPlain) {
+                        let refreshPlain: string | undefined;
+                        if (prevOAuth.sealedRefreshToken) {
+                            try {
+                                refreshPlain = openMarketplaceSecret(prevOAuth.sealedRefreshToken, aadFor(acctId, `oauth-item:${sharedItemId}`, 'refresh_token'));
+                            } catch {
+                                refreshPlain = undefined;
+                            }
+                        }
+                        let clientSecretPlain: string | undefined;
+                        if (prevOAuth.sealedClientSecret) {
+                            try {
+                                clientSecretPlain = openMarketplaceSecret(prevOAuth.sealedClientSecret, aadFor(acctId, `oauth-item:${sharedItemId}`, 'client_secret'));
+                            } catch {
+                                clientSecretPlain = undefined;
+                            }
+                        }
+                        acct.oauthCredentials[teamItemId] = {
+                            ...prevOAuth,
+                            itemId: teamItemId,
+                            sealedAccessToken: sealMarketplaceSecret(accessPlain, aadFor(acctId, `oauth-item:${teamItemId}`, 'access_token')),
+                            ...(refreshPlain
+                                ? { sealedRefreshToken: sealMarketplaceSecret(refreshPlain, aadFor(acctId, `oauth-item:${teamItemId}`, 'refresh_token')) }
+                                : { sealedRefreshToken: undefined }),
+                            ...(clientSecretPlain
+                                ? { sealedClientSecret: sealMarketplaceSecret(clientSecretPlain, aadFor(acctId, `oauth-item:${teamItemId}`, 'client_secret')) }
+                                : { sealedClientSecret: undefined }),
+                            updatedAt: now,
+                        };
+                    }
+                } catch {
+                    // Drop unreadable OAuth ciphertext cleanly.
+                }
+                delete acct.oauthCredentials[sharedItemId];
+            }
+            if (acct.managedItemOverrides?.[sharedItemId]) {
+                delete acct.managedItemOverrides[sharedItemId];
+            }
+        }
+
+        state.adminItems[teamItemId] = stored;
+        delete state.communityItems![sharedItemId];
+        state.revision += 1;
+        writeState(state);
+        try {
+            invocationStore.forgetItem(sharedItemId);
+        } catch {
+            // Usage cleanup must never fail a completed promotion.
+        }
+        return {
+            teamItem: stored,
+            teamItemId,
+            authorAccountId: shared.authorAccountId,
+            migratedSubscribers,
+        };
     },
 
     /** What the contribution leaderboard needs to know about shared items. No content, no secrets. */
@@ -3860,9 +4196,13 @@ export const marketplaceStore = {
         if (cleanMcp?.headers) {
             const keptHeaders: Record<string, string> = {};
             for (const [hk, hv] of Object.entries(cleanMcp.headers)) {
-                if (hv.trim()) {
+                const trimmed = hv.trim();
+                if (!trimmed) continue;
+                if (isFieldPlaceholderValue(trimmed)) {
+                    keptHeaders[hk] = trimmed;
+                } else {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
-                        hv.trim(),
+                        trimmed,
                         aadFor('__team__', `custom-item:${id}`, `header:${hk}`),
                     );
                     keptHeaders[hk] = '';
@@ -3873,9 +4213,13 @@ export const marketplaceStore = {
         if (cleanMcp?.env) {
             const keptEnv: Record<string, string> = {};
             for (const [ek, ev] of Object.entries(cleanMcp.env)) {
-                if (ev.trim()) {
+                const trimmed = ev.trim();
+                if (!trimmed) continue;
+                if (isFieldPlaceholderValue(trimmed)) {
+                    keptEnv[ek] = trimmed;
+                } else {
                     sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
-                        ev.trim(),
+                        trimmed,
                         aadFor('__team__', `custom-item:${id}`, `env:${ek}`),
                     );
                     keptEnv[ek] = '';
@@ -3983,26 +4327,40 @@ export const marketplaceStore = {
                 }
             }
             for (const [hk, hv] of Object.entries(patch.mcp.headers)) {
-                if (hv.trim()) {
+                const trimmed = hv.trim();
+                if (trimmed && isFieldPlaceholderValue(trimmed)) {
+                    delete sealedSecretFields[`header:${hk}`];
+                    keptHeaders[hk] = trimmed;
+                } else if (trimmed) {
                     sealedSecretFields[`header:${hk}`] = sealMarketplaceSecret(
-                        hv.trim(),
+                        trimmed,
                         aadFor('__team__', `custom-item:${itemId}`, `header:${hk}`),
                     );
+                    keptHeaders[hk] = '';
+                } else {
+                    const prevVal = existing.mcp?.headers?.[hk] ?? '';
+                    keptHeaders[hk] = isFieldPlaceholderValue(prevVal) ? prevVal.trim() : '';
                 }
-                keptHeaders[hk] = '';
             }
             nextMcp.headers = keptHeaders;
         }
         if (patch.mcp?.env && nextMcp) {
             const keptEnv: Record<string, string> = {};
             for (const [ek, ev] of Object.entries(patch.mcp.env)) {
-                if (ev.trim()) {
+                const trimmed = ev.trim();
+                if (trimmed && isFieldPlaceholderValue(trimmed)) {
+                    delete sealedSecretFields[`env:${ek}`];
+                    keptEnv[ek] = trimmed;
+                } else if (trimmed) {
                     sealedSecretFields[`env:${ek}`] = sealMarketplaceSecret(
-                        ev.trim(),
+                        trimmed,
                         aadFor('__team__', `custom-item:${itemId}`, `env:${ek}`),
                     );
+                    keptEnv[ek] = '';
+                } else {
+                    const prevVal = existing.mcp?.env?.[ek] ?? '';
+                    keptEnv[ek] = isFieldPlaceholderValue(prevVal) ? prevVal.trim() : '';
                 }
-                keptEnv[ek] = '';
             }
             nextMcp.env = keptEnv;
         }
@@ -4579,9 +4937,15 @@ export const marketplaceStore = {
             };
         }
         const vault = openSecretVault(accountId, acct);
-        const provenance: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; invalidHeaderName?: string } = {
+        const provenance: {
+            urlFromAdmin: boolean;
+            hasAdminSecretHeaders: boolean;
+            urlFromSubscriberField?: boolean;
+            invalidHeaderName?: string;
+        } = {
             urlFromAdmin: false,
             hasAdminSecretHeaders: false,
+            urlFromSubscriberField: false,
         };
         const resolved = resolveRuntimeMcpServer(
             accountId,
@@ -4609,13 +4973,18 @@ export const marketplaceStore = {
                         : '连接地址格式无效、包含未配置密钥占位符，或指向受限本机地址',
             };
         }
+        const isAdminControlled = provenance.urlFromAdmin || role === 'admin';
+        const allowPersonalBoundPc = !isAdminControlled
+            && (entry.scope === 'personal'
+                || ((entry.scope === 'community' || entry.scope === 'team') && provenance.urlFromSubscriberField === true));
         return {
             kind: 'resolved',
             itemId: entry.id,
             serverName: resolved.serverName,
             spec: resolved,
-            isAdminControlled: provenance.urlFromAdmin || role === 'admin',
+            isAdminControlled,
             isPersonalOwned: entry.scope === 'personal',
+            allowPersonalBoundPc,
             oauthMode: entry.mcp.oauth?.mode ?? 'auto',
             ...(entry.mcp.oauth?.authorizationServer ? { oauthAuthorizationServer: entry.mcp.oauth.authorizationServer } : {}),
             hasOAuthGrant: Boolean(resolved.oauthAuth),
@@ -5194,6 +5563,11 @@ export const marketplaceStore = {
                     continue;
                 }
                 if (!seenFingerprintServerNames.has(entry.mcp.serverName)) {
+                    const fpProv: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; urlFromSubscriberField?: boolean } = {
+                        urlFromAdmin: false,
+                        hasAdminSecretHeaders: false,
+                        urlFromSubscriberField: false,
+                    };
                     const fpMcp = resolveRuntimeMcpServer(
                         accountId,
                         entry,
@@ -5202,13 +5576,15 @@ export const marketplaceStore = {
                         secretLookup,
                         role,
                         null,
-                        undefined,
+                        fpProv,
                         { deterministicIdentitySentinel: !groupSafeOnly },
                         oauthCred,
                     );
                     if (fpMcp) {
+                        const allowPersonalPrivate = entry.scope === 'personal'
+                            || ((entry.scope === 'community' || entry.scope === 'team') && fpProv.urlFromSubscriberField === true);
                         if (
-                            entry.scope === 'personal'
+                            allowPersonalPrivate
                             && !groupSafeOnly
                             && !fpMcp.adminManaged
                             && (fpMcp.transport === 'http' || fpMcp.transport === 'sse')
@@ -5235,6 +5611,11 @@ export const marketplaceStore = {
                 if (seenServerNames.has(entry.mcp.serverName)) continue;
                 // Defense-in-depth: never mint host/admin `${yulor:identityToken}` assertions inside a group-safe bundle.
                 const effectiveIdentity = groupSafeOnly ? null : identity;
+                const runtimeProv: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; urlFromSubscriberField?: boolean } = {
+                    urlFromAdmin: false,
+                    hasAdminSecretHeaders: false,
+                    urlFromSubscriberField: false,
+                };
                 const resolvedMcp = resolveRuntimeMcpServer(
                     accountId,
                     entry,
@@ -5243,13 +5624,15 @@ export const marketplaceStore = {
                     secretLookup,
                     role,
                     effectiveIdentity,
-                    undefined,
+                    runtimeProv,
                     undefined,
                     oauthCred,
                 );
                 if (resolvedMcp) {
+                    const allowPersonalPrivate = entry.scope === 'personal'
+                        || ((entry.scope === 'community' || entry.scope === 'team') && runtimeProv.urlFromSubscriberField === true);
                     if (
-                        entry.scope === 'personal'
+                        allowPersonalPrivate
                         && !groupSafeOnly
                         && !resolvedMcp.adminManaged
                         && (resolvedMcp.transport === 'http' || resolvedMcp.transport === 'sse')

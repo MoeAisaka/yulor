@@ -22,7 +22,9 @@ import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
-import { ContextInjectionFields, DialogButton, MarketplaceEditOverlay, McpOAuthFields, VersionPill } from './MarketplaceEditOverlay';
+import { ContextInjectionFields, DialogButton, MarketplaceEditOverlay, McpOAuthFields, UrlFieldHint, VersionPill } from './MarketplaceEditOverlay';
+import { McpFieldsEditor } from './McpFieldsEditor';
+import { cleanMcpFields, hasUrlField, validateMcpFields } from './mcpFields';
 import { ContextOffloadSuggestion, ContextOffloadSummary } from './ContextOffload';
 import { buildContextMeta, createContextDraft, isLongAlwaysOn, offloadStats } from './contextInjection';
 import { buildOAuthConfig, createOAuthDraft } from './marketplaceOAuth';
@@ -39,6 +41,7 @@ import {
     type ManagedSecretSlotView,
     type MarketplaceAudience,
     type MarketplaceCategory,
+    type MarketplaceFieldSpec,
     type MarketplaceItemView,
     type MarketplaceKind,
     type MarketplacePolicy,
@@ -495,6 +498,7 @@ function CreateExtensionOverlay({
     const [argsText, setArgsText] = React.useState('');
     const [envText, setEnvText] = React.useState('');
     const [oauthDraft, setOauthDraft] = React.useState(createOAuthDraft);
+    const [mcpFields, setMcpFields] = React.useState<MarketplaceFieldSpec[]>([]);
     const [contextDraft, setContextDraft] = React.useState(() => createContextDraft());
     // Skill / Workflow fields
     const [slug, setSlug] = React.useState('');
@@ -537,6 +541,7 @@ function CreateExtensionOverlay({
         setArgsText('');
         setEnvText('');
         setOauthDraft(createOAuthDraft());
+        setMcpFields([]);
         setContextDraft(createContextDraft());
         setSlug('');
         setContent('');
@@ -555,6 +560,7 @@ function CreateExtensionOverlay({
             setEnvText('');
             setSlug('');
             setContent('');
+            setMcpFields([]);
         }
         setKind(nextKind);
         setSelectedTemplateId(null);
@@ -576,6 +582,7 @@ function CreateExtensionOverlay({
         setCommand(cand.command ?? '');
         setArgsText(cand.argsText ?? '');
         setEnvText(cand.envText ?? '');
+        setMcpFields([]);
         if ((cand.headersText && cand.headersText.trim()) || (cand.envText && cand.envText.trim())) {
             setShowAdvanced(true);
         }
@@ -608,6 +615,7 @@ function CreateExtensionOverlay({
         setName(zh ? tpl.name : tpl.nameEn);
         setDescription(zh ? tpl.description : tpl.descriptionEn);
         setError(null);
+        setMcpFields([]);
         if (tpl.kind === 'mcp' && tpl.mcp) {
             setServerName(tpl.mcp.serverName);
             setTransport(tpl.mcp.transport);
@@ -772,16 +780,19 @@ function CreateExtensionOverlay({
 
             if (kind === 'mcp') {
                 const srvName = normalizedSlug;
+                const fieldProblem = validateMcpFields(mcpFields, transport, zh);
+                if (fieldProblem) throw new Error(fieldProblem);
+                const fields = cleanMcpFields(mcpFields);
                 if (transport === 'http' || transport === 'sse') {
-                    if (!url.trim()) throw new Error(zh ? '请填写远程 MCP 地址 (http/https)' : 'Remote MCP URL is required');
+                    if (!url.trim() && !hasUrlField(fields)) throw new Error(zh ? '请填写远程 MCP 地址 (http/https)' : 'Remote MCP URL is required');
                     const headers = parseKvLines(headersText, ':');
                     payload.mcp = {
                         serverName: srvName,
                         transport,
-                        url: url.trim(),
+                        ...(url.trim() ? { url: url.trim() } : {}),
                         ...(Object.keys(headers).length > 0 ? { headers } : {}),
                         ...(buildOAuthConfig(oauthDraft) ? { oauth: buildOAuthConfig(oauthDraft) } : {}),
-                        fields: [],
+                        fields,
                     };
                 } else {
                     if (!command.trim()) throw new Error(zh ? '请填写 Stdio 启动命令' : 'Stdio command is required');
@@ -793,7 +804,7 @@ function CreateExtensionOverlay({
                         command: command.trim(),
                         args,
                         ...(Object.keys(env).length > 0 ? { env } : {}),
-                        fields: [],
+                        fields,
                     };
                 }
             } else if (kind === 'skill') {
@@ -1129,12 +1140,17 @@ function CreateExtensionOverlay({
                         </>
                     ) : (
                         <View style={{ gap: 6 }}>
-                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '远程地址 (URL / 数据库连接串) *' : 'URL / Database DSN *'}</Text>
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {hasUrlField(mcpFields) ? (zh ? '远程地址（可选）' : 'URL (optional)') : (zh ? '远程地址 (URL / 数据库连接串) *' : 'URL / Database DSN *')}
+                            </Text>
                             <TextInput value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} placeholder={transport === 'http' ? 'https://example.com/mcp 或 mysql:// / postgresql://' : 'https://example.com/sse'} placeholderTextColor={colors.tertiary} style={inputStyle} />
+                            {hasUrlField(mcpFields) ? <UrlFieldHint zh={zh} testID="marketplace-custom-url-hint" /> : null}
                         </View>
                     )}
 
                     {transport !== 'stdio' ? <McpOAuthFields testID="marketplace-custom-oauth" zh={zh} value={oauthDraft} onChange={setOauthDraft} /> : null}
+
+                    <McpFieldsEditor testID="marketplace-custom-fields" zh={zh} transport={transport} fields={mcpFields} onChange={(next) => { setMcpFields(next); setError(null); }} />
 
                     {/* Collapsible advanced MCP fields (Server Name + Headers/Env) */}
                     <Pressable
@@ -1767,7 +1783,7 @@ export function ItemDetailOverlay({
                 </View>
             ) : null}
 
-            <CommunityDetailSection item={item} zh={zh} canReview={isAdmin} />
+            <CommunityDetailSection item={item} zh={zh} canReview={isAdmin} onPromoted={onClose} />
 
             <View
                 style={{

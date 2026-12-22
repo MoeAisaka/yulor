@@ -31,6 +31,7 @@ import {
     AiPersonalizationPatchSchema,
     CapabilityRollbackInputSchema,
     CommunityLikeInputSchema,
+    CommunityPromoteToTeamInputSchema,
     CommunityReviewInputSchema,
     CommunityShareInputSchema,
     CustomItemInputSchema,
@@ -294,6 +295,19 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         };
 
         /**
+         * Elevating a member-shared community item into an official Team catalog item
+         * (which grants `urlFromAdmin` intranet reach and full team policy governance)
+         * is strictly limited to full administrators on a browser ('web') session.
+         */
+        const requireMarketplaceWebAdmin = async (req: FastifyRequest) => {
+            const actor = await requireAuth(req, ['web']);
+            if (actor.role !== 'admin') {
+                throw new AccessError(403, 'admin_required', '将共享能力转为团队能力仅限管理员操作');
+            }
+            return actor;
+        };
+
+        /**
          * Co-admins may configure regular members and other co-admins, but may never
          * modify full administrator accounts or grant host-level admin-grant capabilities
          * (such as host desktop control) to prevent indirect session/host escalation.
@@ -407,7 +421,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             }
             const target = marketplaceStore.resolveMcpItemForProbe(actor.id, actor.role, id, identity, audienceCtx);
             const allowedPersonalPrivateIps = target.kind === 'resolved'
-                && target.isPersonalOwned === true
+                && (target.allowPersonalBoundPc === true || target.isPersonalOwned === true)
                 && !target.isAdminControlled
                 && !isGroupBotSession(actor)
                 && deps.resolveAllowedPersonalPrivateIps
@@ -1073,7 +1087,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireMarketplaceWebManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const { action, reason } = parse(CommunityReviewInputSchema, req.body);
-            const result = marketplaceStore.reviewCommunityItem(actor.id, id, action, reason);
+            const result = marketplaceStore.reviewCommunityItem(actor.id, id, action, reason, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
                 targetAccountId: result.item.authorAccountId,
@@ -1081,6 +1095,36 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 detail: { sharedItemId: id, status: result.item.status },
             });
             return result;
+        });
+
+        scope.post('/v1/lmc/marketplace/admin/community/:id/promote-to-team', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireMarketplaceWebAdmin(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const input = parse(CommunityPromoteToTeamInputSchema, req.body ?? {});
+            const actorName = await loadActorName(actor.id);
+            const result = marketplaceStore.promoteCommunityItemToTeam(actor.id, actor.role, id, input, { actorName });
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                targetAccountId: result.authorAccountId,
+                action: 'marketplace.community.promote_to_team',
+                detail: {
+                    sharedItemId: id,
+                    teamItemId: result.teamItemId,
+                    kind: result.teamItem.kind,
+                    policy: result.teamItem.policy,
+                    migratedSubscribers: result.migratedSubscribers,
+                },
+            });
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const item = marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === result.teamItemId);
+            const revisions = marketplaceStore.getRevisions(actor.id, actor.role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);
+            return {
+                item,
+                teamItemId: result.teamItemId,
+                migratedSubscribers: result.migratedSubscribers,
+                hotRevision: revisions.hotRevision,
+                mcpRevision: revisions.mcpRevision,
+            };
         });
 
         scope.post('/v1/lmc/marketplace/workflows/:id/render', { bodyLimit: 256 * 1024 }, async (req) => {

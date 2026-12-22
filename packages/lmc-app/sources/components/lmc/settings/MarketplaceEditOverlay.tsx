@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, TextInput, View, type TextInputProps } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -19,6 +19,9 @@ import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { extractWorkflowPlaceholders, hasForbiddenContextMarker } from '@/utils/lmc/customCapabilityParser';
 import { lmcColors } from '../lmcColors';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
+import { FieldInput } from './MarketplaceFieldInput';
+import { McpFieldsEditor } from './McpFieldsEditor';
+import { cleanMcpFields, hasUrlField, validateMcpFields } from './mcpFields';
 import {
     buildEditPatch,
     createEditDraft,
@@ -106,31 +109,19 @@ export function Notice({ text, tone = 'neutral', icon = 'information-circle-outl
     );
 }
 
-export function FieldInput({ label, hint, style, ...props }: TextInputProps & { label: string; hint?: string }) {
+const plainText = { autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off' } as const;
+
+/** Why the address may stay empty. */
+export function UrlFieldHint({ zh, testID }: { zh: boolean; testID: string }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     return (
-        <View style={{ gap: 6 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: uiSpace.sm }}>
-                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{label}</Text>
-                {hint ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{hint}</Text> : null}
-            </View>
-            <TextInput
-                accessibilityLabel={label}
-                placeholderTextColor={colors.tertiary}
-                {...props}
-                style={[{
-                    paddingHorizontal: uiSpace.md, paddingVertical: uiSpace.sm, borderRadius: uiRadius.control, borderWidth: 1, borderColor: theme.colors.divider,
-                    backgroundColor: theme.dark ? 'rgba(255,255,255,0.04)' : theme.colors.surfaceHigh, color: theme.colors.text, fontSize: uiFont.bodySm.fontSize, ...Typography.default(),
-                    ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
-                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}),
-                }, style]}
-            />
-        </View>
+        <Text testID={testID} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
+            {zh ? '订阅者在「配置」里填自己的地址，可直接指向本人已验证绑定的电脑。' : 'Subscribers enter their own address under Configure, and can point it at their own verified bound computer.'}
+        </Text>
     );
 }
 
-const plainText = { autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off' } as const;
+export { FieldInput };
 
 /** How a remote MCP signs in. The optional client settings stay folded until wanted. */
 export function McpOAuthFields({ value, onChange, zh, testID }: { value: OAuthDraft; onChange: (next: OAuthDraft) => void; zh: boolean; testID: string }) {
@@ -309,7 +300,9 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
     const connection = mcp && item.scope !== 'community' ? mcp : null;
     const remote = draft.transport !== 'stdio';
     const storedKeys = Object.keys((remote ? mcp?.headers : mcp?.env) ?? {});
-    const secretFields = mcp?.fields.filter((field) => field.secret) ?? [];
+    const askedUrl = remote && hasUrlField(draft.fields);
+    // A secret address stays on the server; blank keeps it.
+    const urlKept = isUrlHidden(item) && draft.fields.some((field) => field.target === 'url' && field.secret);
     const identifier = mcp?.serverName ?? item.skill?.slug ?? (item.workflow ? `/${item.workflow.slashCommand}` : item.context?.slug) ?? item.id;
     const limit = contentLimit(kind);
     const inputs = kind === 'workflow' ? extractWorkflowPlaceholders(draft.content).inputs : [];
@@ -317,8 +310,13 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
     const problem = (): string | null => {
         if (!draft.name.trim()) return zh ? '请填写名称' : 'Enter a name';
         if (connection) {
-            if (remote && !draft.url.trim() && !isUrlHidden(item)) return zh ? '请填写服务地址' : 'Enter the address';
+            if (remote && !draft.url.trim() && !askedUrl) return zh ? '请填写服务地址' : 'Enter the address';
             if (!remote && !draft.command.trim()) return zh ? '请填写启动命令' : 'Enter the command';
+            // Stored fields that nobody touched must not block an unrelated change.
+            const touched = draft.transport !== connection.transport
+                || JSON.stringify(cleanMcpFields(draft.fields)) !== JSON.stringify(cleanMcpFields(connection.fields ?? []));
+            const fieldProblem = touched ? validateMcpFields(draft.fields, draft.transport, zh) : null;
+            if (fieldProblem) return fieldProblem;
         }
         if (kind !== 'mcp') {
             if (!draft.content.trim()) return zh ? '正文不能为空' : 'The text cannot be empty';
@@ -406,7 +404,10 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                         })}
                     </View>
                     {remote ? (
-                        <FieldInput {...plainText} testID="marketplace-edit-url" label={isUrlHidden(item) ? (zh ? '服务地址' : 'Address') : (zh ? '服务地址 *' : 'Address *')} value={draft.url} onChangeText={(url) => set({ url })} placeholder={isUrlHidden(item) ? (zh ? '地址由凭据提供，留空保持不变' : 'Kept in a credential. Leave blank to keep it') : 'https://example.com/mcp'} />
+                        <View style={{ gap: 6 }}>
+                            <FieldInput {...plainText} testID="marketplace-edit-url" label={askedUrl ? (zh ? '服务地址（可选）' : 'Address (optional)') : (zh ? '服务地址 *' : 'Address *')} value={draft.url} onChangeText={(url) => set({ url })} placeholder={urlKept ? (zh ? '地址由凭据提供，留空保持不变' : 'Kept in a credential. Leave blank to keep it') : 'https://example.com/mcp'} />
+                            {askedUrl ? <UrlFieldHint zh={zh} testID="marketplace-edit-url-hint" /> : null}
+                        </View>
                     ) : (
                         <>
                             <FieldInput {...plainText} testID="marketplace-edit-command" label={zh ? '启动命令 *' : 'Command *'} value={draft.command} onChangeText={(command) => set({ command })} placeholder="npx / uvx / node / python3" />
@@ -415,6 +416,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                     )}
                     {storedKeys.map((key) => {
                         const removed = remote && draft.removedHeaders.includes(key);
+                        const storedTemplate = ((remote ? mcp?.headers : mcp?.env) ?? {})[key] ?? '';
                         return (
                             <View key={key} style={{ flexDirection: 'row', alignItems: 'flex-end', gap: uiSpace.sm }}>
                                 <View style={{ flex: 1, minWidth: 0, opacity: removed ? 0.5 : 1 }}>
@@ -425,7 +427,11 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                                         value={removed ? '' : draft.secrets[key] ?? ''}
                                         editable={!removed}
                                         onChangeText={(value) => set({ secrets: { ...draft.secrets, [key]: value } })}
-                                        placeholder={removed ? (zh ? '发布后移除' : 'Removed when you publish') : (zh ? '留空保留已加密凭据' : 'Leave blank to keep the encrypted value')}
+                                        placeholder={removed
+                                            ? (zh ? '发布后移除' : 'Removed when you publish')
+                                            : storedTemplate
+                                                ? (zh ? `已配置模板 ${storedTemplate}，留空保持不变` : `Template ${storedTemplate}. Leave blank to keep it`)
+                                                : (zh ? '留空保留已加密凭据' : 'Leave blank to keep the encrypted value')}
                                         // Not a password field: browsers would fill in the sign-in password.
                                         style={Platform.OS === 'web' ? ({ WebkitTextSecurity: 'disc' } as object) : undefined}
                                         secureTextEntry={Platform.OS !== 'web'}
@@ -459,11 +465,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                         placeholder={remote ? 'Authorization: Bearer ${secret:API_TOKEN}' : 'API_KEY=${secret:MY_KEY}'}
                         style={{ minHeight: 52 }}
                     />
-                    {secretFields.length > 0 ? (
-                        <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
-                            {zh ? `另有 ${secretFields.length} 项凭据在「配置凭据」里填写，编辑不会影响它们。` : `${secretFields.length} more ${secretFields.length === 1 ? 'credential is' : 'credentials are'} set under Configure and not affected by this edit.`}
-                        </Text>
-                    ) : null}
+                    <McpFieldsEditor testID="marketplace-edit-fields" zh={zh} transport={draft.transport} fields={draft.fields} onChange={(fields) => set({ fields })} />
                 </>
             ) : null}
             {kind === 'mcp' && !connection ? (

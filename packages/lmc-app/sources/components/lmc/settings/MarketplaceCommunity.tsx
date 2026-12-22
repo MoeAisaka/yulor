@@ -22,6 +22,7 @@ import {
 import {
     applyCommunityLike,
     canLikeCommunityItem,
+    canPromoteCommunityToTeam,
     COMMUNITY_SORTS,
     communityStatusLabel,
     communityStatusTone,
@@ -30,6 +31,8 @@ import {
     type CommunitySort,
 } from '@/sync/marketplaceCommunity';
 import { lmcColors } from '../lmcColors';
+import { DialogButton } from './MarketplaceEditOverlay';
+import { MarketplacePromoteModal } from './MarketplacePromoteModal';
 
 /** Team-shared (community) pieces of the capability marketplace: card meta, likes, sharing and review. */
 
@@ -209,7 +212,7 @@ function reviewActionLabel(action: CommunityReviewAction, zh: boolean): string {
     if (action === 'approve') return zh ? '通过' : 'Approve';
     if (action === 'reject') return zh ? '驳回' : 'Reject';
     if (action === 'takedown') return zh ? '下架' : 'Take down';
-    return zh ? '设为推荐' : 'Promote';
+    return zh ? '设为推荐' : 'Recommend';
 }
 
 /** Runs one review action; reject and takedown ask for an optional reason first. Returns false when cancelled or failed. */
@@ -279,6 +282,18 @@ export function CommunityReviewActions({ item, zh }: { item: MarketplaceItemView
     );
 }
 
+/** The full administrator's one-click way from a shared item to a team capability. */
+export function CommunityPromoteButton({ item, zh, onPromoted }: { item: MarketplaceItemView; zh: boolean; onPromoted?: () => void }) {
+    const [open, setOpen] = React.useState(false);
+    if (!canPromoteCommunityToTeam(item)) return null;
+    return (
+        <>
+            <DialogButton testID={`marketplace-promote-${item.id}`} label={zh ? '转为团队能力' : 'Promote to Team'} icon="arrow-up-circle-outline" onPress={() => setOpen(true)} />
+            {open ? <MarketplacePromoteModal item={item} zh={zh} onClose={() => setOpen(false)} onPromoted={onPromoted} /> : null}
+        </>
+    );
+}
+
 /** Compact queue of shared MCPs waiting for a manager's review. */
 export function CommunityReviewQueue({ items, zh, onOpen }: { items: MarketplaceItemView[]; zh: boolean; onOpen?: (item: MarketplaceItemView) => void }) {
     const { theme } = useUnistyles();
@@ -309,6 +324,7 @@ export function CommunityReviewQueue({ items, zh, onOpen }: { items: Marketplace
                         </Text>
                     </Pressable>
                     <CommunityReviewActions item={item} zh={zh} />
+                    <CommunityPromoteButton item={item} zh={zh} />
                 </View>
             ))}
         </View>
@@ -316,7 +332,7 @@ export function CommunityReviewQueue({ items, zh, onOpen }: { items: Marketplace
 }
 
 /** Detail-overlay section: the author's share switch and state, or a shared item's meta and review actions. */
-export function CommunityDetailSection({ item, zh, canReview }: { item: MarketplaceItemView; zh: boolean; canReview: boolean }) {
+export function CommunityDetailSection({ item, zh, canReview, onPromoted }: { item: MarketplaceItemView; zh: boolean; canReview: boolean; onPromoted?: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [busy, setBusy] = React.useState(false);
@@ -336,7 +352,12 @@ export function CommunityDetailSection({ item, zh, canReview }: { item: Marketpl
                         {(zh ? '原因：' : 'Reason: ') + meta.rejectReason}
                     </Text>
                 ) : null}
-                {canReview ? <CommunityReviewActions item={item} zh={zh} /> : null}
+                {canReview ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <CommunityReviewActions item={item} zh={zh} />
+                        <CommunityPromoteButton item={item} zh={zh} onPromoted={onPromoted} />
+                    </View>
+                ) : null}
             </View>
         );
     }

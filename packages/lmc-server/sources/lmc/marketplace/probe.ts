@@ -69,6 +69,12 @@ export type MarketplaceProbeTarget =
         isAdminControlled: boolean;
         /** True only when this item is the caller's own personal custom MCP (never community/team/builtin). */
         isPersonalOwned?: boolean;
+        /**
+         * True when the caller may reach their own server-attested bound personal PCs:
+         * either a personal custom MCP or a community template MCP whose URL was explicitly supplied
+         * by the subscriber's own `target: 'url'` configuration field (never author-authored URL/defaultValue).
+         */
+        allowPersonalBoundPc?: boolean;
         /** Configured OAuth mode for this MCP item (defaults to 'auto'). */
         oauthMode?: McpOAuthMode;
         /** Optional explicit authorization server URL configured on this MCP item. */
@@ -674,9 +680,11 @@ export async function probeMarketplaceMcpItem(
 
     // Strict SSRF & DNS-rebinding defense: resolve once, validate EVERY returned address,
     // and pin the socket connection directly to the validated IP (zero second DNS lookup).
-    // Personal custom MCPs owned by the caller may additionally reach their own SSH-verified bound PCs.
+    // Personal custom MCPs — and parameterized community templates whose URL was explicitly supplied by
+    // the subscriber's own `target: 'url'` field — may additionally reach the caller's own SSH-verified bound PCs.
+    const canUsePersonalBoundPc = (target.allowPersonalBoundPc === true || target.isPersonalOwned === true) && !isAdminControlled;
     let effectiveAllowedPrivateIps: Set<string> | undefined;
-    if (target.isPersonalOwned === true && !isAdminControlled && deps.allowedPersonalPrivateIps) {
+    if (canUsePersonalBoundPc && deps.allowedPersonalPrivateIps) {
         const sanitized = new Set<string>();
         for (const rawIp of deps.allowedPersonalPrivateIps) {
             const canonical = canonicalizePrivateIpv4(String(rawIp ?? ''));
@@ -699,9 +707,9 @@ export async function probeMarketplaceMcpItem(
                 latencyMs: Math.max(0, now() - startedAt),
                 hint: isAdminControlled
                     ? '目标地址指向受限回环或云元数据网段，服务端已拒绝探测'
-                    : target.isPersonalOwned
-                        ? '个人自定义 MCP 仅允许探测公网地址或本人已校验的绑定个人电脑地址，禁止探测其他私网或受限网段'
-                        : '个人自定义 MCP 仅允许探测公网地址，禁止探测私网或受限网段',
+                    : canUsePersonalBoundPc
+                        ? '仅允许探测公网地址或本人已校验的绑定个人电脑地址，禁止探测其他私网或受限网段'
+                        : '非管理员发布的内网 MCP 禁止直接探测私网或受限网段，请联系管理员转为团队能力或改用个人电脑配置项',
                 checkedAt,
             };
         }
@@ -733,9 +741,9 @@ export async function probeMarketplaceMcpItem(
                     latencyMs: Math.max(0, now() - startedAt),
                     hint: isAdminControlled
                         ? '目标域名解析到受限回环或云元数据地址，服务端已拒绝探测'
-                        : target.isPersonalOwned
-                            ? '目标域名解析到未授权的私网或受限网段，个人 MCP 仅允许公网地址或本人已校验的绑定个人电脑地址'
-                            : '目标域名解析到私有或受限网段，个人 MCP 禁止服务端探测',
+                        : canUsePersonalBoundPc
+                            ? '目标域名解析到未授权的私网或受限网段，仅允许公网地址或本人已校验的绑定个人电脑地址'
+                            : '目标域名解析到私有或受限网段，非团队级 MCP 禁止服务端探测',
                     checkedAt,
                 };
             }

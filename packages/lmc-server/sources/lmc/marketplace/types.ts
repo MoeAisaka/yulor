@@ -144,7 +144,7 @@ export const MarketplaceFieldSpecSchema = z.object({
     defaultValue: z.string().max(512).optional(),
     target: ConfigFieldTargetSchema.default('env'),
     /** Target HTTP header name (when target === 'header') or env var name (when target === 'env'). */
-    targetName: z.string().max(128).optional(),
+    targetName: z.string().trim().max(128).optional(),
     /** Optional prefix prepended to value when injecting header/env (e.g. 'Bearer '). */
     valuePrefix: z.string().max(64).optional(),
 }).strict();
@@ -688,6 +688,14 @@ export const CommunityReviewInputSchema = z.object({
     reason: z.string().trim().max(240).optional(),
 }).strict();
 
+export const CommunityPromoteToTeamInputSchema = z.object({
+    policy: z.enum(['required', 'default_on', 'optional']).default('optional'),
+    audience: MarketplaceAudienceSchema.optional(),
+    /** Optional optimistic-lock version from the reviewed UI snapshot (returns 409 if the author edited meanwhile). */
+    expectedVersion: z.number().int().min(1).optional(),
+}).strict();
+export type CommunityPromoteToTeamInput = z.infer<typeof CommunityPromoteToTeamInputSchema>;
+
 /** Share state of a personal item, shown to its author only. */
 export interface CommunityShareStateView {
     sharedItemId: string;
@@ -714,6 +722,8 @@ export interface CommunityItemMetaView {
     invocationCount: number;
     isAuthor: boolean;
     publishedAt: number | null;
+    /** True strictly for full admins on pending/published items that can be promoted into official Team capabilities. */
+    canPromoteToTeam?: boolean;
 }
 
 export interface StoredMarketplaceFile {
