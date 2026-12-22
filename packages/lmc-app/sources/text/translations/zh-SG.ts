@@ -3743,6 +3743,7 @@ export const zhSG: TranslationStructure = {
 
     codeReader: {
         modeCode: '代码',
+        showChanges: '显示更改',
         modeBlame: 'Blame',
         modeHistory: '历史',
         outline: '大纲',

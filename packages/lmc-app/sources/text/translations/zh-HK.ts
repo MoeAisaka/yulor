@@ -3743,6 +3743,7 @@ export const zhHK: TranslationStructure = {
 
     codeReader: {
         modeCode: '程式碼',
+        showChanges: '顯示變更',
         modeBlame: 'Blame',
         modeHistory: '歷史',
         outline: '大綱',

@@ -19,6 +19,7 @@ export interface V280CopyA {
     preview: {
         sheets: string;
         zoom: string;
+        zoomFit: string;
         backdropLight: string;
         backdropDark: string;
         backdropNeutral: string;
@@ -80,7 +81,7 @@ const en: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'Sheets', zoom: 'Zoom', backdropLight: 'Light', backdropDark: 'Dark', backdropNeutral: 'Neutral',
+        sheets: 'Sheets', zoom: 'Zoom', zoomFit: 'Fit', backdropLight: 'Light', backdropDark: 'Dark', backdropNeutral: 'Neutral',
         canvasLight: 'Light canvas', canvasDark: 'Dark canvas', viewportDesktop: 'Desktop', viewportMobile: 'Mobile',
         jsonTree: 'Tree', jsonRaw: 'Raw', expandAll: 'Expand all', collapseAll: 'Collapse all',
         items: (count) => (count === 1 ? '1 item' : `${count} items`),
@@ -118,7 +119,7 @@ const zhHans: V280CopyA = {
         },
     },
     preview: {
-        sheets: '工作表', zoom: '缩放', backdropLight: '浅色', backdropDark: '深色', backdropNeutral: '中性',
+        sheets: '工作表', zoom: '缩放', zoomFit: '适应', backdropLight: '浅色', backdropDark: '深色', backdropNeutral: '中性',
         canvasLight: '浅色画布', canvasDark: '深色画布', viewportDesktop: '桌面', viewportMobile: '手机',
         jsonTree: '树形', jsonRaw: '原文', expandAll: '全部展开', collapseAll: '全部收起',
         items: (count) => `${count} 项`,
@@ -156,7 +157,7 @@ const zhHant: V280CopyA = {
         },
     },
     preview: {
-        sheets: '工作表', zoom: '縮放', backdropLight: '淺色', backdropDark: '深色', backdropNeutral: '中性',
+        sheets: '工作表', zoom: '縮放', zoomFit: '適應', backdropLight: '淺色', backdropDark: '深色', backdropNeutral: '中性',
         canvasLight: '淺色畫布', canvasDark: '深色畫布', viewportDesktop: '桌面', viewportMobile: '手機',
         jsonTree: '樹狀', jsonRaw: '原文', expandAll: '全部展開', collapseAll: '全部收合',
         items: (count) => `${count} 項`,
@@ -194,7 +195,7 @@ const ja: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'シート', zoom: 'ズーム', backdropLight: 'ライト', backdropDark: 'ダーク', backdropNeutral: 'ニュートラル',
+        sheets: 'シート', zoom: 'ズーム', zoomFit: '全体', backdropLight: 'ライト', backdropDark: 'ダーク', backdropNeutral: 'ニュートラル',
         canvasLight: 'ライト背景', canvasDark: 'ダーク背景', viewportDesktop: 'デスクトップ', viewportMobile: 'モバイル',
         jsonTree: 'ツリー', jsonRaw: '原文', expandAll: 'すべて展開', collapseAll: 'すべて折りたたむ',
         items: (count) => `${count} 件`,
@@ -232,7 +233,7 @@ const de: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'Tabellen', zoom: 'Zoom', backdropLight: 'Hell', backdropDark: 'Dunkel', backdropNeutral: 'Neutral',
+        sheets: 'Tabellen', zoom: 'Zoom', zoomFit: 'Einpassen', backdropLight: 'Hell', backdropDark: 'Dunkel', backdropNeutral: 'Neutral',
         canvasLight: 'Heller Hintergrund', canvasDark: 'Dunkler Hintergrund', viewportDesktop: 'Desktop', viewportMobile: 'Mobil',
         jsonTree: 'Baum', jsonRaw: 'Rohtext', expandAll: 'Alle aufklappen', collapseAll: 'Alle zuklappen',
         items: (count) => (count === 1 ? '1 Eintrag' : `${count} Einträge`),
@@ -270,7 +271,7 @@ const es: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'Hojas', zoom: 'Zoom', backdropLight: 'Claro', backdropDark: 'Oscuro', backdropNeutral: 'Neutro',
+        sheets: 'Hojas', zoom: 'Zoom', zoomFit: 'Ajustar', backdropLight: 'Claro', backdropDark: 'Oscuro', backdropNeutral: 'Neutro',
         canvasLight: 'Fondo claro', canvasDark: 'Fondo oscuro', viewportDesktop: 'Escritorio', viewportMobile: 'Móvil',
         jsonTree: 'Árbol', jsonRaw: 'Texto', expandAll: 'Expandir todo', collapseAll: 'Contraer todo',
         items: (count) => (count === 1 ? '1 elemento' : `${count} elementos`),
@@ -308,7 +309,7 @@ const fr: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'Feuilles', zoom: 'Zoom', backdropLight: 'Clair', backdropDark: 'Sombre', backdropNeutral: 'Neutre',
+        sheets: 'Feuilles', zoom: 'Zoom', zoomFit: 'Ajuster', backdropLight: 'Clair', backdropDark: 'Sombre', backdropNeutral: 'Neutre',
         canvasLight: 'Fond clair', canvasDark: 'Fond sombre', viewportDesktop: 'Bureau', viewportMobile: 'Mobile',
         jsonTree: 'Arbre', jsonRaw: 'Brut', expandAll: 'Tout déplier', collapseAll: 'Tout replier',
         items: (count) => (count <= 1 ? `${count} élément` : `${count} éléments`),
@@ -346,7 +347,7 @@ const ru: V280CopyA = {
         },
     },
     preview: {
-        sheets: 'Листы', zoom: 'Масштаб', backdropLight: 'Светлый', backdropDark: 'Тёмный', backdropNeutral: 'Нейтральный',
+        sheets: 'Листы', zoom: 'Масштаб', zoomFit: 'Вписать', backdropLight: 'Светлый', backdropDark: 'Тёмный', backdropNeutral: 'Нейтральный',
         canvasLight: 'Светлый фон', canvasDark: 'Тёмный фон', viewportDesktop: 'Компьютер', viewportMobile: 'Телефон',
         jsonTree: 'Дерево', jsonRaw: 'Текст', expandAll: 'Развернуть всё', collapseAll: 'Свернуть всё',
         items: (count) => `Элементов: ${count}`,

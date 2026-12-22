@@ -130,23 +130,32 @@ function DocxPreviewView({ file, theme, fill, name }: { file: Extract<FilePrevie
 
 // ---------------------------------------------------------------- SVG / HTML
 
-const ZOOMS = ['50', '100', '150', '200'] as const;
+const ZOOMS = ['fit', '50', '100', '150', '200'] as const;
 
 function SvgPreview({ url, name, theme, fill, onError }: { url: string; name: string; theme: Theme; fill: boolean; onError: () => void }) {
     const copy = getV280CopyA(getCurrentLanguage()).preview;
-    const [zoom, setZoom] = React.useState<(typeof ZOOMS)[number]>('100');
-    const [backdrop, setBackdrop] = React.useState<'light' | 'dark' | 'neutral'>('neutral');
-    const background = backdrop === 'light' ? '#FFFFFF' : backdrop === 'dark' ? '#111111'
-        : 'repeating-conic-gradient(rgba(128,128,128,0.18) 0% 25%, transparent 0% 50%) 50% / 16px 16px';
-    return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
+    const [zoom, setZoom] = React.useState<(typeof ZOOMS)[number]>('fit');
+    const [backdrop, setBackdrop] = React.useState<'light' | 'dark' | 'neutral'>('light');
+    // The light canvas stays light in dark theme too: most line art is drawn with dark strokes.
+    // The checkerboard carries its own white base for the same reason.
+    const background = backdrop === 'light' ? '#F8FAFC' : backdrop === 'dark' ? '#111111'
+        : 'repeating-conic-gradient(rgba(128,128,128,0.18) 0% 25%, #FFFFFF 0% 50%) 50% / 16px 16px';
+    const fit = zoom === 'fit';
+    return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
         <Toolbar theme={theme}>
-            <Segmented theme={theme} label={copy.zoom} value={zoom} onChange={setZoom} options={ZOOMS.map(id => ({ id, label: `${id}%` }))} />
+            <Segmented theme={theme} label={copy.zoom} value={zoom} onChange={setZoom} options={ZOOMS.map(id => ({ id, label: id === 'fit' ? copy.zoomFit : `${id}%` }))} />
             <Segmented theme={theme} label={copy.backdropNeutral} value={backdrop} onChange={setBackdrop} options={[
                 { id: 'light', label: copy.backdropLight }, { id: 'dark', label: copy.backdropDark }, { id: 'neutral', label: copy.backdropNeutral },
             ]} />
         </Toolbar>
-        <div style={{ ...scrollBox(fill), flex: fill ? 1 : undefined, background, borderRadius: 8, padding: 12, textAlign: 'center' }}>
-            <img src={url} alt={name} onError={onError} style={{ width: `${zoom}%`, maxWidth: 'none', height: 'auto', display: 'inline-block' }} />
+        <div data-testid="svg-canvas" data-backdrop={backdrop} style={{
+            ...scrollBox(fill), flex: fill ? 1 : undefined, minHeight: 0, background, borderRadius: 8, padding: 12, textAlign: 'center',
+            ...(fit ? { display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', height: fill ? undefined : 'min(60vh, 560px)' } : null),
+        }}>
+            {/* Fit fills the canvas and lets object-fit centre the drawing, so a small or huge viewBox is shown whole. */}
+            <img src={url} alt={name} onError={onError} data-zoom={zoom} style={fit
+                ? { width: '100%', height: '100%', minWidth: 0, minHeight: 0, objectFit: 'contain', display: 'block' }
+                : { width: `${zoom}%`, maxWidth: 'none', height: 'auto', display: 'inline-block' }} />
         </div>
     </div>;
 }

@@ -272,7 +272,7 @@ export function createHttpYulorPort(opts: {
     machineId: () => string | null;
     hubWorkerSessionIds?: () => string[];
     mail: AgentMailClient | null;
-    deliverSelf?: (prompt: string, title: string) => Promise<boolean> | boolean;
+    deliverSelf?: (prompt: string, title: string, routineId?: string) => Promise<boolean> | boolean;
     actorRole?: 'admin' | 'member';
     isSharedRuntime?: boolean;
     serverUrl?: string;
@@ -462,11 +462,11 @@ export function createHttpYulorPort(opts: {
         },
         async dispatchRoutinePrompt(routine: ScheduledRoutine) {
             if (routine.sessionId === opts.sessionId && opts.deliverSelf) {
-                const ok = await opts.deliverSelf(`[定时巡检 · ${routine.title}]\n${routine.prompt}`, routine.title);
+                const ok = await opts.deliverSelf(`[定时巡检 · ${routine.title}]\n${routine.prompt}`, routine.title, routine.id);
                 if (ok) return { delivered: true, channel: 'current-session' };
             }
             if (!isSharedRuntime) {
-                const local = await dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base);
+                const local = await dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base, { routineId: routine.id });
                 if (local.delivered) return local;
             }
             if (opts.mail && routine.sessionId !== opts.sessionId) {
@@ -474,7 +474,7 @@ export function createHttpYulorPort(opts: {
                     routine.sessionId,
                     `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
                     1,
-                    { kind: 'routine', routineTitle: routine.title },
+                    { kind: 'routine', routineTitle: routine.title, routineId: routine.id },
                 );
                 if (sent.ok) return { delivered: true, channel: 'agent-mail' };
                 return { delivered: false, error: sent.error };

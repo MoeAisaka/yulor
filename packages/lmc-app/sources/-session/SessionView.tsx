@@ -298,6 +298,14 @@ export const SessionView = React.memo((props: { id: string }) => {
     const showDiffInSplit = canStageRepo && openDiffSessionId === sessionId;
     const showWorkersInSplit = canUseStage && openWorkersSessionId === sessionId;
     const stageOpen = showFilesInSplit || showDiffInSplit || showWorkersInSplit;
+    React.useEffect(() => {
+        if (!canStageRepo) return;
+        const openStage = (path: string) => useWorkspaceBus.getState().openFilesStage(sessionId, path, { preview: true });
+        useToolOverlay.getState().setStageOpener(openStage, sessionId);
+        return () => {
+            if (useToolOverlay.getState().openStage === openStage) useToolOverlay.getState().setStageOpener(null);
+        };
+    }, [canStageRepo, sessionId]);
     const showRightSplitPane = Platform.OS === 'web'
         && windowWidth >= SPLIT_PANE_MIN_WIDTH
         && (Boolean(visibleSplitSessionId) || Boolean(visiblePinnedArtifact) || showPlanInSplit || showPreviewInSplit || showTerminalInSplit || showBrowserInSplit || stageOpen);

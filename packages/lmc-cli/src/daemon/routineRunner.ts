@@ -9,6 +9,7 @@ import {
     createHttpKvClient,
     dispatchPromptToLocalSession,
     evaluateRoutineDue,
+    isRoutineAlreadyQueuedOnLocalSession,
     mutateRoutinesWithCas,
     QUOTA_KV_KEY,
     readRoutinesFromKv,
@@ -31,6 +32,8 @@ export interface RoutineTickDeps {
     hasLocalSession: (sessionId: string) => boolean;
     dispatchLocal: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
     dispatchRemote?: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
+    /** Optional check whether the same routine already has a waiting copy in the target session's queue; when true, advances the bucket without stacking a duplicate or burning maxRuns. */
+    isAlreadyQueued?: (routine: ScheduledRoutine) => Promise<boolean> | boolean;
     notifyError?: (routine: ScheduledRoutine, errorMessage: string) => Promise<void>;
     /** Minimum age (ms) after dueAt before a non-owning host may claim via dispatchRemote. */
     remoteFallbackDelayMs?: number;
@@ -60,9 +63,23 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
     }
     if (!candidates.length) return { claimed: 0, dispatched: 0, errors: 0 };
 
+    const alreadyQueuedIds = new Set<string>();
+    if (deps.isAlreadyQueued) {
+        for (const c of candidates) {
+            try {
+                if (await deps.isAlreadyQueued(c.routine)) {
+                    alreadyQueuedIds.add(c.routine.id);
+                }
+            } catch {
+                // Fail open so a transient queue-check failure never blocks due routines.
+            }
+        }
+    }
+
     const candidateMap = new Map(candidates.map(c => [c.routine.id, c]));
     const { result: claimedList } = await mutateRoutinesWithCas(deps.kv, (current) => {
         const actuallyClaimed: Array<{ routine: ScheduledRoutine; bucket: string; local: boolean }> = [];
+        let changed = false;
         const next = current.map((r) => {
             const candidate = candidateMap.get(r.id);
             if (!candidate) return r;
@@ -70,6 +87,15 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
             const freshDue = evaluateRoutineDue(r, nowMs);
             if (!freshDue || freshDue.bucket !== candidate.bucket) return r;
             if (!candidate.local && nowMs - freshDue.dueAtMs < remoteDelayMs) return r;
+            changed = true;
+            if (alreadyQueuedIds.has(r.id)) {
+                // Advance bucket without dispatching a duplicate or consuming maxRuns while the previous trigger is still waiting in queue.
+                return {
+                    ...r,
+                    lastRunAt: nowMs,
+                    lastBucket: freshDue.bucket,
+                };
+            }
             actuallyClaimed.push({ routine: r, bucket: freshDue.bucket, local: candidate.local });
             const nextRunCount = (r.runCount ?? 0) + 1;
             const exhausted = typeof r.maxRuns === 'number' && r.maxRuns > 0 && nextRunCount >= r.maxRuns;
@@ -83,7 +109,7 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
                 lastError: null,
             };
         });
-        return { next, result: actuallyClaimed, changed: actuallyClaimed.length > 0 };
+        return { next, result: actuallyClaimed, changed };
     });
 
     if (!claimedList.length) return { claimed: 0, dispatched: 0, errors: 0 };
@@ -143,8 +169,12 @@ export function startDaemonRoutineRunner(opts: {
                 kv,
                 now: () => Date.now(),
                 hasLocalSession: (sessionId) => Boolean(persisted[sessionId]?.encryptionKey),
+                isAlreadyQueued: async (routine) => {
+                    if (!persisted[routine.sessionId]?.encryptionKey) return false;
+                    return await isRoutineAlreadyQueuedOnLocalSession(opts.token, routine.sessionId, routine, base);
+                },
                 dispatchLocal: (routine) =>
-                    dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base),
+                    dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base, { routineId: routine.id }),
                 dispatchRemote: senderSessionId
                     ? async (routine) => {
                         if (routine.sessionId === senderSessionId) {
@@ -159,7 +189,7 @@ export function startDaemonRoutineRunner(opts: {
                             routine.sessionId,
                             `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
                             1,
-                            { kind: 'routine', routineTitle: routine.title },
+                            { kind: 'routine', routineTitle: routine.title, routineId: routine.id },
                         );
                         return sent.ok ? { delivered: true } : { delivered: false, error: sent.error };
                     }
@@ -308,7 +338,8 @@ export function startQuotaSnapshotPublisher(opts: {
 export function startSessionRoutineRunner(opts: {
     token: string;
     sessionId: string;
-    deliverSelf: (prompt: string, title: string) => Promise<boolean> | boolean;
+    deliverSelf: (prompt: string, title: string, routineId?: string) => Promise<boolean> | boolean;
+    isAlreadyQueued?: (routine: ScheduledRoutine) => Promise<boolean> | boolean;
     mail?: AgentMailClient | null;
     serverUrl?: string;
 }): () => void {
@@ -325,10 +356,14 @@ export function startSessionRoutineRunner(opts: {
                 kv,
                 now: () => Date.now(),
                 hasLocalSession: (sid) => sid === opts.sessionId,
+                isAlreadyQueued: opts.isAlreadyQueued
+                    ? (routine) => routine.sessionId === opts.sessionId ? opts.isAlreadyQueued!(routine) : false
+                    : undefined,
                 dispatchLocal: async (routine) => {
                     const delivered = await opts.deliverSelf(
                         `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
                         routine.title,
+                        routine.id,
                     );
                     return delivered
                         ? { delivered: true }
@@ -344,7 +379,7 @@ export function startSessionRoutineRunner(opts: {
                             routine.sessionId,
                             `[定时巡检 · ${routine.title}]\n${routine.prompt}`,
                             1,
-                            { kind: 'routine', routineTitle: routine.title },
+                            { kind: 'routine', routineTitle: routine.title, routineId: routine.id },
                         );
                         return sent.ok ? { delivered: true } : { delivered: false, error: sent.error };
                     }

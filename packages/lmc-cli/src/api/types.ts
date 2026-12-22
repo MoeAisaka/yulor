@@ -320,6 +320,8 @@ export const MessageMetaSchema = z.object({
   // from older apps, which keep the pre-intent behaviour.
   intent: z.enum(['queue', 'steer', 'interrupt']).optional(),
   queueKey: z.string().optional(),
+  displayText: z.string().optional(),
+  routineId: z.string().optional(),
   missionDispatch: z.boolean().optional(),
 })
 
@@ -870,5 +872,5 @@ export type AgentState = {
   agentGoalStatus?: AgentGoalStatus
   // Prompts waiting for the engine, in order. Keys echo the app's localKey
   // when it sent one. Absent on CLIs that predate the queue strip.
-  queue?: Array<{ key: string; preview: string; createdAt: number; editing?: boolean }>
+  queue?: Array<{ key: string; preview: string; createdAt: number; editing?: boolean; coalesceKey?: string }>
 }

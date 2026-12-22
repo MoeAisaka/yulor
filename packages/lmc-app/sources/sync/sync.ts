@@ -161,6 +161,8 @@ type SendMessageOptions = {
      * ('interrupt'). Omitted for sends that predate the queue strip.
      */
     intent?: 'queue' | 'steer' | 'interrupt';
+    /** Identifies a scheduled routine dispatch so busy queues coalesce duplicate triggers. */
+    routineId?: string;
 };
 
 function sameBytes(a: Uint8Array | null | undefined, b: Uint8Array | null): boolean {
@@ -1190,6 +1192,7 @@ class Sync {
                 ...(displayText && { displayText }), // Add displayText if provided
                 ...(intent ? { intent } : {}),
                 ...(queueKey ? { queueKey } : {}),
+                ...(options?.routineId ? { routineId: options.routineId } : {}),
                 ...(options?.nativeQuestionAnswer ? { nativeQuestionAnswer: options.nativeQuestionAnswer } : {})
             }
         };

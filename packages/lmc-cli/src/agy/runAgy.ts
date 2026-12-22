@@ -100,6 +100,7 @@ import {
   type DynamicSessionMissionController,
   type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
+import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
 import { prepareAgyAttachmentParts, registerAgyAttachments } from './attachments';
 import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
@@ -1205,7 +1206,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     messageBuffer.addMessage(message.content.text, 'user');
     const intent = readMessageIntent(message.meta);
     const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(parts.text);
-    const queueOpts = { key: message.localKey, ...(parts.attachmentNote ? { attachmentNote: parts.attachmentNote } : {}) };
+    const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, parts.text);
+    const queueOpts = {
+      key: message.localKey,
+      ...(parts.attachmentNote ? { attachmentNote: parts.attachmentNote } : {}),
+      ...(routineCoalesceKey ? { coalesceKey: routineCoalesceKey } : {}),
+    };
     if (intent === 'interrupt') {
       messageQueue.unshift(parts.text, mode, undefined, queueOpts);
       if (turnActive || autonomousTurnActive) await handleAbort();

@@ -66,6 +66,7 @@ import {
     type DynamicSessionMissionController,
     type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
+import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
 import { workerBirthFromEnv } from '@/modules/orchestration/workerBirth';
 import { resolveWorkerPermissionMode } from '@/modules/orchestration/workerPermission';
 import { createWorkerFailureReporter } from '@/modules/orchestration/workerFailure';
@@ -1440,10 +1441,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 : '当前 Claude 会话尚未提供引导能力；这条已排队，本轮结束后处理。' });
         }
         const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
+        const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, message.content.text);
+        const queueOpts = { key: queueKey, ...(routineCoalesceKey ? { coalesceKey: routineCoalesceKey } : {}) };
         if (isMissionMsg) {
-            messageQueue.pushIsolated(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: queueKey });
+            messageQueue.pushIsolated(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
         } else {
-            messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: queueKey });
+            messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
         }
         logger.debugLargeJson('User message pushed to queue:', message)
     });

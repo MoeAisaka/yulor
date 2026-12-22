@@ -3743,6 +3743,7 @@ export const ja: TranslationStructure = {
 
     codeReader: {
         modeCode: 'コード',
+        showChanges: '変更を表示',
         modeBlame: 'Blame',
         modeHistory: '履歴',
         outline: 'アウトライン',

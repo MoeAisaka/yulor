@@ -20,13 +20,15 @@ export type QueueMode = 'batch' | 'sequential';
  * it already shows; otherwise it is minted here. The preview is a one-line
  * excerpt, not the whole prompt.
  */
-export type QueueSnapshotItem = { key: string; preview: string; createdAt: number; editing?: boolean };
+export type QueueSnapshotItem = { key: string; preview: string; createdAt: number; editing?: boolean; coalesceKey?: string };
 
 export type QueueInsertOptions = {
     /** Caller-chosen identity, echoed back in snapshots and accepted by removeByKey/promote. */
     key?: string;
     /** Local inbox attachment note preserved separately from editable user text. */
     attachmentNote?: string;
+    /** Optional dedup/coalesce identity (e.g. `routine:<id>`); replaces an existing waiting item with the same key instead of stacking duplicates. */
+    coalesceKey?: string;
 };
 
 const PREVIEW_LENGTH = 120;
@@ -48,6 +50,8 @@ export interface QueueItem<T> {
     attachments?: PendingAttachment[];
     /** Local inbox file note appended only on delivery so editing text never wipes attached images/files. */
     attachmentNote?: string;
+    /** Optional coalesce identity so repeated automated reminders keep at most one waiting copy. */
+    coalesceKey?: string;
     createdAt: number;
 }
 
@@ -163,6 +167,7 @@ export class MessageQueue2<T> {
             preview: previewOf(item.message),
             createdAt: item.createdAt,
             ...(item.editing ? { editing: true } : {}),
+            ...(item.coalesceKey ? { coalesceKey: item.coalesceKey } : {}),
         }));
     }
 
@@ -171,7 +176,7 @@ export class MessageQueue2<T> {
      * attachments that travel with this message.
      */
     push(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('push', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
+        this.insert('push', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote, coalesceKey: options?.coalesceKey });
     }
 
     /**
@@ -179,7 +184,7 @@ export class MessageQueue2<T> {
      * Does not clear the queue or enforce isolation.
      */
     pushImmediate(message: string, mode: T, options?: QueueInsertOptions): void {
-        this.insert('pushImmediate', message, mode, { isolate: false, key: options?.key, attachmentNote: options?.attachmentNote });
+        this.insert('pushImmediate', message, mode, { isolate: false, key: options?.key, attachmentNote: options?.attachmentNote, coalesceKey: options?.coalesceKey });
     }
 
     /**
@@ -195,7 +200,7 @@ export class MessageQueue2<T> {
         if (this.queue.length) this.onDiscardHandler?.(this.queue.map(item => item.key));
         // Clear any pending messages to ensure this message is processed in complete isolation
         this.queue = [];
-        this.insert('pushIsolateAndClear', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
+        this.insert('pushIsolateAndClear', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote, coalesceKey: options?.coalesceKey });
     }
 
     /**
@@ -203,14 +208,14 @@ export class MessageQueue2<T> {
      * already-queued user prompts.
      */
     pushIsolated(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('pushIsolated', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote });
+        this.insert('pushIsolated', message, mode, { isolate: true, attachments, key: options?.key, attachmentNote: options?.attachmentNote, coalesceKey: options?.coalesceKey });
     }
 
     /**
      * Push a message to the beginning of the queue with a mode.
      */
     unshift(message: string, mode: T, attachments?: PendingAttachment[], options?: QueueInsertOptions): void {
-        this.insert('unshift', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote, front: true });
+        this.insert('unshift', message, mode, { isolate: false, attachments, key: options?.key, attachmentNote: options?.attachmentNote, coalesceKey: options?.coalesceKey, front: true });
     }
 
     /**
@@ -409,7 +414,7 @@ export class MessageQueue2<T> {
         origin: string,
         message: string,
         mode: T,
-        opts: { isolate: boolean; attachments?: PendingAttachment[]; key?: string; attachmentNote?: string; front?: boolean },
+        opts: { isolate: boolean; attachments?: PendingAttachment[]; key?: string; attachmentNote?: string; coalesceKey?: string; front?: boolean },
     ): void {
         if (this.closed) {
             throw new Error(`Cannot ${origin === 'unshift' ? 'unshift' : 'push'} to closed queue`);
@@ -430,6 +435,9 @@ export class MessageQueue2<T> {
             }
         }
 
+        const coalesceKey = typeof opts.coalesceKey === 'string' && opts.coalesceKey.trim()
+            ? opts.coalesceKey.trim()
+            : undefined;
         const item: QueueItem<T> = {
             key: opts.key ?? randomUUID(),
             message: bodyText,
@@ -438,12 +446,49 @@ export class MessageQueue2<T> {
             isolate: opts.isolate || opts.key?.startsWith('lmc-shared:'),
             attachments: opts.attachments,
             ...(attachmentNote ? { attachmentNote } : {}),
+            ...(coalesceKey ? { coalesceKey } : {}),
             createdAt: Date.now(),
         };
         if (this.autoConsumePredicate?.(item)) {
             this.onConsumeHandler?.([item.key]);
             logger.debug(`[MessageQueue2] ${origin}() auto-consumed already-handled item ${item.key}`);
             return;
+        }
+        if (coalesceKey) {
+            const matching = this.queue.filter(entry => entry.coalesceKey === coalesceKey);
+            if (matching.length > 0) {
+                if (matching.some(entry => entry.editing)) {
+                    // Preserve the human's active edit instead of overwriting or stacking a duplicate.
+                    if (item.key && !matching.some(entry => entry.key === item.key)) {
+                        this.onDiscardHandler?.([item.key]);
+                    }
+                    logger.debug(`[MessageQueue2] ${origin}() skipped duplicate coalesceKey=${coalesceKey} while entry is being edited`);
+                    return;
+                }
+                const supersededKeys = matching.map(entry => entry.key).filter(key => key !== item.key);
+                if (supersededKeys.length > 0) {
+                    this.onDiscardHandler?.(supersededKeys);
+                }
+                const firstIndex = this.queue.findIndex(entry => entry.coalesceKey === coalesceKey);
+                const rest = this.queue.filter(entry => entry.coalesceKey !== coalesceKey);
+                if (opts.front) {
+                    this.queue = [item, ...rest];
+                } else {
+                    rest.splice(Math.min(firstIndex, rest.length), 0, item);
+                    this.queue = rest;
+                }
+                logger.debug(`[MessageQueue2] ${origin}() coalesced ${supersededKeys.length} waiting item(s) for coalesceKey=${coalesceKey}`);
+                if (this.onMessageHandler) {
+                    this.onMessageHandler(message, mode);
+                }
+                this.emitChange();
+                if (this.hasDeliverableHead() && this.waiter) {
+                    const waiter = this.waiter;
+                    this.waiter = null;
+                    waiter(true);
+                }
+                return;
+            }
         }
         if (opts.front) {
             this.queue.unshift(item);

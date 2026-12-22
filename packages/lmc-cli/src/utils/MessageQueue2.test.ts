@@ -680,3 +680,53 @@ describe('native turn consumption pause', () => {
         expect(queue.snapshot().map(item => item.key)).toEqual(['q-retained']);
     });
 });
+
+describe('coalesceKey deduplication for repeated automated reminders', () => {
+    it('replaces an existing waiting entry in place and emits discard for the superseded key', () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        const discarded: string[][] = [];
+        queue.setLifecycleHandlers(() => {}, keys => discarded.push(keys));
+
+        queue.push('human first', 'same', undefined, { key: 'h-1' });
+        queue.push('routine run 1', 'same', undefined, { key: 'r-1', coalesceKey: 'routine:rt-1' });
+        queue.push('human second', 'same', undefined, { key: 'h-2' });
+        queue.push('routine run 2', 'same', undefined, { key: 'r-2', coalesceKey: 'routine:rt-1' });
+        queue.push('routine run 3', 'same', undefined, { key: 'r-3', coalesceKey: 'routine:rt-1' });
+
+        expect(queue.snapshot().map(item => ({ key: item.key, preview: item.preview, coalesceKey: item.coalesceKey }))).toEqual([
+            { key: 'h-1', preview: 'human first', coalesceKey: undefined },
+            { key: 'r-3', preview: 'routine run 3', coalesceKey: 'routine:rt-1' },
+            { key: 'h-2', preview: 'human second', coalesceKey: undefined },
+        ]);
+        expect(discarded).toEqual([['r-1'], ['r-2']]);
+    });
+
+    it('preserves an entry held for editing and discards the redundant incoming reminder', () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        const discarded: string[][] = [];
+        queue.setLifecycleHandlers(() => {}, keys => discarded.push(keys));
+
+        queue.push('routine run 1', 'same', undefined, { key: 'r-1', coalesceKey: 'routine:rt-edit' });
+        expect(queue.holdForEdit('r-1')).toBe(true);
+        queue.push('routine run 2', 'same', undefined, { key: 'r-2', coalesceKey: 'routine:rt-edit' });
+
+        expect(queue.snapshot().map(item => ({ key: item.key, preview: item.preview, editing: item.editing }))).toEqual([
+            { key: 'r-1', preview: 'routine run 1', editing: true },
+        ]);
+        expect(discarded).toEqual([['r-2']]);
+    });
+
+    it('never coalesces ordinary human prompts or distinct routine keys', () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        const discarded: string[][] = [];
+        queue.setLifecycleHandlers(() => {}, keys => discarded.push(keys));
+
+        queue.push('continue', 'same', undefined, { key: 'u-1' });
+        queue.push('continue', 'same', undefined, { key: 'u-2' });
+        queue.push('patrol A', 'same', undefined, { key: 'ra-1', coalesceKey: 'routine:a' });
+        queue.push('patrol B', 'same', undefined, { key: 'rb-1', coalesceKey: 'routine:b' });
+
+        expect(queue.snapshot().map(item => item.key)).toEqual(['u-1', 'u-2', 'ra-1', 'rb-1']);
+        expect(discarded).toEqual([]);
+    });
+});

@@ -268,7 +268,10 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                             });
                         }
                     } else {
-                        session.sendUserTextMessage(formatIncomingMail(message, relation), undefined);
+                        session.sendUserTextMessage(
+                            formatIncomingMail(message, relation),
+                            message.kind === 'routine' && message.routineId ? { routineId: message.routineId } : undefined,
+                        );
                         handleLifecycleEvent(relation === 'hub' && envelope?.kind === 'task' ? 'task' : 'user', {
                             createdAt: message.createdAt,
                             taskId: envelope?.kind === 'task' ? envelope.id : undefined,

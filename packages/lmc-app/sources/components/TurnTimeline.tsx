@@ -24,8 +24,10 @@ export function timelineStatusLabel(status: TimelineStatus): string {
     return t(`toolGroup.timeline.${status}`);
 }
 
-export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, expanded, header, onCollapse }: {
+export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, sessionId, expanded, header, onCollapse, quiet }: {
     group: AgentWorkGroupItem; metadata: Metadata | null; sessionId: string; expanded: boolean; header: React.ReactNode; onCollapse?: () => void;
+    /** A finished, folded, clean turn drops its card and reads as one line. */
+    quiet?: boolean;
 }) {
     const [showEarlier, setShowEarlier] = React.useState(false);
     const [selected, setSelected] = React.useState<string | null>(null);
@@ -103,7 +105,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             );
         } else {
             sections.push(
-                <View key={sectionKey} style={styles.process} testID="timeline-process">
+                <View key={sectionKey} style={[styles.process, quiet && styles.quietProcess]} testID="timeline-process">
                     {hasHeader ? header : null}
                     {alwaysVisibleRows}
                     {foldableRows.length > 0 && (
@@ -238,6 +240,7 @@ const TimelineRow = React.memo(function TimelineRow({ step, selected, onOpen, me
 
 const styles = StyleSheet.create(theme => ({
     process: { marginHorizontal: 16, marginVertical: 4, paddingHorizontal: 14, paddingVertical: 10, gap: 4, borderRadius: 10, backgroundColor: theme.colors.processSurface },
+    quietProcess: { backgroundColor: 'transparent', paddingVertical: 0 },
     foldableContent: { gap: 4 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34, borderRadius: 6, paddingHorizontal: 8 },
     highlight: { backgroundColor: theme.colors.surfacePressed },

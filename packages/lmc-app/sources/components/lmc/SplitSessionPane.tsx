@@ -32,6 +32,10 @@ import {
 } from './workspaceBusStore';
 import { HubWorkersStageTab } from './HubWorkersStageTab';
 import { FileViewPanel } from '@/components/FileViewPanel';
+import { FileIcon } from '@/components/FileIcon';
+import { FileBreadcrumbs } from '@/components/codeReader/FileReaderTabBar';
+import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
+import * as Clipboard from 'expo-clipboard';
 import { AllFilesDiffView } from '@/components/AllFilesDiffView';
 import { useSessionReaderState } from '@/components/codeReader/fileReaderStore';
 import { openQuickOpenFileDialog } from '@/components/codeReader/QuickOpenFileDialog';
@@ -122,14 +126,46 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.divider,
     },
     fileChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        borderRadius: 8,
+    },
+    fileChipPress: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
         maxWidth: 180,
-        paddingHorizontal: 9,
+        paddingLeft: 8,
+        paddingRight: 2,
         paddingVertical: 4,
         borderRadius: 8,
     },
     fileChipText: {
+        flexShrink: 1,
         fontSize: 12,
         ...Typography.mono(),
+    },
+    fileChipClose: {
+        width: 20,
+        height: 20,
+        marginRight: 2,
+        borderRadius: 6,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    fileToolRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        columnGap: 4,
+        rowGap: 4,
+        paddingLeft: 12,
+        paddingRight: 8,
+        paddingVertical: 4,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.divider,
     },
     emptyBody: {
         flex: 1,
@@ -233,25 +269,52 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
     const [controls, setControls] = React.useState<React.ReactNode>(null);
     const [jump, setJump] = React.useState<{ path: string; line: number; seq: number } | null>(null);
     const [opened, setOpened] = React.useState<string[]>([]);
+    const sessionRoot = useSession(sessionId)?.metadata?.path;
+    const closed = useWorkspaceBus((state) => state.closedStageFiles[sessionId]);
+    const previewRequest = useWorkspaceBus((state) => state.stagePreviewRequest);
+    // Tools report absolute paths and git relative ones; one file must not get two tabs.
+    const keyOf = React.useCallback((path: string) => toSessionRelativePath(path, sessionRoot), [sessionRoot]);
+    const current = filePath ? keyOf(filePath) : null;
 
     const paths = React.useMemo(() => {
         const changed = [...(gitStatus?.unstagedFiles ?? []), ...(gitStatus?.stagedFiles ?? [])]
             .filter((file) => file.status !== 'deleted')
             .map((file) => file.fullPath);
-        // Selecting a chip must not reorder the row, so the current file is only added when it is new.
-        const all = [...new Set([...reader.tabs, ...changed, ...opened, ...(filePath ? [filePath] : [])])];
+        // Selecting a tab must not reorder the row, so the current file is only added when it is new.
+        const all = [...new Set([...reader.tabs, ...changed, ...opened, ...(current ? [current] : [])].map(keyOf))]
+            .filter((path) => path === current || !closed?.includes(path));
         const shown = all.slice(0, MAX_SWITCHER_FILES);
-        if (filePath && !shown.includes(filePath)) shown[shown.length - 1] = filePath;
+        if (current && !shown.includes(current)) shown[shown.length - 1] = current;
         return shown;
-    }, [filePath, gitStatus, reader.tabs, opened]);
+    }, [current, gitStatus, reader.tabs, opened, closed, keyOf]);
+
+    // A file opened again from outside the row (chat, search) is no longer closed.
+    React.useEffect(() => {
+        if (current && closed?.includes(current)) useWorkspaceBus.getState().reopenStageFile(sessionId, current);
+    }, [current, closed, sessionId]);
 
     const open = React.useCallback((path: string, line?: number | null) => {
-        setJump((previous) => (line ? { path, line, seq: (previous?.seq ?? 0) + 1 } : null));
-        setOpened((previous) => (previous.includes(path) ? previous : [...previous, path]));
-        useWorkspaceBus.getState().openFilesStage(sessionId, path);
-    }, [sessionId]);
+        const key = keyOf(path);
+        setJump((previous) => (line ? { path: key, line, seq: (previous?.seq ?? 0) + 1 } : null));
+        setOpened((previous) => (previous.includes(key) ? previous : [...previous, key]));
+        useWorkspaceBus.getState().reopenStageFile(sessionId, key);
+        useWorkspaceBus.getState().openFilesStage(sessionId, key);
+    }, [sessionId, keyOf]);
 
-    const target = jump && jump.path === filePath ? jump : null;
+    const close = React.useCallback((path: string) => {
+        const index = paths.indexOf(path);
+        const next = path === current ? (paths[index + 1] ?? paths[index - 1] ?? null) : filePath;
+        useWorkspaceBus.getState().closeStageFile(sessionId, path, next);
+    }, [paths, current, filePath, sessionId]);
+
+    const copyPath = React.useCallback(() => {
+        if (!current) return;
+        void Clipboard.setStringAsync(current);
+        showToast(t('codeReader.copiedPath'));
+    }, [current]);
+
+    const target = jump && jump.path === current ? jump : null;
+    const previewSeq = previewRequest && keyOf(previewRequest.path) === current ? previewRequest.seq : undefined;
 
     return (
         <View style={styles.body}>
@@ -263,21 +326,36 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
                     style={{ flex: 1, minWidth: 0 }}
                     contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 >
-                    {paths.map((path) => (
-                        <Pressable
-                            key={path}
-                            testID={`stage-file-${path}`}
-                            accessibilityRole="tab"
-                            accessibilityLabel={path}
-                            accessibilityState={{ selected: path === filePath }}
-                            onPress={() => open(path)}
-                            style={[styles.fileChip, path === filePath && { backgroundColor: theme.colors.surfaceHigh }]}
-                        >
-                            <Text numberOfLines={1} style={[styles.fileChipText, { color: path === filePath ? colors.brandInk : theme.colors.textSecondary }]}>
-                                {nameFromPath(path.replace(/\\/g, '/'))}
-                            </Text>
-                        </Pressable>
-                    ))}
+                    {paths.map((path) => {
+                        const active = path === current;
+                        const name = nameFromPath(path.replace(/\\/g, '/'));
+                        return (
+                            <View key={path} style={[styles.fileChip, active && { backgroundColor: theme.colors.surfaceHigh }]}>
+                                <Pressable
+                                    testID={`stage-file-${path}`}
+                                    accessibilityRole="tab"
+                                    accessibilityLabel={path}
+                                    accessibilityState={{ selected: active }}
+                                    onPress={() => open(path)}
+                                    style={styles.fileChipPress}
+                                >
+                                    <FileIcon fileName={name} size={14} />
+                                    <Text numberOfLines={1} style={[styles.fileChipText, { color: active ? colors.brandInk : theme.colors.textSecondary }]}>
+                                        {name}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    testID={`stage-file-close-${path}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={copy.closeTab(name)}
+                                    onPress={() => close(path)}
+                                    style={styles.fileChipClose}
+                                >
+                                    <Ionicons name="close" size={12} color={theme.colors.textSecondary} />
+                                </Pressable>
+                            </View>
+                        );
+                    })}
                 </ScrollView>
                 <Pressable
                     testID="stage-files-quick-open"
@@ -289,14 +367,18 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
                     <Ionicons name="search-outline" size={16} color={theme.colors.textSecondary} />
                 </Pressable>
             </View>
-            {filePath ? (
+            {current ? (
                 <>
-                    {controls ? <View style={styles.toolRow}>{controls}</View> : null}
+                    <View style={styles.fileToolRow} testID="stage-file-toolbar">
+                        <FileBreadcrumbs filePath={current} maxParents={2} onCopyPath={copyPath} />
+                        {controls}
+                    </View>
                     <FileViewPanel
-                        key={`${sessionId}:${filePath}`}
-                        draftKey={`${sessionId}:${filePath}`}
+                        key={`${sessionId}:${current}`}
+                        draftKey={`${sessionId}:${current}`}
                         sessionId={sessionId}
-                        filePath={filePath}
+                        filePath={current}
+                        previewRequestSeq={previewSeq}
                         targetLine={target?.line ?? null}
                         targetLineSeq={target?.seq}
                         onHeaderRightSlotChange={setControls}

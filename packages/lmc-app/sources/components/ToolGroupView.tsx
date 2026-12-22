@@ -4,10 +4,11 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
+import { openSessionArtifact, openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
 import {
     AgentWorkGroupItem,
     ToolGroupItem,
+    formatWorkDuration,
     generateGroupSummary,
 } from '@/hooks/useGroupedMessages';
 import { MessageView } from './MessageView';
@@ -28,6 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/storage';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { TurnDeliveryCard, summarizeTurnDelivery } from '@/components/lmc/TurnDeliveryCard';
+import { ArtifactShortcuts, findPreviewArtifacts, isPreviewArtifact } from '@/components/lmc/ArtifactShortcuts';
 
 interface ToolGroupViewProps {
     group: ToolGroupItem;
@@ -97,6 +99,11 @@ export const ToolGroupView = React.memo<ToolGroupViewProps>((props) => {
         />
     ), [metadata, sessionId]);
 
+    // The same single step outside a turn timeline.
+    const artifacts = !hasRunning && !nested && group.messages.length === 1 && group.messages[0]?.kind === 'tool-call'
+        ? findPreviewArtifacts(group.messages[0].tool)
+        : [];
+
     const body = (
         <View style={nested ? styles.nestedInnerContainer : [styles.innerContainer, { maxWidth: chatMaxWidth }]}>
             <CollapseHeader
@@ -114,6 +121,7 @@ export const ToolGroupView = React.memo<ToolGroupViewProps>((props) => {
                     </View>
                 </SmoothCollapsible>
             )}
+            {artifacts.length > 0 && <ArtifactShortcuts sessionId={sessionId} paths={artifacts} />}
         </View>
     );
 
@@ -155,30 +163,45 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
     const errors = tools.filter(m => m.tool.state === 'error').length;
     const concise = useSetting('workspaceViewMode') === 'concise';
     const viewCopy = getV280CopyA(getCurrentLanguage()).viewMode;
-    const timelineLabel = concise && isCompleted && !expanded && status === 'completed'
-        ? viewCopy.conciseSummary(tools.length)
-        : `${t('toolGroup.timeline.process')} · ${t(`toolGroup.timeline.${status}`)}`;
+    // A finished, folded, clean turn is history: one quiet line saying how long it took.
+    const settled = status === 'completed' && !expanded && !errors && group.completedAt !== null;
+    const elapsed = settled
+        ? getV280CopyA(getCurrentLanguage()).delivery.elapsed(formatWorkDuration(group.completedAt! - group.startedAt))
+        : null;
+    const timelineLabel = elapsed
+        ?? (concise && isCompleted && !expanded && status === 'completed'
+            ? viewCopy.conciseSummary(tools.length)
+            : `${t('toolGroup.timeline.process')} · ${t(`toolGroup.timeline.${status}`)}`);
     const timelineDetail = errors ? t('toolGroup.timeline.errors', { count: errors })
-        : concise && !expanded ? viewCopy.showDetails
-            : t('toolGroup.timeline.operations', { count: tools.length });
+        : settled ? (concise ? undefined : t('toolGroup.timeline.operations', { count: tools.length }))
+            : concise && !expanded ? viewCopy.showDetails
+                : t('toolGroup.timeline.operations', { count: tools.length });
     const delivery = React.useMemo(
         () => (isCompleted && tools.length >= 2 ? summarizeTurnDelivery(tools.map(m => m.tool)) : null),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [isCompleted, group.messages],
     );
-    const handleOpenDeliveredFile = React.useCallback((path: string) => { openSessionFile(path, sessionId); }, [sessionId]);
+    // Things to look at open beside the chat; source files keep the file overlay.
+    const handleOpenDeliveredFile = React.useCallback((path: string) => {
+        if (isPreviewArtifact(path)) openSessionArtifact(path, sessionId);
+        else openSessionFile(path, sessionId);
+    }, [sessionId]);
+    // A single-step turn has no delivery card, but a drawing or a page it wrote deserves a way in.
+    const artifacts = isCompleted && tools.length === 1 ? findPreviewArtifacts(tools[0].tool) : [];
 
     return (
         <View style={styles.outerContainer}>
             <View style={[styles.innerContainer, { maxWidth: chatMaxWidth }]}>
-                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} expanded={expanded} onCollapse={onToggle} header={<CollapseHeader key="header"
+                <TurnTimeline group={group} metadata={metadata} sessionId={sessionId} expanded={expanded} quiet={settled} onCollapse={onToggle} header={<CollapseHeader key="header"
                     expanded={expanded}
                     hasRunning={!isCompleted && group.hasRunning}
                     label={timelineLabel}
                     onPress={handleAnchoredToggle}
                     timeline
+                    quiet={settled}
                     detail={timelineDetail}
                 />} />
+                {artifacts.length > 0 && <ArtifactShortcuts sessionId={sessionId} paths={artifacts} inset />}
                 {delivery && group.completedAt !== null && (
                     <TurnDeliveryCard elapsedMs={group.completedAt - group.startedAt} summary={delivery} onOpenFile={handleOpenDeliveredFile} />
                 )}
@@ -197,6 +220,8 @@ function CollapseHeader(props: {
     disabled?: boolean;
     timeline?: boolean;
     detail?: string;
+    /** Finished work recedes until the pointer is on it. */
+    quiet?: boolean;
 }) {
     const { theme } = useUnistyles();
     const showChevron = props.showChevron ?? true;
@@ -257,9 +282,11 @@ function CollapseHeader(props: {
             aria-expanded={props.expanded}
             collapsable={false}
             onPress={handlePress}
-            style={({ pressed }) => [
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
                 styles.header,
                 props.timeline && styles.timelineHeader,
+                props.quiet && styles.quietHeader,
+                hovered && styles.headerHovered,
                 pressed && styles.headerPressed,
             ]}
         >
@@ -457,6 +484,8 @@ const styles = StyleSheet.create((theme) => ({
     headerPressed: {
         opacity: 0.6,
     },
+    quietHeader: { marginBottom: 0 },
+    headerHovered: { backgroundColor: theme.colors.surfaceHigh },
     headerIcon: {
         width: 14,
         height: 18,

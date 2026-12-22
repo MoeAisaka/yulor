@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { storage } from '@/sync/storage';
 import { sync } from '@/sync/sync';
-import { evaluateRoutineDueBucket } from '@/utils/lmc/scheduledRoutines';
+import { evaluateRoutineDueBucket, isRoutinePendingInQueue } from '@/utils/lmc/scheduledRoutines';
 import {
     mutateRoutinesInServerKv,
     readRoutinesFromServerKv,
@@ -44,7 +44,14 @@ export function useScheduledRoutinesRuntime(): void {
 
                 if (!routines.length) return;
                 const now = Date.now();
-                const candidates: Array<{ id: string; sessionId: string; prompt: string; bucket: string }> = [];
+                const candidates: Array<{
+                    id: string;
+                    title: string;
+                    sessionId: string;
+                    prompt: string;
+                    bucket: string;
+                    alreadyQueued: boolean;
+                }> = [];
 
                 for (const routine of routines) {
                     const bucket = evaluateRoutineDueBucket(routine, now);
@@ -53,19 +60,29 @@ export function useScheduledRoutinesRuntime(): void {
                     if (!targetSession || targetSession.shared) continue;
                     candidates.push({
                         id: routine.id,
+                        title: routine.title,
                         sessionId: routine.sessionId,
                         prompt: routine.prompt,
                         bucket,
+                        alreadyQueued: targetSession.active === true && isRoutinePendingInQueue(targetSession.agentState?.queue, routine),
                     });
                 }
 
                 if (candidates.length === 0) return;
 
                 const candidateMap = new Map(candidates.map((item) => [item.id, item]));
-                let claimed: typeof candidates = candidates;
+                let toDispatch = candidates.filter((item) => !item.alreadyQueued);
+                let mutated = candidates.length > 0;
                 let updatedRoutines = routines.map((routine) => {
                     const hit = candidateMap.get(routine.id);
                     if (!hit) return routine;
+                    if (hit.alreadyQueued) {
+                        return {
+                            ...routine,
+                            lastRunAt: now,
+                            lastBucket: hit.bucket,
+                        };
+                    }
                     const nextRunCount = (routine.runCount ?? 0) + 1;
                     const exhausted = typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && nextRunCount >= routine.maxRuns;
                     return {
@@ -81,13 +98,25 @@ export function useScheduledRoutinesRuntime(): void {
 
                 if (kvState) {
                     const cas = await mutateRoutinesInServerKv((current) => {
+                        const latestSessions = storage.getState().sessions;
                         const won: typeof candidates = [];
+                        let changed = false;
                         const next = current.map((routine) => {
                             const hit = candidateMap.get(routine.id);
                             if (!hit) return routine;
                             const freshBucket = evaluateRoutineDueBucket(routine, now);
                             if (!freshBucket || freshBucket !== hit.bucket) return routine;
-                            won.push(hit);
+                            changed = true;
+                            const freshSession = latestSessions[routine.sessionId];
+                            const alreadyQueued = freshSession?.active === true && isRoutinePendingInQueue(freshSession.agentState?.queue, routine);
+                            if (alreadyQueued) {
+                                return {
+                                    ...routine,
+                                    lastRunAt: now,
+                                    lastBucket: freshBucket,
+                                };
+                            }
+                            won.push({ ...hit, title: routine.title, prompt: routine.prompt, alreadyQueued: false });
                             const nextRunCount = (routine.runCount ?? 0) + 1;
                             const exhausted = typeof routine.maxRuns === 'number' && routine.maxRuns > 0 && nextRunCount >= routine.maxRuns;
                             return {
@@ -100,18 +129,23 @@ export function useScheduledRoutinesRuntime(): void {
                                 lastError: null,
                             };
                         });
-                        return { next, result: won, changed: won.length > 0 };
+                        return { next, result: { won, changed }, changed };
                     }).catch(() => null);
-                    if (cas) {
-                        claimed = cas.result;
-                        updatedRoutines = cas.routines;
-                    }
+                    if (!cas) return;
+                    toDispatch = cas.result.won;
+                    mutated = cas.result.changed;
+                    updatedRoutines = cas.routines;
                 }
 
-                if (claimed.length === 0) return;
-                sync.applySettings({ scheduledRoutines: updatedRoutines });
-                for (const item of claimed) {
-                    void sync.sendMessage(item.sessionId, item.prompt, { source: 'chat' }).catch((error) => {
+                if (mutated) {
+                    sync.applySettings({ scheduledRoutines: updatedRoutines });
+                }
+                for (const item of toDispatch) {
+                    void sync.sendMessage(item.sessionId, item.prompt, {
+                        source: 'chat',
+                        displayText: `[定时巡检 · ${item.title}] ${item.prompt}`,
+                        routineId: item.id,
+                    }).catch((error) => {
                         console.error('[scheduledRoutines] dispatch failed:', error);
                     });
                 }

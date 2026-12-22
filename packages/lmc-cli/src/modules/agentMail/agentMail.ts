@@ -56,6 +56,7 @@ export interface AgentMailSendOptions {
     /** Identifies scheduled routine relay messages so they never impersonate an unrelated peer session. */
     kind?: 'routine';
     routineTitle?: string;
+    routineId?: string;
 }
 
 export interface AgentMailMessage {
@@ -68,6 +69,7 @@ export interface AgentMailMessage {
     invalid?: boolean;
     kind?: 'routine';
     routineTitle?: string;
+    routineId?: string;
 }
 
 export interface DirectoryEntry {
@@ -209,8 +211,11 @@ export class AgentMailClient {
         const routineTitle = options?.kind === 'routine' && typeof options.routineTitle === 'string'
             ? options.routineTitle.replace(/[\r\n\]]+/g, ' ').trim().slice(0, 160)
             : '';
+        const routineId = options?.kind === 'routine' && typeof options.routineId === 'string'
+            ? options.routineId.trim().slice(0, 64)
+            : '';
         const encryptedPayload = options?.kind === 'routine'
-            ? { text, kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}) }
+            ? { text, kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}), ...(routineId ? { routineId } : {}) }
             : { text };
         try {
             const response = await axios.post<{ id: string; duplicate?: boolean }>(
@@ -253,12 +258,15 @@ export class AgentMailClient {
             if (response.data.mail.length === 0) return [];
             const directory = new Map((await this.list()).map((entry) => [entry.sessionId, entry.descriptor]));
             return response.data.mail.flatMap((mail) => {
-                const body = decryptWithDataKey(decodeBase64(mail.body), key) as { text?: string; kind?: string; routineTitle?: string } | null;
+                const body = decryptWithDataKey(decodeBase64(mail.body), key) as { text?: string; kind?: string; routineTitle?: string; routineId?: string } | null;
                 const valid = typeof body?.text === 'string' && body.text.length > 0;
                 if (!valid && this.mailProtocol < AGENT_MAIL_RECEIPT_PROTOCOL) return [];
                 const isRoutine = valid && body?.kind === 'routine';
                 const routineTitle = isRoutine && typeof body?.routineTitle === 'string'
                     ? body.routineTitle.replace(/[\r\n\]]+/g, ' ').trim().slice(0, 160)
+                    : '';
+                const routineId = isRoutine && typeof body?.routineId === 'string'
+                    ? body.routineId.trim().slice(0, 64)
                     : '';
                 return [{
                     id: mail.id,
@@ -268,7 +276,7 @@ export class AgentMailClient {
                     hop: mail.hop,
                     createdAt: mail.createdAt,
                     ...(!valid ? { invalid: true } : {}),
-                    ...(isRoutine ? { kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}) } : {}),
+                    ...(isRoutine ? { kind: 'routine' as const, ...(routineTitle ? { routineTitle } : {}), ...(routineId ? { routineId } : {}) } : {}),
                 }];
             });
         } catch (error) {

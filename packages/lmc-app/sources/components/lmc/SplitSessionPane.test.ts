@@ -31,11 +31,16 @@ vi.mock('@/components/StyledText', () => ({ Text: ({ children }: any) => React.c
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('@/sync/storage', () => ({
-    useSession: () => null,
+    useSession: () => ({ metadata: { path: '/repo' } }),
     useSessionGitStatusFiles: () => ({
         stagedFiles: [],
         unstagedFiles: [{ fullPath: 'docs/prd.md', status: 'modified' }, { fullPath: 'gone.ts', status: 'deleted' }],
     }),
+}));
+vi.mock('expo-clipboard', () => ({ setStringAsync: async () => {} }));
+vi.mock('@/components/FileIcon', () => ({ FileIcon: ({ fileName }: any) => React.createElement('i', { 'data-icon': fileName }) }));
+vi.mock('@/components/codeReader/FileReaderTabBar', () => ({
+    FileBreadcrumbs: ({ filePath }: any) => React.createElement('div', { 'data-testid': 'breadcrumbs' }, filePath),
 }));
 vi.mock('@/sync/sync', () => ({ sync: { onSessionVisible: () => {} } }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: () => 'side' }));
@@ -57,9 +62,9 @@ vi.mock('@/sync/workspaceFeatures', () => ({ submitInteractiveAction: async () =
 vi.mock('@/-session/SessionView', () => ({ SessionViewLoaded: state.stub('session') }));
 vi.mock('./HubWorkersStageTab', () => ({ HubWorkersStageTab: () => React.createElement('div', { 'data-testid': 'workers-body' }) }));
 vi.mock('@/components/FileViewPanel', () => ({
-    FileViewPanel: ({ filePath, draftKey }: any) => {
+    FileViewPanel: ({ filePath, draftKey, previewRequestSeq }: any) => {
         React.useEffect(() => { state.filePanelMounts++; }, []);
-        return React.createElement('div', { 'data-testid': 'file-panel', 'data-draft': draftKey }, filePath);
+        return React.createElement('div', { 'data-testid': 'file-panel', 'data-draft': draftKey, 'data-preview': previewRequestSeq }, filePath);
     },
 }));
 vi.mock('@/components/AllFilesDiffView', () => ({ AllFilesDiffView: () => React.createElement('div', { 'data-testid': 'diff-body' }) }));
@@ -104,6 +109,7 @@ describe('SplitSessionPane stage tabs', () => {
         bus().closeFilesStage();
         bus().closeDiffStage();
         bus().closeWorkersStage();
+        useWorkspaceBus.setState({ closedStageFiles: {}, stagePreviewRequest: null });
         container = document.createElement('div');
         root = createRoot(container);
     });
@@ -135,6 +141,41 @@ describe('SplitSessionPane stage tabs', () => {
         click('stage-open-workers');
         expect(byTestId('workers-body')).not.toBeNull();
         expect(byTestId('stage-open-workers')).toBeNull();
+    });
+
+    it('gives each file tab an icon and its own close, moving to the neighbour', () => {
+        act(() => bus().openFilesStage('s1', '/repo/docs/prd.md'));
+        render();
+        // The absolute path and the changed list are the same file: one tab, shown relative.
+        expect(container.querySelectorAll('[data-testid^="stage-file-"][data-testid$="prd.md"]:not([data-testid*="close"])')).toHaveLength(1);
+        expect(byTestId('stage-file-docs/prd.md')!.getAttribute('aria-selected')).toBe('true');
+        expect(container.querySelector('[data-icon="prd.md"]')).not.toBeNull();
+        const toolbar = byTestId('stage-file-toolbar')!;
+        expect(toolbar.querySelector('[data-testid="breadcrumbs"]')!.textContent).toBe('docs/prd.md');
+
+        click('stage-file-close-docs/prd.md');
+        // Still changed in git, but closing it must stick.
+        expect(byTestId('stage-file-docs/prd.md')).toBeNull();
+        expect(byTestId('file-panel')!.textContent).toBe('src/open.ts');
+
+        // Closing a tab that is not current leaves the reader alone.
+        act(() => bus().openFilesStage('s1', 'docs/prd.md'));
+        expect(byTestId('stage-file-docs/prd.md')).not.toBeNull();
+        expect(bus().closedStageFiles.s1).toEqual([]);
+        click('stage-file-close-src/open.ts');
+        expect(byTestId('file-panel')!.textContent).toBe('docs/prd.md');
+        click('stage-file-close-docs/prd.md');
+        expect(byTestId('stage-files-empty')).not.toBeNull();
+        expect(byTestId('file-panel')).toBeNull();
+    });
+
+    it('asks the reader for the rendered preview when an artifact is opened', () => {
+        act(() => bus().openFilesStage('s1', 'docs/prd.md'));
+        render();
+        expect(byTestId('file-panel')!.getAttribute('data-preview')).toBeNull();
+        act(() => bus().openFilesStage('s1', '/repo/docs/prd.md', { preview: true }));
+        expect(Number(byTestId('file-panel')!.getAttribute('data-preview'))).toBeGreaterThan(0);
+        expect(byTestId('file-panel')!.textContent).toBe('docs/prd.md');
     });
 
     it('closes each tab on its own and falls back to what is left', () => {

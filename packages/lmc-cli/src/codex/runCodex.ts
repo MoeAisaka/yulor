@@ -52,6 +52,7 @@ import {
     type DynamicSessionMissionController,
     type LiveMissionRuntime,
 } from '@/modules/missions/liveMissionRuntime';
+import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
 import { MessageQueue2, type PendingAttachment } from '@/utils/MessageQueue2';
 import { attachQueuePublisher, bindQueuedReportConsumer } from '@/utils/sessionQueueControl';
 import { readMessageIntent } from '@/utils/queueControlRequest';
@@ -587,7 +588,9 @@ export async function runCodex(opts: {
         // the old behaviour (steer when possible); an explicit 'queue' never
         // steers, and an explicit 'steer' that cannot be honoured says why.
         const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
+        const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, message.content.text);
         const steerEligible = !isMissionMsg
+            && !(intent === undefined && routineCoalesceKey)
             && canSteerMode(enhancedMode)
             // Preserve legacy automatic steering only with unchanged model
             // preferences. Deferral is chosen by the explicit Steer action.
@@ -628,6 +631,7 @@ export async function runCodex(opts: {
             attachments: attachmentsForThisMessage,
             key: queueKey,
             isolate: isMissionMsg,
+            coalesceKey: routineCoalesceKey,
         });
         if (intent === 'steer' && turnRunning && enqueueResult === 'queued') {
             session.sendSessionEvent({ type: 'message', message: '这条暂时无法补充进当前回合（设置变化、附件未能读取、命令或前面还有排队消息），仍在队列中等本轮结束。' });

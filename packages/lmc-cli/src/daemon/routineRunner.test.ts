@@ -1,7 +1,13 @@
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { runRoutineTick, startSessionRoutineRunner } from './routineRunner';
-import { ROUTINES_KV_KEY, type KvClient, type ScheduledRoutine } from '@/modules/yulor/routines';
+import {
+    deriveRoutineCoalesceKey,
+    isRoutinePendingInQueue,
+    ROUTINES_KV_KEY,
+    type KvClient,
+    type ScheduledRoutine,
+} from '@/modules/yulor/routines';
 
 function createMemoryKv(): KvClient & { store: Map<string, { value: string; version: number }> } {
     const store = new Map<string, { value: string; version: number }>();
@@ -391,5 +397,91 @@ describe('daemon routineRunner', () => {
             getSpy.mockRestore();
             vi.useRealTimers();
         }
+    });
+
+    it('skips duplicate dispatch and preserves maxRuns when the same routine is already waiting in the session queue', async () => {
+        const kv = createMemoryKv();
+        const t0 = Date.UTC(2026, 11, 22, 13, 0, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-patrol-001',
+            title: 'Patrol Mirror Sync',
+            sessionId: 'sess-patrol',
+            prompt: 'Check encrypted mirror sync progress and verify checksum state.',
+            scheduleKind: 'interval',
+            intervalMinutes: 30,
+            maxRuns: 2,
+            runCount: 1,
+            createdAt: t0 - 60 * 60_000,
+            enabled: true,
+            lastRunAt: t0 - 31 * 60_000,
+            lastBucket: `interval:${Math.floor((t0 - 31 * 60_000) / (30 * 60_000))}`,
+            lastStatus: 'error',
+            lastError: 'previous transient error',
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const dispatchLocal = vi.fn(async () => ({ delivered: true }));
+        const skipped = await runRoutineTick({
+            kv,
+            now: () => t0,
+            hasLocalSession: () => true,
+            isAlreadyQueued: async () => true,
+            dispatchLocal,
+        });
+        expect(skipped).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+        expect(dispatchLocal).not.toHaveBeenCalled();
+
+        const afterSkip = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(afterSkip.runCount).toBe(1);
+        expect(afterSkip.enabled).toBe(true);
+        expect(afterSkip.lastRunAt).toBe(t0);
+        expect(afterSkip.lastBucket).toBe(`interval:${Math.floor(t0 / (30 * 60_000))}`);
+        expect(afterSkip.lastStatus).toBe('error');
+        expect(afterSkip.lastError).toBe('previous transient error');
+
+        // Immediate retry in the same bucket stays skipped without re-dispatching
+        const sameBucket = await runRoutineTick({
+            kv,
+            now: () => t0 + 15_000,
+            hasLocalSession: () => true,
+            isAlreadyQueued: async () => false,
+            dispatchLocal,
+        });
+        expect(sameBucket).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+
+        // Once the queue drains and the next 30m bucket arrives, it dispatches normally and consumes run #2
+        const nextBucket = await runRoutineTick({
+            kv,
+            now: () => t0 + 31 * 60_000,
+            hasLocalSession: () => true,
+            isAlreadyQueued: async () => false,
+            dispatchLocal,
+        });
+        expect(nextBucket).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        expect(dispatchLocal).toHaveBeenCalledTimes(1);
+        const afterNext = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(afterNext.runCount).toBe(2);
+        expect(afterNext.enabled).toBe(false);
+        expect(afterNext.lastStatus).toBe('ok');
+        expect(afterNext.lastError).toBeNull();
+    });
+
+    it('derives routine coalesce keys strictly for routines and detects pending queue copies across new and legacy formats', () => {
+        expect(deriveRoutineCoalesceKey({ routineId: 'rt-1' }, 'any text')).toBe('routine:rt-1');
+        expect(deriveRoutineCoalesceKey({ displayText: '[定时巡检 · 同步巡检] body' }, 'body')).toBe('routine-title:同步巡检');
+        expect(deriveRoutineCoalesceKey(undefined, '[scheduled routine · Nightly Patrol]\nCheck')).toBe('routine-title:Nightly Patrol');
+        // Ordinary human messages pasting a routine prefix in plain text must NOT coalesce
+        expect(deriveRoutineCoalesceKey(undefined, '[定时巡检 · 同步巡检] 人工提问')).toBeUndefined();
+        expect(deriveRoutineCoalesceKey({ displayText: '继续执行' }, '继续执行')).toBeUndefined();
+
+        const routine = {
+            id: 'rt-001',
+            title: 'Mirror Check',
+            prompt: 'Inspect the encrypted payloads mirror state and verify checksums.',
+        };
+        expect(isRoutinePendingInQueue([{ key: 'k1', preview: 'unrelated', coalesceKey: 'routine:rt-001' }], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([{ key: 'k2', preview: 'unrelated', coalesceKey: 'routine-title:Mirror Check' }], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([{ key: 'k3', preview: 'Inspect the encrypted payloads mirror state and verify checksums.' }], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([{ key: 'k4', preview: 'normal user prompt' }], routine)).toBe(false);
     });
 });

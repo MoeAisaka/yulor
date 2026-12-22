@@ -119,7 +119,11 @@ export async function processReliableMail(
             });
         }
     } else {
-        await session.sendUserTextMessage(formatIncomingMail(message, receipt.relation), undefined, { localId });
+        await session.sendUserTextMessage(
+            formatIncomingMail(message, receipt.relation),
+            message.kind === 'routine' && message.routineId ? { routineId: message.routineId } : undefined,
+            { localId },
+        );
         if (receipt.relation === 'hub' && envelope?.kind === 'task') {
             onLifecycleEvent?.('task', {
                 createdAt: message.createdAt,

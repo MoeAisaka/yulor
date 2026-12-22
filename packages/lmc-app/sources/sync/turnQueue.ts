@@ -25,6 +25,8 @@ export type QueuedPrompt = {
     awaitingAgent?: boolean;
     /** True while held in edit mode on the CLI so auto-send is paused until saved or cancelled. */
     editing?: boolean;
+    /** Optional coalesce identity published by the CLI (e.g. `routine:<id>`). */
+    coalesceKey?: string;
     /** Full sender text joined from message history, never the truncated preview. */
     copyText?: string;
     attachments?: QueuedPromptAttachment[];

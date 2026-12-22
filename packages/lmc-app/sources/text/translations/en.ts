@@ -727,7 +727,7 @@ export const en: TranslationStructure = {
             turnElapsed: ({ duration }: { duration: string }) => `Turn total ${duration}`,
             running: 'Running', waiting: 'Waiting for approval', completed: 'Completed', error: 'Failed', stopped: 'Stopped', unknown: 'Completion not recorded',
             unrecorded: 'Not recorded', ended: 'Turn ended', started: 'Started', finished: 'Finished', elapsed: 'Duration',
-            operations: ({ count }: { count: number }) => `${count} operations`,
+            operations: ({ count }: { count: number }) => count === 1 ? '1 operation' : `${count} operations`,
             errors: ({ count }: { count: number }) => `${count} failed steps`,
             parallel: ({ count }: { count: number }) => `Parallel · ${count} steps`,
             total: ({ duration }: { duration: string }) => `${duration} elapsed`,
@@ -3493,6 +3493,7 @@ export const en: TranslationStructure = {
 
     codeReader: {
         modeCode: 'Code',
+        showChanges: 'Show changes',
         modeBlame: 'Blame',
         modeHistory: 'History',
         outline: 'Outline',

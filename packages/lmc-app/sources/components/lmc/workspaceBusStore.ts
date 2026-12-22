@@ -132,6 +132,10 @@ interface WorkspaceBusState {
     openBrowserSessionId: string | null;
     openFilesSessionId: string | null;
     openStageFilePath: string | null;
+    /** Files the reader closed in the stage, per session, so a git change does not bring them straight back. */
+    closedStageFiles: Record<string, readonly string[]>;
+    /** Asks the stage reader to show the rendered preview of `path`, even if it was left in another mode. */
+    stagePreviewRequest: { path: string; seq: number } | null;
     openDiffSessionId: string | null;
     openWorkersSessionId: string | null;
     pendingStageFocus: PendingStageFocus | null;
@@ -163,7 +167,10 @@ interface WorkspaceBusState {
     closeTerminalPane: () => void;
     openBrowserPane: (sessionId: string) => void;
     closeBrowserPane: () => void;
-    openFilesStage: (sessionId: string, filePath?: string) => void;
+    openFilesStage: (sessionId: string, filePath?: string, options?: { preview?: boolean }) => void;
+    /** Closes one file tab and moves to `nextPath` in the same update. */
+    closeStageFile: (sessionId: string, path: string, nextPath: string | null) => void;
+    reopenStageFile: (sessionId: string, path: string) => void;
     closeFilesStage: () => void;
     openDiffStage: (sessionId: string) => void;
     closeDiffStage: () => void;
@@ -200,6 +207,8 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     openBrowserSessionId: null,
     openFilesSessionId: null,
     openStageFilePath: null,
+    closedStageFiles: {},
+    stagePreviewRequest: null,
     openDiffSessionId: null,
     openWorkersSessionId: null,
     pendingStageFocus: null,
@@ -317,13 +326,21 @@ export const useWorkspaceBus = create<WorkspaceBusState>((set) => ({
     closeTerminalPane: () => set({ openTerminalSessionId: null }),
     openBrowserPane: (sessionId) => set({ openBrowserSessionId: sessionId }),
     closeBrowserPane: () => set({ openBrowserSessionId: null }),
-    openFilesStage: (sessionId, filePath) => set((state) => ({
+    openFilesStage: (sessionId, filePath, options) => set((state) => ({
+        ...(options?.preview && filePath ? { stagePreviewRequest: { path: filePath, seq: nextSeq++ } } : null),
         openFilesSessionId: sessionId,
         // A path only carries over within the same session.
         openStageFilePath: filePath ?? (state.openFilesSessionId === sessionId ? state.openStageFilePath : null),
         pendingStageFocus: { tab: 'files', seq: nextSeq++ },
     })),
     closeFilesStage: () => set({ openFilesSessionId: null, openStageFilePath: null }),
+    closeStageFile: (sessionId, path, nextPath) => set((state) => ({
+        closedStageFiles: { ...state.closedStageFiles, [sessionId]: [...(state.closedStageFiles[sessionId] ?? []).filter((item) => item !== path), path] },
+        openStageFilePath: nextPath,
+    })),
+    reopenStageFile: (sessionId, path) => set((state) => ({
+        closedStageFiles: { ...state.closedStageFiles, [sessionId]: (state.closedStageFiles[sessionId] ?? []).filter((item) => item !== path) },
+    })),
     openDiffStage: (sessionId) => set({ openDiffSessionId: sessionId, pendingStageFocus: { tab: 'diff', seq: nextSeq++ } }),
     closeDiffStage: () => set({ openDiffSessionId: null }),
     openWorkersStage: (sessionId) => set({ openWorkersSessionId: sessionId, pendingStageFocus: { tab: 'workers', seq: nextSeq++ } }),

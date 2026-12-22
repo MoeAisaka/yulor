@@ -151,12 +151,41 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
 export const FileBreadcrumbs = React.memo(function FileBreadcrumbs({
     filePath,
     onCopyPath,
+    maxParents,
 }: {
     filePath: string;
     onCopyPath?: () => void;
+    /** Folds the middle folders of a deep path into one ellipsis, so the file name stays in view. */
+    maxParents?: number;
 }) {
     const { theme } = useUnistyles();
-    const parts = React.useMemo(() => pathBreadcrumbs(filePath), [filePath]);
+    const parts = React.useMemo(() => {
+        const all = pathBreadcrumbs(filePath);
+        if (maxParents === undefined || all.length <= maxParents + 1) return all;
+        // Keeps the top folder and the ones closest to the file.
+        return [all[0], { ...all[1], label: '…' }, ...all.slice(all.length - maxParents)];
+    }, [filePath, maxParents]);
+
+    if (maxParents !== undefined) {
+        // Folders give way first; the file name is what the reader has to see.
+        const name = parts[parts.length - 1]?.label ?? filePath;
+        const folders = parts.slice(0, -1).map((part) => part.label).join(' / ');
+        const wanted = Math.min(260, Math.ceil((folders.length + name.length) * 7.3) + 48);
+        return (
+            <View style={[styles.crumbsRow, { minWidth: wanted }]} accessibilityLabel={filePath}>
+                {folders ? (
+                    <Text numberOfLines={1} style={[styles.crumbText, styles.crumbFolders, { color: theme.colors.textSecondary }]}>{folders}</Text>
+                ) : null}
+                {folders ? <Text style={[styles.crumbSep, { color: theme.colors.textSecondary }]}>/</Text> : null}
+                <Text selectable numberOfLines={1} style={[styles.crumbText, styles.crumbLast, styles.crumbName, { color: theme.colors.text }]}>{name}</Text>
+                {onCopyPath && (
+                    <Pressable accessibilityRole="button" accessibilityLabel={t('codeReader.copyPath')} onPress={onCopyPath} style={styles.copyPathBtn}>
+                        <Ionicons name="copy-outline" size={13} color={theme.colors.textSecondary} />
+                    </Pressable>
+                )}
+            </View>
+        );
+    }
 
     return (
         <View style={styles.crumbsRow}>
@@ -244,5 +273,7 @@ const styles = StyleSheet.create((theme) => ({
     crumbSep: { fontSize: 11.5, opacity: 0.55 },
     crumbText: { fontSize: 12, ...Typography.mono() },
     crumbLast: { ...Typography.mono('semiBold') },
+    crumbFolders: { flexShrink: 1000, minWidth: 0 },
+    crumbName: { flexShrink: 1, minWidth: 0 },
     copyPathBtn: { padding: 4, borderRadius: 6 },
 }));

@@ -23,11 +23,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getCurrentLanguage, t } from '@/text';
 import { layout } from '@/components/layout';
 import { useSession } from '@/sync/storage';
-import { rigCanWriteFiles } from '@/sync/rig';
+import { rigCanUseShell, rigCanWriteFiles } from '@/sync/rig';
 import { decodeBase64ToBytes, fileName as nameFromPath, isBinaryExtension, looksBinary } from '@/utils/lmc/fileKinds';
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
 import { RichFilePreview } from '@/components/RichFilePreview';
+import { FileDiffPane, useFileGitChange } from '@/components/FileDiffPane';
 import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
 import { getFileLanguage } from '@/utils/lmc/codeLanguage';
@@ -59,7 +60,7 @@ import {
     type CodeDiagnostic,
 } from '@/components/codeReader/codeDiagnostics';
 
-export type FileDisplayMode = 'code' | 'edit' | 'preview' | 'blame' | 'history';
+export type FileDisplayMode = 'code' | 'edit' | 'preview' | 'diff' | 'blame' | 'history';
 
 interface FileViewPanelProps {
     sessionId: string;
@@ -83,6 +84,8 @@ interface FileViewPanelProps {
      * hosts that navigation can tear down without asking.
      */
     draftKey?: string;
+    /** Bumped by hosts that want the rendered preview back, e.g. reopening a delivered artifact. */
+    previewRequestSeq?: number;
 }
 
 /** Unsaved edits of unmounted panels; `baseHash` lets the conflict check catch later disk changes. */
@@ -180,6 +183,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     onAfterAskAgent,
     onDirtyChange,
     draftKey,
+    previewRequestSeq,
 }: FileViewPanelProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -189,12 +193,17 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     const [fileState, setFileState] = React.useState<FileState>({ kind: 'loading' });
     const [editContent, setEditContent] = React.useState('');
     const [isSaving, setIsSaving] = React.useState(false);
+    const gitChange = useFileGitChange(sessionId, filePath, session?.metadata?.path, {
+        enabled: rigCanUseShell(session?.metadata),
+        revision: fileState.kind === 'loaded' ? fileState.originalHash : null,
+    });
 
     const fileName = nameFromPath(filePath.replace(/\\/g, '/'));
     const language = getFileLanguage(filePath);
     const isMarkdown = language === 'markdown';
     const previewKind = Platform.OS === 'web' ? getFilePreviewKind(fileName) : null;
-    const hasRichPreview = isMarkdown || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind);
+    // SVG is text: it reads like code and renders like a picture, so it gets both.
+    const hasRichPreview = isMarkdown || previewKind === 'svg' || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind);
 
     const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(
         hasRichPreview && !targetLine ? 'preview' : 'code',
@@ -246,6 +255,23 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         };
     }, [draftKey]);
 
+    const returnModeRef = React.useRef<FileDisplayMode>('code');
+    const toggleDiff = React.useCallback(() => {
+        setDisplayMode((previous) => {
+            if (previous === 'diff') return returnModeRef.current;
+            returnModeRef.current = previous;
+            return 'diff';
+        });
+    }, []);
+    // A commit or revert can remove the change while the diff is on screen.
+    React.useEffect(() => {
+        if (!gitChange && displayMode === 'diff') setDisplayMode(returnModeRef.current);
+    }, [gitChange, displayMode]);
+
+    React.useEffect(() => {
+        if (previewRequestSeq && hasRichPreview) setDisplayMode((prev) => (prev === 'edit' ? 'edit' : 'preview'));
+    }, [previewRequestSeq]);
+
     // When targetLine arrives from search / Quick Open / symbol jump, switch to code view
     React.useEffect(() => {
         if (targetLine && targetLine > 0) {
@@ -271,8 +297,10 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         setSymbolLookup(null);
         setReviewMode(false);
 
-        const isMedia = Boolean(previewKind && isBinaryPreviewKind(previewKind));
-        if (!isMedia && isBinaryExtension(filePath)) {
+        // SVG counts as binary for other callers; here it is read as text so it can be viewed, edited and previewed.
+        const isSvg = previewKind === 'svg';
+        const isMedia = Boolean(previewKind && !isSvg && isBinaryPreviewKind(previewKind));
+        if (!isMedia && !isSvg && isBinaryExtension(filePath)) {
             setFileState({ kind: 'binary' });
             return;
         }
@@ -572,7 +600,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     // Publish controls to hosting dialog
     const isLoaded = fileState.kind === 'loaded';
-    const showDownload = fileState.kind === 'media' || (isLoaded && (['html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
+    const showDownload = fileState.kind === 'media' || (isLoaded && (['svg', 'html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
     const isCodeView = displayMode === 'code' || displayMode === 'edit';
 
     React.useEffect(() => {
@@ -582,7 +610,10 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 isLoaded={isLoaded}
                 displayMode={displayMode}
                 hasRichPreview={hasRichPreview}
+                previewLabel={previewKind === 'html' ? t('lmc.resources.preview') : t('lmc.savedFiles.tabPreview')}
+                outlineInPreview={previewKind !== 'svg'}
                 onDisplayModeChange={setDisplayMode}
+                onToggleDiff={gitChange ? toggleDiff : undefined}
                 hasChanges={hasChanges}
                 isSaving={isSaving}
                 onSave={handleSave}
@@ -613,6 +644,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         symbols.length,
         wordWrap,
         isCodeView,
+        Boolean(gitChange),
+        toggleDiff,
     ]);
 
     const reviewCopy = getV280CopyB(getCurrentLanguage()).review;
@@ -717,6 +750,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         </Text>
                     </Pressable>
                 </View>
+            ) : displayMode === 'diff' && gitChange ? (
+                <FileDiffPane sessionId={sessionId} change={gitChange} />
             ) : displayMode === 'blame' ? (
                 <GitBlameView sessionId={sessionId} filePath={filePath} onJumpToLine={jumpToLineLocal} />
             ) : displayMode === 'history' ? (
@@ -766,6 +801,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         )}
                     </View>
                 </View>
+            ) : displayMode === 'preview' && previewKind === 'svg' ? (
+                <SvgTextPreview text={editContent} name={fileName} />
             ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind)) ? (
                 <SessionTextPreview kind={previewKind} text={editContent} name={fileName} bytes={hasChanges ? undefined : fileState.bytes} />
             ) : (
@@ -891,12 +928,30 @@ function SessionTextPreview({ kind, text, name, bytes }: { kind: 'html' | 'csv' 
     return <RichFilePreview file={file} name={name} fill />;
 }
 
+/**
+ * Draws the SVG from the text on screen, so edits show as soon as the reader flips back.
+ * It only ever reaches an `<img>` through a Blob URL: scripts in the file cannot run there.
+ */
+function SvgTextPreview({ text, name }: { text: string; name: string }) {
+    const [url, setUrl] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        const next = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+        setUrl(next);
+        return () => URL.revokeObjectURL(next);
+    }, [text]);
+    // Keyed by URL so a drawing that failed to decode gets another try once it is fixed.
+    return url ? <RichFilePreview key={url} file={{ kind: 'svg', url, mime: 'image/svg+xml' }} name={name} fill /> : null;
+}
+
 /** Right-side header controls for the file-view overlay. */
 const FileHeaderRight = React.memo(function FileHeaderRight({
     isLoaded,
     displayMode,
     hasRichPreview,
+    previewLabel,
+    outlineInPreview,
     onDisplayModeChange,
+    onToggleDiff,
     hasChanges,
     isSaving,
     onSave,
@@ -913,7 +968,12 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
     isLoaded: boolean;
     displayMode: FileDisplayMode;
     hasRichPreview: boolean;
+    previewLabel: string;
+    /** A drawing has no symbols to outline. */
+    outlineInPreview: boolean;
     onDisplayModeChange: (mode: FileDisplayMode) => void;
+    /** Present only when git reports changes for this file. */
+    onToggleDiff?: () => void;
     hasChanges: boolean;
     isSaving: boolean;
     onSave: () => void;
@@ -932,7 +992,7 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
 
     const modeTabs: Array<{ key: FileDisplayMode; label: string }> = [];
     if (hasRichPreview) {
-        modeTabs.push({ key: 'preview', label: t('lmc.resources.preview') });
+        modeTabs.push({ key: 'preview', label: previewLabel });
     }
     modeTabs.push({ key: 'code', label: t('codeReader.modeCode') });
     if (canWrite) {
@@ -963,7 +1023,7 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
                     <Ionicons name="locate-outline" size={16} color={theme.colors.textSecondary} />
                 </Pressable>
             )}
-            {isLoaded && (displayMode === 'code' || displayMode === 'edit' || displayMode === 'preview') && (
+            {isLoaded && (displayMode === 'code' || displayMode === 'edit' || (displayMode === 'preview' && outlineInPreview)) && (
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('codeReader.outline')}
@@ -997,6 +1057,21 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
             {onDownload && (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.files.download')} onPress={onDownload} style={styles.toolIconBtn}>
                     <Ionicons name="download-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {isLoaded && onToggleDiff && (
+                <Pressable
+                    testID="file-show-changes"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReader.showChanges')}
+                    accessibilityState={{ selected: displayMode === 'diff' }}
+                    onPress={onToggleDiff}
+                    style={[styles.toolPillBtn, displayMode === 'diff' && { backgroundColor: `${colors.brand}1F` }]}
+                >
+                    <Ionicons name="git-compare-outline" size={14} color={displayMode === 'diff' ? colors.brandInk : theme.colors.textSecondary} />
+                    <Text style={[styles.toolPillText, { color: displayMode === 'diff' ? colors.brandInk : theme.colors.textSecondary }]}>
+                        {t('codeReader.showChanges')}
+                    </Text>
                 </Pressable>
             )}
             {isLoaded && (

@@ -20,6 +20,7 @@ import { relative, resolve, sep } from 'node:path';
 import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
+import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
 import { startSessionMissionLoop } from '@/daemon/missionLoop';
 import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
 import type { TaskMeter } from '@/modules/orchestration/meter';
@@ -780,8 +781,11 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         meter: host.meter,
     } : null;
     const deliverSelfRoutine = typeof (client as Partial<ApiSessionClient>).sendUserTextMessage === 'function'
-        ? (prompt: string, title: string) => {
-            client.sendUserTextMessage(prompt, { displayText: `[Scheduled Routine · ${title}]` });
+        ? (prompt: string, title: string, routineId?: string) => {
+            client.sendUserTextMessage(prompt, {
+                displayText: `[Scheduled Routine · ${title}]`,
+                ...(routineId ? { routineId } : {}),
+            });
             return true;
         }
         : undefined;
@@ -796,6 +800,12 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             token: sessionAuthToken,
             sessionId: client.sessionId,
             deliverSelf: deliverSelfRoutine,
+            isAlreadyQueued: (routine) => isRoutinePendingInQueue(
+                typeof (client as Partial<ApiSessionClient>).getAgentState === 'function'
+                    ? client.getAgentState()?.queue
+                    : undefined,
+                routine,
+            ),
             mail,
         })
         : null;

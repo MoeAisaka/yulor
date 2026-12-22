@@ -12,12 +12,16 @@ const state = vi.hoisted(() => ({
     resource: null as null | ((request: any) => unknown),
     previewed: null as null | Blob,
     file: null as any,
+    root: '/repo',
+    git: null as any,
+    commands: [] as string[],
+    patch: '',
 }));
 
 vi.mock('react-native', () => ({
     Platform: { OS: 'web' },
     ActivityIndicator: () => null,
-    ScrollView: ({ children }: any) => React.createElement('div', {}, children),
+    ScrollView: ({ children, testID }: any) => React.createElement('div', { 'data-testid': testID }, children),
     View: ({ children, testID }: any) => React.createElement('div', { 'data-testid': testID }, children),
 }));
 vi.mock('react-native-unistyles', () => ({
@@ -38,12 +42,21 @@ vi.mock('@/components/diff/DiffChunk', () => ({ DiffChunk: () => null }));
 vi.mock('@/sync/ops', () => ({
     sessionReadFile: async () => state.response ?? { success: true, content: btoa(state.content) },
     sessionWriteFile: async () => ({ success: true }),
+    sessionBash: async (_id: string, request: { command: string }) => { state.commands.push(request.command); return { success: true, stdout: state.patch }; },
 }));
 vi.mock('@/modal', () => ({ Modal: { alert: () => {} } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => (args?.limit ? `${key}:${args.limit}` : args?.name ? `${key}:${args.name}` : key), getCurrentLanguage: () => 'en' }));
 vi.mock('@/components/layout', () => ({ layout: { maxWidth: 800 } }));
-vi.mock('@/sync/storage', () => ({ useSession: () => ({ metadata: {} }) }));
-vi.mock('@/sync/rig', () => ({ rigCanWriteFiles: () => true }));
+vi.mock('@/sync/storage', () => ({
+    useSession: () => ({ metadata: { path: state.root } }),
+    useSessionGitStatusFiles: () => state.git,
+    storage: { getState: () => ({ getSessionPathKey: () => null, applyGitStatusFiles: () => {} }) },
+}));
+vi.mock('@/sync/gitStatusFiles', () => ({ getGitStatusFiles: async () => null }));
+vi.mock('@/sync/rig', () => ({ rigCanWriteFiles: () => true, rigCanUseShell: () => true }));
+vi.mock('@/components/diff/DiffFileView', () => ({
+    DiffFileView: ({ file }: any) => React.createElement('div', { 'data-testid': 'diff-file' }, file.path),
+}));
 vi.mock('@/utils/lmc/fileKinds', () => ({
     decodeBase64ToBytes: (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0)),
     fileName: (path: string) => path.split('/').pop(),
@@ -111,8 +124,122 @@ describe('FileViewPanel', () => {
         state.response = null;
         state.resource = null;
         state.previewed = null;
+        state.git = null;
+        state.root = '/repo';
+        state.commands = [];
+        state.patch = '';
     });
     afterEach(() => act(() => root.unmount()));
+
+    /** Mounts with a header host, returning the latest published header props. */
+    const mountWithHeader = async (filePath: string) => {
+        let header: React.ReactElement<any> | null = null;
+        const onHeaderRightSlotChange = (slot: React.ReactNode) => { if (slot) header = slot as React.ReactElement<any>; };
+        act(() => root.render(React.createElement(FileViewPanel, { key: filePath, sessionId: 's1', filePath, onHeaderRightSlotChange })));
+        await settle();
+        return () => header!.props;
+    };
+    const changed = (fullPath: string) => ({ stagedFiles: [], unstagedFiles: [{ fullPath, status: 'modified', linesAdded: 1, linesRemoved: 1, isStaged: false }] });
+
+    it('previews SVG from the text on screen through a Blob URL, and lets go of each one', async () => {
+        state.kind = 'svg';
+        state.content = '<svg xmlns="http://www.w3.org/2000/svg"><script>window.pwned=1</script></svg>';
+        const blobs: Blob[] = [];
+        const revoked: string[] = [];
+        const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+        URL.createObjectURL = (blob: any) => { blobs.push(blob); return `blob:${blobs.length}`; };
+        URL.revokeObjectURL = (url: string) => { revoked.push(url); };
+        try {
+            const header = await mountWithHeader('art/penguin.svg');
+            expect(header().displayMode).toBe('preview');
+            expect(header().hasRichPreview).toBe(true);
+            expect(state.file).toEqual({ kind: 'svg', url: 'blob:1', mime: 'image/svg+xml' });
+            expect(blobs[0].type).toBe('image/svg+xml');
+            expect(container.querySelector('script')).toBeNull();
+            expect(header().onDownload).toBeDefined();
+
+            act(() => header().onDisplayModeChange('edit'));
+            await settle();
+            expect(revoked).toEqual(['blob:1']);
+            act(() => state.change!('<svg id="second"/>'));
+            act(() => header().onDisplayModeChange('preview'));
+            expect(await readBlob(blobs[1])).toBe('<svg id="second"/>');
+            expect(state.file.url).toBe('blob:2');
+
+            act(() => header().onDisplayModeChange('code'));
+            await settle();
+            expect(byTestId('editor')!.textContent).toBe('<svg id="second"/>');
+            act(() => header().onDisplayModeChange('preview'));
+            act(() => root.unmount());
+            expect(revoked).toEqual(['blob:1', 'blob:2', 'blob:3']);
+            root = createRoot(container);
+        } finally {
+            Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
+        }
+    });
+
+    it('returns to the rendered preview when the host asks for it again', async () => {
+        state.kind = 'structured';
+        let header: any = null;
+        const onHeaderRightSlotChange = (slot: any) => { if (slot) header = slot.props; };
+        const show = (previewRequestSeq?: number) => act(async () => {
+            root.render(React.createElement(FileViewPanel, { sessionId: 's1', filePath: 'a.yaml', onHeaderRightSlotChange, previewRequestSeq }));
+        });
+        await show();
+        await settle();
+        act(() => header.onDisplayModeChange('code'));
+        await settle();
+        await show(7);
+        expect(header.displayMode).toBe('preview');
+    });
+
+    it('never injects SVG markup into the page', async () => {
+        const { readFileSync } = await import('node:fs');
+        const { resolve } = await import('node:path');
+        for (const file of ['FileViewPanel.tsx', 'RichFilePreview.tsx', 'FileDiffPane.tsx']) {
+            expect(readFileSync(resolve(process.cwd(), 'sources/components', file), 'utf8')).not.toContain('dangerouslySetInnerHTML');
+        }
+    });
+
+    it.each([
+        ['relative', '/repo', 'src/a.ts', 'src/a.ts'],
+        ['absolute', '/repo', '/repo/src/a.ts', 'src/a.ts'],
+        ['backslashes', 'C:\\Work\\repo', 'c:\\work\\repo\\src\\a.ts', 'src/a.ts'],
+    ])('switches to the changes of a %s path and back to where the reader was', async (_name, sessionRoot, filePath, gitPath) => {
+        state.root = sessionRoot;
+        state.git = changed(gitPath);
+        state.patch = '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
+        const header = await mountWithHeader(filePath);
+        expect(header().onToggleDiff).toBeDefined();
+        act(() => header().onDisplayModeChange('edit'));
+        act(() => header().onToggleDiff());
+        await settle();
+        expect(header().displayMode).toBe('diff');
+        expect(byTestId('file-diff-pane')).not.toBeNull();
+        expect(byTestId('diff-file')!.textContent).toBe('src/a.ts');
+        expect(state.commands[0]).toContain('git');
+        act(() => header().onToggleDiff());
+        await settle();
+        expect(header().displayMode).toBe('edit');
+        expect(byTestId('editor')).not.toBeNull();
+    });
+
+    it('offers no changes view for an unchanged file, and leaves it once the change is gone', async () => {
+        state.git = changed('other.ts');
+        const header = await mountWithHeader('src/a.ts');
+        expect(header().onToggleDiff).toBeUndefined();
+
+        state.git = changed('src/b.ts');
+        state.patch = '--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-old\n+new\n';
+        const next = await mountWithHeader('src/b.ts');
+        act(() => next().onToggleDiff());
+        await settle();
+        state.git = { stagedFiles: [], unstagedFiles: [] };
+        await mountWithHeader('src/b.ts');
+        await act(async () => { root.render(React.createElement(FileViewPanel, { key: 'src/b.ts', sessionId: 's1', filePath: 'src/b.ts', onHeaderRightSlotChange: () => {} })); });
+        expect(byTestId('file-diff-pane')).toBeNull();
+        expect(byTestId('editor')).not.toBeNull();
+    });
 
     it('reads Markdown by default and only annotates after the toggle', async () => {
         await mount('docs/prd.md');

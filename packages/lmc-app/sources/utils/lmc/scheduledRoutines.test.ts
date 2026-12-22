@@ -8,7 +8,10 @@ import {
     findNextCronRunMs,
     formatNextRunLabel,
     formatRoutineScheduleSummary,
+    isRoutinePendingInQueue,
     parseCronExpression,
+    routineCoalesceKey,
+    routineTitleCoalesceKey,
 } from './scheduledRoutines';
 
 function makeRoutine(overrides: Partial<ScheduledRoutine> = {}): ScheduledRoutine {
@@ -153,5 +156,44 @@ describe('scheduledRoutines', () => {
         const badTz = makeRoutine({ scheduleKind: 'daily', timeOfDay: '09:00', timezone: 'Mars/Olympus' });
         expect(computeRoutineBucket(badTz, Date.UTC(2026, 11, 19, 9, 0, 0))).toBeNull();
         expect(formatNextRunLabel(badTz, Date.UTC(2026, 11, 19, 9, 0, 0))).toBe('时区无效');
+    });
+
+    it('detects whether the same routine is already pending in a session queue snapshot', () => {
+        const routine = makeRoutine({
+            id: 'rt_sync_check_001',
+            title: 'Backup sync patrol',
+            prompt: 'Inspect incremental backup sync status and lock release state',
+        });
+
+        expect(isRoutinePendingInQueue([], routine)).toBe(false);
+        expect(isRoutinePendingInQueue([{ key: 'k1', preview: '手动发送的普通提问' }], routine)).toBe(false);
+
+        // Structured coalesceKey matches by routine ID or title
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: '任意截断预览', coalesceKey: routineCoalesceKey(routine.id) },
+        ], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: '任意截断预览', coalesceKey: routineTitleCoalesceKey(routine.title) },
+        ], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: routine.prompt, coalesceKey: routineCoalesceKey('rt_other') },
+        ], routine)).toBe(false);
+
+        // Legacy fallback when older Agent omits coalesceKey
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: routine.prompt },
+        ], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: `[定时巡检 · ${routine.title}] ${routine.prompt}` },
+        ], routine)).toBe(true);
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: `[scheduled routine · ${routine.title}]` },
+        ], routine)).toBe(true);
+
+        // Short generic prompt does not match accidentally when coalesceKey is absent
+        const shortRoutine = makeRoutine({ id: 'rt_short', title: '检查', prompt: 'status' });
+        expect(isRoutinePendingInQueue([
+            { key: 'k1', preview: 'status' },
+        ], shortRoutine)).toBe(false);
     });
 });

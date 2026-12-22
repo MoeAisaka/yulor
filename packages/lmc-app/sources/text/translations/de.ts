@@ -3743,6 +3743,7 @@ export const de: TranslationStructure = {
 
     codeReader: {
         modeCode: 'Code',
+        showChanges: 'Änderungen anzeigen',
         modeBlame: 'Blame',
         modeHistory: 'Verlauf',
         outline: 'Gliederung',

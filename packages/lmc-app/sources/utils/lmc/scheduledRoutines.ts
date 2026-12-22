@@ -471,3 +471,64 @@ export function detectSessionSchedules(
     }
     return detected.sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
 }
+
+const ROUTINE_QUEUE_PREVIEW_LENGTH = 120;
+const ROUTINE_QUEUE_PREVIEW_MIN_MATCH_LEN = 16;
+
+function previewOfRoutineText(text: string): string {
+    const flat = text.replace(/\s+/g, ' ').trim();
+    return flat.length > ROUTINE_QUEUE_PREVIEW_LENGTH
+        ? flat.slice(0, ROUTINE_QUEUE_PREVIEW_LENGTH - 1) + '…'
+        : flat;
+}
+
+export function routineCoalesceKey(routineId: string): string {
+    return `routine:${routineId.trim()}`;
+}
+
+export function routineTitleCoalesceKey(title: string): string {
+    return `routine-title:${title.replace(/\s+/g, ' ').trim().slice(0, 120)}`;
+}
+
+/**
+ * Checks whether the same routine already has a waiting entry in a session's
+ * queue snapshot (supports structured `coalesceKey` and legacy preview match).
+ */
+export function isRoutinePendingInQueue(
+    queue: ReadonlyArray<{ key?: string; preview?: string; coalesceKey?: string }> | null | undefined,
+    routine: Pick<ScheduledRoutine, 'id' | 'title' | 'prompt'>,
+): boolean {
+    if (!Array.isArray(queue) || queue.length === 0) return false;
+    const idKey = routineCoalesceKey(routine.id);
+    const titleKey = routineTitleCoalesceKey(routine.title);
+    const promptPreview = previewOfRoutineText(routine.prompt);
+    const legacyPreviews = new Set<string>();
+    if (promptPreview.length >= ROUTINE_QUEUE_PREVIEW_MIN_MATCH_LEN) {
+        legacyPreviews.add(promptPreview);
+    }
+    const zhPrefixed = previewOfRoutineText(`[定时巡检 · ${routine.title}] ${routine.prompt}`);
+    if (zhPrefixed.length >= ROUTINE_QUEUE_PREVIEW_MIN_MATCH_LEN) legacyPreviews.add(zhPrefixed);
+    const enPrefixed = previewOfRoutineText(`[Scheduled Routine · ${routine.title}] ${routine.prompt}`);
+    if (enPrefixed.length >= ROUTINE_QUEUE_PREVIEW_MIN_MATCH_LEN) legacyPreviews.add(enPrefixed);
+    const mailPrefixed = previewOfRoutineText(`[scheduled routine · ${routine.title}]`);
+    if (mailPrefixed.length >= ROUTINE_QUEUE_PREVIEW_MIN_MATCH_LEN) legacyPreviews.add(mailPrefixed);
+
+    return queue.some((item) => {
+        if (!item || typeof item !== 'object') return false;
+        if (typeof item.coalesceKey === 'string' && (item.coalesceKey === idKey || item.coalesceKey === titleKey)) {
+            return true;
+        }
+        if (typeof item.preview === 'string' && !item.coalesceKey) {
+            const p = item.preview.trim();
+            if (legacyPreviews.has(p)) return true;
+            if (
+                p.startsWith(`[scheduled routine · ${routine.title}]`)
+                || p.startsWith(`[定时巡检 · ${routine.title}]`)
+                || p.startsWith(`[Scheduled Routine · ${routine.title}]`)
+            ) {
+                return true;
+            }
+        }
+        return false;
+    });
+}

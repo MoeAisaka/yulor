@@ -18,6 +18,7 @@ export const MessageMetaSchema = z.object({
     displayText: z.string().optional(), // Optional text to display in UI instead of actual message text
     intent: z.enum(['queue', 'steer', 'interrupt']).optional(), // What to do when the engine is busy; see docs/plans/turn-queue-and-interrupt.md
     queueKey: z.string().optional(), // Hide this prompt/attachment until a durable queue receipt arrives.
+    routineId: z.string().optional(), // Identifies scheduled routine dispatches so busy queues coalesce duplicates.
     // Identifies a normal user reply chosen from a native Antigravity question.
     nativeQuestionAnswer: z.object({
         toolCallId: z.string(),

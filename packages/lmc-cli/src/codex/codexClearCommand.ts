@@ -2,9 +2,9 @@ import { parseSpecialCommand } from '@/parsers/specialCommands';
 import type { PendingAttachment } from '@/utils/MessageQueue2';
 
 type CodexUserTextQueue<T> = {
-    push: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string }) => void;
-    pushIsolated?: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string }) => void;
-    pushIsolateAndClear: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string }) => void;
+    push: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string; coalesceKey?: string }) => void;
+    pushIsolated?: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string; coalesceKey?: string }) => void;
+    pushIsolateAndClear: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string; coalesceKey?: string }) => void;
 };
 
 export function isCodexClearText(text: string): boolean {
@@ -20,17 +20,20 @@ export function enqueueCodexUserText<T>(opts: {
     key?: string;
     /** When true (e.g. autonomous mission dispatch), never batch with adjacent user prompts. */
     isolate?: boolean;
+    /** Optional coalesce identity so repeated automated reminders replace an existing waiting copy. */
+    coalesceKey?: string;
 }): 'clear' | 'queued' {
     if (isCodexClearText(opts.text)) {
         opts.queue.pushIsolateAndClear(opts.text, opts.mode, opts.attachments, { key: opts.key });
         return 'clear';
     }
 
+    const queueOpts = { key: opts.key, ...(opts.coalesceKey ? { coalesceKey: opts.coalesceKey } : {}) };
     if (opts.isolate && opts.queue.pushIsolated) {
-        opts.queue.pushIsolated(opts.text, opts.mode, opts.attachments, { key: opts.key });
+        opts.queue.pushIsolated(opts.text, opts.mode, opts.attachments, queueOpts);
         return 'queued';
     }
 
-    opts.queue.push(opts.text, opts.mode, opts.attachments, { key: opts.key });
+    opts.queue.push(opts.text, opts.mode, opts.attachments, queueOpts);
     return 'queued';
 }

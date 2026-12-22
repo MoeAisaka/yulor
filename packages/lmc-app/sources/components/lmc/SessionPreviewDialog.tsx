@@ -172,7 +172,7 @@ export function SessionPreviewContent({ sessionId, filePath, targetLine, diffFil
                         {diffFile || title}
                     </Text>
                 )}
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 1, minWidth: 0, maxWidth: '100%' }}>
                     {controls}
                 </View>
             </View>

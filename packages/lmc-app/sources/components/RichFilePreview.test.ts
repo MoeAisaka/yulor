@@ -16,7 +16,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({}), defau
 vi.mock('@/components/lmc/lmcColors', () => ({ lmcColors: () => new Proxy({}, { get: () => '#888' }) }));
 vi.mock('@/utils/lmc/officePreview', () => ({ parseDocx: vi.fn(), parseXlsx: vi.fn() }));
 vi.mock('@/utils/lmc/v280CopyA', () => ({
-    getV280CopyA: () => ({ preview: { canvasLight: 'Light', canvasDark: 'Dark', viewportDesktop: 'Desktop', viewportMobile: 'Mobile' } }),
+    getV280CopyA: () => ({ preview: { zoom: 'Zoom', zoomFit: 'Fit', backdropLight: 'Light canvas', backdropDark: 'Dark canvas', backdropNeutral: 'Checker', canvasLight: 'Light', canvasDark: 'Dark', viewportDesktop: 'Desktop', viewportMobile: 'Mobile' } }),
 }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => lang.current, t: (key: string) => key }));
 
@@ -185,5 +185,46 @@ describe('RichFilePreview documents', () => {
         expect(host.querySelector('iframe')).toBeNull();
         expect(host.textContent).toContain('lmc.filePreview.pdfFailed');
         delete (window as any).__yulorPdfJs;
+    });
+});
+
+describe('RichFilePreview SVG canvas', () => {
+    let root: Root | null = null;
+    let host: HTMLDivElement;
+    afterEach(async () => {
+        if (root) await act(async () => root!.unmount());
+        host.remove();
+        root = null;
+    });
+    const radio = (label: string) => [...host.querySelectorAll('[role="radio"]')].find(n => n.textContent === label) as HTMLButtonElement;
+    const img = () => host.querySelector('img') as HTMLImageElement;
+    const canvas = () => host.querySelector('[data-testid="svg-canvas"]') as HTMLElement;
+
+    it('fits the whole drawing on a soft light canvas by default, then zooms and changes backdrop', async () => {
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+            root!.render(React.createElement(RichFilePreview, { file: { kind: 'svg', url: 'blob:svg', mime: 'image/svg+xml' }, name: 'a.svg', fill: true }));
+        });
+        expect(radio('Fit').getAttribute('aria-checked')).toBe('true');
+        expect(radio('Light canvas').getAttribute('aria-checked')).toBe('true');
+        expect(canvas().style.background).toContain('rgb(248, 250, 252)');
+        expect(canvas().style.justifyContent).toBe('center');
+        expect(img().getAttribute('src')).toBe('blob:svg');
+        expect(img().style.objectFit).toBe('contain');
+        expect(img().style.width).toBe('100%');
+
+        await act(async () => { radio('200%').click(); });
+        expect(img().style.width).toBe('200%');
+        expect(img().style.objectFit).toBe('');
+        expect(canvas().style.justifyContent).toBe('');
+
+        await act(async () => { radio('Dark canvas').click(); });
+        expect(canvas().getAttribute('data-backdrop')).toBe('dark');
+        await act(async () => { radio('Checker').click(); });
+        expect(canvas().getAttribute('data-backdrop')).toBe('neutral');
+        await act(async () => { radio('Fit').click(); });
+        expect(img().style.objectFit).toBe('contain');
     });
 });
