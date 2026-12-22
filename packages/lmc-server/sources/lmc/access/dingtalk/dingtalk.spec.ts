@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDingtalkClient, sanitizeDingtalkDisplayName } from './client';
-import { dingtalkConfigView, isDingtalkBotActive, resetDingtalkConfigCacheForTest, resolveDingtalkRuntime, updateDingtalkConfig } from './config';
+import { dingtalkConfigView, isDingtalkBotActive, rememberDingtalkAllowedGroupName, resetDingtalkConfigCacheForTest, resolveDingtalkRuntime, updateDingtalkConfig } from './config';
 import { NONCE_COOKIE, dingtalkLoginOptions, registerDingtalkRoutes, type DingtalkBotControl, type DingtalkBotStatus } from './routes';
 import { CALLBACK_PATH, createDingtalkService, massOffboardingThreshold, pendingUsernameCandidates, sanitizeReturnPath, STATE_TTL_MS } from './service';
 import { createDingtalkSimulator, createMemoryRepo, TEST_SECRETS } from './testkit';
@@ -41,7 +41,14 @@ afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
 });
 
-async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; autoProvisionPending?: boolean; bot?: DingtalkBotControl } = {}) {
+async function harness(opts: {
+    enable?: boolean;
+    allowPasswordLogin?: boolean;
+    autoProvisionPending?: boolean;
+    autoApproveByDepartment?: boolean;
+    tryAutoApproveByDepartment?: (input: { accountId: string; corpId: string; userId: string; displayName: string | null }) => Promise<{ approved: boolean; roleProfileId?: string; roleProfileName?: string; matchedDeptId?: string; reason?: string }>;
+    bot?: DingtalkBotControl;
+} = {}) {
     const mem = createMemoryRepo();
     const sim = createDingtalkSimulator(CORP);
     const logs: string[] = [];
@@ -56,6 +63,7 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; a
         onSuspended: (id) => revoked.push(id),
         isApprovalPending: (id) => mem.pending.has(id),
         onPendingProvisioned: (id) => provisioned.push(id),
+        ...(opts.tryAutoApproveByDepartment ? { tryAutoApproveByDepartment: opts.tryAutoApproveByDepartment } : {}),
     });
     const app = Fastify();
     apps.push(app);
@@ -87,7 +95,7 @@ async function harness(opts: { enable?: boolean; allowPasswordLogin?: boolean; a
     const admin = mem.addAccount('acct-admin', 'admin');
     const adminToken = mem.login(admin);
     if (opts.enable) {
-        updateDingtalkConfig({ enabled: true, appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, ...(opts.allowPasswordLogin === false ? { allowPasswordLogin: false } : {}), ...(opts.autoProvisionPending ? { autoProvisionPending: true } : {}) }, admin);
+        updateDingtalkConfig({ enabled: true, appKey: APP_KEY, corpId: CORP, appSecret: TEST_SECRETS.appSecret, ...(opts.allowPasswordLogin === false ? { allowPasswordLogin: false } : {}), ...(opts.autoProvisionPending ? { autoProvisionPending: true } : {}), ...(opts.autoApproveByDepartment ? { autoApproveByDepartment: true } : {}) }, admin);
     }
     const startLogin = async (returnPath?: string) => {
         const res = await call('POST', '/v1/lmc/dingtalk/login/start', { body: returnPath ? { returnPath } : {} });
@@ -662,6 +670,7 @@ describe('robot settings and status contract', () => {
         botActive: false,
         botAllowGroup: false,
         botAllowedGroups: [],
+        botAllowedGroupNames: {},
         botCardTemplateId: null,
         botControlCardTemplateId: null,
         botCardContentKey: 'content',
@@ -808,8 +817,104 @@ describe('robot settings and status contract', () => {
         expect(big.statusCode).toBe(200);
         expect(big.json().config.botAllowedGroups).toEqual(hundred);
         expect(h.mem.audits.at(-1)).toMatchObject({ after: { botAllowedGroups: 100 } });
-        const tooBig = await put({ botDefaultModel: 'm'.repeat(40_000) });
+        const tooBig = await put({ botDefaultModel: 'm'.repeat(70_000) });
         expect(tooBig.statusCode).toBe(413);
+    });
+
+    it('stores, prunes and passively learns botAllowedGroupNames without leaking secrets', async () => {
+        const h = await harness({ enable: true });
+        const put = (body: unknown) => h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body });
+
+        const saved = await put({
+            botAllowGroup: true,
+            botAllowedGroups: ['cidGROUP0001', 'cidGROUP0002'],
+            botAllowedGroupNames: {
+                cidGROUP0001: '  产品\u202e研发群\n ',
+                cidGROUP0002: '运营沟通群',
+                cidNOTALLOWED: '应被忽略',
+            },
+        });
+        expect(saved.statusCode).toBe(200);
+        expect(saved.json().config.botAllowedGroupNames).toEqual({
+            cidGROUP0001: '产品 研发群',
+            cidGROUP0002: '运营沟通群',
+        });
+
+        // Clearing one name with null / blank removes only that label; removing a group prunes its label
+        const pruned = await put({
+            botAllowedGroups: ['cidGROUP0001'],
+            botAllowedGroupNames: { cidGROUP0001: null },
+        });
+        expect(pruned.statusCode).toBe(200);
+        expect(pruned.json().config.botAllowedGroupNames).toEqual({});
+
+        // Passive live capture records title for allowlisted groups and ignores unlisted or unchanged titles
+        expect(rememberDingtalkAllowedGroupName('cidGROUP0002', '被移除的群')).toBe(false);
+        expect(rememberDingtalkAllowedGroupName('cidGROUP0001', '实时学到的群名')).toBe(true);
+        expect(rememberDingtalkAllowedGroupName('cidGROUP0001', '实时学到的群名')).toBe(false);
+        expect(dingtalkConfigView().botAllowedGroupNames).toEqual({ cidGROUP0001: '实时学到的群名' });
+
+        // Astral emoji + 80 ASCII chars must stay <= 64 UTF-16 code units and survive reload without invalidating config
+        const longEmojiTitle = '🚀' + 'a'.repeat(80);
+        expect(rememberDingtalkAllowedGroupName('cidGROUP0001', longEmojiTitle)).toBe(true);
+        resetDingtalkConfigCacheForTest();
+        const reloaded = resolveDingtalkRuntime();
+        expect(reloaded.active).toBe(true);
+        expect(reloaded.botAllowedGroupNames.cidGROUP0001?.length).toBeLessThanOrEqual(64);
+        expect(reloaded.botAllowedGroupNames.cidGROUP0001?.startsWith('🚀')).toBe(true);
+        assertNoSecretLeak(h);
+    });
+
+    it('auto-approves verified DingTalk sign-ins by department when autoApproveByDepartment is enabled, and fails closed otherwise', async () => {
+        let shouldApprove = true;
+        let shouldThrow = false;
+        const h = await harness({
+            enable: true,
+            autoProvisionPending: true,
+            autoApproveByDepartment: true,
+            tryAutoApproveByDepartment: async ({ accountId }) => {
+                if (shouldThrow) throw new Error('boom');
+                if (!shouldApprove) return { approved: false, reason: 'no_matching_role' };
+                h.mem.pending.delete(accountId);
+                return { approved: true, roleProfileId: 'rp_dev01', roleProfileName: '标准研发', matchedDeptId: '100' };
+            },
+        });
+        expect(dingtalkConfigView().autoApproveByDepartment).toBe(true);
+        expect(resolveDingtalkRuntime().autoApproveByDepartment).toBe(true);
+
+        // Matched department -> signed_in immediately, not pending, onPendingProvisioned NOT fired
+        h.sim.members.set('user-auto1', { unionId: 'union-auto1', name: '自动通过同学', deptIds: [100] });
+        const s1 = await h.startLogin('/home');
+        const out1 = await h.callback({ authCode: h.sim.issueCode('union-auto1'), state: s1.state }, s1.nonce);
+        expect(out1.result).toBe('signed_in');
+        expect(out1.path).toBe('/home');
+        expect(h.provisioned).toEqual([]);
+        expect(h.mem.audits.some((a) => a.action === 'dingtalk.provision.auto_approved' && a.after?.roleProfileId === 'rp_dev01')).toBe(true);
+
+        // Unmapped department -> fails closed to pending_approval
+        shouldApprove = false;
+        h.sim.members.set('user-auto2', { unionId: 'union-auto2', name: '未映射同学', deptIds: [999] });
+        const s2 = await h.startLogin();
+        const out2 = await h.callback({ authCode: h.sim.issueCode('union-auto2'), state: s2.state }, s2.nonce);
+        expect(out2.result).toBe('pending_approval');
+        expect(h.provisioned).toHaveLength(1);
+
+        // Exception inside resolver -> fails closed to pending_approval
+        shouldThrow = true;
+        h.sim.members.set('user-auto3', { unionId: 'union-auto3', name: '异常回退同学', deptIds: [100] });
+        const s3 = await h.startLogin();
+        const out3 = await h.callback({ authCode: h.sim.issueCode('union-auto3'), state: s3.state }, s3.nonce);
+        expect(out3.result).toBe('pending_approval');
+        expect(h.provisioned).toHaveLength(2);
+
+        // Admin-only config toggle validation
+        const m = h.mem.addAccount('acct-member-check');
+        const mToken = h.mem.login(m);
+        expect((await h.call('PUT', '/v1/lmc/dingtalk/config', { token: mToken, body: { autoApproveByDepartment: false } })).statusCode).toBe(403);
+        const toggleOff = await h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body: { autoApproveByDepartment: false } });
+        expect(toggleOff.statusCode).toBe(200);
+        expect(toggleOff.json().config.autoApproveByDepartment).toBe(false);
+        assertNoSecretLeak(h);
     });
 
     it('status is admin-only and always carries every field, also without a running robot', async () => {

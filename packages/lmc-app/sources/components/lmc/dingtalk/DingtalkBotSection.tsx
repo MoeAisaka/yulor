@@ -1,7 +1,5 @@
 import * as React from 'react';
 import { TextInput, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Switch } from '@/components/Switch';
@@ -31,7 +29,7 @@ import {
     type DingtalkConfig,
     type DingtalkConfigPatch,
 } from '@/sync/apiDingtalk';
-import { getDateLocale, t } from '@/text';
+import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import {
     BOT_GROUP_LIMIT,
     BOT_NUMBER_LIMITS,
@@ -46,6 +44,9 @@ import {
 import { Field, useFieldInputStyle } from './DingtalkField';
 import { DingtalkBotModelPicker, isOtherEngineModel, useBotModelGroups } from './DingtalkBotModelPicker';
 import { effortDisplayName } from '@/components/modelModeOptions';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
+import { botCardSummary, botRouteSummary, BotSummaryRow } from './BotSummaryRow';
+import { GROUP_NAME_MAX, GroupChips, groupNameCopy } from './GroupChips';
 
 const CONNECTING_POLL_MS = 5_000;
 
@@ -108,49 +109,6 @@ function useBotStatus(live: boolean, revision: number | null) {
     return { view, refresh, reconnect };
 }
 
-function GroupChip({ id, disabled, onRemove }: { id: string; disabled: boolean; onRemove: () => void }) {
-    const tokens = useSettingsTokens();
-    return (
-        <View
-            testID={`dingtalk-bot-group-${id}`}
-            style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                maxWidth: '100%',
-                paddingLeft: 10,
-                paddingRight: 4,
-                paddingVertical: 4,
-                borderRadius: tokens.radius.control,
-                borderWidth: 1,
-                borderColor: tokens.border,
-                backgroundColor: tokens.cardElevatedBg,
-            }}
-        >
-            <Text selectable style={{ ...uiSettingsFont.meta, flexShrink: 1, minWidth: 0, color: tokens.theme.colors.text }}>{id}</Text>
-            <Pressable
-                testID={`dingtalk-bot-group-remove-${id}`}
-                accessibilityRole="button"
-                accessibilityLabel={t('dingtalk.bot.removeGroup', { id })}
-                disabled={disabled}
-                hitSlop={10}
-                onPress={onRemove}
-                style={({ pressed }) => ({
-                    width: 24,
-                    height: 24,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: 6,
-                    flexShrink: 0,
-                    opacity: disabled ? 0.4 : pressed ? 0.6 : 1,
-                })}
-            >
-                <Ionicons name="close" size={14} color={tokens.theme.colors.textSecondary} />
-            </Pressable>
-        </View>
-    );
-}
-
 /**
  * DingTalk robot (Stream mode): master switch with live connection state, which
  * groups may mention it, and how it replies. Everything below the switch appears
@@ -171,6 +129,9 @@ export function DingtalkBotSection({ config, busy, onSave }: {
     const ready = config.multiAccountEnabled && config.enabled && credentialsReady;
     const allowGroup = config.botAllowGroup === true;
     const groups = config.botAllowedGroups ?? [];
+    // Older servers neither return nor accept names, so nothing about them is shown or sent.
+    const groupNames = config.botAllowedGroupNames;
+    const [repliesOpen, setRepliesOpen] = React.useState(false);
 
     const { view, refresh, reconnect } = useBotStatus(enabled && ready, config.updatedAt);
     const [checking, setChecking] = React.useState<'refresh' | 'reconnect' | null>(null);
@@ -178,6 +139,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
     const [invalid, setInvalid] = React.useState<BotFormField[]>([]);
     const [savingForm, setSavingForm] = React.useState(false);
     const [groupId, setGroupId] = React.useState('');
+    const [groupName, setGroupName] = React.useState('');
     const [groupError, setGroupError] = React.useState('');
     const [feedback, setFeedback] = React.useState<Feedback | null>(null);
 
@@ -212,15 +174,25 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                     : '';
         setGroupError(problem);
         if (problem) return;
-        if (await save('groups', { botAllowedGroups: [...groups, id] })) setGroupId('');
+        const name = groupName.trim();
+        const patch: DingtalkConfigPatch = { botAllowedGroups: [...groups, id], ...(groupNames && name ? { botAllowedGroupNames: { [id]: name } } : {}) };
+        if (await save('groups', patch)) {
+            setGroupId('');
+            setGroupName('');
+        }
     };
 
-    const approveGroup = (id: string) => {
+    const approveGroup = (id: string, title: string | null) => {
         if (!groups.includes(id) && groups.length >= BOT_GROUP_LIMIT) {
             setFeedback({ scope: 'groups', tone: 'danger', text: t('dingtalk.bot.groupLimit', { max: BOT_GROUP_LIMIT }) });
             return;
         }
-        void save('groups', { botAllowGroup: true, botAllowedGroups: groups.includes(id) ? groups : [...groups, id] });
+        const name = title?.trim().slice(0, GROUP_NAME_MAX);
+        void save('groups', {
+            botAllowGroup: true,
+            botAllowedGroups: groups.includes(id) ? groups : [...groups, id],
+            ...(groupNames && name ? { botAllowedGroupNames: { [id]: name } } : {}),
+        });
     };
 
     const saveForm = async () => {
@@ -251,6 +223,10 @@ export function DingtalkBotSection({ config, busy, onSave }: {
             : !ready ? t('dingtalk.bot.requiresSignIn')
                 : t('dingtalk.bot.enableHint');
 
+    const limits = botFormFromConfig(config);
+    const limitSummary = isChineseLanguage(getCurrentLanguage())
+        ? `限流: ${limits.maxConcurrent} 并发 · 冷却 ${limits.userCooldownSec} 秒 · ${limits.groupRateLimitPerMin} 条/分钟`
+        : `Limits: ${limits.maxConcurrent} at once · ${limits.userCooldownSec}s cooldown · ${limits.groupRateLimitPerMin}/min`;
     const status = view.kind === 'ready' ? view.status : null;
     const badge = status ? stateBadge(status.state) : null;
     const blocked = (status?.recentBlockedGroups ?? []).filter((entry) => !allowGroup || !groups.includes(entry.conversationId));
@@ -370,18 +346,14 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                     />
                     <View style={{ paddingHorizontal: 12, paddingVertical: 12, gap: 8 }}>
                         <Field label={t('dingtalk.bot.allowedGroups')} hint={t('dingtalk.bot.allowedGroupsHint')} error={groupError}>
-                            {groups.length > 0 && (
-                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                                    {groups.map((id) => (
-                                        <GroupChip
-                                            key={id}
-                                            id={id}
-                                            disabled={busy}
-                                            onRemove={() => void save('groups', { botAllowedGroups: groups.filter((entry) => entry !== id) })}
-                                        />
-                                    ))}
-                                </View>
-                            )}
+                            <GroupChips
+                                ids={groups}
+                                names={groupNames}
+                                testIDPrefix="dingtalk-bot"
+                                disabled={busy}
+                                onRemove={(id) => void save('groups', { botAllowedGroups: groups.filter((entry) => entry !== id) })}
+                                onRename={groupNames ? (id, name) => void save('groups', { botAllowedGroupNames: { [id]: name } }) : undefined}
+                            />
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                                 <TextInput
                                     testID="dingtalk-bot-group-input"
@@ -404,6 +376,19 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                     onPress={() => void addGroup()}
                                 />
                             </View>
+                            {groupNames && groupId.trim() ? (
+                                <TextInput
+                                    testID="dingtalk-bot-group-name"
+                                    accessibilityLabel={groupNameCopy().name}
+                                    value={groupName}
+                                    onChangeText={setGroupName}
+                                    onSubmitEditing={() => void addGroup()}
+                                    maxLength={GROUP_NAME_MAX}
+                                    placeholder={groupNameCopy().namePlaceholder}
+                                    placeholderTextColor={tokens.theme.colors.textSecondary}
+                                    style={input}
+                                />
+                            ) : null}
                         </Field>
                     </View>
                     {blocked.length > 0 && (
@@ -424,7 +409,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                                         icon="checkmark"
                                         label={t('dingtalk.bot.approve')}
                                         disabled={busy}
-                                        onPress={() => approveGroup(entry.conversationId)}
+                                        onPress={() => approveGroup(entry.conversationId, entry.title)}
                                     />
                                 </View>
                             ))}
@@ -435,6 +420,19 @@ export function DingtalkBotSection({ config, busy, onSave }: {
 
             {enabled && (
                 <ItemGroup title={t('dingtalk.bot.replies')}>
+                    <BotSummaryRow
+                        testID="dingtalk-bot-replies-toggle"
+                        title={t('dingtalk.bot.replies')}
+                        summary={[
+                            botRouteSummary({ engine: config.botDefaultEngine, model: config.botDefaultModel, effort: config.botDefaultEffort }, modelGroups),
+                            botCardSummary(config.botCardTemplateId),
+                            limitSummary,
+                        ].join(' · ')}
+                        expanded={repliesOpen}
+                        onToggle={() => setRepliesOpen((open) => !open)}
+                        showDivider={repliesOpen}
+                    />
+                    <SmoothCollapsible expanded={repliesOpen} unmountWhenCollapsed>
                     <View style={{ padding: 16 }}>
                         <SettingsCard style={{ gap: 14 }}>
                             <Text style={note}>{t('dingtalk.bot.repliesHint')}</Text>
@@ -535,6 +533,7 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                             </View>
                         </SettingsCard>
                     </View>
+                    </SmoothCollapsible>
                 </ItemGroup>
             )}
         </>

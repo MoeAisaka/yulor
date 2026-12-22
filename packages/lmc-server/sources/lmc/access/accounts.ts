@@ -32,6 +32,7 @@ import {
     type MemberGovernancePolicyPatch,
 } from './memberPolicies';
 import {
+    resolveRoleProfileForDepartment,
     roleProfileStore,
     type RoleProfile,
     type RoleProfileApplyInput,
@@ -744,6 +745,61 @@ export const accountsService = {
             machines: preset.machines.length,
             extensions: preset.extensions.length,
             policyApplied,
+        };
+    },
+    /**
+     * Auto-approves a newly provisioned pending DingTalk member when their confirmed
+     * DingTalk department hierarchy matches a Role Profile. Fails closed (returns approved: false)
+     * if department info is missing, no Role Profile matches, the account is not a pending member,
+     * or no active administrator exists to sponsor machine/extension grants.
+     */
+    async autoApprovePendingMemberByDepartment(input: {
+        accountId: string;
+        deptInfo: AccountDepartmentInfo | null;
+        allDeptInfos?: readonly AccountDepartmentInfo[];
+        displayName?: string | null;
+    }): Promise<{ approved: boolean; roleProfileId?: string; roleProfileName?: string; matchedDeptId?: string; reason?: string }> {
+        const infos = input.allDeptInfos && input.allDeptInfos.length > 0
+            ? input.allDeptInfos
+            : (input.deptInfo ? [input.deptInfo] : []);
+        if (infos.length === 0) return { approved: false, reason: 'department_unknown' };
+        let match: { profile: RoleProfile; matchedDeptId: string } | null = null;
+        for (const info of infos) {
+            const resolved = resolveRoleProfileForDepartment(info);
+            if (!resolved) {
+                return { approved: false, reason: infos.length > 1 ? 'ambiguous_departments' : 'no_matching_role' };
+            }
+            if (!match) {
+                match = resolved;
+            } else if (match.profile.id !== resolved.profile.id) {
+                return { approved: false, reason: 'ambiguous_departments' };
+            }
+        }
+        if (!match) return { approved: false, reason: 'no_matching_role' };
+
+        const target = await db.account.findUnique({ where: { id: input.accountId }, select: publicAccount });
+        if (!target || !target.enabled || target.role !== 'member' || !memberPolicyStore.isApprovalPending(target.id)) {
+            return { approved: false, reason: 'not_pending_member' };
+        }
+
+        const candidateAdminIds = Array.from(new Set([match.profile.updatedBy, match.profile.createdBy].filter((id) => Boolean(id) && id !== 'system')));
+        let sponsorAdmin = candidateAdminIds.length > 0
+            ? await db.account.findFirst({ where: { id: { in: candidateAdminIds }, role: 'admin', enabled: true }, select: { id: true } })
+            : null;
+        if (!sponsorAdmin) {
+            sponsorAdmin = await db.account.findFirst({ where: { role: 'admin', enabled: true }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+        }
+        if (!sponsorAdmin) return { approved: false, reason: 'no_active_admin' };
+
+        await this.approveMember(sponsorAdmin.id, target.id, {
+            roleProfileId: match.profile.id,
+            ...(input.displayName ? { adminNote: input.displayName } : {}),
+        });
+        return {
+            approved: true,
+            roleProfileId: match.profile.id,
+            roleProfileName: match.profile.name,
+            matchedDeptId: match.matchedDeptId,
         };
     },
     async directory(id: string) {

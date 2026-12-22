@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Switch } from '@/components/Switch';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -17,6 +16,7 @@ import {
 import { t } from '@/text';
 import { addPersonalBotGroup, PERSONAL_BOT_GROUP_LIMIT } from './personalBotForm';
 import { blockedGroupSummary, personalBotStateBadge } from './personalBotStatus';
+import { GROUP_NAME_MAX, GroupChips, groupNameCopy } from './GroupChips';
 
 /**
  * Admin-only, inside a member's page: which groups that member's personal robot may
@@ -32,6 +32,7 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
     const [busy, setBusy] = React.useState(false);
     const [reconnecting, setReconnecting] = React.useState(false);
     const [groupId, setGroupId] = React.useState('');
+    const [groupName, setGroupName] = React.useState('');
     const [error, setError] = React.useState('');
 
     const load = React.useCallback(async () => {
@@ -82,6 +83,7 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
     };
 
     const groups = config?.allowedGroupIds ?? [];
+    const groupNames = config?.allowedGroupNames;
     const addGroup = async () => {
         if (!groupId.trim()) return;
         const result = addPersonalBotGroup(groups, groupId);
@@ -91,15 +93,25 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
                     : t('dingtalk.bot.groupLimit', { max: PERSONAL_BOT_GROUP_LIMIT }));
             return;
         }
-        if (await saveGroups({ allowedGroupIds: result.groups })) setGroupId('');
+        const name = groupName.trim();
+        const added = result.groups[result.groups.length - 1];
+        if (await saveGroups({ allowedGroupIds: result.groups, ...(groupNames && name ? { allowedGroupNames: { [added]: name } } : {}) })) {
+            setGroupId('');
+            setGroupName('');
+        }
     };
     /** One press: turns group chats on and adds the blocked group. */
-    const approve = (id: string) => {
+    const approve = (id: string, title: string | null) => {
         if (!groups.includes(id) && groups.length >= PERSONAL_BOT_GROUP_LIMIT) {
             setError(t('dingtalk.bot.groupLimit', { max: PERSONAL_BOT_GROUP_LIMIT }));
             return;
         }
-        void saveGroups({ allowGroup: true, allowedGroupIds: groups.includes(id) ? groups : [...groups, id] });
+        const name = title?.trim().slice(0, GROUP_NAME_MAX);
+        void saveGroups({
+            allowGroup: true,
+            allowedGroupIds: groups.includes(id) ? groups : [...groups, id],
+            ...(groupNames && name ? { allowedGroupNames: { [id]: name } } : {}),
+        });
     };
 
     const locked = disabled || busy;
@@ -154,42 +166,14 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
 
                     <View style={{ gap: 8 }}>
                         <Text style={heading}>{t('dingtalk.bot.allowedGroups')}</Text>
-                        {groups.length > 0 ? (
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                                {groups.map((id) => (
-                                    <View
-                                        key={id}
-                                        testID={`member-personal-bot-group-${id}`}
-                                        style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 6,
-                                            maxWidth: '100%',
-                                            paddingLeft: 10,
-                                            paddingRight: 4,
-                                            paddingVertical: 4,
-                                            borderRadius: tokens.radius.control,
-                                            borderWidth: 1,
-                                            borderColor: tokens.border,
-                                            backgroundColor: tokens.cardElevatedBg,
-                                        }}
-                                    >
-                                        <Text selectable style={{ ...note, flexShrink: 1, minWidth: 0, color: theme.colors.text }}>{id}</Text>
-                                        <Pressable
-                                            testID={`member-personal-bot-group-remove-${id}`}
-                                            accessibilityRole="button"
-                                            accessibilityLabel={t('dingtalk.bot.removeGroup', { id })}
-                                            disabled={locked}
-                                            hitSlop={10}
-                                            onPress={() => void saveGroups({ allowedGroupIds: groups.filter((entry) => entry !== id) })}
-                                            style={({ pressed }) => ({ width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 6, flexShrink: 0, opacity: locked ? 0.4 : pressed ? 0.6 : 1 })}
-                                        >
-                                            <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
-                                        </Pressable>
-                                    </View>
-                                ))}
-                            </View>
-                        ) : null}
+                        <GroupChips
+                            ids={groups}
+                            names={groupNames}
+                            testIDPrefix="member-personal-bot"
+                            disabled={locked}
+                            onRemove={(id) => void saveGroups({ allowedGroupIds: groups.filter((entry) => entry !== id) })}
+                            onRename={groupNames ? (id, name) => void saveGroups({ allowedGroupNames: { [id]: name } }) : undefined}
+                        />
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             <TextInput
                                 testID={`member-personal-bot-group-input-${accountId}`}
@@ -225,6 +209,29 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
                                 onPress={() => void addGroup()}
                             />
                         </View>
+                        {groupNames && groupId.trim() ? (
+                            <TextInput
+                                testID={`member-personal-bot-group-name-${accountId}`}
+                                accessibilityLabel={groupNameCopy().name}
+                                value={groupName}
+                                onChangeText={setGroupName}
+                                onSubmitEditing={() => void addGroup()}
+                                editable={!locked}
+                                maxLength={GROUP_NAME_MAX}
+                                placeholder={groupNameCopy().namePlaceholder}
+                                placeholderTextColor={theme.colors.textSecondary}
+                                style={{
+                                    height: 34,
+                                    paddingHorizontal: 10,
+                                    borderRadius: tokens.radius.control,
+                                    borderWidth: 1,
+                                    borderColor: tokens.borderStrong,
+                                    backgroundColor: tokens.inputBg,
+                                    color: theme.colors.text,
+                                    fontSize: 13,
+                                }}
+                            />
+                        ) : null}
                     </View>
 
                     {blocked.length > 0 ? (
@@ -245,7 +252,7 @@ export function MemberPersonalBotAdminSection({ accountId, disabled }: { account
                                         icon="checkmark"
                                         label={t('dingtalk.bot.approve')}
                                         disabled={locked}
-                                        onPress={() => approve(entry.conversationId)}
+                                        onPress={() => approve(entry.conversationId, entry.title)}
                                     />
                                 </View>
                             ))}

@@ -3,8 +3,7 @@ import { getCurrentLanguage, isChineseLanguage } from '@/text';
 const ZH = {
     pcTitle: '电脑网页端',
     pcHint: '在任意电脑的浏览器打开这个地址，用同一账号登录',
-    bindPc: '绑定我的电脑',
-    bindPcHint: '让会话读写和操作你自己电脑上的文件',
+    alertsTitle: '通知与提醒',
     mobileTitle: '手机网页端与推送',
     mobileHint: '手机扫码或在浏览器打开同一地址',
     iosTitle: 'iPhone 开启推送',
@@ -29,8 +28,7 @@ const ZH = {
 const EN: typeof ZH = {
     pcTitle: 'PC Web',
     pcHint: 'Open this address in any desktop browser and sign in with the same account',
-    bindPc: 'Bind my computer',
-    bindPcHint: 'Let sessions read, write and act on files on your own computer',
+    alertsTitle: 'Notifications & Alerts',
     mobileTitle: 'Mobile Web & Push',
     mobileHint: 'Scan with your phone, or open the same address in its browser',
     iosTitle: 'Push notifications on iPhone',

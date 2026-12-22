@@ -68,7 +68,7 @@ describe('personal robot store', () => {
             accountId: 'acct-a', enabled: false, active: false, appKey: null, corpId: null,
             appSecret: { configured: false, updatedAt: null }, cardTemplateId: null, controlCardTemplateId: null, cardContentKey: 'content',
             defaultEngine: null, defaultModel: null, defaultEffort: null, maxConcurrent: 2, sessionTtlHours: 24,
-            allowGroup: false, allowedGroupIds: [], updatedAt: null,
+            allowGroup: false, allowedGroupIds: [], allowedGroupNames: {}, updatedAt: null,
         });
         expect(personalBotStore.runtime('acct-a', true)).toMatchObject({ botActive: false, credentials: null });
         expect(() => personalBotStore.update('acct-a', { enabled: true }, 'acct-a')).toThrow(PersonalBotConfigError);
@@ -179,8 +179,8 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
     const runtime: DingtalkRuntime = {
         active: true, enabled: true, allowPasswordLogin: true,
         credentials: { appKey: APP_KEY, appSecret: SECRET, corpId: opts.personal ? '' : CORP },
-        syncIntervalMinutes: 30, autoProvisionPending: false,
-        botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [],
+        syncIntervalMinutes: 30, autoProvisionPending: false, autoApproveByDepartment: false,
+        botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [], botAllowedGroupNames: {},
         botCardTemplateId: null, botControlCardTemplateId: null, botCardContentKey: 'content',
         botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: null,
         botMaxConcurrent: 2, botUserCooldownSec: 0, botGroupRateLimitPerMin: 6,
@@ -624,7 +624,7 @@ describe('personal robot routes', () => {
 
     it('lets a member configure and start their robot but never touch group reach', async () => {
         const h = await httpWorld();
-        for (const body of [{ allowGroup: true }, { allowedGroupIds: ['cidGROUP0001'] }, { enabled: false, allowGroup: false }, { allowedGroupIds: [] }]) {
+        for (const body of [{ allowGroup: true }, { allowedGroupIds: ['cidGROUP0001'] }, { allowedGroupNames: { cidGROUP0001: 'Group A' } }, { enabled: false, allowGroup: false }, { allowedGroupIds: [] }]) {
             const res = await h.call('PUT', CONFIG, 'acct-member', body);
             expect([res.status, res.json.code], JSON.stringify(body)).toEqual([403, 'admin_required']);
         }
@@ -635,7 +635,7 @@ describe('personal robot routes', () => {
         expect((await h.call('PUT', CONFIG, 'acct-member', { appKey: 'x' })).json.code).toBe('invalid_input');
         expect((await h.call('PUT', CONFIG, 'acct-member', { accountId: 'acct-admin', enabled: false })).json.code).toBe('invalid_input');
         expect((await h.call('PUT', CONFIG, 'acct-member', { maxConcurrent: 6 })).json.code).toBe('invalid_input');
-        expect((await h.call('PUT', CONFIG, 'acct-member', { appKey: APP_KEY, appSecret: 'x'.repeat(20_000) })).status).toBe(413);
+        expect((await h.call('PUT', CONFIG, 'acct-member', { appKey: APP_KEY, appSecret: 'x'.repeat(40_000) })).status).toBe(413);
 
         const saved = await h.call('PUT', CONFIG, 'acct-member', { enabled: true, appKey: APP_KEY, appSecret: SECRET, defaultEngine: 'claude', sessionTtlHours: 48 });
         expect(saved.status).toBe(200);
@@ -670,9 +670,21 @@ describe('personal robot routes', () => {
         expect((await h.call('PUT', groups, 'acct-admin', { allowGroup: true, appSecret: 'TEST-other-secret-000000' })).json.code).toBe('invalid_input');
         expect((await h.call('PUT', groups, 'acct-admin', { allowedGroupIds: Array.from({ length: 51 }, (_, i) => `cidGROUP${1000 + i}`) })).json.code).toBe('invalid_input');
 
-        const saved = await h.call('PUT', groups, 'acct-admin', { allowGroup: true, allowedGroupIds: ['cidGROUP0001'] });
-        expect(saved.json.config).toMatchObject({ accountId: 'acct-member', allowGroup: true, allowedGroupIds: ['cidGROUP0001'], active: true });
-        expect(h.audits.at(-1)).toEqual({ actorId: 'acct-admin', targetId: 'acct-member', action: 'dingtalk.personal_bot.groups.update', after: { allowGroup: true, allowedGroupIds: 1 } });
+        const saved = await h.call('PUT', groups, 'acct-admin', { allowGroup: true, allowedGroupIds: ['cidGROUP0001'], allowedGroupNames: { cidGROUP0001: '核心项目群', cidIGNORED: '忽略' } });
+        expect(saved.json.config).toMatchObject({ accountId: 'acct-member', allowGroup: true, allowedGroupIds: ['cidGROUP0001'], allowedGroupNames: { cidGROUP0001: '核心项目群' }, active: true });
+        expect(h.audits.at(-1)).toEqual({ actorId: 'acct-admin', targetId: 'acct-member', action: 'dingtalk.personal_bot.groups.update', after: { allowGroup: true, allowedGroupIds: 1, allowedGroupNames: 1 } });
+        // Passive live capture updates allowed group titles and ignores unallowlisted IDs.
+        expect(personalBotStore.rememberAllowedGroupName('acct-member', 'cidGROUP9999', '未加白')).toBe(false);
+        expect(personalBotStore.rememberAllowedGroupName('acct-member', 'cidGROUP0001', '核心项目新群名')).toBe(true);
+        expect(personalBotStore.view('acct-member', true).allowedGroupNames).toEqual({ cidGROUP0001: '核心项目新群名' });
+
+        // Astral emoji + 80 ASCII chars must stay <= 64 UTF-16 code units and survive reload without dropping the bot entry.
+        expect(personalBotStore.rememberAllowedGroupName('acct-member', 'cidGROUP0001', '🚀' + 'a'.repeat(80))).toBe(true);
+        resetPersonalBotStoreCacheForTest();
+        const reloadedPersonal = personalBotStore.view('acct-member', true);
+        expect(reloadedPersonal.active).toBe(true);
+        expect(reloadedPersonal.allowedGroupNames.cidGROUP0001?.length).toBeLessThanOrEqual(64);
+        expect(reloadedPersonal.allowedGroupNames.cidGROUP0001?.startsWith('🚀')).toBe(true);
         // The member sees the admin's decision but still cannot change it.
         expect((await h.call('GET', CONFIG, 'acct-member')).json.config.allowedGroupIds).toEqual(['cidGROUP0001']);
         expect((await h.call('PUT', CONFIG, 'acct-member', { allowGroup: false })).json.code).toBe('admin_required');

@@ -597,7 +597,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('jumps from the Account row to the top-level Members pane, then Member Detail -> Member Resources -> Sharing Settings with breadcrumbs and state kept on pop', async () => {
+    it('opens Members from its tab, then Member Detail -> Member Resources -> Sharing Settings with breadcrumbs and state kept on pop', async () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
@@ -612,13 +612,10 @@ describe('LmcSettingsDialog single-window navigation', () => {
             .find((n: any) => n.props.title === '连接 Claude Code 账号');
         expect(connectClaudeItem).toBeUndefined();
 
-        // The Account row switches straight to the top-level Members section: no nested subpage.
-        const membersItem = tree.root
-            .findByProps({ testID: 'settings-root-pane' })
-            .findAllByType('Item')
-            .find((n: any) => n.props.title === '成员与权限');
+        // Members has its own tab; Account no longer repeats it.
+        expect(tree.root.findByProps({ testID: 'settings-root-pane' }).findAllByType('Item').find((n: any) => n.props.title === '成员与权限')).toBeUndefined();
         await act(async () => {
-            membersItem.props.onPress();
+            tree.root.findByProps({ testID: 'settings-tab-members' }).props.onPress();
         });
         await act(async () => {
             await Promise.resolve();
@@ -692,7 +689,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('has a multi-device access section, reachable from the shortcut left in Account', async () => {
+    it('has a multi-device access section, reachable as its own tab', async () => {
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(LmcSettingsDialog, { section: 'access', onClose: vi.fn() }));
@@ -700,6 +697,28 @@ describe('LmcSettingsDialog single-window navigation', () => {
         expect(tree.root.findByProps({ testID: 'settings-tab-access' }).props.accessibilityState).toMatchObject({ selected: true });
         expect(tree.root.findAll((n: any) => n.type === 'MultiAccessPane')).toHaveLength(1);
         await act(async () => tree.unmount());
+    });
+
+    it('merges chat into General: nine tabs for admins, eight for members, and old conversation links still land', async () => {
+        const tabIds = (tree: any) =>
+            tree.root.findAll((n: any) => typeof n.props?.testID === 'string' && n.props.testID.startsWith('settings-tab-') && n.type === 'Pressable')
+                .map((n: any) => n.props.testID);
+        const original = mockCurrentAccount.current;
+        for (const [account, count] of [[original, 9], [{ ...original, isAdmin: false, role: 'member' }, 8]] as const) {
+            mockCurrentAccount.current = account;
+            let tree: any;
+            try {
+                await act(async () => {
+                    tree = create(React.createElement(LmcSettingsDialog, { section: 'conversation', onClose: vi.fn() }));
+                });
+                expect(tabIds(tree)).toHaveLength(count);
+                expect(tabIds(tree)).not.toContain('settings-tab-conversation');
+                expect(tree.root.findByProps({ testID: 'settings-tab-general' }).props.accessibilityState).toMatchObject({ selected: true });
+                await act(async () => tree.unmount());
+            } finally {
+                mockCurrentAccount.current = original;
+            }
+        }
     });
 
     it('shows the Members tab only to admins (above Account) and falls back to General for everyone else', async () => {

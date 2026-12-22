@@ -103,13 +103,14 @@ function world(opts: {
     /** Bytes served for a robot message file, by download code; `url` overrides where DingTalk says it is. */
     files?: Record<string, { bytes: Uint8Array; url?: string; contentLength?: number }>;
     sessionTtlMs?: number;
+    onGroupTitleSeen?: (conversationId: string, title: string) => void;
 } = {}) {
     let clock = 10_000_000;
     const runtime: DingtalkRuntime = {
         active: true, enabled: true, allowPasswordLogin: true,
         credentials: { appKey: 'dingTESTAPPKEY01', appSecret: 'TEST-app-secret-value-0123456789', corpId: CORP },
-        syncIntervalMinutes: 30, autoProvisionPending: false,
-        botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [],
+        syncIntervalMinutes: 30, autoProvisionPending: false, autoApproveByDepartment: false,
+        botEnabled: true, botActive: true, botAllowGroup: false, botAllowedGroups: [], botAllowedGroupNames: {},
         botCardTemplateId: null, botControlCardTemplateId: null, botCardContentKey: 'content',
         botDefaultEngine: 'agy', botDefaultModel: null, botDefaultEffort: 'medium',
         botMaxConcurrent: 3, botUserCooldownSec: 5, botGroupRateLimitPerMin: 6,
@@ -238,6 +239,7 @@ function world(opts: {
         origin: ORIGIN,
         sessions,
         ...(opts.sessionTtlMs ? { sessionTtlMs: () => opts.sessionTtlMs! } : {}),
+        ...(opts.onGroupTitleSeen ? { onGroupTitleSeen: opts.onGroupTitleSeen } : {}),
         now: () => clock,
         timers: {
             setTimeout: (fn, ms) => { const entry = { fn, ms, cleared: false, fired: false }; pending.push(entry); return entry; },
@@ -412,14 +414,36 @@ describe('rule 2: group chats are served only when allowlisted', () => {
         expect(blocked[0].conversationId).toBe('cidBLOCKED024'); // newest first
         expect(blocked.map((entry) => entry.conversationId)).not.toContain('cidGROUP0001');
 
-        const allowed = world({ runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] } });
+        const seenTitles: Array<[string, string]> = [];
+        const allowed = world({
+            runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] },
+            onGroupTitleSeen: (cid, title) => { seenTitles.push([cid, title]); },
+        });
         allowed.member('staff001');
         await allowed.turn(group('hi'));
         expect(allowed.posted).toHaveLength(1);
+        expect(seenTitles).toEqual([['cidGROUP0001', 'Product Team']]);
         expect(allowed.created[0].botContext).toEqual({ mode: 'group', conversationId: 'cidGROUP0001' });
         expect(allowed.bridge.status().recentBlockedGroups).toEqual([]);
         // The reply mentions the sender in the group.
         expect(allowed.http.filter((call) => call.url === WEBHOOK).pop()!.body.at).toEqual({ atUserIds: ['staff001'] });
+
+        // Blocked groups and DMs do not trigger onGroupTitleSeen, and throwing inside the callback does not break the turn.
+        const blockedSeen: Array<[string, string]> = [];
+        const titleGuard = world({
+            runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'] },
+            onGroupTitleSeen: (cid, title) => {
+                blockedSeen.push([cid, title]);
+                throw new Error('non-fatal');
+            },
+        });
+        titleGuard.member('staff001');
+        await titleGuard.turn(group('hi', { conversationId: 'cidOTHER0001', conversationTitle: 'Unlisted' }));
+        await titleGuard.turn(dm('hi dm'));
+        expect(blockedSeen).toEqual([]);
+        await titleGuard.turn(group('hi allowed', { conversationTitle: 'Safe Group' }));
+        expect(blockedSeen).toEqual([['cidGROUP0001', 'Safe Group']]);
+        expect(titleGuard.posted).toHaveLength(2);
     });
 });
 

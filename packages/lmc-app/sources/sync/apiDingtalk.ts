@@ -36,6 +36,8 @@ export type DingtalkConfig = {
     syncIntervalSource: 'stored' | 'env' | 'default';
     /** Unbound employees who scan in get a zero-permission account awaiting admin approval. */
     autoProvisionPending: boolean;
+    /** Departments mapped to a role are activated without approval. Absent on older servers. */
+    autoApproveByDepartment?: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
     /** Robot (Stream mode) settings. Servers without the robot omit all of them. */
@@ -43,6 +45,8 @@ export type DingtalkConfig = {
     botActive?: boolean;
     botAllowGroup?: boolean;
     botAllowedGroups?: string[];
+    /** Display names of allowed groups, keyed by conversationId. Absent on older servers. */
+    botAllowedGroupNames?: Record<string, string>;
     botCardTemplateId?: string | null;
     botCardContentKey?: string;
     botControlCardTemplateId?: string | null;
@@ -62,9 +66,12 @@ export type DingtalkConfigPatch = {
     appSecret?: string;
     syncIntervalMinutes?: number | null;
     autoProvisionPending?: boolean;
+    autoApproveByDepartment?: boolean;
     botEnabled?: boolean;
     botAllowGroup?: boolean;
     botAllowedGroups?: string[];
+    /** `null` clears a name. */
+    botAllowedGroupNames?: Record<string, string | null>;
     botCardTemplateId?: string | null;
     botCardContentKey?: string;
     botControlCardTemplateId?: string | null;
@@ -115,6 +122,8 @@ export type PersonalDingtalkBotView = {
     sessionTtlHours: number;
     allowGroup: boolean;
     allowedGroupIds: string[];
+    /** Absent on older servers. */
+    allowedGroupNames?: Record<string, string>;
     updatedAt: number | null;
 };
 
@@ -137,6 +146,7 @@ export type PersonalDingtalkBotPatch = {
 export type PersonalDingtalkBotGroupsPatch = {
     allowGroup?: boolean;
     allowedGroupIds?: string[];
+    allowedGroupNames?: Record<string, string | null>;
 };
 
 export type DingtalkDepartmentRow = {
@@ -300,6 +310,7 @@ export const adminPersonalBotGroupsPut = (accountId: string, patch: PersonalDing
         body: JSON.stringify({
             ...(patch.allowGroup !== undefined ? { allowGroup: patch.allowGroup } : {}),
             ...(patch.allowedGroupIds !== undefined ? { allowedGroupIds: patch.allowedGroupIds } : {}),
+            ...(patch.allowedGroupNames !== undefined ? { allowedGroupNames: patch.allowedGroupNames } : {}),
         }),
     });
 export const adminPersonalBotReconnect = (accountId: string) =>

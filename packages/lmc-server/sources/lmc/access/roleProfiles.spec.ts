@@ -21,6 +21,17 @@ vi.mock('@/storage/db', () => {
     const dbMock = {
         account: {
             findUnique: vi.fn(async ({ where }: { where: { id: string } }) => mocks.accounts.get(where.id) ?? null),
+            findFirst: vi.fn(async ({ where }: { where?: { id?: { in?: string[] }; role?: string; enabled?: boolean } } = {}) => {
+                let rows = [...mocks.accounts.values()];
+                if (where?.id?.in) {
+                    const set = new Set(where.id.in);
+                    rows = rows.filter((r) => set.has(r.id));
+                }
+                if (where?.role !== undefined) rows = rows.filter((r) => r.role === where.role);
+                if (where?.enabled !== undefined) rows = rows.filter((r) => r.enabled === where.enabled);
+                rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+                return rows[0] ?? null;
+            }),
             findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] }; role?: { not?: string } } } = {}) => {
                 let rows = [...mocks.accounts.values()];
                 if (where?.id?.in) {
@@ -150,7 +161,7 @@ vi.mock('./onboarding', async (importOriginal) => {
     };
 });
 
-import { roleProfileStore } from './roleProfiles';
+import { resolveRoleProfileForDepartment, roleProfileStore } from './roleProfiles';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from './memberPolicies';
 import { clusterStore } from './clusterStore';
 import { accountsService } from './accounts';
@@ -455,5 +466,185 @@ describe('Role Profiles (store, service & REST routes)', () => {
         expect(syncRes.json().appliedAccountIds).toEqual(['member-b']);
 
         await app.close();
+    });
+
+    it('binds DingTalk departments uniquely, resolves leaf-beats-parent, and auto-approves pending members fail-closed', async () => {
+        const execRole = roleProfileStore.create({
+            name: '管理层角色',
+            policy: {
+                promptReviewLevel: 'none',
+                clusterAccess: { enabled: true, engines: ['claude', 'agy'] },
+            },
+            machines: [{ machineId: 'm-work1', actions: ['read', 'execute', 'execute:agy', 'execute:claude'] }],
+            syncMachines: true,
+            departmentIds: [' 111101128 ', '111101128'],
+        }, 'admin-1');
+        expect(execRole.departmentIds).toEqual(['111101128']);
+
+        const staffRole = roleProfileStore.create({
+            name: '职能基础角色',
+            policy: {
+                promptReviewLevel: 'strict',
+                clusterAccess: { enabled: true, engines: ['agy'] },
+                modelPolicy: { allowedModels: { agy: ['gemini-helium'] } },
+            },
+            machines: [{ machineId: 'm-work1', actions: ['read', 'execute', 'execute:agy'] }],
+            syncMachines: true,
+            departmentIds: ['1041671203', '1041998187'],
+        }, 'admin-1');
+
+        // Cross-profile duplicate department is rejected with 409
+        expect(() => roleProfileStore.create({
+            name: '冲突角色',
+            policy: {},
+            departmentIds: ['1041671203'],
+        }, 'admin-1')).toThrowError(expect.objectContaining({ status: 409, code: 'role_profile_department_conflict' }));
+
+        // Updating self without changing departmentIds preserves existing bindings
+        const updatedExec = roleProfileStore.update(execRole.id, {
+            name: '管理层角色',
+            description: '仅限直接归属总经办',
+        }, 'admin-1');
+        expect(updatedExec.departmentIds).toEqual(['111101128']);
+
+        // Updating another role to steal a bound department fails with 409
+        expect(() => roleProfileStore.update(staffRole.id, {
+            name: '职能基础角色',
+            departmentIds: ['1041671203', '111101128'],
+        }, 'admin-1')).toThrowError(expect.objectContaining({ status: 409, code: 'role_profile_department_conflict' }));
+
+        // Leaf child department overrides parent department
+        expect(resolveRoleProfileForDepartment({
+            primaryDeptId: '1041671203',
+            ancestorIds: ['1041671203', '111101128'],
+        })).toMatchObject({ profile: { id: staffRole.id }, matchedDeptId: '1041671203' });
+
+        // Unmapped child department inherits mapped parent department
+        expect(resolveRoleProfileForDepartment({
+            primaryDeptId: '999999',
+            ancestorIds: ['999999', '111101128'],
+        })).toMatchObject({ profile: { id: execRole.id }, matchedDeptId: '111101128' });
+
+        // Completely unmapped or null department fails closed
+        expect(resolveRoleProfileForDepartment({ primaryDeptId: '888888', ancestorIds: ['888888'] })).toBeNull();
+        expect(resolveRoleProfileForDepartment(null)).toBeNull();
+
+        // Auto-approve pending member by department fails closed when dept unknown or unmapped
+        memberPolicyStore.setApprovalPending('member-pending', true, 'system');
+        expect(await accountsService.autoApprovePendingMemberByDepartment({
+            accountId: 'member-pending',
+            deptInfo: null,
+        })).toEqual({ approved: false, reason: 'department_unknown' });
+        expect(memberPolicyStore.isApprovalPending('member-pending')).toBe(true);
+
+        expect(await accountsService.autoApprovePendingMemberByDepartment({
+            accountId: 'member-pending',
+            deptInfo: {
+                primaryDeptId: '777777',
+                topDeptId: '777777',
+                topDeptName: '未知部门',
+                leafDeptId: '777777',
+                leafDeptName: '未知部门',
+                deptPath: '未知部门',
+                ancestorIds: ['777777'],
+            },
+        })).toEqual({ approved: false, reason: 'no_matching_role' });
+        expect(memberPolicyStore.isApprovalPending('member-pending')).toBe(true);
+
+        // Multi-department member whose departments resolve to DIFFERENT role profiles fails closed
+        expect(await accountsService.autoApprovePendingMemberByDepartment({
+            accountId: 'member-pending',
+            deptInfo: {
+                primaryDeptId: '111101128',
+                topDeptId: '111101128',
+                topDeptName: '总经办',
+                leafDeptId: '111101128',
+                leafDeptName: '总经办',
+                deptPath: '总经办',
+                ancestorIds: ['111101128'],
+            },
+            allDeptInfos: [
+                {
+                    primaryDeptId: '111101128',
+                    topDeptId: '111101128',
+                    topDeptName: '总经办',
+                    leafDeptId: '111101128',
+                    leafDeptName: '总经办',
+                    deptPath: '总经办',
+                    ancestorIds: ['111101128'],
+                },
+                {
+                    primaryDeptId: '1041671203',
+                    topDeptId: '111101128',
+                    topDeptName: '总经办',
+                    leafDeptId: '1041671203',
+                    leafDeptName: '人事行政',
+                    deptPath: '总经办 / 人事行政',
+                    ancestorIds: ['1041671203', '111101128'],
+                },
+            ],
+        })).toEqual({ approved: false, reason: 'ambiguous_departments' });
+        expect(memberPolicyStore.isApprovalPending('member-pending')).toBe(true);
+
+        // Matched leaf department auto-approves with staffRole (NEVER execRole!)
+        const approved = await accountsService.autoApprovePendingMemberByDepartment({
+            accountId: 'member-pending',
+            deptInfo: {
+                primaryDeptId: '1041671203',
+                topDeptId: '111101128',
+                topDeptName: '总经办',
+                leafDeptId: '1041671203',
+                leafDeptName: '人事行政',
+                deptPath: '总经办 / 人事行政',
+                ancestorIds: ['1041671203', '111101128'],
+            },
+            displayName: '人事新同学',
+        });
+        expect(approved).toEqual({
+            approved: true,
+            roleProfileId: staffRole.id,
+            roleProfileName: '职能基础角色',
+            matchedDeptId: '1041671203',
+        });
+        expect(memberPolicyStore.isApprovalPending('member-pending')).toBe(false);
+        const effPending = resolveEffectiveMemberPolicy('member-pending', 'member');
+        expect(effPending.roleProfileId).toBe(staffRole.id);
+        expect(effPending.clusterAccess.engines).toEqual(['agy']);
+        expect(effPending.modelPolicy.allowedModels.agy).toEqual(['gemini-helium']);
+        expect(mocks.policies.get('m-work1')?.grants.find((g) => g.accountId === 'member-pending')?.actions).toEqual(['read', 'execute', 'execute:agy']);
+
+        // Calling again after approval fails closed (already not pending)
+        expect(await accountsService.autoApprovePendingMemberByDepartment({
+            accountId: 'member-pending',
+            deptInfo: {
+                primaryDeptId: '111101128',
+                topDeptId: '111101128',
+                topDeptName: '总经办',
+                leafDeptId: '111101128',
+                leafDeptName: '总经办',
+                deptPath: '总经办',
+                ancestorIds: ['111101128'],
+            },
+        })).toEqual({ approved: false, reason: 'not_pending_member' });
+
+        // Legacy stored profile without departmentIds loads cleanly with []
+        writeFileSync(join(dir, 'lmc-role-profiles.json'), JSON.stringify({
+            schemaVersion: 1,
+            profiles: {
+                rp_legacy01: {
+                    id: 'rp_legacy01',
+                    name: '旧版角色',
+                    policy: {},
+                    machines: [],
+                    syncMachines: false,
+                    extensions: [],
+                    createdAt: 1,
+                    updatedAt: 1,
+                    createdBy: 'admin-1',
+                    updatedBy: 'admin-1',
+                },
+            },
+        }), 'utf8');
+        expect(roleProfileStore.get('rp_legacy01')?.departmentIds).toEqual([]);
     });
 });

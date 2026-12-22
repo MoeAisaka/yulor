@@ -171,8 +171,8 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             await deps.service.assertAdmin(userId);
             return { config: deps.config.view(), callbackUrl: deps.origin + CALLBACK_PATH };
         });
-        // 32 KiB: the group allowlist alone may carry 100 conversation ids of up to 128 characters.
-        scope.put('/v1/lmc/dingtalk/config', { bodyLimit: 32768 }, async (req) => {
+        // 64 KiB: 100 max-length conversation ids plus optional 64-char UTF-8 group display names.
+        scope.put('/v1/lmc/dingtalk/config', { bodyLimit: 65536 }, async (req) => {
             requireMultiAccount();
             const { userId } = await webUser(req);
             await deps.service.assertAdmin(userId);
@@ -258,7 +258,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             const { personalBots, userId } = await personalBotOwner(req);
             return { config: await personalBots.view(userId) };
         });
-        scope.put('/v1/lmc/dingtalk/personal-bot/config', { bodyLimit: 16384 }, async (req) => {
+        scope.put('/v1/lmc/dingtalk/personal-bot/config', { bodyLimit: 32768 }, async (req) => {
             const { personalBots, userId, isAdmin } = await personalBotOwner(req);
             // Group reach is the administrator's decision: a member may not even name these fields.
             const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
@@ -299,7 +299,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             const { personalBots, accountId } = await personalBotAdmin(req);
             return { config: await personalBots.view(accountId), status: await personalBots.status(accountId) };
         });
-        scope.put('/v1/lmc/dingtalk/personal-bots/:accountId/groups', { bodyLimit: 16384 }, async (req) => {
+        scope.put('/v1/lmc/dingtalk/personal-bots/:accountId/groups', { bodyLimit: 32768 }, async (req) => {
             const { personalBots, userId, accountId } = await personalBotAdmin(req);
             const patch = parse(PersonalBotGroupsPatchSchema, req.body);
             const result = applyPersonalBotPatch(personalBots, accountId, patch, userId);

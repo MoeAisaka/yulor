@@ -66,7 +66,12 @@ describe('MultiAccessPane', () => {
         const tree = await render(React.createElement(MultiAccessPane));
         expect(ofType(tree, 'Item').filter((n: any) => n.props.copy === 'https://center.example.com')).toHaveLength(2);
         expect(ofType(tree, 'QRCode')[0].props.data).toBe('https://center.example.com');
-        for (const id of ['multi-access-bind-pc', 'multi-access-ios-guide']) expect(host(tree, id), id).toHaveLength(1);
+        for (const id of ['multi-access-alerts', 'multi-access-ios-guide']) expect(host(tree, id), id).toHaveLength(1);
+        // Binding a computer lives under Devices only.
+        expect(host(tree, 'multi-access-bind-pc')).toHaveLength(0);
+        // Address and phone guide first, then one notifications block holding both kinds.
+        const alerts = tree.root.findAll((n: any) => n.props?.testID === 'multi-access-alerts' && typeof n.type === 'string')[0];
+        for (const type of ['BrowserNotificationGroup', 'WebPushNotificationSection']) expect(alerts.findAll((n: any) => n.type === type), type).toHaveLength(1);
         for (const type of ['BrowserNotificationGroup', 'WebPushNotificationSection', 'DingtalkCompanyBotPanel', 'PersonalDingtalkBotGroup']) expect(ofType(tree, type), type).toHaveLength(1);
         expect(host(tree, 'multi-access-company-bot')).toHaveLength(0);
     });

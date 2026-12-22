@@ -15,12 +15,15 @@ import {
     type PolicyEngine,
 } from './memberPolicies';
 import { OnboardingMachineGrantPresetSchema, type OnboardingMachineGrantPreset } from './onboarding';
+import { DINGTALK_DEPT_ID_RE, DINGTALK_ROOT_DEPT_ID } from './dingtalk/client';
+import type { AccountDepartmentInfo } from './dingtalk/departments';
 import { applyModelFamilyUpgradesToPolicy, type ModelUpgradeChange } from './modelFamilyPolicy';
 
 export const ROLE_PROFILE_ID_RE = MEMBER_ROLE_PROFILE_ID_RE;
 export const ROLE_PROFILE_TONES = ['accent', 'success', 'warning', 'danger', 'neutral'] as const;
 export type RoleProfileTone = (typeof ROLE_PROFILE_TONES)[number];
 export const MAX_ROLE_PROFILES = 50;
+export const MAX_ROLE_PROFILE_DEPARTMENTS = 100;
 
 const SAFE_ACTOR_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 const SAFE_EXTENSION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -50,6 +53,7 @@ export const RoleProfileSchema = z
         machines: z.array(OnboardingMachineGrantPresetSchema).max(50).default([]),
         syncMachines: z.boolean().default(false),
         extensions: z.array(z.string().regex(SAFE_EXTENSION_ID_RE)).max(32).default([]),
+        departmentIds: z.array(z.string().regex(DINGTALK_DEPT_ID_RE)).max(MAX_ROLE_PROFILE_DEPARTMENTS).default([]),
         createdAt: z.number().int().nonnegative(),
         updatedAt: z.number().int().nonnegative(),
         createdBy: z.string().regex(SAFE_ACTOR_ID_RE),
@@ -69,6 +73,7 @@ export const RoleProfileUpsertInputSchema = z
         machines: z.array(OnboardingMachineGrantPresetSchema).max(50).optional(),
         syncMachines: z.boolean().optional(),
         extensions: z.array(z.string().regex(SAFE_EXTENSION_ID_RE)).max(32).optional(),
+        departmentIds: z.array(z.string().trim().regex(DINGTALK_DEPT_ID_RE)).max(MAX_ROLE_PROFILE_DEPARTMENTS).optional(),
         /** Optional on update: immediately sync the updated profile to all members currently bound to it. */
         syncAssignedMembers: z.boolean().optional(),
     })
@@ -182,6 +187,75 @@ function normalizeExtensions(raw?: readonly string[]): string[] {
     return Array.from(new Set(raw.filter((s) => typeof s === 'string' && SAFE_EXTENSION_ID_RE.test(s))));
 }
 
+function normalizeDepartmentIds(raw?: readonly string[]): string[] {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!DINGTALK_DEPT_ID_RE.test(trimmed) || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        out.push(trimmed);
+        if (out.length >= MAX_ROLE_PROFILE_DEPARTMENTS) break;
+    }
+    return out;
+}
+
+function assertUniqueDepartments(state: StoredRoleProfilesState, departmentIds: readonly string[], excludeId?: string): void {
+    if (departmentIds.length === 0) return;
+    const wanted = new Set(departmentIds);
+    for (const [id, profile] of Object.entries(state.profiles)) {
+        if (excludeId && id === excludeId) continue;
+        for (const deptId of profile.departmentIds ?? []) {
+            if (wanted.has(deptId)) {
+                throw new AccessError(
+                    409,
+                    'role_profile_department_conflict',
+                    `部门 ${deptId} 已被角色配置「${profile.name}」绑定，请先从原角色移除`,
+                );
+            }
+        }
+    }
+}
+
+/**
+ * Resolves the most specific Role Profile bound to a member's DingTalk department path.
+ * Walks from leaf department up to top-level ancestor (most specific child always beats parent),
+ * failing closed (returning null) whenever department info is absent or unmapped.
+ */
+export function resolveRoleProfileForDepartment(
+    dept: Pick<AccountDepartmentInfo, 'primaryDeptId' | 'ancestorIds'> | null | undefined,
+    profiles: readonly RoleProfile[] = roleProfileStore.list(),
+): { profile: RoleProfile; matchedDeptId: string } | null {
+    if (!dept) return null;
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    const push = (id: string | null | undefined) => {
+        if (!id || !DINGTALK_DEPT_ID_RE.test(id) || seen.has(id)) return;
+        seen.add(id);
+        chain.push(id);
+    };
+    push(dept.primaryDeptId);
+    for (const id of dept.ancestorIds ?? []) push(id);
+    if (chain.length === 0) return null;
+
+    const byDept = new Map<string, RoleProfile>();
+    for (const profile of profiles) {
+        for (const deptId of profile.departmentIds ?? []) {
+            if (!byDept.has(deptId)) byDept.set(deptId, profile);
+        }
+    }
+    if (byDept.size === 0) return null;
+
+    for (const deptId of chain) {
+        if (deptId === DINGTALK_ROOT_DEPT_ID && !byDept.has(DINGTALK_ROOT_DEPT_ID)) continue;
+        const matched = byDept.get(deptId);
+        if (matched) return { profile: matched, matchedDeptId: deptId };
+    }
+    return null;
+}
+
 function readStateChecked(): { ok: true; state: StoredRoleProfilesState } | { ok: false } {
     const filePath = storePath();
     if (!existsSync(filePath)) {
@@ -287,6 +361,8 @@ export const roleProfileStore = {
         const description = cleanDescription(input.description);
         const machines = normalizeMachines(input.machines);
         const syncMachines = input.syncMachines !== undefined ? input.syncMachines : machines.length > 0;
+        const departmentIds = normalizeDepartmentIds(input.departmentIds);
+        assertUniqueDepartments(state, departmentIds);
         const now = Date.now();
         const safeActor = SAFE_ACTOR_ID_RE.test(actorId) ? actorId : 'system';
         const id = generateProfileId(state, input.id);
@@ -299,6 +375,7 @@ export const roleProfileStore = {
             machines,
             syncMachines,
             extensions: normalizeExtensions(input.extensions),
+            departmentIds,
             createdAt: now,
             updatedAt: now,
             createdBy: safeActor,
@@ -324,6 +401,10 @@ export const roleProfileStore = {
         const machines = input.machines !== undefined ? normalizeMachines(input.machines) : existing.machines;
         const syncMachines = input.syncMachines !== undefined ? input.syncMachines : existing.syncMachines;
         const extensions = input.extensions !== undefined ? normalizeExtensions(input.extensions) : existing.extensions;
+        const departmentIds = input.departmentIds !== undefined
+            ? normalizeDepartmentIds(input.departmentIds)
+            : (existing.departmentIds ?? []);
+        assertUniqueDepartments(state, departmentIds, id);
         const safeActor = SAFE_ACTOR_ID_RE.test(actorId) ? actorId : 'system';
         const updated: RoleProfile = {
             ...existing,
@@ -334,6 +415,7 @@ export const roleProfileStore = {
             machines,
             syncMachines,
             extensions,
+            departmentIds,
             updatedAt: Date.now(),
             updatedBy: safeActor,
         };

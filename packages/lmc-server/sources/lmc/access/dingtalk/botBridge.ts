@@ -912,6 +912,8 @@ export function createDingtalkBotBridge(deps: {
     sessionKeyPrefix?: string;
     /** A chat idle for longer starts a fresh session. Null / absent: no limit. */
     sessionTtlMs?: () => number | null;
+    /** Optional passive hook invoked whenever an allowlisted group delivers a non-empty conversationTitle. */
+    onGroupTitleSeen?: (conversationId: string, title: string) => void;
 }): DingtalkBotControl & {
     handleMessage: (payload: Record<string, unknown>) => Promise<void>;
     /** One click on a card the robot delivered (stream topic `/v1.0/card/instances/callback`). */
@@ -2366,6 +2368,14 @@ export function createDingtalkBotBridge(deps: {
                 BOT_GROUP_REJECTION_COOLDOWN_MS,
             );
             return;
+        }
+
+        if (inbound.isGroup && inbound.conversationTitle && deps.onGroupTitleSeen) {
+            try {
+                deps.onGroupTitleSeen(inbound.conversationId, inbound.conversationTitle);
+            } catch {
+                // Passive title caching never interferes with message handling.
+            }
         }
 
         // The company robot keeps one shared session per allowlisted group, open to every current employee.

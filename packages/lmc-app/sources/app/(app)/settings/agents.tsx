@@ -1,4 +1,3 @@
-import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -10,9 +9,9 @@ import { ItemList } from '@/components/ItemList';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useFlatSettings } from '@/components/lmc/settings/flatSettings';
-import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
 import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { StopSlider } from '@/components/lmc/StopSlider';
+import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import {
     getEffortLevelsForModel,
     getAvailableModels,
@@ -38,9 +37,6 @@ import { getHarnessName, isRetiredHarness } from '@/utils/harnessCatalog';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
 import { t } from '@/text';
 import { Modal } from '@/modal';
-import { collectMachineChoices } from '@/sync/machineChoices';
-import { isMachineOnline } from '@/utils/machineUtils';
-import { useRouter } from 'expo-router';
 import { newestModelCatalogs } from '@/sync/modelCatalogMetadata';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { openBotTriggersDialog } from '@/components/lmc/BotTriggersDialog';
@@ -191,8 +187,6 @@ const sliderRowStyles = StyleSheet.create((theme) => ({
 
 export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () => void } = {}) {
     const { theme } = useUnistyles();
-    const router = useRouter();
-    const settingsNav = useSettingsNavigation();
     const currentAccount = useCurrentLmcAccount();
     const isZh = isChineseLanguage(getCurrentLanguage());
     const canManageBotTriggers = currentAccount.isAdmin || currentAccount.role === null;
@@ -202,12 +196,7 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
         path: '', host: '',
         modelCatalogs: newestModelCatalogs(machines.map(machine => machine.metadata)),
     }), [machines]);
-    const machineChoices = React.useMemo(() => (
-        collectMachineChoices(machines).sort((left, right) => (
-            Number(right.online) - Number(left.online)
-            || right.activeAt - left.activeAt
-        ))
-    ), [machines]);
+    const [extensionsOpen, setExtensionsOpen] = React.useState(false);
 
     const updateOverride = React.useCallback((
         agent: AgentKey,
@@ -306,65 +295,6 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
     return (
         <SettingsMenuHost>
             <ItemList style={{ paddingTop: 0 }}>
-                <ItemGroup title={t('localFeatures.machines')}>
-                    {machineChoices.length === 0 ? (
-                        <Item
-                            title={t('localFeatures.noMachines')}
-                            subtitle={t('localFeatures.connectMachine')}
-                            icon={<SettingsRowIcon name="desktop-outline" />}
-                            disabled
-                            showChevron={false}
-                        />
-                    ) : machineChoices.map((choice) => {
-                        const machine = choice.lmcMachine ?? choice.rigMachine;
-                        const platform = machine?.metadata?.platform?.trim();
-                        const subtitle = [platform, choice.online ? t('status.online') : t('status.offline')]
-                            .filter(Boolean)
-                            .join(' • ');
-                        const targetMachine = [choice.lmcMachine, choice.rigMachine]
-                            .find((candidate) => candidate && isMachineOnline(candidate))
-                            ?? machine;
-
-                        return (
-                            <Item
-                                key={choice.id}
-                                title={choice.name}
-                                subtitle={subtitle}
-                                icon={<SettingsRowIcon name="desktop-outline" tone={choice.online ? 'success' : 'neutral'} />}
-                                style={{ opacity: choice.online ? 1 : 0.5 }}
-                                onPress={targetMachine
-                                    ? () => {
-                                        if (settingsNav) {
-                                            settingsNav.openMachineDetails(targetMachine.id);
-                                        } else {
-                                            openMachineDetails(targetMachine.id);
-                                        }
-                                    }
-                                    : undefined}
-                            />
-                        );
-                    })}
-                </ItemGroup>
-
-                <ItemGroup
-                    title={isZh ? '扩展引擎与自动化触发' : 'Pluggable Engines & Automation'}
-                >
-                    <Item
-                        title={isZh ? '自定义 CLI 引擎插件' : 'Custom CLI Agent Engines'}
-                        subtitle={isZh ? '接入 Qwen Code / Kimi CLI / OpenCode / Gemini CLI 或任意终端 Agent' : 'Plug in Qwen Code, Kimi CLI, OpenCode, Gemini CLI, or custom CLI agents'}
-                        icon={<SettingsRowIcon name="extension-puzzle-outline" tone="accent" />}
-                        onPress={openCustomCliEnginesDialog}
-                    />
-                    {canManageBotTriggers && (
-                        <Item
-                            title={isZh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'}
-                            subtitle={isZh ? '钉钉 / 云效 / GitHub 事件自动拉起 Worktree 与 Agent 会话' : 'DingTalk / Yunxiao / GitHub webhooks auto-spawn Worktree + Agent sessions'}
-                            icon={<SettingsRowIcon name="git-network-outline" tone="warning" />}
-                            onPress={openBotTriggersDialog}
-                        />
-                    )}
-                </ItemGroup>
-
                 <ItemGroup
                     title={t('localFeatures.defaults')}
                 >
@@ -414,6 +344,42 @@ export default function AgentsSettingsScreen({ onNavigate }: { onNavigate?: () =
                         </ItemGroup>
                     );
                 })}
+
+                <ItemGroup>
+                    <View testID="agents-extensions">
+                        <Item
+                            title={isZh ? '扩展与自动化' : 'Extensions & Automation'}
+                            subtitle={canManageBotTriggers
+                                ? (isZh ? '自定义 CLI 引擎与外部事件触发器' : 'Custom CLI engines and external event triggers')
+                                : (isZh ? '自定义 CLI 引擎' : 'Custom CLI engines')}
+                            icon={<SettingsRowIcon name="extension-puzzle-outline" />}
+                            showChevron={false}
+                            showDivider={extensionsOpen}
+                            rightElement={<SmoothChevron expanded={extensionsOpen} mode="down-up" size={16} color={theme.colors.groupped.chevron} />}
+                            onPress={() => setExtensionsOpen((open) => !open)}
+                        />
+                    </View>
+                    <SmoothCollapsible expanded={extensionsOpen} unmountWhenCollapsed>
+                        <Item
+                            title={isZh ? '自定义 CLI 引擎插件' : 'Custom CLI Agent Engines'}
+                            subtitle={isZh ? '接入 Qwen Code / Kimi CLI / OpenCode / Gemini CLI 或任意终端 Agent' : 'Plug in Qwen Code, Kimi CLI, OpenCode, Gemini CLI, or custom CLI agents'}
+                            subtitleLines={0}
+                            icon={<SettingsRowIcon name="terminal-outline" tone="accent" />}
+                            onPress={openCustomCliEnginesDialog}
+                            showDivider={canManageBotTriggers}
+                        />
+                        {canManageBotTriggers && (
+                            <Item
+                                title={isZh ? '外部事件触发器（Webhook / 机器人）' : 'External Event Bot Triggers'}
+                                subtitle={isZh ? '钉钉 / 云效 / GitHub 事件自动拉起 Worktree 与 Agent 会话' : 'DingTalk / Yunxiao / GitHub webhooks auto-spawn Worktree + Agent sessions'}
+                                subtitleLines={0}
+                                icon={<SettingsRowIcon name="git-network-outline" tone="warning" />}
+                                onPress={openBotTriggersDialog}
+                                showDivider={false}
+                            />
+                        )}
+                    </SmoothCollapsible>
+                </ItemGroup>
             </ItemList>
         </SettingsMenuHost>
     );

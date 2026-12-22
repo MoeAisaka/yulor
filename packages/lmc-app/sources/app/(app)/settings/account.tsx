@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
 import { Item } from '@/components/Item';
@@ -10,26 +9,20 @@ import { ItemList } from '@/components/ItemList';
 import { ProfileSection } from '@/components/lmc/settings/ProfileSection';
 import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { useSettingsNavigation } from '@/components/lmc/settings/settingsNavigation';
-import { openMembers, openResourceSharingList } from '@/components/lmc/lazyDialogs';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
+import { openResourceSharingList } from '@/components/lmc/lazyDialogs';
 import { Modal } from '@/modal';
 import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
 import { getServerUrl } from '@/sync/serverConfig';
-import { useConnectTerminal } from '@/hooks/useConnectTerminal';
 import { t } from '@/text';
 import { DingtalkAccountGroup } from '@/components/lmc/dingtalk/DingtalkAccountGroup';
-import { DingtalkAdminPanel } from '@/components/lmc/dingtalk/DingtalkAdminPanel';
-import { MultiAccessShortcut } from '@/components/lmc/settings/MultiAccessPaneShortcut';
 import { OidcAccountGroup } from '@/components/lmc/oidc/OidcAccountGroup';
-import { OidcAdminPanel } from '@/components/lmc/oidc/OidcAdminPanel';
-import { currentOidcCopy } from '@/sync/apiOidc';
 
 type Device = { id: string; createdAt: string; expiresAt: string };
 export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigate?: () => void } = {}) {
     const { theme } = useUnistyles();
     const auth = useAuth();
     const settingsNav = useSettingsNavigation();
-    const { connectTerminal, isLoading: pairing } = useConnectTerminal();
     const [membership, setMembership] = useState<AccountCapabilities | null>(null);
     const [devices, setDevices] = useState<Device[]>([]);
     const [devicesExpanded, setDevicesExpanded] = useState(false);
@@ -69,66 +62,18 @@ export default function AccountSettings({ onNavigate: _onNavigate }: { onNavigat
             serverUrl={getServerUrl()}
         />
         <DingtalkAccountGroup enabled={membership?.capabilities.dingtalkLogin === true} />
-        {membership?.capabilities.dingtalkLogin === true && <MultiAccessShortcut testID="account-multi-access" />}
         <OidcAccountGroup enabled={membership?.capabilities.oidcLogin === true} />
         {membership && (
-            <ItemGroup title={t('lmc.account.sharingSection')}>
+            <ItemGroup>
                 <Item
                     title={t('lmc.account.mySharing')}
                     subtitle={t('lmc.account.mySharingSubtitle')}
                     icon={<SettingsRowIcon name="share-social-outline" />}
                     onPress={() => (settingsNav ? settingsNav.openResourceSharingList() : openResourceSharingList())}
                 />
-                {membership.account.role === 'admin' && (
-                    <Item
-                        title={t('lmc.account.members')}
-                        subtitle={t('lmc.account.membersSubtitle')}
-                        icon={<SettingsRowIcon name="people-outline" tone="accent" />}
-                        onPress={() => (settingsNav ? settingsNav.openMembers() : openMembers())}
-                    />
-                )}
-                {membership.account.role === 'admin' && (
-                    <Item
-                        title={t('dingtalk.admin.entry')}
-                        subtitle={membership.capabilities.dingtalkLogin ? t('dingtalk.admin.entryOn') : t('dingtalk.admin.entryOff')}
-                        icon={<SettingsRowIcon name="chatbubbles-outline" tone={membership.capabilities.dingtalkLogin ? 'success' : 'neutral'} />}
-                        onPress={() => (settingsNav
-                            ? settingsNav.pushSubpage({ key: 'dingtalk-admin', title: t('dingtalk.admin.title'), render: () => <DingtalkAdminPanel /> })
-                            // Standalone dialog only outside embedded settings; loaded on demand.
-                            : void import('@/components/lmc/dingtalk/openDingtalkAdmin').then((m) => m.openDingtalkAdmin()))}
-                    />
-                )}
-                {membership.account.role === 'admin' && (
-                    <Item
-                        title={currentOidcCopy().admin.entry}
-                        subtitle={membership.capabilities.oidcLogin ? currentOidcCopy().admin.entryOn : currentOidcCopy().admin.entryOff}
-                        icon={<SettingsRowIcon name="shield-checkmark-outline" tone={membership.capabilities.oidcLogin ? 'success' : 'neutral'} />}
-                        onPress={() => (settingsNav
-                            ? settingsNav.pushSubpage({ key: 'oidc-admin', title: currentOidcCopy().admin.title, render: () => <OidcAdminPanel /> })
-                            // Standalone dialog only outside embedded settings; loaded on demand.
-                            : void import('@/components/lmc/oidc/openOidcAdmin').then((m) => m.openOidcAdmin()))}
-                    />
-                )}
             </ItemGroup>
         )}
         <ItemGroup title={t('lmc.account.selfHosted')} footer={error || t('lmc.account.selfHostedFooter')}>
-            <Item
-                title={t('lmc.account.connectDevice')}
-                subtitle={t('lmc.account.connectDeviceHint')}
-                icon={<SettingsRowIcon name="add-circle-outline" tone="accent" />}
-                onPress={connectTerminal}
-                loading={pairing}
-            />
-            <Item
-                title={t('lmc.account.quickConnectTitle')}
-                subtitle={`yulor connect ${getServerUrl()}`}
-                icon={<SettingsRowIcon name="terminal-outline" />}
-                onPress={async () => {
-                    const cmd = `yulor connect ${getServerUrl()}`;
-                    await Clipboard.setStringAsync(cmd);
-                    Modal.alert(t('common.copied'), t('lmc.account.quickConnectCopied', { command: cmd }));
-                }}
-            />
             <Item
                 title={t('lmc.account.deviceAccess', { count: devices.length })}
                 subtitle={t('lmc.account.deviceAccessFooter')}

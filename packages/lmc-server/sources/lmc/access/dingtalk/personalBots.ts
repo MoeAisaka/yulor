@@ -32,7 +32,9 @@ import {
     BOT_EFFORTS,
     BOT_ENGINES,
     BOT_GROUP_ID_RE,
+    BOT_GROUP_NAME_MAX,
     CORP_ID_RE,
+    cleanBotGroupName,
     openDingtalkSecret,
     sealDingtalkSecret,
     type DingtalkBotEffort,
@@ -77,8 +79,12 @@ export type PersonalDingtalkBotView = {
     allowGroup: boolean;
     /** ADMIN-ONLY editable, max 50, default [] */
     allowedGroupIds: string[];
+    /** ADMIN-ONLY editable / auto-learned display names keyed by conversationId. */
+    allowedGroupNames: Record<string, string>;
     updatedAt: number | null;
 };
+
+const FORBIDDEN_GROUP_NAME_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const StoredBotSchema = z.object({
     enabled: z.boolean(),
@@ -96,6 +102,7 @@ const StoredBotSchema = z.object({
     sessionTtlHours: z.number().int().min(1).max(168),
     allowGroup: z.boolean(),
     allowedGroupIds: z.array(z.string().regex(BOT_GROUP_ID_RE)).max(PERSONAL_BOT_MAX_ALLOWED_GROUPS),
+    allowedGroupNames: z.record(z.string().regex(BOT_GROUP_ID_RE), z.string().min(1).max(BOT_GROUP_NAME_MAX)).optional().catch(undefined),
     updatedAt: z.number().int().nullable(),
     updatedBy: z.string().max(191).nullable(),
 }).strict();
@@ -124,6 +131,10 @@ const emptyBot = (): StoredBot => ({
 const GroupFieldsShape = {
     allowGroup: z.boolean().optional(),
     allowedGroupIds: z.array(z.string().trim().regex(BOT_GROUP_ID_RE)).max(PERSONAL_BOT_MAX_ALLOWED_GROUPS).optional(),
+    allowedGroupNames: z.record(
+        z.string().trim().regex(BOT_GROUP_ID_RE),
+        z.string().max(BOT_GROUP_NAME_MAX * 2).nullable(),
+    ).refine((obj) => Object.keys(obj).length <= PERSONAL_BOT_MAX_ALLOWED_GROUPS, 'too many group names').optional(),
 };
 
 /** What `PUT /v1/lmc/dingtalk/personal-bot/config` accepts; the two group fields are admin-only (checked by the route). */
@@ -149,7 +160,7 @@ export const PersonalBotGroupsPatchSchema = z.object(GroupFieldsShape).strict();
 export type PersonalBotGroupsPatch = z.infer<typeof PersonalBotGroupsPatchSchema>;
 
 /** The group fields a member may never send, even with an unchanged value. */
-export const PERSONAL_BOT_ADMIN_ONLY_FIELDS = ['allowGroup', 'allowedGroupIds'] as const;
+export const PERSONAL_BOT_ADMIN_ONLY_FIELDS = ['allowGroup', 'allowedGroupIds', 'allowedGroupNames'] as const;
 
 export class PersonalBotConfigError extends Error {
     constructor(readonly code: 'incomplete_config') {
@@ -208,6 +219,18 @@ function requireAccountId(accountId: string): void {
     if (!SAFE_ACCOUNT_ID.test(accountId)) throw new AccessError(400, 'invalid_account', '账号 ID 无效');
 }
 
+function sanitizeGroupNames(raw: Record<string, string> | undefined, allowedGroupIds: readonly string[]): Record<string, string> {
+    if (!raw) return {};
+    const allowed = new Set(allowedGroupIds);
+    const out: Record<string, string> = {};
+    for (const [id, name] of Object.entries(raw)) {
+        if (FORBIDDEN_GROUP_NAME_KEYS.has(id) || !allowed.has(id)) continue;
+        const clean = cleanBotGroupName(name);
+        if (clean) out[id] = clean;
+    }
+    return out;
+}
+
 function viewOf(accountId: string, stored: StoredBot, permitted: boolean): PersonalDingtalkBotView {
     const configured = stored.appSecretSealed !== null;
     return {
@@ -227,6 +250,7 @@ function viewOf(accountId: string, stored: StoredBot, permitted: boolean): Perso
         sessionTtlHours: stored.sessionTtlHours,
         allowGroup: stored.allowGroup,
         allowedGroupIds: [...stored.allowedGroupIds],
+        allowedGroupNames: sanitizeGroupNames(stored.allowedGroupNames, stored.allowedGroupIds),
         updatedAt: stored.updatedAt,
     };
 }
@@ -275,6 +299,33 @@ export const personalBotStore = {
                 // Conversation ids are not secrets, but the audit row only needs the size.
                 changes.allowedGroupIds = groups.length;
             }
+        }
+        const beforeNames = sanitizeGroupNames(before.allowedGroupNames, before.allowedGroupIds);
+        const allowedSet = new Set(next.allowedGroupIds);
+        const mergedNames: Record<string, string> = {};
+        for (const [id, name] of Object.entries(beforeNames)) {
+            if (allowedSet.has(id)) mergedNames[id] = name;
+        }
+        if (patch.allowedGroupNames !== undefined) {
+            for (const [rawId, rawName] of Object.entries(patch.allowedGroupNames)) {
+                const id = rawId.trim();
+                if (FORBIDDEN_GROUP_NAME_KEYS.has(id) || !allowedSet.has(id)) continue;
+                const clean = cleanBotGroupName(rawName);
+                if (clean) mergedNames[id] = clean;
+                else delete mergedNames[id];
+            }
+        }
+        const namesChanged = Object.keys(mergedNames).length !== Object.keys(beforeNames).length
+            || Object.entries(mergedNames).some(([k, v]) => beforeNames[k] !== v);
+        if (namesChanged) {
+            if (Object.keys(mergedNames).length > 0) {
+                next.allowedGroupNames = mergedNames;
+            } else {
+                delete next.allowedGroupNames;
+            }
+            changes.allowedGroupNames = Object.keys(mergedNames).length;
+        } else if (Object.keys(mergedNames).length === 0) {
+            delete next.allowedGroupNames;
         }
         if (patch.appSecret !== undefined) {
             next.appSecretSealed = sealDingtalkSecret(patch.appSecret, personalBotSecretAad(accountId));
@@ -325,10 +376,12 @@ export const personalBotStore = {
             credentials,
             syncIntervalMinutes: 0,
             autoProvisionPending: false,
+            autoApproveByDepartment: false,
             botEnabled: stored.enabled,
             botActive: active,
             botAllowGroup: stored.allowGroup,
             botAllowedGroups: [...stored.allowedGroupIds],
+            botAllowedGroupNames: sanitizeGroupNames(stored.allowedGroupNames, stored.allowedGroupIds),
             botCardTemplateId: stored.cardTemplateId,
             botControlCardTemplateId: stored.controlCardTemplateId,
             botCardContentKey: stored.cardContentKey,
@@ -342,6 +395,23 @@ export const personalBotStore = {
     },
     sessionTtlMs(accountId: string): number {
         return (readAll()[accountId]?.sessionTtlHours ?? PERSONAL_BOT_DEFAULTS.sessionTtlHours) * 3_600_000;
+    },
+    /** Passive capture of an allowlisted group's title for this account's personal robot. */
+    rememberAllowedGroupName(accountId: string, conversationId: string, rawTitle: string | null | undefined): boolean {
+        if (!SAFE_ACCOUNT_ID.test(accountId) || FORBIDDEN_GROUP_NAME_KEYS.has(conversationId) || !BOT_GROUP_ID_RE.test(conversationId)) return false;
+        const title = cleanBotGroupName(rawTitle);
+        if (!title) return false;
+        const all = readAll();
+        const before = all[accountId];
+        if (!before || !before.allowedGroupIds.includes(conversationId)) return false;
+        const existing = sanitizeGroupNames(before.allowedGroupNames, before.allowedGroupIds);
+        if (existing[conversationId] === title) return false;
+        const next: StoredBot = {
+            ...before,
+            allowedGroupNames: { ...existing, [conversationId]: title },
+        };
+        writeAll({ ...all, [accountId]: next });
+        return true;
     },
 };
 
@@ -416,6 +486,9 @@ export function createPersonalBotManager(deps: {
             // A stable, id-free prefix: the session file never shows which account a key belongs to beyond the key itself.
             sessionKeyPrefix: `personal:${createHash('sha256').update(accountId).digest('hex').slice(0, 16)}:`,
             sessionTtlMs: () => personalBotStore.sessionTtlMs(accountId),
+            onGroupTitleSeen: (conversationId, title) => {
+                personalBotStore.rememberAllowedGroupName(accountId, conversationId, title);
+            },
             ...(deps.createStream ? { createStream: deps.createStream } : {}),
             ...(deps.timers ? { timers: deps.timers } : {}),
             ...(deps.now ? { now: deps.now } : {}),

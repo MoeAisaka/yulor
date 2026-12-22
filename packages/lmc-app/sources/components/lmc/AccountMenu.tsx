@@ -17,7 +17,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { openLmcSettings, type LmcSettingsSection } from './settings/LmcSettingsDialog';
-import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { t } from '@/text';
 import { ExternalQuotaPanel } from './ExternalQuotaPanel';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -268,13 +268,10 @@ export function AccountMenu({
                 {canOpenDashboard && (
                     <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
                 )}
-                {currentAccount.isAdmin === true && (
-                    <AccountMenuItem icon="people-outline" label={t('lmc.account.members')} onPress={open('members')} />
-                )}
                 {canOpenLeaderboard && (
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
-                <AccountMenuItem icon="book-outline" label={isChineseLanguage(getCurrentLanguage()) ? 'Yulor Wiki · 使用指南' : 'Yulor Wiki & Guide'} onPress={go(() => openWiki())} />
+                <AccountMenuItem icon="book-outline" label="Yulor Wiki" onPress={go(() => openWiki())} />
                 <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />

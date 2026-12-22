@@ -16,6 +16,9 @@ import { formatRoleApplyResult, getRoleProfileCopy, type RoleProfileCopy } from 
 import { summarizeOnboardingPolicyBadges } from './MemberPolicyFields';
 import { RoleProfileApplyModal } from './RoleProfileApplyModal';
 import { RoleProfileBadge } from './RoleProfileBadge';
+import { roleDepartmentCopy } from './RoleDepartmentPicker';
+import { ROLE_PROFILE_PRESET_IDS, rolePresetCopy, type RoleProfilePresetId } from './roleProfilePresets';
+import { dingtalkDepartments } from '@/sync/apiDingtalk';
 import { RoleProfileEditorModal } from './RoleProfileEditorModal';
 import { RoleProfileFromMemberModal } from './RoleProfileFromMemberModal';
 import { FloatingBlurShell } from './settings/MarketplaceDialogShell';
@@ -30,7 +33,7 @@ export function summarizeRoleProfileBadges(profile: RoleProfile, copy: RoleProfi
 }
 
 type Open =
-    | { kind: 'edit'; profile: RoleProfile | null }
+    | { kind: 'edit'; profile: RoleProfile | null; preset?: RoleProfilePresetId }
     | { kind: 'apply'; profile: RoleProfile }
     | { kind: 'delete'; profile: RoleProfile }
     | { kind: 'fromMember' }
@@ -65,6 +68,18 @@ export function RoleProfilesPanel({
     const [notice, setNotice] = React.useState('');
     const [error, setError] = React.useState('');
     const working = React.useRef(false);
+    const presetCopy = rolePresetCopy(language);
+    const departmentCopy = roleDepartmentCopy(language);
+    const [departmentPaths, setDepartmentPaths] = React.useState<Record<string, string>>({});
+    const anyBound = dingtalkEnabled && profiles.some((item) => (item.departmentIds?.length ?? 0) > 0);
+    React.useEffect(() => {
+        if (!anyBound) return;
+        let alive = true;
+        void dingtalkDepartments()
+            .then((res) => { if (alive) setDepartmentPaths(Object.fromEntries(res.departments.map((row) => [row.deptId, row.path || row.name]))); })
+            .catch(() => { /* the badges fall back to the department ids */ });
+        return () => { alive = false; };
+    }, [anyBound]);
 
     const run = async (key: string, work: () => Promise<string>) => {
         if (working.current) return;
@@ -96,6 +111,22 @@ export function RoleProfilesPanel({
                 <SettingsButton testID="role-create" size="sm" variant="primary" icon="add" label={copy.create} onPress={() => start({ kind: 'edit', profile: null })} />
                 <SettingsButton testID="role-from-member-open" size="sm" icon="copy-outline" label={copy.fromMember} onPress={() => start({ kind: 'fromMember' })} />
             </View>
+            <View testID="role-presets" style={{ gap: 6 }}>
+                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{presetCopy.title}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {ROLE_PROFILE_PRESET_IDS.map((id) => (
+                        <SettingsButton
+                            key={id}
+                            testID={`role-preset-${id}`}
+                            size="sm"
+                            variant="ghost"
+                            icon="sparkles-outline"
+                            label={presetCopy.presets[id].name}
+                            onPress={() => start({ kind: 'edit', profile: null, preset: id })}
+                        />
+                    ))}
+                </View>
+            </View>
             {error ? <SettingsBanner testID="role-profiles-error" tone="danger" icon="alert-circle-outline" message={error} /> : null}
             {notice ? <SettingsBanner testID="role-profiles-notice" tone="success" icon="checkmark-circle-outline" message={notice} /> : null}
             {profiles.length === 0 ? (
@@ -115,6 +146,13 @@ export function RoleProfilesPanel({
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         {summarizeRoleProfileBadges(profile, copy, zh).map((badge) => <SettingsBadge key={badge} label={badge} tone="neutral" />)}
                     </View>
+                    {(profile.departmentIds?.length ?? 0) > 0 ? (
+                        <View testID={`role-departments-${profile.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {profile.departmentIds!.map((id) => (
+                                <SettingsBadge key={id} label={departmentPaths[id] ?? departmentCopy.unknown(id)} tone="accent" icon="git-network-outline" />
+                            ))}
+                        </View>
+                    ) : null}
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                         <SettingsButton testID={`role-apply-open-${profile.id}`} size="sm" variant="primary" icon="people-outline" label={copy.apply} disabled={busy !== ''} onPress={() => start({ kind: 'apply', profile })} />
                         <SettingsButton
@@ -148,6 +186,8 @@ export function RoleProfilesPanel({
                     machineRoles={machineRoles}
                     availableExtensions={availableExtensions}
                     dingtalkEnabled={dingtalkEnabled}
+                    profiles={profiles}
+                    preset={open.preset}
                     onClose={() => setOpen(null)}
                     onSaved={(saved, syncResult) => {
                         const message = open.profile ? copy.saved(saved.name) : copy.created(saved.name);

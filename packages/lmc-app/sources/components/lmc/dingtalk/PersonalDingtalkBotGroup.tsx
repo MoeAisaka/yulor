@@ -24,7 +24,7 @@ import {
     type DingtalkBotStatus,
     type PersonalDingtalkBotView,
 } from '@/sync/apiDingtalk';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { DEFAULT_CARD_CONTENT_KEY } from './dingtalkBotForm';
 import { Field, useFieldInputStyle } from './DingtalkField';
 import {
@@ -41,6 +41,9 @@ import { personalBotStateBadge } from './personalBotStatus';
 import { useDingtalkMe } from './useDingtalkMe';
 import { DingtalkBotModelPicker, isOtherEngineModel, useBotModelGroups } from './DingtalkBotModelPicker';
 import { effortDisplayName } from '@/components/modelModeOptions';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
+import { botCardSummary, botRouteSummary, BotSummaryRow } from './BotSummaryRow';
+import { GroupChips } from './GroupChips';
 
 type Feedback = { tone: 'danger' | 'success'; text: string };
 
@@ -65,6 +68,8 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
     const [robotError, setRobotError] = React.useState('');
     const [feedback, setFeedback] = React.useState<Feedback | null>(null);
     const [hidden, setHidden] = React.useState(false);
+    // Open while there are no credentials to fill in; decided once, so saving them does not close it.
+    const [formOpen, setFormOpen] = React.useState(false);
 
     const readStatus = React.useCallback(async (request: () => Promise<{ status: DingtalkBotStatus }>) => {
         setStatus((await request()).status ?? null);
@@ -78,6 +83,7 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                 if (!alive) return;
                 setConfig(res.config);
                 setForm(personalBotFormFromConfig(res.config));
+                setFormOpen(!(res.config.appKey && res.config.appSecret.configured));
                 if (res.config.active) void personalBotStatus().then((s) => { if (alive) setStatus(s.status ?? null); }).catch(() => {});
             })
             // Servers without personal robots (404) and accounts without the permission (403) show nothing.
@@ -247,6 +253,23 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                 rightElement={<SettingsBadge testID="personal-bot-groups-readonly" label={t('orgAccess.personalBot.groupsManagedByAdmin')} tone="neutral" icon="lock-closed" />}
                 showChevron={false}
             />
+            {config.allowGroup && (config.allowedGroupIds?.length ?? 0) > 0 && (
+                <View testID="personal-bot-groups" style={{ paddingHorizontal: 16, paddingVertical: 10 }}>
+                    <GroupChips ids={config.allowedGroupIds} names={config.allowedGroupNames} testIDPrefix="personal-bot" />
+                </View>
+            )}
+            <BotSummaryRow
+                testID="personal-bot-settings-toggle"
+                title={isChineseLanguage(getCurrentLanguage()) ? '凭据、回复与限制' : 'Credentials, replies and limits'}
+                summary={[
+                    botRouteSummary({ engine: config.defaultEngine, model: config.defaultModel, effort: config.defaultEffort }, modelGroups),
+                    botCardSummary(config.cardTemplateId),
+                ].join(' · ')}
+                expanded={formOpen}
+                onToggle={() => setFormOpen((open) => !open)}
+                showDivider={formOpen}
+            />
+            <SmoothCollapsible expanded={formOpen} unmountWhenCollapsed>
             <View style={{ padding: 16 }}>
                 <SettingsCard style={{ gap: 14 }}>
                     <Text style={{ ...uiSettingsFont.section, color: tokens.theme.colors.textSecondary }}>{t('orgAccess.personalBot.credentials')}</Text>
@@ -377,6 +400,7 @@ export function PersonalDingtalkBotGroup({ enabled, role }: { enabled: boolean; 
                     </View>
                 </SettingsCard>
             </View>
+            </SmoothCollapsible>
         </ItemGroup>
     );
 }

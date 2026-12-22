@@ -124,7 +124,7 @@ export const LazyMachineDialog = lazyPane(loaders.machine);
 
 /** A section and the pages one press further in, so the next step is ready too. */
 const SECTION_PANES: Record<string, Array<keyof typeof loaders>> = {
-    access: ['access', 'lanSsh'],
+    access: ['access'],
     marketplace: ['marketplace'],
     members: ['members', 'sharingList'],
     devices: ['devices', 'lanSsh', 'machine'],

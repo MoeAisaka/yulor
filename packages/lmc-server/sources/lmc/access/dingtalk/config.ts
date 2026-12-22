@@ -30,7 +30,38 @@ export const BOT_GROUP_ID_RE = /^[A-Za-z0-9_+=/.-]{4,128}$/;
 export const BOT_CARD_TEMPLATE_RE = /^[A-Za-z0-9._-]{4,128}$/;
 export const BOT_CARD_CONTENT_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 export const BOT_MAX_ALLOWED_GROUPS = 100;
+export const BOT_GROUP_NAME_MAX = 64;
 export const BOT_ENGINES = ['agy', 'claude', 'codex'] as const;
+
+const FORBIDDEN_GROUP_NAME_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function cleanBotGroupName(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw
+        .replace(/[\u0000-\u001f\u007f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    if (!cleaned) return null;
+    if (cleaned.length <= BOT_GROUP_NAME_MAX) return cleaned;
+    // Cap strictly in UTF-16 code units (matching StoredGroupNamesSchema `.max(64)`)
+    // without splitting a surrogate pair.
+    let out = '';
+    for (const ch of Array.from(cleaned)) {
+        if (out.length + ch.length > BOT_GROUP_NAME_MAX) break;
+        out += ch;
+    }
+    return out.trim() || null;
+}
+
+const StoredGroupNamesSchema = z.record(
+    z.string().regex(BOT_GROUP_ID_RE),
+    z.string().min(1).max(BOT_GROUP_NAME_MAX),
+).refine((obj) => Object.keys(obj).length <= BOT_MAX_ALLOWED_GROUPS, 'too many group names');
+
+const PatchGroupNamesSchema = z.record(
+    z.string().trim().regex(BOT_GROUP_ID_RE),
+    z.string().max(BOT_GROUP_NAME_MAX * 2).nullable(),
+).refine((obj) => Object.keys(obj).length <= BOT_MAX_ALLOWED_GROUPS, 'too many group names');
 export type DingtalkBotEngine = (typeof BOT_ENGINES)[number];
 export const BOT_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type DingtalkBotEffort = (typeof BOT_EFFORTS)[number];
@@ -59,10 +90,13 @@ const StoredSchema = z.object({
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable(),
     /** Unbound employees who scan in get a zero-permission account awaiting admin approval. */
     autoProvisionPending: z.boolean().optional(),
+    /** When true (manual approval switched off), verified DingTalk employees whose department matches a Role Profile auto-activate on first sign-in. */
+    autoApproveByDepartment: z.boolean().optional(),
     // Robot settings: every field is optional so files written before the robot existed keep loading.
     botEnabled: z.boolean().optional(),
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botAllowedGroupNames: StoredGroupNamesSchema.optional().catch({}),
     botCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botControlCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botCardContentKey: z.string().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
@@ -89,6 +123,7 @@ const EMPTY: Stored = {
     botEnabled: BOT_DEFAULTS.botEnabled,
     botAllowGroup: BOT_DEFAULTS.botAllowGroup,
     botAllowedGroups: [],
+    botAllowedGroupNames: {},
     botCardTemplateId: BOT_DEFAULTS.botCardTemplateId,
     botControlCardTemplateId: BOT_DEFAULTS.botControlCardTemplateId,
     botCardContentKey: BOT_DEFAULTS.botCardContentKey,
@@ -111,9 +146,11 @@ export const DingtalkConfigPatchSchema = z.object({
     clearAppSecret: z.literal(true).optional(),
     syncIntervalMinutes: z.number().int().min(MIN_SYNC_MINUTES).max(MAX_SYNC_MINUTES).nullable().optional(),
     autoProvisionPending: z.boolean().optional(),
+    autoApproveByDepartment: z.boolean().optional(),
     botEnabled: z.boolean().optional(),
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().trim().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botAllowedGroupNames: PatchGroupNamesSchema.optional(),
     botCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botControlCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botCardContentKey: z.string().trim().regex(BOT_CARD_CONTENT_KEY_RE).optional(),
@@ -133,6 +170,7 @@ export type DingtalkBotSettings = {
     botActive: boolean;
     botAllowGroup: boolean;
     botAllowedGroups: string[];
+    botAllowedGroupNames: Record<string, string>;
     botCardTemplateId: string | null;
     botControlCardTemplateId: string | null;
     botCardContentKey: string;
@@ -151,6 +189,7 @@ export type DingtalkRuntime = {
     credentials: { appKey: string; appSecret: string; corpId: string } | null;
     syncIntervalMinutes: number;
     autoProvisionPending: boolean;
+    autoApproveByDepartment: boolean;
 } & DingtalkBotSettings;
 
 /** Admin view: never contains the secret. */
@@ -166,6 +205,7 @@ export type DingtalkConfigView = {
     syncIntervalMinutes: number;
     syncIntervalSource: 'stored' | 'env' | 'default';
     autoProvisionPending: boolean;
+    autoApproveByDepartment: boolean;
     multiAccountEnabled: boolean;
     updatedAt: number | null;
 } & DingtalkBotSettings;
@@ -290,13 +330,30 @@ function syncMinutes(stored: Stored): { value: number; source: 'stored' | 'env' 
     return env ? { value: env, source: 'env' } : { value: DEFAULT_SYNC_MINUTES, source: 'default' };
 }
 
+function sanitizeStoredGroupNames(
+    raw: Record<string, string> | undefined,
+    allowedGroups: readonly string[],
+): Record<string, string> {
+    if (!raw) return {};
+    const allowed = new Set(allowedGroups);
+    const out: Record<string, string> = {};
+    for (const [id, name] of Object.entries(raw)) {
+        if (FORBIDDEN_GROUP_NAME_KEYS.has(id) || !allowed.has(id)) continue;
+        const clean = cleanBotGroupName(name);
+        if (clean) out[id] = clean;
+    }
+    return out;
+}
+
 function botSettings(stored: Stored, active: boolean): DingtalkBotSettings {
     const botEnabled = stored.botEnabled === true;
+    const botAllowedGroups = [...(stored.botAllowedGroups ?? [])];
     return {
         botEnabled,
         botActive: active && botEnabled,
         botAllowGroup: stored.botAllowGroup === true,
-        botAllowedGroups: [...(stored.botAllowedGroups ?? [])],
+        botAllowedGroups,
+        botAllowedGroupNames: sanitizeStoredGroupNames(stored.botAllowedGroupNames, botAllowedGroups),
         botCardTemplateId: stored.botCardTemplateId ?? BOT_DEFAULTS.botCardTemplateId,
         botControlCardTemplateId: stored.botControlCardTemplateId ?? BOT_DEFAULTS.botControlCardTemplateId,
         botCardContentKey: stored.botCardContentKey ?? BOT_DEFAULTS.botCardContentKey,
@@ -342,6 +399,7 @@ export function resolveDingtalkRuntime(): DingtalkRuntime {
         credentials,
         syncIntervalMinutes: syncMinutes(stored).value,
         autoProvisionPending: stored.autoProvisionPending === true,
+        autoApproveByDepartment: stored.autoApproveByDepartment === true,
         ...botSettings(stored, active),
     };
 }
@@ -367,6 +425,7 @@ export function dingtalkConfigView(): DingtalkConfigView {
         syncIntervalMinutes: interval.value,
         syncIntervalSource: interval.source,
         autoProvisionPending: stored.autoProvisionPending === true,
+        autoApproveByDepartment: stored.autoApproveByDepartment === true,
         multiAccountEnabled: multiAccountEnabled(),
         updatedAt: stored.updatedAt,
         ...botSettings(stored, active),
@@ -393,8 +452,11 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
     if (patch.autoProvisionPending !== undefined && patch.autoProvisionPending !== (before.autoProvisionPending === true)) {
         next.autoProvisionPending = patch.autoProvisionPending; changes.autoProvisionPending = patch.autoProvisionPending;
     }
+    if (patch.autoApproveByDepartment !== undefined && patch.autoApproveByDepartment !== (before.autoApproveByDepartment === true)) {
+        next.autoApproveByDepartment = patch.autoApproveByDepartment; changes.autoApproveByDepartment = patch.autoApproveByDepartment;
+    }
     const beforeBot = botSettings(before, false);
-    const setBot = <K extends keyof Omit<DingtalkBotSettings, 'botActive' | 'botAllowedGroups'>>(key: K, value: DingtalkBotSettings[K] | undefined) => {
+    const setBot = <K extends keyof Omit<DingtalkBotSettings, 'botActive' | 'botAllowedGroups' | 'botAllowedGroupNames'>>(key: K, value: DingtalkBotSettings[K] | undefined) => {
         if (value === undefined || value === beforeBot[key]) return;
         (next as Record<string, unknown>)[key] = value;
         changes[key] = value;
@@ -419,6 +481,27 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
             changes.botAllowedGroups = groups.length;
         }
     }
+    const effectiveGroups = next.botAllowedGroups ?? beforeBot.botAllowedGroups;
+    const allowedSet = new Set(effectiveGroups);
+    const mergedNames: Record<string, string> = { ...beforeBot.botAllowedGroupNames };
+    for (const id of Object.keys(mergedNames)) {
+        if (!allowedSet.has(id)) delete mergedNames[id];
+    }
+    if (patch.botAllowedGroupNames !== undefined) {
+        for (const [rawId, rawName] of Object.entries(patch.botAllowedGroupNames)) {
+            const id = rawId.trim();
+            if (FORBIDDEN_GROUP_NAME_KEYS.has(id) || !allowedSet.has(id)) continue;
+            const clean = cleanBotGroupName(rawName);
+            if (clean) mergedNames[id] = clean;
+            else delete mergedNames[id];
+        }
+    }
+    const namesChanged = Object.keys(mergedNames).length !== Object.keys(beforeBot.botAllowedGroupNames).length
+        || Object.entries(mergedNames).some(([k, v]) => beforeBot.botAllowedGroupNames[k] !== v);
+    if (namesChanged) {
+        next.botAllowedGroupNames = mergedNames;
+        changes.botAllowedGroupNames = Object.keys(mergedNames).length;
+    }
     if (patch.appSecret !== undefined) {
         next.appSecretSealed = sealDingtalkSecret(patch.appSecret);
         next.secretUpdatedAt = now;
@@ -442,6 +525,24 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
         writeStored(next);
     }
     return { view: dingtalkConfigView(), changes };
+}
+
+/** Best-effort passive capture of an allowlisted group's title from live DingTalk traffic. */
+export function rememberDingtalkAllowedGroupName(conversationId: string, rawTitle: string | null | undefined): boolean {
+    if (FORBIDDEN_GROUP_NAME_KEYS.has(conversationId) || !BOT_GROUP_ID_RE.test(conversationId)) return false;
+    const title = cleanBotGroupName(rawTitle);
+    if (!title) return false;
+    const before = readStored();
+    const groups = before.botAllowedGroups ?? [];
+    if (!groups.includes(conversationId)) return false;
+    const existing = sanitizeStoredGroupNames(before.botAllowedGroupNames, groups);
+    if (existing[conversationId] === title) return false;
+    const next: Stored = {
+        ...before,
+        botAllowedGroupNames: { ...existing, [conversationId]: title },
+    };
+    writeStored(next);
+    return true;
 }
 
 /** Tests only. */

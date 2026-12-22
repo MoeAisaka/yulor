@@ -201,7 +201,7 @@ export default function RootLayout() {
             />
             <Stack.Screen
                 name="settings/conversation"
-                options={{ headerTitle: t('lmc.settings.conversation') }}
+                options={{ headerTitle: t('lmc.settings.general') }}
             />
             <Stack.Screen
                 name="settings/appearance"

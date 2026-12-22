@@ -6,7 +6,6 @@ import { ItemList } from '@/components/ItemList';
 import { QRCode } from '@/components/qr';
 import { Text } from '@/components/StyledText';
 import { uiSettingsFont } from '@/components/ui/tokens';
-import { openLanSshGuide } from '@/components/lmc/lazyDialogs';
 import { DingtalkAdminPanel } from '@/components/lmc/dingtalk/DingtalkAdminPanel';
 import { DingtalkCompanyBotPanel } from '@/components/lmc/dingtalk/DingtalkBotSection';
 import { PersonalDingtalkBotGroup } from '@/components/lmc/dingtalk/PersonalDingtalkBotGroup';
@@ -64,7 +63,7 @@ function CompanyBotCard() {
     );
 }
 
-/** Every way into this center from outside the current window: PC browser, phone and DingTalk. */
+/** Every way into this center from outside the current window (PC browser, phone, DingTalk) and how it reaches you. */
 export function MultiAccessPane() {
     const copy = multiAccessCopy();
     const settingsNav = useSettingsNavigation();
@@ -91,20 +90,10 @@ export function MultiAccessPane() {
                         icon={<SettingsRowIcon name="desktop-outline" tone="accent" />}
                         copy={url}
                         showChevron={false}
-                    />
-                </View>
-                <View testID="multi-access-bind-pc">
-                    <Item
-                        title={copy.bindPc}
-                        subtitle={copy.bindPcHint}
-                        subtitleLines={0}
-                        icon={<SettingsRowIcon name="laptop-outline" />}
-                        onPress={() => (settingsNav ? settingsNav.openLanSshGuide() : void openLanSshGuide())}
                         showDivider={false}
                     />
                 </View>
             </ItemGroup>
-            <BrowserNotificationGroup />
 
             <ItemGroup title={copy.mobileTitle}>
                 <View testID="multi-access-mobile-url">
@@ -132,7 +121,16 @@ export function MultiAccessPane() {
                     />
                 </View>
             </ItemGroup>
-            {Platform.OS === 'web' && <WebPushNotificationSection />}
+
+            <ItemGroup
+                title={copy.alertsTitle}
+                footer={[t('localFeatures.sessionNotificationFooter'), ...(Platform.OS === 'web' ? [t('localFeatures.webPushSectionFooter')] : [])].join(' ')}
+            >
+                <View testID="multi-access-alerts">
+                    <BrowserNotificationGroup trailingDivider={Platform.OS === 'web'} />
+                    {Platform.OS === 'web' && <WebPushNotificationSection bare />}
+                </View>
+            </ItemGroup>
 
             {membership && !dingtalk && (
                 <ItemGroup title={copy.dingtalkTitle}>

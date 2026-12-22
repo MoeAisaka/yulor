@@ -18,18 +18,16 @@ import { machineAgentVersion, machineDisplayName } from '@/utils/lmc/deviceEngin
 import { LMC_SETTINGS_SECTIONS, openLmcSettings, type LmcSettingsSection } from '@/components/lmc/settings/LmcSettingsDialog';
 import { useUnistyles } from 'react-native-unistyles';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
-import { VoiceAdminCard } from '@/components/lmc/VoiceAdminCard';
 
 const ROUTES: Record<LmcSettingsSection, string> = {
     general: '/settings/general',
     appearance: '/settings/appearance',
-    conversation: '/settings/conversation',
     // No route of its own: the row below opens the settings dialog, like every other.
     access: '/settings/general',
     devices: '/settings/devices',
     agents: '/settings/agents',
     marketplace: '/settings/marketplace',
-    // Phone has no members route; the admin-only row lives inside the account pane.
+    // Phone has no members route; the row below opens the settings dialog.
     members: '/settings/account',
     account: '/settings/account',
     about: '/settings/about',
@@ -55,9 +53,8 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
     const canManageDevices = currentAccount.canManageDevices;
 
     const subtitles: Record<LmcSettingsSection, string | undefined> = {
-        general: t('lmc.settings.generalSubtitle'),
+        general: isChineseLanguage(getCurrentLanguage()) ? '语言、输入与显示' : 'Language, input and display',
         appearance: t('lmc.settings.appearanceSubtitle'),
-        conversation: t('lmc.settings.conversationSubtitle'),
         access: isChineseLanguage(getCurrentLanguage()) ? '电脑、手机推送与钉钉机器人' : 'Computer, phone push and DingTalk bot',
         devices: !canManageDevices
             ? t('lmc.lanSsh.title')
@@ -92,7 +89,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
             </ItemGroup>
 
             <ItemGroup>
-                {LMC_SETTINGS_SECTIONS.filter((section) => section.key !== 'members').map((section) => (
+                {LMC_SETTINGS_SECTIONS.filter((section) => section.key !== 'members' || currentAccount.isAdmin).map((section) => (
                     <Item
                         key={section.key}
                         title={section.key === 'devices' && !canManageDevices ? t('lmc.devices.section') : section.label}
@@ -124,9 +121,6 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                     />
                 </ItemGroup>
             )}
-
-            {/* Renders nothing unless this account or browser has a voice option to set. */}
-            <VoiceAdminCard />
 
             <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 24 }}>
                 <Text style={{ fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.default() }}>

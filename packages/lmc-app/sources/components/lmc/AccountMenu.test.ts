@@ -189,7 +189,7 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki · 使用指南', '产品反馈', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki', '产品反馈', '能力市场', '设置', '退出登录']);
         // Signed out as far as the sync client knows: no tier request is made.
         expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
@@ -220,9 +220,9 @@ describe('AccountMenu and Settings consolidation', () => {
         const memberLabels = memberMenuTree.root.findAllByType('Text').map((node: any) => node.children.join(''));
         expect(memberLabels).not.toContain('仪表盘');
         expect(memberLabels).toContain('天梯榜');
-        expect(memberLabels).toContain('Yulor Wiki · 使用指南');
-        expect(memberLabels.indexOf('Yulor Wiki · 使用指南')).toBe(memberLabels.indexOf('天梯榜') + 1);
-        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki · 使用指南') + 1);
+        expect(memberLabels).toContain('Yulor Wiki');
+        expect(memberLabels.indexOf('Yulor Wiki')).toBe(memberLabels.indexOf('天梯榜') + 1);
+        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();
@@ -273,9 +273,8 @@ describe('AccountMenu and Settings consolidation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('lifts Members and Permissions into the menu for admins only, right below the usage overview', async () => {
+    it('omits Members and Permissions from the account menu (kept solely in Settings) and preserves symmetrical scrollbar layout', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-        vi.useFakeTimers();
         const labels = (tree: any) => tree.root.findAllByType('Text').map((n: any) => n.children.join(''));
         for (const role of ['admin', 'co_admin', 'member'] as const) {
             mockCurrentAccount.current = { accountId: role, username: role, role, showQuota: false, isAdmin: role === 'admin' };
@@ -286,15 +285,12 @@ describe('AccountMenu and Settings consolidation', () => {
                 tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 }, onClose }));
             });
             const texts = labels(tree);
+            expect(texts).not.toContain('成员与权限');
             if (role !== 'admin') {
-                expect(texts).not.toContain('成员与权限');
                 await act(async () => tree.unmount());
                 continue;
             }
-            const usageIdx = texts.indexOf('仪表盘');
-            const membersIdx = texts.indexOf('成员与权限');
-            expect(usageIdx).toBeGreaterThanOrEqual(0);
-            expect(membersIdx).toBe(usageIdx + 1);
+            expect(texts).toContain('仪表盘');
             const scroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
             const flatScrollStyle = Array.isArray(scroll.props.style) ? Object.assign({}, ...scroll.props.style.filter(Boolean)) : scroll.props.style;
             const flatContentStyle = Array.isArray(scroll.props.contentContainerStyle)
@@ -315,17 +311,9 @@ describe('AccountMenu and Settings consolidation', () => {
             expect(flatContentStyle.paddingLeft).toBe('max(0px, calc(10px - var(--lmc-scrollbar-lane, 0px)))');
             expect(flatContentStyle.paddingRight).toBe(10);
             expect(flatContentStyle.paddingVertical).toBe(0);
-            const row = tree.root.findAllByType('Pressable').find((b: any) =>
-                b.findAllByType('Text').some((n: any) => n.children.join('') === '成员与权限'),
-            );
-            await act(async () => row.props.onPress());
-            expect(onClose).toHaveBeenCalledTimes(1);
-            await act(async () => { vi.runAllTimers(); });
-            expect(openLmcSettings).toHaveBeenCalledWith('members');
             await act(async () => tree.unmount());
         }
         mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
-        vi.useRealTimers();
         vi.unstubAllGlobals();
     });
 
@@ -383,7 +371,7 @@ describe('AccountMenu and Settings consolidation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('renders My Sharing and role-gated Members inside AccountSettings', async () => {
+    it('keeps AccountSettings personal: sharing and sign-out, no administration or device pairing', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ devices: [] }) })));
 
@@ -394,7 +382,7 @@ describe('AccountMenu and Settings consolidation', () => {
         });
         const adminTitles = adminTree.root.findAllByType('Item').map((node: any) => node.props.title);
         expect(adminTitles).toContain('我的共享');
-        expect(adminTitles).toContain('成员与权限');
+        for (const gone of ['成员与权限', 'dingtalk.admin.entry']) expect(adminTitles).not.toContain(gone);
         expect(adminTitles).not.toContain('连接 Claude Code 账号');
         expect(adminTree.root.findAllByProps({ testID: 'account-username-edit' })).toHaveLength(0);
         const adminProfile = adminTree.root.findByType('ProfileSection');
@@ -402,8 +390,6 @@ describe('AccountMenu and Settings consolidation', () => {
 
         await act(async () => adminTree.root.findAllByType('Item').find((n: any) => n.props.title === '我的共享').props.onPress());
         expect(openResourceSharingList).toHaveBeenCalledTimes(1);
-        await act(async () => adminTree.root.findAllByType('Item').find((n: any) => n.props.title === '成员与权限').props.onPress());
-        expect(openMembers).toHaveBeenCalledTimes(1);
         await act(async () => adminTree.unmount());
 
         accountMe.mockResolvedValueOnce({ account: { id: 'm1', username: 'Member', role: 'member', enabled: true, accessVersion: 1 }, capabilities: { version: 1, fileSharing: true, sessionSharing: true, sharedExecution: true } });

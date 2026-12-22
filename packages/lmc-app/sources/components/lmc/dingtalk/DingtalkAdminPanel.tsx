@@ -23,6 +23,8 @@ import {
 } from '@/sync/apiDingtalk';
 import { invalidateAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
+import { listRoleProfiles, type RoleProfile } from '@/sync/apiAccounts';
+import { ManualApprovalRow } from './ManualApprovalRow';
 import { MultiAccessShortcut } from '../settings/MultiAccessPaneShortcut';
 import { Field, useFieldInputStyle } from './DingtalkField';
 
@@ -31,7 +33,11 @@ import { Field, useFieldInputStyle } from './DingtalkField';
  * (secret is write-only), redirect URL to register and a manual membership check.
  * The robot itself is set up under multi-device access.
  */
-export function DingtalkAdminPanel() {
+export function DingtalkAdminPanel({ onConfigChanged, onOpenRoleProfiles }: {
+    /** The view that opened this panel shows some of the same settings. */
+    onConfigChanged?: () => void;
+    onOpenRoleProfiles?: () => void;
+} = {}) {
     const inset = usePaneInset();
     const tokens = useSettingsTokens();
     const input = useFieldInputStyle();
@@ -44,6 +50,7 @@ export function DingtalkAdminPanel() {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [notice, setNotice] = React.useState('');
+    const [profiles, setProfiles] = React.useState<readonly RoleProfile[] | null>(null);
 
     const apply = React.useCallback((next: { config: DingtalkConfig; callbackUrl: string }) => {
         setConfig(next.config);
@@ -57,6 +64,7 @@ export function DingtalkAdminPanel() {
     React.useEffect(() => {
         let active = true;
         void dingtalkConfigGet().then((value) => { if (active) apply(value); }).catch((e) => { if (active) setError((e as Error).message); });
+        void listRoleProfiles().then((value) => { if (active) setProfiles(value?.profiles ?? null); }).catch(() => {});
         return () => { active = false; };
     }, [apply]);
 
@@ -67,6 +75,7 @@ export function DingtalkAdminPanel() {
         try {
             apply(await dingtalkConfigPut(patch));
             invalidateAdminSharingOverview();
+            onConfigChanged?.();
             if (successNotice) setNotice(successNotice);
         } catch (e) {
             setError((e as Error).message);
@@ -171,8 +180,9 @@ export function DingtalkAdminPanel() {
                         onValueChange={(value: boolean) => void save({ autoProvisionPending: value })}
                     />}
                     showChevron={false}
-                    showDivider={false}
+                    showDivider={config.autoApproveByDepartment !== undefined}
                 />
+                <ManualApprovalRow config={config} busy={busy} onSave={(patch) => void save(patch)} profiles={profiles} onOpenRoles={onOpenRoleProfiles} />
             </ItemGroup>
 
             <ItemGroup title={t('dingtalk.admin.credentials')}>

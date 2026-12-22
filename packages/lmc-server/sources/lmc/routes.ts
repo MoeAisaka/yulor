@@ -51,7 +51,7 @@ import {
 } from './orchestrationSpawnRoutes';
 import type { Prisma } from '@/generated/client';
 import { createDingtalkClient, type DingtalkCredentials, type DingtalkClient, type FetchLike } from './access/dingtalk/client';
-import { dingtalkConfigView, resolveDingtalkRuntime, updateDingtalkConfig } from './access/dingtalk/config';
+import { dingtalkConfigView, rememberDingtalkAllowedGroupName, resolveDingtalkRuntime, updateDingtalkConfig } from './access/dingtalk/config';
 import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
@@ -59,7 +59,7 @@ import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { sendProactiveDmMarkdown } from './access/dingtalk/botReply';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
-import { listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, syncAllDingtalkDepartments, syncMemberDepartment } from './access/dingtalk/departments';
+import { createDepartmentSyncCache, listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, resolveDepartmentFromDeptIds, syncAllDingtalkDepartments, syncMemberDepartment, type AccountDepartmentInfo } from './access/dingtalk/departments';
 import { createPersonalBotManager, installPersonalBotManager, personalBotStore, uninstallPersonalBotManager } from './access/dingtalk/personalBots';
 import { resolveDingtalkBotAccess } from './access/memberPolicies';
 import type { AccountRole } from './access/policy';
@@ -991,6 +991,35 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         onSuspended: onAccountSuspended,
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
         onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
+        tryAutoApproveByDepartment: async ({ accountId, corpId, displayName, deptIds, client }) => {
+            const store = prismaDepartmentStore();
+            const deptMap = await resolveAccountDepartments([accountId], store);
+            const primaryDept = deptMap.get(accountId) ?? null;
+            const nonRootDeptIds = Array.from(new Set((deptIds ?? []).filter((id) => id !== '1')));
+            if (nonRootDeptIds.length > 1) {
+                if (!client || nonRootDeptIds.length > 10) {
+                    return { approved: false, reason: 'ambiguous_departments' };
+                }
+                const allDeptInfos: AccountDepartmentInfo[] = [];
+                const cache = createDepartmentSyncCache();
+                for (const deptId of nonRootDeptIds) {
+                    const resolved = await resolveDepartmentFromDeptIds({ client, corpId, deptIds: [deptId], store, cache });
+                    if (!resolved) return { approved: false, reason: 'department_unknown' };
+                    allDeptInfos.push(resolved);
+                }
+                return accountsService.autoApprovePendingMemberByDepartment({
+                    accountId,
+                    deptInfo: primaryDept,
+                    allDeptInfos,
+                    displayName,
+                });
+            }
+            return accountsService.autoApprovePendingMemberByDepartment({
+                accountId,
+                deptInfo: primaryDept,
+                displayName,
+            });
+        },
         syncDepartment: (input) => syncMemberDepartment({ ...input, store: prismaDepartmentStore() }),
         syncDepartmentTree: (input) => syncAllDingtalkDepartments({ ...input, store: prismaDepartmentStore() }),
         botAccess: (accountId: string, role: AccountRole) => resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)),
@@ -1010,6 +1039,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         backend: dingtalkBotBackend,
         fetch: fetch as unknown as FetchLike,
         origin,
+        onGroupTitleSeen: (conversationId, title) => {
+            rememberDingtalkAllowedGroupName(conversationId, title);
+        },
         log: (message: string) => console.log(message),
     });
     const listFeedbackAdminIds = async (): Promise<string[]> => {

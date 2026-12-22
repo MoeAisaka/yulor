@@ -9,6 +9,8 @@ const { openResourceSharingList, clipboardSetString, mockMachines } = vi.hoisted
     mockMachines: { current: [] as any[] },
 }));
 
+// Sign-in settings have their own tests (LoginOnboardingSection).
+vi.mock('./dingtalk/LoginOnboardingSection', () => ({ LoginOnboardingSection: 'LoginOnboardingSection' }));
 vi.mock('react-native', () => ({
     View: 'View',
     ScrollView: 'ScrollView',

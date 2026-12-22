@@ -7,7 +7,6 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import GeneralSettingsScreen from '@/app/(app)/settings/general';
-import ConversationSettingsScreen from '@/app/(app)/settings/conversation';
 import AppearanceSettingsScreen from '@/app/(app)/settings/appearance';
 import AgentsSettingsScreen from '@/app/(app)/settings/agents';
 import AccountSettings from '@/app/(app)/settings/account';
@@ -37,15 +36,18 @@ import {
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export type LmcSettingsSection = 'general' | 'appearance' | 'conversation' | 'access' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
+export type LmcSettingsSection = 'general' | 'appearance' | 'access' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
 
 const accessCopy = (zh: string, en: string) => (isChineseLanguage(getCurrentLanguage()) ? zh : en);
 
 // Resolve labels when read so account language restoration also reaches the tabs.
+/** `conversation` was merged into General; callers that still ask for it land there. */
+export type LmcSettingsSectionRequest = LmcSettingsSection | 'conversation';
+const resolveSection = (section: LmcSettingsSectionRequest): LmcSettingsSection => section === 'conversation' ? 'general' : section;
+
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
-    { key: 'general', get label() { return t('lmc.settings.general'); }, icon: 'settings', get keywords() { return t('lmc.settings.generalKeywords'); } },
+    { key: 'general', get label() { return accessCopy('通用与对话', 'General & Chat'); }, icon: 'settings', get keywords() { return `${t('lmc.settings.generalKeywords')} ${t('lmc.settings.conversationKeywords')}`; } },
     { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'sparkles', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
-    { key: 'conversation', get label() { return t('lmc.settings.conversation'); }, icon: 'message-circle', get keywords() { return t('lmc.settings.conversationKeywords'); } },
     { key: 'access', get label() { return accessCopy('多端访问', 'Multi-Device Access'); }, icon: 'globe', get keywords() { return accessCopy('手机 网页 钉钉 机器人 推送 通知 PWA', 'mobile web DingTalk bot push notifications PWA'); } },
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
@@ -57,7 +59,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
 ];
 
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
-    { key: 'preferences', sections: ['general', 'appearance', 'conversation'] },
+    { key: 'preferences', sections: ['general', 'appearance'] },
     { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
@@ -182,7 +184,7 @@ export function LmcSettingsDialog({
     onSectionChange,
     onClose,
 }: {
-    section?: LmcSettingsSection;
+    section?: LmcSettingsSectionRequest;
     onSectionChange?: (section: LmcSettingsSection) => void;
     onClose?: () => void;
 }) {
@@ -197,7 +199,7 @@ export function LmcSettingsDialog({
     const showSponsor = isChineseLanguage(activeLanguage);
     const { width, height } = useWindowDimensions();
     const insets = useSafeAreaInsets();
-    const [requestedSection, setSection] = React.useState<LmcSettingsSection>(initial);
+    const [requestedSection, setSection] = React.useState<LmcSettingsSection>(resolveSection(initial));
     // Members is admin-only; anyone else (or a not-yet-loaded account) lands on General.
     const section: LmcSettingsSection = requestedSection === 'members' && !currentAccount.isAdmin ? 'general' : requestedSection;
     const isSectionAvailable = (key: LmcSettingsSection) => key !== 'members' || currentAccount.isAdmin === true;
@@ -222,9 +224,10 @@ export function LmcSettingsDialog({
         general: [
             t('settingsLanguage.currentLanguage'),
             t('settingsFeatures.commandPalette'),
-            t('localFeatures.sessionNotificationSection'),
-            t('localFeatures.sessionNotificationTitle'),
-            '通知', '系统通知', '浏览器通知', '完成通知', 'Notification', 'Notifications',
+            t('settingsAppearance.input'), t('settingsAppearance.alwaysShowContextSize'), t('settingsFeatures.enterToSend'),
+            t('settingsAppearance.display'), t('settingsAppearance.groupSessionsByEngine'), t('settingsAppearance.compactToolCalls'),
+            t('settingsFeatures.fileDiffsSidebar'), t('settingsFeatures.groupToolCalls'), t('settingsAppearance.showLineNumbersInToolViews'),
+            t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),
         ],
         access: [
             accessCopy('电脑网页端', 'PC Web'), accessCopy('手机网页端与推送', 'Mobile Web & Push'), accessCopy('钉钉机器人', 'DingTalk Bot'),
@@ -245,14 +248,8 @@ export function LmcSettingsDialog({
             t('personalization.layout'), t('personalization.density'), t('personalization.sidebarWidth'),
             t('personalization.contentWidth'), t('personalization.zen'), t('personalization.reset'),
         ],
-        conversation: [
-            t('settingsAppearance.input'), t('settingsAppearance.alwaysShowContextSize'), t('settingsFeatures.enterToSend'),
-            t('settingsAppearance.display'), t('settingsAppearance.groupSessionsByEngine'), t('settingsAppearance.compactToolCalls'),
-            t('settingsFeatures.fileDiffsSidebar'), t('settingsFeatures.groupToolCalls'), t('settingsAppearance.showLineNumbersInToolViews'),
-            t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),
-        ],
         devices: canManageDevices
-            ? [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH']
+            ? [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH', t('lmc.account.connectDevice'), t('lmc.account.quickConnectTitle'), t('lmc.voice.title'), accessCopy('网络与出口', 'Network & Egress'), accessCopy('平台运维', 'Platform Ops')]
             : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
         marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
@@ -262,8 +259,6 @@ export function LmcSettingsDialog({
             t('lmc.profile.name'),
             t('lmc.profile.changeAvatar'),
             t('lmc.account.mySharing'),
-            ...(currentAccount.isAdmin ? [t('lmc.account.members')] : []),
-            t('lmc.account.connectDevice'),
             t('lmc.menu.signOut'),
         ],
         about: [
@@ -418,7 +413,6 @@ export function LmcSettingsDialog({
 
     const pane = section === 'general' ? <GeneralSettingsScreen />
         : section === 'appearance' ? <AppearanceSettingsScreen onCloseSettings={close} />
-        : section === 'conversation' ? <ConversationSettingsScreen />
         : section === 'access' ? <LazyMultiAccessPane />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
@@ -788,9 +782,9 @@ export function LmcSettingsDialog({
     );
 }
 
-export function openLmcSettings(section: LmcSettingsSection = 'general') {
+export function openLmcSettings(requested: LmcSettingsSectionRequest = 'general') {
     const props = {
-        section,
+        section: resolveSection(requested),
         onSectionChange: (next: LmcSettingsSection) => { props.section = next; },
     };
     Modal.show({ component: LmcSettingsDialog, props, blurBackdrop: true, animateExit: true });

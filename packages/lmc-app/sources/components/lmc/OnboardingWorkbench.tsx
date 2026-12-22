@@ -688,7 +688,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                             <Pressable
                                 testID="onboarding-open-members"
                                 interaction="control"
-                                onPress={() => openLmcSettings('account')}
+                                onPress={() => openLmcSettings('members')}
                                 style={({ pressed }) => ({
                                     flexDirection: 'row',
                                     alignItems: 'center',

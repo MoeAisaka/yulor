@@ -30,6 +30,7 @@ export type RoleProfileDraft = {
     machineActions: Record<string, OnboardingMachineAction[]>;
     syncMachines: boolean;
     extensions: string[];
+    departmentIds: string[];
     botAccess: MemberDingtalkBotAccess;
     promptReviewLevel: PromptReviewLevel;
     allowFastMode: boolean;
@@ -57,6 +58,7 @@ export function createRoleProfileDraft(profile: RoleProfile | null): RoleProfile
         machineActions,
         syncMachines: profile?.syncMachines ?? false,
         extensions: [...(profile?.extensions ?? [])],
+        departmentIds: [...(profile?.departmentIds ?? [])],
         botAccess: normalizeBotAccess(policy?.dingtalkBotAccess),
         promptReviewLevel: policy?.promptReviewLevel ?? 'strict',
         allowFastMode: models?.allowFastMode !== false,
@@ -86,6 +88,9 @@ export function roleProfileInputFromDraft(
 ): RoleProfileInput {
     const botAccess = options.dingtalkEnabled ? draft.botAccess : options.profile?.policy.dingtalkBotAccess;
     const assignable = new Set(options.availableExtensions.map((item) => item.id));
+    const storedDepartments = options.profile?.departmentIds ?? [];
+    const departmentsChanged = draft.departmentIds.length !== storedDepartments.length
+        || draft.departmentIds.some((id) => !storedDepartments.includes(id));
     return {
         name: draft.name.trim(),
         description: draft.description.trim() || null,
@@ -107,5 +112,7 @@ export function roleProfileInputFromDraft(
         syncMachines: draft.syncMachines,
         // The server refuses the whole save over one extension this administrator cannot assign.
         extensions: draft.extensions.filter((id) => assignable.has(id)),
+        // Older servers reject unknown fields, so an untouched binding is not mentioned at all.
+        ...(departmentsChanged ? { departmentIds: [...draft.departmentIds] } : {}),
     };
 }

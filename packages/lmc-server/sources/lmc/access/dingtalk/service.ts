@@ -139,6 +139,19 @@ export function createDingtalkService(deps: {
     /** Best-effort admin notification after a pending account was created. */
     onPendingProvisioned?: (accountId: string) => void;
     /**
+     * When manual approval is switched off (`autoApproveByDepartment: true`), resolves a newly
+     * provisioned DingTalk employee's department against bound Role Profiles and activates them.
+     * Any false/null answer or thrown error fails closed so the account remains pending approval.
+     */
+    tryAutoApproveByDepartment?: (input: {
+        accountId: string;
+        corpId: string;
+        userId: string;
+        displayName: string | null;
+        deptIds?: readonly string[];
+        client?: DingtalkClient;
+    }) => Promise<{ approved: boolean; roleProfileId?: string; roleProfileName?: string; matchedDeptId?: string; reason?: string }>;
+    /**
      * Stores a member's department path (departments.ts in production). Always best effort: a
      * failure or an ambiguous DingTalk answer never fails a sign-in, a bind or a sync run.
      */
@@ -274,6 +287,7 @@ export function createDingtalkService(deps: {
         credentials: DingtalkCredentials,
         identity: DingtalkUserIdentity,
         returnPath: string,
+        autoApproveByDepartment: boolean,
     ): Promise<CallbackResult | null> {
         const fail = (code: CallbackErrorCode): CallbackResult => ({ kind: 'error', code, returnPath });
         const lookup = await client.userIdByUnionId(identity.unionId);
@@ -282,17 +296,57 @@ export function createDingtalkService(deps: {
         const status = await client.memberStatus(lookup.userId, identity.unionId);
         if (status.kind === 'gone') return fail('not_member');
         if (status.kind !== 'active') return fail('status_unknown');
+        const displayName = status.name ?? identity.nick ?? null;
         const created = await deps.repo.provisionPendingMember({
             corpId: credentials.corpId,
             unionId: identity.unionId,
             userId: lookup.userId,
             usernames: pendingUsernameCandidates(lookup.userId, identity.unionId),
-            adminNote: status.name ?? identity.nick ?? null,
+            adminNote: displayName,
             requestedAt: now(),
         });
         if (created.kind === 'identity_taken') return null;
         if (created.kind !== 'created') return fail('status_unknown');
-        syncDepartmentInBackground(client, credentials.corpId, created.accountId, status.deptIds ?? []);
+        if (autoApproveByDepartment && deps.tryAutoApproveByDepartment) {
+            await syncDepartmentSafely(client, credentials.corpId, created.accountId, status.deptIds ?? []);
+            let autoResult: { approved: boolean; roleProfileId?: string; roleProfileName?: string; matchedDeptId?: string; reason?: string } | null = null;
+            try {
+                autoResult = await deps.tryAutoApproveByDepartment({
+                    accountId: created.accountId,
+                    corpId: credentials.corpId,
+                    userId: lookup.userId,
+                    displayName,
+                    deptIds: status.deptIds ?? [],
+                    client,
+                });
+            } catch {
+                log('DingTalk department auto-approval failed; keeping account pending');
+            }
+            if (autoResult?.approved) {
+                await deps.repo.audit({
+                    actorId: 'system',
+                    targetId: created.accountId,
+                    action: 'dingtalk.provision.auto_approved',
+                    after: {
+                        userId: lookup.userId,
+                        username: created.username,
+                        roleProfileId: autoResult.roleProfileId ?? null,
+                        roleProfileName: autoResult.roleProfileName ?? null,
+                        matchedDeptId: autoResult.matchedDeptId ?? null,
+                    },
+                });
+                const token = await deps.repo.issueWebLogin(created.accountId);
+                await deps.repo.audit({
+                    actorId: created.accountId,
+                    targetId: created.accountId,
+                    action: 'dingtalk.login',
+                    after: { pendingApproval: false, autoApprovedByDepartment: true },
+                });
+                return { kind: 'login', accountId: created.accountId, token, returnPath };
+            }
+        } else {
+            syncDepartmentInBackground(client, credentials.corpId, created.accountId, status.deptIds ?? []);
+        }
         await deps.repo.audit({ actorId: 'system', targetId: created.accountId, action: 'dingtalk.provision.pending', after: { userId: lookup.userId, username: created.username } });
         try {
             deps.onPendingProvisioned?.(created.accountId);
@@ -333,7 +387,13 @@ export function createDingtalkService(deps: {
             if (!binding) {
                 // Default (switch off): byte-identical "bind first" answer.
                 if (!active.runtime.autoProvisionPending) return fail('not_bound', returnPath);
-                const provisioned = await provisionPending(client, credentials, identity, returnPath);
+                const provisioned = await provisionPending(
+                    client,
+                    credentials,
+                    identity,
+                    returnPath,
+                    active.runtime.autoApproveByDepartment === true,
+                );
                 if (provisioned) return provisioned;
                 // Someone else's concurrent scan bound this identity first: continue as a bound login.
                 binding = await deps.repo.findBindingByUnionId(identity.unionId);

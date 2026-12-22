@@ -173,8 +173,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '斜杠命令与键盘快捷键', en: 'Slash commands and shortcuts' },
         summary: { zh: '在输入框里键入 `/` 或 `@`，常用操作不用找菜单。', en: 'Type `/` or `@` in the message box to reach common actions without menus.' },
         steps: {
-            zh: ['键入 `/` 列出命令、技能和已启用的工作流，例如 `/compact` 压缩上下文、`/goal` 设定会话目标。', '键入 `@` 按名称引用项目里的文件。', '在会话里按 `Mod+F` 搜索消息、`Mod+P` 打开文件、`Mod+Shift+F` 搜索整个仓库。', '在代码阅读器里按 `Mod+F` 查找、`Mod+G` 跳转到行。', '在「设置 → 常规」启用命令面板后，浏览器里按 `Mod+Alt+K`，桌面应用里按 `Mod+K`。'],
-            en: ['Type `/` for commands, skills and enabled workflows, such as `/compact` to shorten the context or `/goal` to set a goal.', 'Type `@` to mention a project file by name.', 'In a session, `Mod+F` searches messages, `Mod+P` opens a file and `Mod+Shift+F` searches the repository.', 'In the code reader, `Mod+F` finds and `Mod+G` goes to a line.', 'Turn on the command palette in Settings → General, then press `Mod+Alt+K` in a browser or `Mod+K` in the desktop app.'],
+            zh: ['键入 `/` 列出命令、技能和已启用的工作流，例如 `/compact` 压缩上下文、`/goal` 设定会话目标。', '键入 `@` 按名称引用项目里的文件。', '在会话里按 `Mod+F` 搜索消息、`Mod+P` 打开文件、`Mod+Shift+F` 搜索整个仓库。', '在代码阅读器里按 `Mod+F` 查找、`Mod+G` 跳转到行。', '在「设置 → 通用与对话」启用命令面板后，浏览器里按 `Mod+Alt+K`，桌面应用里按 `Mod+K`。'],
+            en: ['Type `/` for commands, skills and enabled workflows, such as `/compact` to shorten the context or `/goal` to set a goal.', 'Type `@` to mention a project file by name.', 'In a session, `Mod+F` searches messages, `Mod+P` opens a file and `Mod+Shift+F` searches the repository.', 'In the code reader, `Mod+F` finds and `Mod+G` goes to a line.', 'Turn on the command palette in Settings → General & Chat, then press `Mod+Alt+K` in a browser or `Mod+K` in the desktop app.'],
         },
     },
     // ── Teamwork & autonomy ──────────────────────────────────────────────────
@@ -374,7 +374,7 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['在成员管理里处理待审批的账号，或邀请新成员。', '分配角色：成员使用，协管员管能力、用量和反馈，管理员管全部。', '进入成员详情，设置可用设备、引擎、模型和思考强度上限。', '成本高的模型可以设为仅执行节点可用。'],
             en: ['Approve waiting accounts or invite people under Members.', 'Members use Yulor, co-admins look after capabilities, usage and feedback, and admins manage everything.', 'Open a member to set devices, engines, models and the highest thinking effort.', 'Costly models can be limited to workers.'],
         },
-        tips: { zh: ['离职或转岗时先停用账号，正在运行的访问会一并失效。', '「同族模型自动升级」默认开启：有新版本时换到同系列新版，不跨档位。要固定版本就关掉。', '同一岗位的权限可以存成「角色配置」：一次套用给多位成员，改完角色再同步给已绑定的人。'], en: ['When someone leaves, disable the account first. Access in progress ends too.', 'Auto-upgrade model families is on by default: sessions move to a newer version of the same tier. Turn it off to pin versions.', 'Save the permissions for a job as a Role Profile: apply it to several members at once, then sync them after you change the role.'] },
+        tips: { zh: ['离职或转岗时先停用账号，正在运行的访问会一并失效。', '「同族模型自动升级」默认开启：有新版本时换到同系列新版，不跨档位。要固定版本就关掉。', '同一岗位的权限可以存成「角色配置」：支持绑定钉钉部门（子部门覆盖父部门），关闭「新注册需人工审批」后新同事扫码即按部门自动开通；未绑定部门或非钉钉注册仍需人工审批。'], en: ['When someone leaves, disable the account first. Access in progress ends too.', 'Auto-upgrade model families is on by default: sessions move to a newer version of the same tier. Turn it off to pin versions.', 'Save job permissions as Role Profiles and bind DingTalk departments (child departments override parents). Turning off Require manual approval lets verified DingTalk sign-ups activate automatically by department while unmapped or non-DingTalk sign-ups still wait for approval.'] },
     },
     {
         id: 'pools', category: 'governance', audience: 'admin_only', icon: 'git-branch-outline', action: 'devices',

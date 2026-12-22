@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { Item } from '@/components/Item';
-import { ItemGroup } from '@/components/ItemGroup';
 import { Switch } from '@/components/Switch';
 import { useSettingMutable } from '@/sync/storage';
 import { getCurrentLanguage, t } from '@/text';
@@ -15,8 +14,8 @@ import {
 } from '@/utils/sessionCompletionNotifications';
 import { SettingsRowIcon } from './settingsPrimitives';
 
-/** Completion notification, sound and the browser's test notification, shared by General and multi-device access. */
-export function BrowserNotificationGroup() {
+/** Rows for the completion notification, its sound and the browser's test notification. */
+export function BrowserNotificationGroup({ trailingDivider = false }: { trailingDivider?: boolean }) {
     const [sessionCompletionNotifications, setSessionCompletionNotifications] = useSettingMutable('sessionCompletionNotifications');
     const [completionSoundEnabled, setCompletionSoundEnabled] = useSettingMutable('completionSoundEnabled');
     const deliveryCopy = getV280CopyA(getCurrentLanguage()).delivery;
@@ -72,10 +71,7 @@ export function BrowserNotificationGroup() {
         && (webPermission === 'default' || webPermission === 'granted');
 
     return (
-        <ItemGroup
-            title={t('localFeatures.sessionNotificationSection')}
-            footer={t('localFeatures.sessionNotificationFooter')}
-        >
+        <>
             <Item
                 title={t('localFeatures.sessionNotificationTitle')}
                 subtitle={notificationSubtitle}
@@ -103,7 +99,7 @@ export function BrowserNotificationGroup() {
                     />
                 }
                 showChevron={false}
-                showDivider={showWebNotificationAction}
+                showDivider={showWebNotificationAction || trailingDivider}
             />
             {showWebNotificationAction && (
                 <Item
@@ -113,9 +109,9 @@ export function BrowserNotificationGroup() {
                     subtitle={testFeedback ?? undefined}
                     icon={<SettingsRowIcon name={webPermission === 'granted' ? 'paper-plane-outline' : 'shield-checkmark-outline'} />}
                     onPress={handleNotificationAction}
-                    showDivider={false}
+                    showDivider={trailingDivider}
                 />
             )}
-        </ItemGroup>
+        </>
     );
 }

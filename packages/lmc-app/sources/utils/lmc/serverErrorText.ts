@@ -16,6 +16,7 @@ const CODE_MESSAGES_EN: Record<string, string> = {
     role_profile_limit_reached: 'The role profile limit has been reached',
     cannot_apply_role_profile_to_admin: 'Role profiles cannot be applied to administrators',
     role_profile_store_corrupt: 'Role profile storage is damaged; nothing was written',
+    role_profile_department_conflict: 'That department is already bound to another role; remove it there first',
     egress_not_found: 'The selected network egress no longer exists',
     binding_drift_blocked: 'Drift guard: the target host’s egress or subscription account differs from its lock',
     account_conflict: 'Account was updated elsewhere; refresh and try again',

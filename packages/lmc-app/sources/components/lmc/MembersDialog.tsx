@@ -98,6 +98,7 @@ import { getMemberApprovalCopy } from '@/utils/lmc/memberApprovalCopy';
 import { getRoleProfileCopy } from '@/utils/lmc/roleProfileCopy';
 import { RoleProfileBadge } from './RoleProfileBadge';
 import { RoleProfilesPanel } from './RoleProfilesPanel';
+import { LoginOnboardingSection } from './dingtalk/LoginOnboardingSection';
 
 type MembersTab = 'members' | 'roles' | 'defaults' | 'invites';
 const MEMBERS_TAB_ORDER: readonly MembersTab[] = ['members', 'roles', 'defaults', 'invites'];
@@ -883,75 +884,95 @@ export function MembersDialog({ onClose }: { onClose?: () => void }) {
                                     {displayedMembers.map((member, index) => {
                                         const displayName = formatMemberUsernameWithNote(member.username, member.adminNote, member.id);
                                         const isSelf = member.id === me?.id;
+                                        const isLast = index === displayedMembers.length - 1;
                                         const binding = dingtalk.rows?.[member.id] ?? null;
                                         const offboarded = binding?.offboarded === true;
                                         const outdated = (member.yulorTier?.outdatedCompanionCount ?? 0) > 0;
                                         const roleProfile = boundRoleProfile(member);
+                                        // Concentric with SettingsCard (radius 14 - 1px border - 4px inset = 9px)
+                                        // and dividers kept outside Pressable so hover never clips card corners or rules.
+                                        const rowRadius = Math.max(8, tokens.radius.card - 5);
                                         return (
-                                            <Pressable dataSet={{ yulorHover: 'inset' }}
-                                                key={member.id}
-                                                testID={`member-row-${member.id}`}
-                                                accessibilityRole="button"
-                                                accessibilityLabel={displayName}
-                                                onPress={() => { setError(''); setDetailMemberId(member.id); }}
-                                                style={({ pressed }) => ({
-                                                    flexDirection: 'row',
-                                                    alignItems: 'center',
-                                                    gap: 12,
-                                                    minHeight: 56,
-                                                    paddingHorizontal: 14,
-                                                    paddingVertical: 8,
-                                                    borderTopWidth: index === 0 ? 0 : 1,
-                                                    borderTopColor: tokens.divider,
-                                                    backgroundColor: pressed ? tokens.trackBg : 'transparent',
-                                                    opacity: member.enabled ? 1 : 0.78,
-                                                })}
-                                            >
-                                                <MemberAvatar member={member} size={32} />
-                                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
-                                                            {displayName}
+                                            <React.Fragment key={member.id}>
+                                                {index > 0 ? (
+                                                    <View style={{ height: 1, backgroundColor: tokens.divider, marginHorizontal: 14 }} />
+                                                ) : null}
+                                                <Pressable
+                                                    testID={`member-row-${member.id}`}
+                                                    accessibilityRole="button"
+                                                    accessibilityLabel={displayName}
+                                                    onPress={() => { setError(''); setDetailMemberId(member.id); }}
+                                                    style={({ pressed }) => ({
+                                                        flexDirection: 'row',
+                                                        alignItems: 'center',
+                                                        gap: 12,
+                                                        minHeight: 54,
+                                                        marginHorizontal: 4,
+                                                        marginTop: index === 0 ? (wide ? 3 : 4) : 2,
+                                                        marginBottom: isLast ? 4 : 2,
+                                                        paddingHorizontal: 10,
+                                                        paddingVertical: 7,
+                                                        borderRadius: rowRadius,
+                                                        backgroundColor: pressed ? tokens.trackBg : 'transparent',
+                                                        opacity: member.enabled ? 1 : 0.78,
+                                                    })}
+                                                >
+                                                    <MemberAvatar member={member} size={32} />
+                                                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold'), fontWeight: '500' }}>
+                                                                {displayName}
+                                                            </Text>
+                                                            {roleProfile ? <RoleProfileBadge testID={`member-role-badge-${member.id}`} profile={roleProfile} /> : null}
+                                                            {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
+                                                            {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
+                                                            {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
+                                                        </View>
+                                                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                                            {memberSubtitle(member)}
                                                         </Text>
-                                                        {roleProfile ? <RoleProfileBadge testID={`member-role-badge-${member.id}`} profile={roleProfile} /> : null}
-                                                        {isSelf ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{t('lmc.sharing.meBadge')}</Text> : null}
-                                                        {!member.enabled ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('lmc.sharing.disabledBadge')}</Text> : null}
-                                                        {offboarded ? <Text numberOfLines={1} style={{ flexShrink: 0, fontSize: 11, lineHeight: 16, color: tokens.tones.danger.fg }}>{t('dingtalk.members.offboarded')}</Text> : null}
+                                                        <MemberPoolBadges member={member} pools={clusterPools} />
                                                     </View>
-                                                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
-                                                        {memberSubtitle(member)}
-                                                    </Text>
-                                                    <MemberPoolBadges member={member} pools={clusterPools} />
-                                                </View>
-                                                {wide && (
-                                                    <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
-                                                        {memberRoleLabel(member.role)}
-                                                    </Text>
-                                                )}
-                                                <View style={{ width: wide ? tierColumnWidth : undefined, flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                                                    {member.yulorTier ? (
-                                                        <YulorTierMicroBadge
-                                                            testID={`member-tier-badge-${member.id}`}
-                                                            tier={member.yulorTier.tier}
-                                                            label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
-                                                        />
-                                                    ) : null}
-                                                    {outdated ? (
-                                                        <View
-                                                            testID={`member-tier-outdated-${member.id}`}
-                                                            accessibilityLabel={tierCopy.pill.upgrade_companion}
-                                                            style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: TIER_UPDATE_DOT }}
-                                                        />
-                                                    ) : null}
-                                                </View>
-                                                <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} />
-                                            </Pressable>
+                                                    {wide && (
+                                                        <Text numberOfLines={1} style={{ width: roleColumnWidth, fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
+                                                            {memberRoleLabel(member.role)}
+                                                        </Text>
+                                                    )}
+                                                    <View style={{ width: wide ? tierColumnWidth : undefined, flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                                        {member.yulorTier ? (
+                                                            <YulorTierMicroBadge
+                                                                testID={`member-tier-badge-${member.id}`}
+                                                                tier={member.yulorTier.tier}
+                                                                label={formatYulorMemberTierBadgeLabel(tierCopy, member.yulorTier)}
+                                                            />
+                                                        ) : null}
+                                                        {outdated ? (
+                                                            <View
+                                                                testID={`member-tier-outdated-${member.id}`}
+                                                                accessibilityLabel={tierCopy.pill.upgrade_companion}
+                                                                style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: TIER_UPDATE_DOT }}
+                                                            />
+                                                        ) : null}
+                                                    </View>
+                                                    <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} />
+                                                </Pressable>
+                                            </React.Fragment>
                                         );
                                     })}
                                 </View>
                             </SettingsCard>
                         )}
                     </>
+                )}
+
+                {/* Older servers have no defaults tab; sign-in settings then sit with the invitations. */}
+                {activeTab === (onboardingSupported ? 'defaults' : 'invites') && me?.role === 'admin' && (
+                    <LoginOnboardingSection
+                        dingtalkEnabled={dingtalkOn}
+                        oidcEnabled={oidcOn}
+                        profiles={roleProfiles?.profiles ?? null}
+                        onOpenRoles={roleProfiles ? () => tabPanel.select('roles') : undefined}
+                    />
                 )}
 
                 {activeTab === 'roles' && roleProfiles && (

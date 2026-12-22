@@ -40,6 +40,9 @@ import {
     machineRoleTone,
     useSettingsTokens,
 } from './settings/settingsPrimitives';
+import { dingtalkDepartments, type DingtalkDepartmentRow } from '@/sync/apiDingtalk';
+import { RoleDepartmentPicker } from './RoleDepartmentPicker';
+import { applyRolePreset, type RoleProfilePresetId } from './roleProfilePresets';
 
 const TONES: readonly RoleProfileTone[] = ['accent', 'success', 'warning', 'danger', 'neutral'];
 
@@ -50,6 +53,8 @@ export function RoleProfileEditorModal({
     machineRoles,
     availableExtensions,
     dingtalkEnabled,
+    profiles = [],
+    preset,
     onClose,
     onSaved,
 }: {
@@ -59,6 +64,10 @@ export function RoleProfileEditorModal({
     machineRoles: Record<string, MachineDeviceRole>;
     availableExtensions: readonly OnboardingExtensionOption[];
     dingtalkEnabled: boolean;
+    /** Every role, to show which departments are already taken. */
+    profiles?: readonly RoleProfile[];
+    /** Starting values for a new role. */
+    preset?: RoleProfilePresetId;
     onClose: () => void;
     onSaved: (profile: RoleProfile, syncResult?: RoleProfileApplyResult) => void;
 }) {
@@ -67,11 +76,26 @@ export function RoleProfileEditorModal({
     const language = getCurrentLanguage();
     const copy = getRoleProfileCopy(language);
     const zh = isChineseLanguage(language);
-    const [draft, setDraft] = React.useState<RoleProfileDraft>(() => createRoleProfileDraft(profile));
+    const [draft, setDraft] = React.useState<RoleProfileDraft>(() => {
+        const initial = createRoleProfileDraft(profile);
+        return preset && !profile ? applyRolePreset(initial, preset, language) : initial;
+    });
     const [saving, setSaving] = React.useState<'save' | 'sync' | null>(null);
     const [error, setError] = React.useState('');
     const [pools, setPools] = React.useState<ClusterPoolView[]>([]);
     const savingRef = React.useRef(false);
+    const [departments, setDepartments] = React.useState<DingtalkDepartmentRow[] | null>(null);
+    // A role without the field comes from a server that cannot bind departments.
+    const departmentsSupported = dingtalkEnabled && profiles.every((item) => item.departmentIds !== undefined);
+
+    React.useEffect(() => {
+        if (!departmentsSupported) return;
+        let alive = true;
+        void dingtalkDepartments()
+            .then((res) => { if (alive) setDepartments(res.departments); })
+            .catch(() => { /* no synced organization, no department choice */ });
+        return () => { alive = false; };
+    }, [departmentsSupported]);
 
     React.useEffect(() => {
         let alive = true;
@@ -250,6 +274,18 @@ export function RoleProfileEditorModal({
                     })}
                 </View>
             </View>
+
+            {departmentsSupported && departments ? (
+                <RoleDepartmentPicker
+                    departments={departments}
+                    profiles={profiles}
+                    profileId={profile?.id ?? null}
+                    selected={draft.departmentIds}
+                    onChange={field('departmentIds')}
+                    disabled={busy}
+                    language={language}
+                />
+            ) : null}
 
             <ClusterAccessSection
                 value={draft.clusterAccess}

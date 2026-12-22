@@ -233,6 +233,8 @@ function TouchActionButton({
 }
 
 export interface WebPushNotificationSectionProps {
+    /** Render the rows only, for a caller that supplies the surrounding group. */
+    bare?: boolean;
     api?: WebPushApiClient;
     env?: WebPushEnvironment;
 }
@@ -240,6 +242,7 @@ export interface WebPushNotificationSectionProps {
 export const WebPushNotificationSection = React.memo(function WebPushNotificationSection({
     api,
     env,
+    bare,
 }: WebPushNotificationSectionProps) {
     const tokens = useSettingsTokens();
     const resolvedApi = React.useMemo(() => api ?? getWebPushApiClient(), [api]);
@@ -405,11 +408,11 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
         });
     };
 
+    const Group = bare ? React.Fragment : ItemGroup;
+    const groupProps = bare ? {} : { title: t('localFeatures.webPushSectionTitle'), footer: t('localFeatures.webPushSectionFooter') };
+
     return (
-        <ItemGroup
-            title={t('localFeatures.webPushSectionTitle')}
-            footer={t('localFeatures.webPushSectionFooter')}
-        >
+        <Group {...groupProps}>
             <View
                 testID="web-push-section"
                 style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 12 }}
@@ -660,6 +663,6 @@ export const WebPushNotificationSection = React.memo(function WebPushNotificatio
                     })}
                 </View>
             )}
-        </ItemGroup>
+        </Group>
     );
 });

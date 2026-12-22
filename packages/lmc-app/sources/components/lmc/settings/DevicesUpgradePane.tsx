@@ -19,6 +19,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { usePaneInset } from './flatSettings';
+import { useTabPanel } from '@/hooks/useTabPanel';
 import { Switch } from '@/components/Switch';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
@@ -64,6 +65,7 @@ import { summarizeMachineCliAccounts } from '@/sync/quotaDisplay';
 import { useSettingsNavigation } from './settingsNavigation';
 import { PlatformNoticeAdminSection } from './PlatformNoticeAdminSection';
 import { ServerHealthCard } from './ServerHealthCard';
+import { VoiceAdminCard } from '@/components/lmc/VoiceAdminCard';
 import {
     SettingsBadge,
     SettingsButton,
@@ -80,6 +82,10 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 /** Indent container for nested rows belonging to the device above them, keeping row hotspot padding symmetric. */
 const NESTED_GROUP = { paddingLeft: 16 } as const;
+
+/** The administrator's device page, split so each job has its own screen. */
+type DevicesTab = 'compute' | 'network' | 'ops';
+const DEVICES_TABS: readonly DevicesTab[] = ['compute', 'network', 'ops'];
 
 const DEVICE_ROLE_OPTIONS = (zh: boolean): ReadonlyArray<{
     value: MachineDeviceRole;
@@ -114,6 +120,8 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
     );
     const { connectTerminal, isLoading: pairing } = useConnectTerminal();
     const [open, setOpen] = React.useState<string | null>(null);
+    const tabPanel = useTabPanel<DevicesTab>('compute', DEVICES_TABS);
+    const tab = tabPanel.tab;
     const [rolesMap, setRolesMap] = React.useState<Record<string, MachineDeviceRole>>({});
     const [savingRoleId, setSavingRoleId] = React.useState<string | null>(null);
     const [savingEgressMachineId, setSavingEgressMachineId] = React.useState<string | null>(null);
@@ -316,148 +324,226 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
         />
     );
 
+    const tier = (
+        // Inset to line up with the grouped cards of the settings sheet.
+        <YulorTierCard style={{ marginHorizontal: inset, marginTop: 12 }} />
+    );
+    const health = <ServerHealthCard />;
+    const connectivity = (
+            <View testID="devices-lan-ssh-section" {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
+                <ItemGroup title={zh ? '连接与网络' : 'Connectivity & Network'}>
+                    <Item
+                        icon={<SettingsRowIcon name="key-outline" tone="accent" />}
+                        title={t('lmc.lanSsh.title')}
+                        subtitle={
+                            !canManageDevices
+                                ? (zh
+                                    ? '绑定个人电脑与增强组件，一次配置即可在你的所有会话中自动通用，动态调度无需重复绑定'
+                                    : 'Bind your personal PCs & Yulor Companion once; works automatically across all your sessions')
+                                : (zh
+                                    ? '账号级通用免密密钥与增强组件，在所有工作机 / 共用机间自动同步，切换宿主机无需重复绑定'
+                                    : 'Universal account SSH key & Yulor Companion bindings, auto-synced across all Work & Shared hosts')
+                        }
+                        showDivider={canManageHostNetwork}
+                        onPress={() => (settingsNav ? settingsNav.openLanSshGuide() : openLanSshGuide())}
+                    />
+                    {canManageHostNetwork && (
+                        <Item
+                            icon={<SettingsRowIcon name="shield-checkmark-outline" />}
+                            title={zh ? '宿主机网络与风控配置' : 'Host Network & Anti-Risk'}
+                            subtitle={zh
+                                ? '实时防封风控体检（出口 IP / 时区 / 定位 / DNS / IPv6）与隧道一键脚本'
+                                : 'Live anti-risk audit (egress IP, timezone, DNS/IPv6) & tunnel scripts'}
+                            showDivider={false}
+                            onPress={() =>
+                                openHostNetworkEnvDialog({
+                                    initialMachineId: preferredMachineId,
+                                })
+                            }
+                        />
+                    )}
+                </ItemGroup>
+            </View>
+    );
+
+    if (!canManageDevices) {
+        return (
+            <View>
+                {currentAccount.isCoAdmin && health}
+                {currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
+                {currentAccount.isCoAdmin && poolsCard}
+                {(memberHasCluster || (currentAccount.isCoAdmin && currentAccount.effectivePolicy?.clusterAccess?.enabled)) && (
+                    <MemberClusterPoolCard
+                        pool={clusterOverview.view?.memberPool ?? null}
+                        authorizedPools={clusterOverview.view?.authorizedPools}
+                        multiPoolMode={clusterOverview.view?.multiPoolMode}
+                    />
+                )}
+                {tier}
+                {connectivity}
+                {/* Renders nothing unless this browser has a voice option of its own. */}
+                <VoiceAdminCard />
+            </View>
+        );
+    }
+
     return (
         <View>
-            {(canManageDevices || currentAccount.isCoAdmin) && <ServerHealthCard />}
-            {!canManageDevices && currentAccount.isCoAdmin && clusterOverview.view?.nodes.some((node) => node.mode === 'cluster') && clusterCard}
-            {!canManageDevices && currentAccount.isCoAdmin && poolsCard}
-            {(memberHasCluster || (currentAccount.isCoAdmin && currentAccount.effectivePolicy?.clusterAccess?.enabled)) && (
-                <MemberClusterPoolCard
-                    pool={clusterOverview.view?.memberPool ?? null}
-                    authorizedPools={clusterOverview.view?.authorizedPools}
-                    multiPoolMode={clusterOverview.view?.multiPoolMode}
+            <View style={{ paddingHorizontal: inset, paddingTop: 10 }}>
+                <SettingsSegmentedControl<DevicesTab>
+                    role="tab"
+                    scrollable
+                    testIDPrefix="devices-tab"
+                    value={tab}
+                    onChange={tabPanel.select}
+                    options={[
+                        { value: 'compute', label: zh ? '计算节点与算力池' : 'Compute & Pools' },
+                        { value: 'network', label: zh ? '网络与出口' : 'Network & Egress' },
+                        { value: 'ops', label: zh ? '平台运维' : 'Platform Ops' },
+                    ]}
                 />
-            )}
-
-            {canManageDevices && (
-                <>
-                    <SettingsCard
-                        testID="devices-management-header"
-                        style={{
-                            marginHorizontal: inset,
-                            marginTop: 10,
-                            marginBottom: 4,
-                            paddingVertical: 12,
-                            paddingHorizontal: 16,
-                            gap: 10,
-                        }}
-                    >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                <View
-                                    style={{
-                                        width: 8,
-                                        height: 8,
-                                        borderRadius: 4,
-                                        backgroundColor: onlineCount > 0 ? tokens.tones.success.fg : theme.colors.textSecondary,
-                                    }}
-                                />
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {`${onlineCount} / ${machines.length} ${t('status.online')}`}
-                                </Text>
-                                {portableCount > 0 && (
+            </View>
+            <View key={tab} testID={`devices-panel-${tab}`} {...tabPanel.panelProps}>
+                {tab === 'compute' && (
+                    <>
+                        {(memberHasCluster || (currentAccount.isCoAdmin && currentAccount.effectivePolicy?.clusterAccess?.enabled)) && (
+                            <MemberClusterPoolCard
+                                pool={clusterOverview.view?.memberPool ?? null}
+                                authorizedPools={clusterOverview.view?.authorizedPools}
+                                multiPoolMode={clusterOverview.view?.multiPoolMode}
+                            />
+                        )}
+                        <SettingsCard
+                            testID="devices-management-header"
+                            style={{
+                                marginHorizontal: inset,
+                                marginTop: 10,
+                                marginBottom: 4,
+                                paddingVertical: 12,
+                                paddingHorizontal: 16,
+                                gap: 10,
+                            }}
+                        >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <View
+                                        style={{
+                                            width: 8,
+                                            height: 8,
+                                            borderRadius: 4,
+                                            backgroundColor: onlineCount > 0 ? tokens.tones.success.fg : theme.colors.textSecondary,
+                                        }}
+                                    />
+                                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {`${onlineCount} / ${machines.length} ${t('status.online')}`}
+                                    </Text>
+                                    {portableCount > 0 && (
+                                        <SettingsBadge
+                                            label={zh ? `${portableCount} 台工作/共用` : `${portableCount} work/shared`}
+                                            tone="accent"
+                                            icon="sync-outline"
+                                        />
+                                    )}
+                                </View>
+                                {versions.length > 0 && (
                                     <SettingsBadge
-                                        label={zh ? `${portableCount} 台工作/共用` : `${portableCount} work/shared`}
-                                        tone="accent"
-                                        icon="sync-outline"
+                                        label={versions.length === 1 ? `Agent ${versions[0]}` : `Agent ${versions.join(' / ')}`}
+                                        tone="neutral"
                                     />
                                 )}
                             </View>
-                            {versions.length > 0 && (
-                                <SettingsBadge
-                                    label={versions.length === 1 ? `Agent ${versions[0]}` : `Agent ${versions.join(' / ')}`}
-                                    tone="neutral"
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                <SettingsButton
+                                    label={t('lmc.account.connectDevice')}
+                                    icon="add-circle-outline"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={pairing}
+                                    loading={pairing}
+                                    onPress={connectTerminal}
                                 />
-                            )}
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                            <SettingsButton
-                                label={t('lmc.account.connectDevice')}
-                                icon="add-circle-outline"
-                                variant="secondary"
-                                size="sm"
-                                disabled={pairing}
-                                loading={pairing}
-                                onPress={connectTerminal}
-                            />
-                            <SettingsButton
-                                label={t('lmc.account.quickConnectTitle')}
-                                icon="terminal-outline"
-                                variant="secondary"
-                                size="sm"
-                                onPress={() => void copyQuickConnect()}
-                            />
-                            <SettingsButton
-                                testID="devices-open-setup-guide"
-                                label={zh ? '接入向导' : 'Setup Guide'}
-                                icon="sparkles-outline"
-                                variant="secondary"
-                                size="sm"
-                                onPress={openSetupGuide}
-                            />
-                        </View>
-                    </SettingsCard>
+                                <SettingsButton
+                                    label={t('lmc.account.quickConnectTitle')}
+                                    icon="terminal-outline"
+                                    variant="secondary"
+                                    size="sm"
+                                    onPress={() => void copyQuickConnect()}
+                                />
+                                <SettingsButton
+                                    testID="devices-open-setup-guide"
+                                    label={zh ? '接入向导' : 'Setup Guide'}
+                                    icon="sparkles-outline"
+                                    variant="secondary"
+                                    size="sm"
+                                    onPress={openSetupGuide}
+                                />
+                            </View>
+                        </SettingsCard>
 
-                    {machines.length > 0 && clusterCard}
-                    {machines.length > 0 && poolsCard}
+                        {machines.length > 0 && clusterCard}
+                        {machines.length > 0 && poolsCard}
 
-                    {machines.length === 0 ? (
-                        <ItemGroup title={t('lmc.devices.section')}>
-                            <Item
-                                icon={<SettingsRowIcon name="desktop-outline" />}
-                                title={t('lmc.devices.none')}
-                                subtitle={t('lmc.devices.noneHint')}
-                                showChevron={false}
-                            />
-                        </ItemGroup>
-                    ) : (
-                        <ItemGroup
-                            title={t('lmc.devices.section')}
-                            footer={
-                                zh
-                                    ? '点击设备展开详情与用途设置；设为「工作机」或「共用」的宿主机支持成员分配，并自动跨机同步成员的 SSH 密钥与个人电脑绑定。'
-                                    : 'Expand a device to set its role and manage runtimes. Work and Shared hosts auto-sync member SSH keys and LAN PC bindings across hosts.'
-                            }
-                        >
-                            {machines.map((machine, idx) => {
-                                const binding = egressBindings[machine.id] ?? null;
-                                const boundEgress = binding ? (egressById[binding.egressId] ?? null) : null;
-                                const clusterNode = clusterOverview.view?.nodes.find((node) => node.machineId === machine.id) ?? null;
-                                return (
-                                    <DeviceCard
-                                        key={machine.id}
-                                        machine={machine}
-                                        role={rolesMap[machine.id] ?? 'personal'}
-                                        savingRole={savingRoleId === machine.id}
-                                        onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
-                                        clusterMode={clusterOverview.unavailable || !clusterOverview.view ? null : (clusterModes[machine.id] ?? 'pinned')}
-                                        clusterEgress={clusterNode?.egress ?? null}
-                                        savingClusterMode={savingModeId === machine.id}
-                                        onChangeClusterMode={(mode) => void handleClusterModeChange(machine.id, mode)}
-                                        clusterTags={clusterNode?.tags ?? []}
-                                        savingClusterTags={savingTagsId === machine.id}
-                                        onChangeClusterTags={canManageDevices ? (tags) => handleClusterTagsChange(machine.id, tags) : undefined}
-                                        clusterPools={clusterPools}
-                                        clusterPoolId={clusterNode?.poolId ?? DEFAULT_CLUSTER_POOL_ID}
-                                        savingClusterPool={savingPoolId === machine.id}
-                                        onChangeClusterPool={canManageDevices ? (poolId) => void handleClusterPoolChange(machine.id, poolId) : undefined}
-                                        egresses={trafficEgresses}
-                                        egressBinding={binding}
-                                        boundEgress={boundEgress}
-                                        savingEgress={savingEgressMachineId === machine.id}
-                                        onBindEgress={(egressId) => void handleBindEgress(machine.id, egressId)}
-                                        onAddEgress={() => openTrafficEgressManageDialog()}
-                                        canManageHostNetwork={canManageHostNetwork}
-                                        expanded={open === machine.id}
-                                        isLast={idx === machines.length - 1}
-                                        onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
-                                        onNavigate={onNavigate}
-                                    />
-                                );
-                            })}
-                        </ItemGroup>
-                    )}
-
+                        {machines.length === 0 ? (
+                            <ItemGroup title={t('lmc.devices.section')}>
+                                <Item
+                                    icon={<SettingsRowIcon name="desktop-outline" />}
+                                    title={t('lmc.devices.none')}
+                                    subtitle={t('lmc.devices.noneHint')}
+                                    showChevron={false}
+                                />
+                            </ItemGroup>
+                        ) : (
+                            <ItemGroup
+                                title={t('lmc.devices.section')}
+                                footer={
+                                    zh
+                                        ? '点击设备展开详情与用途设置；设为「工作机」或「共用」的宿主机支持成员分配，并自动跨机同步成员的 SSH 密钥与个人电脑绑定。'
+                                        : 'Expand a device to set its role and manage runtimes. Work and Shared hosts auto-sync member SSH keys and LAN PC bindings across hosts.'
+                                }
+                            >
+                                {machines.map((machine, idx) => {
+                                    const binding = egressBindings[machine.id] ?? null;
+                                    const boundEgress = binding ? (egressById[binding.egressId] ?? null) : null;
+                                    const clusterNode = clusterOverview.view?.nodes.find((node) => node.machineId === machine.id) ?? null;
+                                    return (
+                                        <DeviceCard
+                                            key={machine.id}
+                                            machine={machine}
+                                            role={rolesMap[machine.id] ?? 'personal'}
+                                            savingRole={savingRoleId === machine.id}
+                                            onChangeRole={(nextRole) => void handleRoleChange(machine.id, nextRole)}
+                                            clusterMode={clusterOverview.unavailable || !clusterOverview.view ? null : (clusterModes[machine.id] ?? 'pinned')}
+                                            clusterEgress={clusterNode?.egress ?? null}
+                                            savingClusterMode={savingModeId === machine.id}
+                                            onChangeClusterMode={(mode) => void handleClusterModeChange(machine.id, mode)}
+                                            clusterTags={clusterNode?.tags ?? []}
+                                            savingClusterTags={savingTagsId === machine.id}
+                                            onChangeClusterTags={canManageDevices ? (tags) => handleClusterTagsChange(machine.id, tags) : undefined}
+                                            clusterPools={clusterPools}
+                                            clusterPoolId={clusterNode?.poolId ?? DEFAULT_CLUSTER_POOL_ID}
+                                            savingClusterPool={savingPoolId === machine.id}
+                                            onChangeClusterPool={canManageDevices ? (poolId) => void handleClusterPoolChange(machine.id, poolId) : undefined}
+                                            egresses={trafficEgresses}
+                                            egressBinding={binding}
+                                            boundEgress={boundEgress}
+                                            savingEgress={savingEgressMachineId === machine.id}
+                                            onBindEgress={(egressId) => void handleBindEgress(machine.id, egressId)}
+                                            onAddEgress={() => openTrafficEgressManageDialog()}
+                                            canManageHostNetwork={canManageHostNetwork}
+                                            expanded={open === machine.id}
+                                            isLast={idx === machines.length - 1}
+                                            onToggle={() => setOpen((current) => (current === machine.id ? null : machine.id))}
+                                            onNavigate={onNavigate}
+                                        />
+                                    );
+                                })}
+                            </ItemGroup>
+                        )}
+                        {tier}
+                    </>
+                )}
+                {tab === 'network' && (
+                    <>
                     <ItemGroup
                         title={zh ? '自定义流量出口' : 'Custom Traffic Egresses'}
                         footer={
@@ -542,51 +628,18 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                             )}
                         </View>
                     </ItemGroup>
-                </>
-            )}
-
-            {/* Inset to line up with the grouped cards of the settings sheet. */}
-            <YulorTierCard style={{ marginHorizontal: inset, marginTop: 12 }} />
-
-            <View testID="devices-lan-ssh-section" {...(Platform.OS === 'web' ? { dataSet: { lmcTourAnchor: 'settings-lan-ssh' } } : {})}>
-                <ItemGroup title={zh ? '连接与网络' : 'Connectivity & Network'}>
-                    <Item
-                        icon={<SettingsRowIcon name="key-outline" tone="accent" />}
-                        title={t('lmc.lanSsh.title')}
-                        subtitle={
-                            !canManageDevices
-                                ? (zh
-                                    ? '绑定个人电脑与增强组件，一次配置即可在你的所有会话中自动通用，动态调度无需重复绑定'
-                                    : 'Bind your personal PCs & Yulor Companion once; works automatically across all your sessions')
-                                : (zh
-                                    ? '账号级通用免密密钥与增强组件，在所有工作机 / 共用机间自动同步，切换宿主机无需重复绑定'
-                                    : 'Universal account SSH key & Yulor Companion bindings, auto-synced across all Work & Shared hosts')
-                        }
-                        showDivider={canManageHostNetwork}
-                        onPress={() => (settingsNav ? settingsNav.openLanSshGuide() : openLanSshGuide())}
-                    />
-                    {canManageHostNetwork && (
-                        <Item
-                            icon={<SettingsRowIcon name="shield-checkmark-outline" />}
-                            title={zh ? '宿主机网络与风控配置' : 'Host Network & Anti-Risk'}
-                            subtitle={zh
-                                ? '实时防封风控体检（出口 IP / 时区 / 定位 / DNS / IPv6）与隧道一键脚本'
-                                : 'Live anti-risk audit (egress IP, timezone, DNS/IPv6) & tunnel scripts'}
-                            showDivider={false}
-                            onPress={() =>
-                                openHostNetworkEnvDialog({
-                                    initialMachineId: preferredMachineId,
-                                })
-                            }
-                        />
-                    )}
-                </ItemGroup>
+                        {connectivity}
+                    </>
+                )}
+                {tab === 'ops' && (
+                    <>
+                        {health}
+                        {currentAccount.role === 'admin' && <PlatformNoticeAdminSection />}
+                        {currentAccount.isAdmin && <StaleRefreshMaintenanceSection zh={zh} />}
+                        <VoiceAdminCard />
+                    </>
+                )}
             </View>
-
-            {currentAccount.role === 'admin' && <PlatformNoticeAdminSection />}
-            {currentAccount.isAdmin && (
-                <StaleRefreshMaintenanceSection zh={zh} />
-            )}
         </View>
     );
 }

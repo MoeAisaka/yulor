@@ -157,7 +157,9 @@ describe('ServerHealthCard', () => {
     it('is mounted for administrators and co-administrators only, ahead of the other cards, without raw colours', () => {
         const pane = readFileSync(resolve(__dirname, 'DevicesUpgradePane.tsx'), 'utf8');
         expect(pane.match(/<ServerHealthCard/g)).toHaveLength(1);
-        expect(pane).toMatch(/return \(\s*<View>\s*\{\(canManageDevices \|\| currentAccount\.isCoAdmin\) && <ServerHealthCard \/>\}/);
+        // Non-administrators see it only as co-administrators; administrators find it under platform operations.
+        expect(pane).toContain('{currentAccount.isCoAdmin && health}');
+        expect(pane).toMatch(/tab === 'ops' && \(\s*<>\s*\{health\}/);
         expect(readFileSync(resolve(__dirname, 'ServerHealthCard.tsx'), 'utf8')).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
     });
 });

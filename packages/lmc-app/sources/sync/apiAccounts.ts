@@ -371,6 +371,8 @@ export type RoleProfile = {
     /** Applying the profile replaces the member's machine grants with `machines`. */
     syncMachines: boolean;
     extensions: string[];
+    /** DingTalk departments this role applies to; omitted by servers without department binding. */
+    departmentIds?: string[];
     createdAt: number;
     updatedAt: number;
     memberCount: number;
@@ -385,6 +387,8 @@ export type RoleProfileInput = {
     machines?: OnboardingMachineGrantPreset[];
     syncMachines?: boolean;
     extensions?: string[];
+    /** Sent only when changed: older servers reject unknown fields. */
+    departmentIds?: string[];
     /** Update only: push the saved profile to every member bound to it. */
     syncAssignedMembers?: boolean;
 };

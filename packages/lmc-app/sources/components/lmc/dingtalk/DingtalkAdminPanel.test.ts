@@ -34,6 +34,14 @@ vi.mock('@/components/lmc/settings/settingsPrimitives', () => {
     };
 });
 vi.mock('@/sync/storage', () => ({ useAllMachines: () => [] }));
+vi.mock('@/sync/apiAccounts', () => ({ listRoleProfiles: vi.fn(async () => null) }));
+vi.mock('@/components/lmc/SmoothCollapsible', async () => {
+    const R = await import('react');
+    return {
+        SmoothChevron: 'SmoothChevron',
+        SmoothCollapsible: (p: any) => p.expanded ? R.createElement(R.Fragment, null, p.children) : null,
+    };
+});
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn() } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ invalidateAdminSharingOverview: vi.fn() }));
 vi.mock('@/text', () => ({
@@ -101,11 +109,18 @@ const dump = (tree: any) => JSON.stringify(tree.toJSON());
 const row = (tree: any, title: string) => tree.root.findAll((n: any) => n.type === 'Item' && n.props.title === title)[0];
 
 const trees: any[] = [];
-async function mount(config: Record<string, unknown> = {}, panel: React.ComponentType = DingtalkCompanyBotPanel) {
+/** Replies and limits start collapsed; most tests work with the form inside. */
+async function expandReplies(tree: any) {
+    const toggle = tree.root.findAll((n: any) => n.props?.testID === 'dingtalk-bot-replies-toggle' && typeof n.type === 'string')[0];
+    if (toggle) await act(async () => { toggle.findByType('Item').props.onPress(); });
+}
+
+async function mount(config: Record<string, unknown> = {}, panel: React.ComponentType = DingtalkCompanyBotPanel, expand = true) {
     stored = { ...LEGACY, ...BOT_OFF, ...config };
     let tree: any;
     await act(async () => { tree = create(React.createElement(panel)); });
     trees.push(tree);
+    if (expand) await expandReplies(tree);
     return tree;
 }
 const mountOn = (config: Record<string, unknown> = {}) => mount({ botEnabled: true, botActive: true, ...config });
@@ -122,6 +137,55 @@ beforeEach(() => {
 afterEach(async () => {
     for (const tree of trees.splice(0)) await act(async () => tree.unmount());
     vi.useRealTimers();
+});
+
+describe('collapsed replies and group names', () => {
+    const byId = (tree: any, testID: string) => tree.root.findAll((n: any) => n.props?.testID === testID && typeof n.type === 'string');
+    const press = async (tree: any, testID: string) => act(async () => {
+        tree.root.findAll((n: any) => n.props?.testID === testID && typeof n.props.onPress === 'function')[0].props.onPress();
+    });
+
+    it('keeps replies and limits collapsed behind a summary until asked', async () => {
+        const tree = await mount({ botEnabled: true, botActive: true, botDefaultEngine: 'claude', botDefaultModel: null }, DingtalkCompanyBotPanel, false);
+        expect(byId(tree, 'dingtalk-bot-save')).toHaveLength(0);
+        const summary = byId(tree, 'dingtalk-bot-replies-toggle')[0].findByType('Item').props.subtitle;
+        expect(summary).toContain('Route: Claude Code');
+        expect(summary).toContain('Limits: 3 at once · 5s cooldown · 6/min');
+        await expandReplies(tree);
+        expect(byId(tree, 'dingtalk-bot-save')).toHaveLength(1);
+    });
+
+    it('saves a blocked group\'s title when approving it, and renames a chip', async () => {
+        api.dingtalkBotStatus.mockImplementation(async () => ({ status: { ...(await status()).status, recentBlockedGroups: [{ conversationId: GROUP, title: 'Release room', lastSenderName: null, hitCount: 1, lastSeenAt: 0 }] } }));
+        const tree = await mountOn({ botAllowGroup: true, botAllowedGroups: [OTHER], botAllowedGroupNames: {} });
+        await press(tree, `dingtalk-bot-approve-${GROUP}`);
+        expect(api.dingtalkConfigPut).toHaveBeenLastCalledWith({ botAllowGroup: true, botAllowedGroups: [OTHER, GROUP], botAllowedGroupNames: { [GROUP]: 'Release room' } });
+        await press(tree, `dingtalk-bot-group-rename-${OTHER}`);
+        await act(async () => { byId(tree, `dingtalk-bot-group-name-input-${OTHER}`)[0].props.onChangeText('  Ops '); });
+        await press(tree, `dingtalk-bot-group-name-save-${OTHER}`);
+        expect(api.dingtalkConfigPut).toHaveBeenLastCalledWith({ botAllowedGroupNames: { [OTHER]: 'Ops' } });
+    });
+
+    it('neither offers nor sends group names to a server without them', async () => {
+        const tree = await mountOn({ botAllowGroup: true, botAllowedGroups: [OTHER] });
+        expect(byId(tree, `dingtalk-bot-group-rename-${OTHER}`)).toHaveLength(0);
+    });
+});
+
+describe('manual approval switch', () => {
+    const toggle = (tree: any) => tree.root.findAll((n: any) => n.props?.testID === 'manual-approval-switch' && typeof n.type === 'string');
+
+    it('is absent on older servers and inactive until self-onboarding is on', async () => {
+        expect(toggle(await mount({}, DingtalkAdminPanel))).toHaveLength(0);
+        const off = await mount({ autoApproveByDepartment: false, autoProvisionPending: false }, DingtalkAdminPanel);
+        expect(toggle(off)[0].props).toMatchObject({ value: true, disabled: true });
+    });
+
+    it('turning manual approval off activates by department', async () => {
+        const tree = await mount({ autoApproveByDepartment: false, autoProvisionPending: true }, DingtalkAdminPanel);
+        await act(async () => { toggle(tree)[0].props.onValueChange(false); });
+        expect(api.dingtalkConfigPut).toHaveBeenLastCalledWith({ autoApproveByDepartment: true });
+    });
 });
 
 describe('DingtalkAdminPanel robot switch', () => {
