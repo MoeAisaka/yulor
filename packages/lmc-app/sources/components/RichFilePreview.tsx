@@ -164,16 +164,93 @@ function SvgPreview({ url, name, theme, fill, onError }: { url: string; name: st
 function htmlModeCopy() {
     const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
     return zh
-        ? { mode: '预览模式', interactive: '交互', static: '静态', externalHint: '安全沙箱已启用本地交互脚本，外部远程脚本请求已默认拦截。' }
-        : { mode: 'Preview mode', interactive: 'Interactive', static: 'Static', externalHint: 'Local interactive scripts are active in an isolated sandbox; external script requests are blocked.' };
+        ? {
+            mode: '预览模式',
+            interactive: '交互',
+            static: '静态',
+            externalHint: '安全沙箱已启用本地交互脚本，外部远程脚本请求已默认拦截。',
+            reload: '刷新',
+            copyLink: '复制链接',
+            exportSingleHtml: '导出单文件 HTML',
+            viewSource: '查看源码',
+            backSession: '返回会话',
+            hidePill: '隐藏浮标',
+            fileUpdated: '工作区文件已更新',
+            pillTitle: '预览控制面板',
+        }
+        : {
+            mode: 'Preview mode',
+            interactive: 'Interactive',
+            static: 'Static',
+            externalHint: 'Local interactive scripts are active in an isolated sandbox; external script requests are blocked.',
+            reload: 'Reload',
+            copyLink: 'Copy link',
+            exportSingleHtml: 'Export single-file HTML',
+            viewSource: 'Source',
+            backSession: 'Session',
+            hidePill: 'Hide pill',
+            fileUpdated: 'File updated on disk',
+            pillTitle: 'Preview controls',
+        };
 }
 
-function HtmlPreview({ source, name, theme, fill, notice, actions }: { source: string; name: string; theme: Theme; fill: boolean; notice?: string | null; actions?: React.ReactNode }) {
+function extractHtmlTitleText(source: string): string | null {
+    if (!source) return null;
+    const match = source.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    if (!match) return null;
+    const decoded = match[1]
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!decoded) return null;
+    return decoded.length > 120 ? `${decoded.slice(0, 119)}…` : decoded;
+}
+
+export interface StandaloneHtmlControls {
+    displayPath?: string;
+    hasExternalChange?: boolean;
+    exportDisabled?: boolean;
+    onReload?: () => void;
+    onCopyLink?: () => void;
+    onExportSingleHtml?: () => void;
+    onViewSource?: () => void;
+    onBackToSession?: () => void;
+    onHidePill?: () => void;
+}
+
+function HtmlPreview({
+    source,
+    name,
+    theme,
+    fill,
+    notice,
+    actions,
+    standalone,
+    standaloneControls,
+}: {
+    source: string;
+    name: string;
+    theme: Theme;
+    fill: boolean;
+    notice?: string | null;
+    actions?: React.ReactNode;
+    standalone?: boolean;
+    standaloneControls?: StandaloneHtmlControls;
+}) {
     const copy = getV280CopyA(getCurrentLanguage()).preview;
     const modeCopy = htmlModeCopy();
     const [mode, setMode] = React.useState<'interactive' | 'static'>('interactive');
     const [canvas, setCanvas] = React.useState<'light' | 'dark'>('light');
     const [viewport, setViewport] = React.useState<'desktop' | 'mobile'>('desktop');
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    const [pillHidden, setPillHidden] = React.useState(false);
+    const [pillHovered, setPillHovered] = React.useState(false);
+    const pillRootRef = React.useRef<HTMLDivElement | null>(null);
     const interactive = mode === 'interactive';
     const doc = React.useMemo(() => {
         if (interactive) return interactiveHtmlPreview(source, { dark: canvas === 'dark' });
@@ -184,6 +261,284 @@ function HtmlPreview({ source, name, theme, fill, notice, actions }: { source: s
     }, [source, canvas, interactive]);
     const showExternalHint = React.useMemo(() => interactive && !notice && detectExternalScriptRefs(source), [interactive, notice, source]);
     const dark = canvas === 'dark';
+
+    // Sync browser tab title to the HTML page's own <title> (fallback: filename) in standalone mode.
+    React.useEffect(() => {
+        if (!standalone || typeof document === 'undefined') return;
+        const previousTitle = document.title;
+        document.title = extractHtmlTitleText(source) || name;
+        return () => {
+            document.title = previousTitle;
+        };
+    }, [standalone, source, name]);
+
+    // Close the floating popover on Escape, outside click, or iframe focus blur.
+    React.useEffect(() => {
+        if (!standalone || !menuOpen || typeof window === 'undefined' || typeof document === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setMenuOpen(false);
+        };
+        const onPointerDown = (event: MouseEvent) => {
+            if (pillRootRef.current && !pillRootRef.current.contains(event.target as Node)) {
+                setMenuOpen(false);
+            }
+        };
+        const onWindowBlur = () => setMenuOpen(false);
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('blur', onWindowBlur);
+        document.addEventListener('mousedown', onPointerDown);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            window.removeEventListener('blur', onWindowBlur);
+            document.removeEventListener('mousedown', onPointerDown);
+        };
+    }, [standalone, menuOpen]);
+
+    if (standalone) {
+        const noticeText = notice || (showExternalHint ? modeCopy.externalHint : null);
+        const hasUpdate = Boolean(standaloneControls?.hasExternalChange);
+        const palette = lmcColors(theme);
+        const updateAccent = palette.brand || theme.colors.textLink;
+        const warnAccent = theme.colors.warning || theme.colors.textSecondary;
+        const dotColor = hasUpdate ? updateAccent : noticeText ? warnAccent : null;
+        const surfaceBg = theme.colors.surface || 'white';
+        const borderColor = palette.border || theme.colors.divider;
+        const mobileStageBg = dark ? '#111111' : (theme.colors.groupped?.background || theme.colors.surfaceHigh || 'white');
+        const actionBtnStyle: React.CSSProperties = {
+            minHeight: 30,
+            padding: '4px 10px',
+            borderRadius: 8,
+            border: `1px solid ${borderColor}`,
+            background: surfaceBg,
+            color: theme.colors.text,
+            cursor: 'pointer',
+            fontSize: 12,
+            fontWeight: 500,
+            fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+        };
+        const subtleLinkStyle: React.CSSProperties = {
+            minHeight: 28,
+            padding: '3px 8px',
+            borderRadius: 7,
+            border: 0,
+            background: 'transparent',
+            color: theme.colors.textSecondary,
+            cursor: 'pointer',
+            fontSize: 12,
+            fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+        };
+
+        return <div
+            data-testid="standalone-html-viewport"
+            style={{
+                position: 'relative',
+                display: 'flex',
+                flexDirection: 'column',
+                width: '100%',
+                height: '100%',
+                flex: 1,
+                minHeight: 0,
+                background: dark ? '#111111' : 'white',
+                fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            }}
+        >
+            <div style={{
+                flex: 1,
+                minHeight: 0,
+                width: '100%',
+                overflowX: viewport === 'mobile' ? 'auto' : 'hidden',
+                padding: viewport === 'mobile' ? 16 : 0,
+                boxSizing: 'border-box',
+                background: viewport === 'mobile' ? mobileStageBg : (dark ? '#111111' : 'white'),
+            }}>
+                {/* Never add allow-same-origin / allow-top-navigation / allow-popups: scripts must stay in an opaque origin. */}
+                <iframe
+                    key={mode}
+                    srcDoc={doc}
+                    title={name}
+                    sandbox={interactive ? 'allow-scripts allow-forms' : ''}
+                    referrerPolicy="no-referrer"
+                    style={{
+                        display: 'block',
+                        border: viewport === 'mobile' ? `1px solid ${borderColor}` : 0,
+                        borderRadius: viewport === 'mobile' ? 16 : 0,
+                        width: viewport === 'mobile' ? 390 : '100%',
+                        maxWidth: viewport === 'mobile' ? 'none' : '100%',
+                        margin: '0 auto',
+                        height: '100%',
+                        background: dark ? '#111111' : 'white',
+                    }}
+                />
+            </div>
+
+            {!pillHidden && (
+                <div
+                    ref={pillRootRef}
+                    style={{
+                        position: 'fixed',
+                        right: 16,
+                        bottom: 16,
+                        zIndex: 40,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-end',
+                        gap: 8,
+                    }}
+                >
+                    {menuOpen && (
+                        <div
+                            role="dialog"
+                            aria-label={modeCopy.pillTitle}
+                            data-testid="standalone-html-menu"
+                            style={{
+                                width: 304,
+                                maxWidth: 'calc(100vw - 32px)',
+                                padding: 12,
+                                borderRadius: 14,
+                                border: `1px solid ${borderColor}`,
+                                background: surfaceBg,
+                                color: theme.colors.text,
+                                boxShadow: '0 12px 32px rgba(0, 0, 0, 0.16)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 10,
+                            }}
+                        >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                                <div style={{ fontSize: 13, fontWeight: 600, color: theme.colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {name}
+                                </div>
+                                {standaloneControls?.displayPath ? (
+                                    <div style={{ fontSize: 12, color: theme.colors.textSecondary, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {standaloneControls.displayPath}
+                                    </div>
+                                ) : null}
+                            </div>
+
+                            {hasUpdate && (
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, background: `${updateAccent}1A`, fontSize: 12, color: updateAccent }}>
+                                    <span>{modeCopy.fileUpdated}</span>
+                                    {standaloneControls?.onReload && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { standaloneControls.onReload?.(); setMenuOpen(false); }}
+                                            style={{ border: 0, background: updateAccent, color: palette.onBrand || 'white', borderRadius: 6, padding: '3px 8px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
+                                        >
+                                            {modeCopy.reload}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
+                            {noticeText && (
+                                <div role="note" data-testid="html-preview-external-hint" style={{ fontSize: 12, lineHeight: '16px', color: theme.colors.textSecondary }}>
+                                    {noticeText}
+                                </div>
+                            )}
+
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                                {standaloneControls?.onReload && (
+                                    <button type="button" data-testid="standalone-html-reload" onClick={() => { standaloneControls.onReload?.(); setMenuOpen(false); }} style={actionBtnStyle}>
+                                        {modeCopy.reload}
+                                    </button>
+                                )}
+                                {standaloneControls?.onCopyLink && (
+                                    <button type="button" data-testid="standalone-html-copy-link" onClick={() => { standaloneControls.onCopyLink?.(); }} style={actionBtnStyle}>
+                                        {modeCopy.copyLink}
+                                    </button>
+                                )}
+                                {standaloneControls?.onExportSingleHtml && (
+                                    <button
+                                        type="button"
+                                        data-testid="standalone-html-export"
+                                        disabled={Boolean(standaloneControls.exportDisabled)}
+                                        onClick={() => { standaloneControls.onExportSingleHtml?.(); }}
+                                        style={{
+                                            ...actionBtnStyle,
+                                            opacity: standaloneControls.exportDisabled ? 0.5 : 1,
+                                            cursor: standaloneControls.exportDisabled ? 'default' : 'pointer',
+                                        }}
+                                    >
+                                        {modeCopy.exportSingleHtml}
+                                    </button>
+                                )}
+                            </div>
+
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2, borderTop: `1px solid ${borderColor}` }}>
+                                <Segmented theme={theme} label={modeCopy.mode} value={mode} onChange={setMode} options={[{ id: 'interactive', label: modeCopy.interactive }, { id: 'static', label: modeCopy.static }]} />
+                                <Segmented theme={theme} label={copy.canvasLight} value={canvas} onChange={setCanvas} options={[{ id: 'light', label: copy.canvasLight }, { id: 'dark', label: copy.canvasDark }]} />
+                                <Segmented theme={theme} label={copy.viewportDesktop} value={viewport} onChange={setViewport} options={[{ id: 'desktop', label: copy.viewportDesktop }, { id: 'mobile', label: copy.viewportMobile }]} />
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingTop: 4, borderTop: `1px solid ${borderColor}` }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                                    {standaloneControls?.onViewSource && (
+                                        <button type="button" data-testid="standalone-html-view-source" onClick={() => { setMenuOpen(false); standaloneControls.onViewSource?.(); }} style={subtleLinkStyle}>
+                                            {modeCopy.viewSource}
+                                        </button>
+                                    )}
+                                    {standaloneControls?.onBackToSession && (
+                                        <button type="button" data-testid="standalone-html-back-session" onClick={() => { setMenuOpen(false); standaloneControls.onBackToSession?.(); }} style={subtleLinkStyle}>
+                                            {modeCopy.backSession}
+                                        </button>
+                                    )}
+                                </div>
+                                <button
+                                    type="button"
+                                    data-testid="standalone-html-hide-pill"
+                                    onClick={() => {
+                                        setMenuOpen(false);
+                                        setPillHidden(true);
+                                        standaloneControls?.onHidePill?.();
+                                    }}
+                                    style={subtleLinkStyle}
+                                >
+                                    {modeCopy.hidePill}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        data-testid="standalone-html-pill"
+                        aria-expanded={menuOpen}
+                        aria-label={modeCopy.pillTitle}
+                        onClick={() => setMenuOpen((v) => !v)}
+                        onMouseEnter={() => setPillHovered(true)}
+                        onMouseLeave={() => setPillHovered(false)}
+                        style={{
+                            height: 34,
+                            padding: '0 12px',
+                            borderRadius: 999,
+                            border: `1px solid ${borderColor}`,
+                            background: surfaceBg,
+                            color: theme.colors.text,
+                            boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)',
+                            backdropFilter: 'blur(12px)',
+                            opacity: menuOpen || pillHovered || hasUpdate ? 1 : 0.78,
+                            transition: 'opacity 140ms ease',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            fontFamily: 'inherit',
+                            maxWidth: 210,
+                        }}
+                    >
+                        <span aria-hidden style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, opacity: 0.75 }}>{'</>'}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+                        {dotColor ? <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: dotColor, flexShrink: 0 }} /> : null}
+                    </button>
+                </div>
+            )}
+        </div>;
+    }
+
     return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
         <Toolbar theme={theme}>
             <Segmented theme={theme} label={modeCopy.mode} value={mode} onChange={setMode} options={[{ id: 'interactive', label: modeCopy.interactive }, { id: 'static', label: modeCopy.static }]} />
@@ -203,7 +558,23 @@ function HtmlPreview({ source, name, theme, fill, notice, actions }: { source: s
     </div>;
 }
 
-export function RichFilePreview({ file, name, fill = false, htmlNotice, htmlActions }: { file: FilePreviewData; name: string; fill?: boolean; htmlNotice?: string | null; htmlActions?: React.ReactNode }) {
+export function RichFilePreview({
+    file,
+    name,
+    fill = false,
+    htmlNotice,
+    htmlActions,
+    standaloneHtml = false,
+    standaloneHtmlControls,
+}: {
+    file: FilePreviewData;
+    name: string;
+    fill?: boolean;
+    htmlNotice?: string | null;
+    htmlActions?: React.ReactNode;
+    standaloneHtml?: boolean;
+    standaloneHtmlControls?: StandaloneHtmlControls;
+}) {
     const { theme } = useUnistyles();
     const [mediaFailed, setMediaFailed] = React.useState(false);
     const table = React.useMemo(() => (file.kind === 'csv' || file.kind === 'tsv')
@@ -259,7 +630,18 @@ export function RichFilePreview({ file, name, fill = false, htmlNotice, htmlActi
         case 'pdf':
             return <PdfCanvasPreview url={file.url} blob={file.blob} name={name} fill={fill} />;
         case 'html':
-            return <HtmlPreview source={file.text} name={name} theme={theme} fill={fill} notice={htmlNotice} actions={htmlActions} />;
+            return (
+                <HtmlPreview
+                    source={file.text}
+                    name={name}
+                    theme={theme}
+                    fill={fill}
+                    notice={htmlNotice}
+                    actions={htmlActions}
+                    standalone={standaloneHtml}
+                    standaloneControls={standaloneHtmlControls}
+                />
+            );
         case 'json':
             return <JsonPreview file={file} theme={theme} fill={fill} />;
         case 'xlsx':

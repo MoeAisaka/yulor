@@ -6,7 +6,7 @@ vi.mock('socket.io-client', () => ({ io: mocks.io }));
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, AppState: { currentState: 'active' } }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: 'test' } } }));
 vi.mock('@/auth/tokenStorage', () => ({ TokenStorage: {} }));
-vi.mock('./storage', () => ({ storage: { getState: () => ({ localSettings: {} }) } }));
+vi.mock('./storage', () => ({ storage: { getState: () => ({ localSettings: {}, sessions: {} }) } }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('./serverConfig', () => ({ getServerUrl: () => 'https://center.test' }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: (value: string) => value }));
@@ -174,5 +174,52 @@ describe('an RPC that got no answer', () => {
             serverNow: Date.now(),
         });
         await expect(sendRpc(false)).rejects.toMatchObject({ reason: 'server-updating', message: expect.stringContaining('updating') });
+    });
+});
+
+describe('cold-tab session hydration and socket readiness', () => {
+    afterEach(() => {
+        apiSocket.setSessionHydrator(null);
+    });
+
+    it('resolves waitForConnected as soon as the socket connects, and respects timeout/abort', async () => {
+        const pending = apiSocket.waitForConnected(5_000);
+        socket.accept();
+        await expect(pending).resolves.toBe(true);
+
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        const controller = new AbortController();
+        const aborted = apiSocket.waitForConnected(5_000, controller.signal);
+        controller.abort();
+        await expect(aborted).resolves.toBe(false);
+
+        const timedOut = apiSocket.waitForConnected(500);
+        vi.advanceTimersByTime(500);
+        await expect(timedOut).resolves.toBe(false);
+    });
+
+    it('hydrates missing session encryption on demand before issuing sessionRPC', async () => {
+        let ready = false;
+        const fakeEnc = {
+            encryptRaw: async (value: unknown) => value,
+            decryptRaw: async (value: unknown) => value,
+        };
+        const encryption = {
+            getSessionEncryption: (id: string) => (id === 's-cold' && ready ? fakeEnc : null),
+        } as unknown as Encryption;
+        apiSocket.disconnect();
+        apiSocket.initialize({ endpoint: 'https://sync.example.test', token: 'synthetic-token' }, encryption);
+        socket.accept();
+        (socket as any).timeout = () => ({ emitWithAck: async () => ({ ok: true, result: { success: true, content: 'aGk=' } }) });
+
+        const hydrator = vi.fn(async (id: string) => {
+            if (id === 's-cold') ready = true;
+        });
+        apiSocket.setSessionHydrator(hydrator);
+
+        const result = await apiSocket.sessionRPC('s-cold', 'readFile', { path: 'index.html' });
+        expect(hydrator).toHaveBeenCalledWith('s-cold');
+        expect(result).toEqual({ success: true, content: 'aGk=' });
     });
 });

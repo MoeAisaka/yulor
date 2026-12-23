@@ -92,6 +92,7 @@ class ApiSocket {
     private reconnectDelay = 1_000;
     private hasConnectedOnce = false;
     private hadConnectionFailure = false;
+    private sessionHydrator: ((sessionId: string) => Promise<void>) | null = null;
 
     //
     // Initialization
@@ -177,6 +178,60 @@ class ApiSocket {
     // Listener Management
     //
 
+    setSessionHydrator(hydrator: ((sessionId: string) => Promise<void>) | null) {
+        this.sessionHydrator = hydrator;
+    }
+
+    isConnected(): boolean {
+        return this.currentStatus === 'connected' && Boolean(this.socket?.connected);
+    }
+
+    /**
+     * Waits until the WebSocket reaches `connected`, up to `timeoutMs`.
+     * Triggers `ensureConnected()` when disconnected so cold browser tabs
+     * opening deep links (such as standalone HTML previews) wait cleanly
+     * instead of failing on the initial handshake window.
+     */
+    waitForConnected(timeoutMs = 6_000, signal?: AbortSignal): Promise<boolean> {
+        if (this.isConnected()) return Promise.resolve(true);
+        if (signal?.aborted || timeoutMs <= 0) return Promise.resolve(false);
+        this.ensureConnected();
+        return new Promise<boolean>((resolve) => {
+            let settled = false;
+            let unsubscribe: (() => void) | null = null;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+
+            const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                if (timer !== null) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                if (unsubscribe) {
+                    const fn = unsubscribe;
+                    unsubscribe = null;
+                    fn();
+                }
+                if (signal) {
+                    signal.removeEventListener('abort', onAbort);
+                }
+                resolve(ok);
+            };
+
+            const onAbort = () => finish(false);
+            if (signal) {
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            timer = setTimeout(() => finish(this.isConnected()), timeoutMs);
+            unsubscribe = this.onStatusChange((status) => {
+                if (status === 'connected' && this.socket?.connected) {
+                    finish(true);
+                }
+            });
+        });
+    }
+
     onReconnected = (listener: () => void) => {
         this.reconnectedListeners.add(listener);
         return () => this.reconnectedListeners.delete(listener);
@@ -238,8 +293,16 @@ class ApiSocket {
      * RPC call for sessions - uses session-specific encryption
      */
     async sessionRPC<R, A>(sessionId: string, method: string, params: A): Promise<R> {
+        let sessionEncryption = this.encryption?.getSessionEncryption(sessionId) ?? null;
+        if (!sessionEncryption && this.sessionHydrator) {
+            try {
+                await this.sessionHydrator(sessionId);
+            } catch {
+                // Best-effort cold-tab hydration; fall through to the explicit error below.
+            }
+            sessionEncryption = this.encryption?.getSessionEncryption(sessionId) ?? null;
+        }
         const sharedSession = storage.getState().sessions[sessionId];
-        const sessionEncryption = this.encryption!.getSessionEncryption(sessionId);
         if (!sessionEncryption) {
             throw new Error(`Session encryption not found for ${sessionId}`);
         }

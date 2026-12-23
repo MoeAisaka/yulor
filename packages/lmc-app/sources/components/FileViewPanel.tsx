@@ -27,7 +27,7 @@ import { rigCanUseShell, rigCanWriteFiles } from '@/sync/rig';
 import { decodeBase64ToBytes, fileName as nameFromPath, isBinaryExtension, looksBinary } from '@/utils/lmc/fileKinds';
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
-import { RichFilePreview } from '@/components/RichFilePreview';
+import { RichFilePreview, type StandaloneHtmlControls } from '@/components/RichFilePreview';
 import { FileDiffPane, useFileGitChange } from '@/components/FileDiffPane';
 import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
@@ -36,8 +36,15 @@ import { formatPreviewLimit, PSD_PREFIX_THUMBNAIL_BYTES, resolveFilePreviewLimit
 import { decodeTextBytes } from '@/utils/lmc/textBytes';
 import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
 import { formatSessionFileError, isMissingFileError } from '@/utils/lmc/sessionFileErrors';
-import { canOpenInNewTab } from '@/utils/lmc/openInNewTab';
-import { copySessionFilePreviewLink, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
+import { isTauri } from '@/utils/isTauri';
+import {
+    buildStandaloneHtmlFileName,
+    canExportStandaloneHtml,
+    canOpenSessionFileExternally,
+    copySessionFilePreviewLink,
+    downloadStandaloneHtmlFile,
+    openSessionFileInNewTab,
+} from '@/utils/lmc/sessionFileUrl';
 import {
     bundleWorkspaceHtml,
     MAX_WORKSPACE_HTML_ASSET_BYTES,
@@ -98,6 +105,14 @@ interface FileViewPanelProps {
     initialMode?: FileDisplayMode;
     /** Hides the "Open in new tab" button when already hosted inside the standalone file tab. */
     hideNewTabAction?: boolean;
+    /** Renders HTML previews full-bleed with a minimal floating corner pill instead of full viewer chrome. */
+    standaloneHtml?: boolean;
+    /** Display path shown inside the standalone floating pill menu. */
+    standaloneDisplayPath?: string;
+    /** Switches from standalone HTML preview to source view. */
+    onStandaloneViewSource?: () => void;
+    /** Navigates from standalone HTML preview back to its session. */
+    onStandaloneBackToSession?: () => void;
 }
 
 /** Unsaved edits of unmounted panels; `baseHash` lets the conflict check catch later disk changes. */
@@ -198,6 +213,10 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     previewRequestSeq,
     initialMode,
     hideNewTabAction,
+    standaloneHtml,
+    standaloneDisplayPath,
+    onStandaloneViewSource,
+    onStandaloneBackToSession,
 }: FileViewPanelProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -241,6 +260,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     // External change detection
     const [externalChange, setExternalChange] = React.useState<string | null>(null);
     const [showConflictDiff, setShowConflictDiff] = React.useState(false);
+    const [reloadSeq, setReloadSeq] = React.useState(0);
 
     const download = React.useCallback(async () => {
         try {
@@ -422,7 +442,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             cancelled = true;
             if (previewToRevoke) revokeFilePreviewUrls(previewToRevoke);
         };
-    }, [sessionId, filePath, fileName, previewKind, hasRichPreview]);
+    }, [sessionId, filePath, fileName, previewKind, hasRichPreview, reloadSeq]);
 
     // Poll for external changes every 5s
     React.useEffect(() => {
@@ -470,6 +490,12 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             setEditContent(reloaded);
         })();
     }, [externalChange]);
+
+    const handleForceReloadFromDisk = React.useCallback(() => {
+        setExternalChange(null);
+        setShowConflictDiff(false);
+        setReloadSeq((v) => v + 1);
+    }, []);
 
     const handleDismissWarning = React.useCallback(() => {
         setExternalChange(null);
@@ -649,7 +675,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 onSave={handleSave}
                 canWrite={canWrite}
                 onDownload={showDownload ? download : undefined}
-                onOpenNewTab={showExternalPreviewActions && !hideNewTabAction && canOpenInNewTab() ? handleOpenInNewTab : undefined}
+                onOpenNewTab={showExternalPreviewActions && !hideNewTabAction && canOpenSessionFileExternally() ? handleOpenInNewTab : undefined}
                 onCopyPreviewLink={showExternalPreviewActions ? handleCopyPreviewLink : undefined}
                 outlineOpen={outlineOpen}
                 symbolCount={symbols.length}
@@ -691,8 +717,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     return (
         <View style={styles.outer}>
-            {/* External change warning bar */}
-            {externalChange && !showConflictDiff && (
+            {/* External change warning bar (suppressed in standalone HTML mode; surfaced inside the floating pill instead) */}
+            {externalChange && !showConflictDiff && !(standaloneHtml && displayMode === 'preview' && previewKind === 'html') && (
                 <View style={[styles.warningBar, { backgroundColor: theme.colors.warning + '18', borderBottomColor: theme.colors.divider }]}>
                     <Ionicons name="alert-circle" size={16} color={theme.colors.warning} />
                     <Text style={[styles.warningText, { color: theme.colors.text }]}>
@@ -846,9 +872,16 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     sessionRoot={session?.metadata?.path}
                     text={editContent}
                     name={fileName}
+                    reloadSeq={reloadSeq}
                     hideNewTabAction={hideNewTabAction}
+                    standalone={Boolean(standaloneHtml)}
+                    standaloneDisplayPath={standaloneDisplayPath}
+                    hasExternalChange={Boolean(externalChange)}
+                    onReload={handleForceReloadFromDisk}
                     onOpenNewTab={handleOpenInNewTab}
                     onCopyPreviewLink={handleCopyPreviewLink}
+                    onViewSource={onStandaloneViewSource}
+                    onBackToSession={onStandaloneBackToSession}
                 />
             ) : displayMode === 'preview' && (previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind)) ? (
                 <SessionTextPreview kind={previewKind} text={editContent} name={fileName} bytes={hasChanges ? undefined : fileState.bytes} />
@@ -987,21 +1020,36 @@ function WorkspaceHtmlPreview({
     sessionRoot,
     text,
     name,
+    reloadSeq,
     hideNewTabAction,
+    standalone,
+    standaloneDisplayPath,
+    hasExternalChange,
+    onReload,
     onOpenNewTab,
     onCopyPreviewLink,
+    onViewSource,
+    onBackToSession,
 }: {
     sessionId: string;
     filePath: string;
     sessionRoot?: string | null;
     text: string;
     name: string;
+    reloadSeq: number;
     hideNewTabAction?: boolean;
+    standalone?: boolean;
+    standaloneDisplayPath?: string;
+    hasExternalChange?: boolean;
+    onReload?: () => void;
     onOpenNewTab: () => void;
     onCopyPreviewLink: () => void;
+    onViewSource?: () => void;
+    onBackToSession?: () => void;
 }) {
     const { theme } = useUnistyles();
     const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    const inTauri = isTauri();
     const [bundled, setBundled] = React.useState<WorkspaceHtmlBundleResult | null>(null);
     const [resolving, setResolving] = React.useState(false);
 
@@ -1050,12 +1098,25 @@ function WorkspaceHtmlPreview({
             controller.abort();
             if (owned) revokeWorkspaceHtmlBundle(owned);
         };
-    }, [sessionId, filePath, sessionRoot, text]);
+    }, [sessionId, filePath, sessionRoot, text, reloadSeq]);
 
     const file = React.useMemo<FilePreviewData>(
         () => ({ kind: 'html', text: bundled?.html ?? text }),
         [bundled?.html, text],
     );
+
+    const canExportHtml = canExportStandaloneHtml();
+    const exportReady = canExportHtml && !resolving && bundled !== null;
+    const handleExportSingleHtml = React.useCallback(() => {
+        if (!bundled || !canExportHtml) return;
+        const ok = downloadStandaloneHtmlFile(bundled.html, name);
+        if (ok) {
+            const exportedName = buildStandaloneHtmlFileName(name);
+            showToast(zh ? `已导出单文件 HTML：${exportedName}` : `Exported ${exportedName}`);
+        } else {
+            showToast(zh ? '导出单文件 HTML 失败' : 'Failed to export single-file HTML', 'error');
+        }
+    }, [bundled, canExportHtml, name, zh]);
 
     const htmlNotice = React.useMemo(() => {
         if (resolving && !bundled) {
@@ -1095,20 +1156,72 @@ function WorkspaceHtmlPreview({
         whiteSpace: 'nowrap',
     };
 
-    const htmlActions = Platform.OS === 'web' ? (
+    const standaloneHtmlControls = React.useMemo<StandaloneHtmlControls | undefined>(() => {
+        if (!standalone) return undefined;
+        return {
+            displayPath: standaloneDisplayPath,
+            hasExternalChange,
+            exportDisabled: !exportReady,
+            onReload,
+            onCopyLink: onCopyPreviewLink,
+            onExportSingleHtml: canExportHtml ? handleExportSingleHtml : undefined,
+            onViewSource,
+            onBackToSession,
+            onHidePill: () => {
+                showToast(zh ? '浮标已隐藏，刷新页面可恢复' : 'Floating controls hidden; reload page to restore');
+            },
+        };
+    }, [
+        standalone,
+        standaloneDisplayPath,
+        hasExternalChange,
+        exportReady,
+        onReload,
+        onCopyPreviewLink,
+        handleExportSingleHtml,
+        onViewSource,
+        onBackToSession,
+        zh,
+    ]);
+
+    const htmlActions = Platform.OS === 'web' && !standalone ? (
         <>
+            {canExportHtml ? (
+                <button
+                    type="button"
+                    data-testid="html-export-single-file"
+                    title={zh ? '导出已内联本地样式、脚本与资源的单文件 HTML' : 'Export self-contained single-file HTML'}
+                    disabled={!exportReady}
+                    onClick={handleExportSingleHtml}
+                    style={{ ...btnStyle, opacity: exportReady ? 1 : 0.5, cursor: exportReady ? 'pointer' : 'default' }}
+                >
+                    {zh ? '导出单文件 HTML' : 'Export HTML'}
+                </button>
+            ) : null}
             <button type="button" data-testid="html-copy-preview-link" onClick={onCopyPreviewLink} style={btnStyle}>
                 {zh ? '复制预览链接' : 'Copy link'}
             </button>
-            {!hideNewTabAction && canOpenInNewTab() ? (
+            {!hideNewTabAction && canOpenSessionFileExternally() ? (
                 <button type="button" data-testid="html-open-new-tab" onClick={onOpenNewTab} style={btnStyle}>
-                    {zh ? '新标签页打开' : 'New tab'}
+                    {inTauri
+                        ? (zh ? '外部浏览器打开' : 'Open in browser')
+                        : (zh ? '新标签页打开' : 'New tab')}
                 </button>
             ) : null}
         </>
     ) : null;
 
-    return <RichFilePreview file={file} name={name} fill htmlNotice={htmlNotice} htmlActions={htmlActions} />;
+    return (
+        <RichFilePreview
+            file={file}
+            name={name}
+            fill
+            htmlNotice={htmlNotice}
+            htmlActions={htmlActions}
+            standaloneHtml={Boolean(standalone)}
+            standaloneHtmlControls={standaloneHtmlControls}
+        />
+    );
 }
 
 /**
@@ -1257,7 +1370,9 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
                 <Pressable
                     testID="file-open-new-tab"
                     accessibilityRole="button"
-                    accessibilityLabel={zh ? '新标签页打开' : 'Open in new tab'}
+                    accessibilityLabel={isTauri()
+                        ? (zh ? '外部浏览器打开' : 'Open in browser')
+                        : (zh ? '新标签页打开' : 'Open in new tab')}
                     onPress={onOpenNewTab}
                     style={styles.toolIconBtn}
                 >

@@ -9,7 +9,7 @@ import { View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { YulorIcon } from './lmc/YulorIcon';
 import { DESKTOP_HEADER_HEIGHT, resolveWebTopSafeAreaInset } from './navigation/headerMetrics';
 import { Ionicons } from '@expo/vector-icons';
@@ -26,6 +26,7 @@ import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
@@ -49,13 +50,20 @@ export const SidebarNavigator = React.memo(() => {
     const auth = useAuth();
     const { theme } = useUnistyles();
     React.useEffect(installSidebarMotion, []);
+    const pathname = usePathname();
+    const globalSearchParams = useGlobalSearchParams();
+    const isStandalonePreview = Platform.OS === 'web' && isStandaloneFilePreviewParams(
+        pathname,
+        globalSearchParams as Record<string, unknown>,
+        typeof window !== 'undefined' ? window.location.search : undefined,
+    );
     const isTablet = useIsTablet();
     const zenMode = useSetting('zenMode');
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
     const workspaceReady = auth.isAuthenticated && !pendingApproval;
-    const isDesktopLayout = workspaceReady && isTablet;
+    const isDesktopLayout = workspaceReady && isTablet && !isStandalonePreview;
     const showSidebar = isDesktopLayout && !zenMode;
     const { width: windowWidth } = useLayoutWindowDimensions();
 
@@ -138,8 +146,8 @@ export const SidebarNavigator = React.memo(() => {
             {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
             {isDesktopLayout && !showSidebar && <PersistentHeader />}
             {/* Phone: the session list is a floating card over whatever screen is open. */}
-            {workspaceReady && !isDesktopLayout && <FloatingSessionDrawer />}
-            {workspaceReady && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
+            {workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}
+            {workspaceReady && !isStandalonePreview && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
             <HoverTooltipLayer />
             <ToastLayer />
         </View>

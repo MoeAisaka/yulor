@@ -106,7 +106,7 @@ describe('MarkdownView HTML & workspace file links', () => {
 
         expect(env.windowOpen).toHaveBeenCalledTimes(1);
         const [url, target, features] = env.windowOpen.mock.calls[0];
-        expect(url).toMatch(/^https:\/\/yulor\.test\/session\/s1\/file\?path=.+&mode=preview$/);
+        expect(url).toMatch(/^https:\/\/yulor\.test\/session\/s1\/file\?path=.+&mode=preview&standalone=1$/);
         expect(target).toBe('_blank');
         expect(features).toBe('noopener,noreferrer');
     });
@@ -134,6 +134,6 @@ describe('MarkdownView HTML & workspace file links', () => {
         });
         const copyBtn = tree.root.findByProps({ testID: 'file-link-menu-copy-preview-link' });
         await act(async () => { copyBtn.props.onPress(); });
-        expect(env.clipboardWrite).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/yulor\.test\/session\/s1\/file\?path=.+&mode=preview$/));
+        expect(env.clipboardWrite).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/yulor\.test\/session\/s1\/file\?path=.+&mode=preview&standalone=1$/));
     });
 });

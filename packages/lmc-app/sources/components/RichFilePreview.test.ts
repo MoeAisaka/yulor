@@ -86,6 +86,72 @@ describe('RichFilePreview HTML modes', () => {
         expect(iframe().getAttribute('srcdoc')).toContain('color-scheme:dark');
         expect(iframe().getAttribute('sandbox')).toBe('allow-scripts allow-forms');
     });
+
+    it('renders chromeless full-bleed HTML in standalone mode with floating pill, export button, and synced document.title', async () => {
+        const prevTitle = document.title;
+        document.title = 'Yulor';
+        const onReload = vi.fn();
+        const onCopyLink = vi.fn();
+        const onExportSingleHtml = vi.fn();
+        const onViewSource = vi.fn();
+        const onBackToSession = vi.fn();
+        const onHidePill = vi.fn();
+
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+            root!.render(React.createElement(RichFilePreview, {
+                file: { kind: 'html', text: '<html><head><title>3D Workbench</title></head><body><h1>Hi</h1></body></html>' },
+                name: 'index.html',
+                fill: true,
+                standaloneHtml: true,
+                standaloneHtmlControls: {
+                    displayPath: 'workbench-v2/index.html',
+                    hasExternalChange: true,
+                    onReload,
+                    onCopyLink,
+                    onExportSingleHtml,
+                    onViewSource,
+                    onBackToSession,
+                    onHidePill,
+                },
+            }));
+        });
+
+        try {
+            expect(document.title).toBe('3D Workbench');
+            expect(host!.querySelector('[data-testid="standalone-html-viewport"]')).not.toBeNull();
+            expect(host!.querySelector('[role="radio"]')).toBeNull(); // Top toolbar hidden until pill is opened.
+            const frame = iframe();
+            expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+            expect(frame.getAttribute('sandbox')).not.toMatch(/allow-same-origin|allow-top-navigation|allow-popups/);
+
+            const pill = host!.querySelector('[data-testid="standalone-html-pill"]') as HTMLButtonElement;
+            expect(pill).not.toBeNull();
+            await act(async () => { pill.click(); });
+            expect(host!.querySelector('[data-testid="standalone-html-menu"]')).not.toBeNull();
+
+            await act(async () => { (host!.querySelector('[data-testid="standalone-html-copy-link"]') as HTMLButtonElement).click(); });
+            expect(onCopyLink).toHaveBeenCalledOnce();
+            await act(async () => { (host!.querySelector('[data-testid="standalone-html-export"]') as HTMLButtonElement).click(); });
+            expect(onExportSingleHtml).toHaveBeenCalledOnce();
+            await act(async () => { (host!.querySelector('[data-testid="standalone-html-view-source"]') as HTMLButtonElement).click(); });
+            expect(onViewSource).toHaveBeenCalledOnce();
+
+            // Re-open pill and hide it cleanly.
+            await act(async () => { pill.click(); });
+            await act(async () => { (host!.querySelector('[data-testid="standalone-html-hide-pill"]') as HTMLButtonElement).click(); });
+            expect(onHidePill).toHaveBeenCalledOnce();
+            expect(host!.querySelector('[data-testid="standalone-html-pill"]')).toBeNull();
+
+            await act(async () => root!.unmount());
+            root = null;
+            expect(document.title).toBe('Yulor');
+        } finally {
+            document.title = prevTitle;
+        }
+    });
 });
 
 describe('RichFilePreview documents', () => {

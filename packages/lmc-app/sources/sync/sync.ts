@@ -265,6 +265,10 @@ class Sync {
     private lastForegroundCatchUpAt = 0;
     private lastRealtimeSocketEventAt = 0;
     private readonly lastSessionMessageSyncAt = new Map<string, number>();
+    private readonly sessionReadyFetchInFlight = new Map<string, Promise<'ready' | 'not-found' | 'offline'>>();
+    /** Negative cache for inaccessible/undecryptable session IDs so repeated probes fail fast. */
+    private readonly unhydratableSessions = new Map<string, { epoch: number; expiresAt: number }>();
+    private static readonly UNHYDRATABLE_SESSION_TTL_MS = 30_000;
     private foregroundViewingWatchdog: ReturnType<typeof setInterval> | null = null;
     private static readonly FOREGROUND_CATCHUP_THROTTLE_MS = 1_500;
     private static readonly VIEWING_SESSION_WATCHDOG_MS = 12_000;
@@ -289,6 +293,9 @@ class Sync {
         }
         this.pushTokenSync = new InvalidateSync(registerPushToken);
         this.activityAccumulator = new ActivityUpdateAccumulator(this.flushActivityUpdates.bind(this), 2000);
+        apiSocket.setSessionHydrator(async (sessionId) => {
+            await this.ensureSessionReady(sessionId, { requireSocket: true, timeoutMs: 8_000 });
+        });
 
         // Listen for app state changes to refresh purchases
         AppState.addEventListener('change', (nextAppState) => {
@@ -1725,11 +1732,31 @@ class Sync {
         return this.sessionsSync.invalidateAndAwait();
     }
 
+    private isSessionMarkedUnhydratable(sessionId: string): boolean {
+        const entry = this.unhydratableSessions.get(sessionId);
+        if (!entry) return false;
+        if (entry.epoch !== this.sharedAccessEpoch || Date.now() >= entry.expiresAt) {
+            this.unhydratableSessions.delete(sessionId);
+            return false;
+        }
+        return true;
+    }
+
+    private markSessionUnhydratable(sessionId: string, epoch: number): void {
+        if (epoch !== this.sharedAccessEpoch) return;
+        this.unhydratableSessions.set(sessionId, {
+            epoch,
+            expiresAt: Date.now() + Sync.UNHYDRATABLE_SESSION_TTL_MS,
+        });
+    }
+
     public ensureSessionsLoaded = async (sessionIds: string[]): Promise<void> => {
         if (!this.credentials || !sessionIds.length) return;
         const epoch = this.sharedAccessEpoch;
         const existing = storage.getState().sessions;
-        const missing = Array.from(new Set(sessionIds)).filter((id) => id && !existing[id]);
+        const missing = Array.from(new Set(sessionIds)).filter(
+            (id) => id && !this.isSessionMarkedUnhydratable(id) && (!existing[id] || !this.encryption?.getSessionEncryption(id)),
+        );
         if (!missing.length) return;
 
         const snapshots: ApiSessionSnapshot[] = [];
@@ -1752,7 +1779,153 @@ class Sync {
         await Promise.all(Array.from({ length: Math.min(concurrency, missing.length) }, () => worker()));
         if (snapshots.length > 0 && epoch === this.sharedAccessEpoch) {
             await this.applySessionSnapshot(snapshots, epoch);
+            for (const s of snapshots) {
+                if (this.encryption?.getSessionEncryption(s.id)) {
+                    this.unhydratableSessions.delete(s.id);
+                } else {
+                    this.markSessionUnhydratable(s.id, epoch);
+                }
+            }
         }
+    }
+
+    /**
+     * Ensures a single session's metadata AND in-memory `SessionEncryption` key
+     * (plus WebSocket transport when `requireSocket` is true) are hydrated before
+     * issuing cold-tab RPCs such as standalone file/HTML preview reads.
+     *
+     * Uses direct single-session lookup (`GET /v1/sessions/:id`) so archived,
+     * older, shared, or MMKV-cached sessions whose in-memory keys have not been
+     * decrypted yet hydrate quickly without waiting for a full list pagination.
+     */
+    public ensureSessionReady = async (
+        sessionId: string,
+        opts?: { requireSocket?: boolean; timeoutMs?: number; signal?: AbortSignal; forceRefresh?: boolean },
+    ): Promise<'ready' | 'not-found' | 'offline'> => {
+        if (!sessionId) return 'not-found';
+        const requireSocket = Boolean(opts?.requireSocket);
+        const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? 10_000);
+        const deadline = Date.now() + timeoutMs;
+        const signal = opts?.signal;
+
+        if (opts?.forceRefresh) {
+            this.unhydratableSessions.delete(sessionId);
+        }
+
+        const hasKeyAndSession = () => Boolean(
+            this.encryption?.getSessionEncryption(sessionId)
+            && storage.getState().sessions[sessionId],
+        );
+
+        if (hasKeyAndSession()) {
+            this.unhydratableSessions.delete(sessionId);
+            if (!requireSocket || apiSocket.isConnected()) {
+                return 'ready';
+            }
+        }
+        if (signal?.aborted) return 'offline';
+        if (!hasKeyAndSession() && this.isSessionMarkedUnhydratable(sessionId)) {
+            return 'not-found';
+        }
+
+        // Wait briefly for credentials/encryption initialization on very early cold boots.
+        while ((!this.credentials || !this.encryption) && Date.now() < deadline) {
+            if (signal?.aborted) return 'offline';
+            await delay(50);
+        }
+        if (!this.credentials || !this.encryption) {
+            return 'offline';
+        }
+
+        if (!hasKeyAndSession()) {
+            let pending = this.sessionReadyFetchInFlight.get(sessionId);
+            if (!pending) {
+                pending = (async (): Promise<'ready' | 'not-found' | 'offline'> => {
+                    for (let attempt = 0; attempt < 2; attempt += 1) {
+                        const epoch = this.sharedAccessEpoch;
+                        try {
+                            const response = await apiSocket.request(`/v1/sessions/${encodeURIComponent(sessionId)}`);
+                            if (response.status === 404 || response.status === 403) {
+                                this.markSessionUnhydratable(sessionId, epoch);
+                                return 'not-found';
+                            }
+                            if (response.ok) {
+                                const body = await response.json() as { session?: ApiSessionSnapshot };
+                                if (body?.session) {
+                                    await this.applySessionSnapshot([body.session], epoch);
+                                    if (epoch !== this.sharedAccessEpoch) {
+                                        continue;
+                                    }
+                                }
+                                if (hasKeyAndSession()) {
+                                    this.unhydratableSessions.delete(sessionId);
+                                    return 'ready';
+                                }
+                                this.markSessionUnhydratable(sessionId, epoch);
+                                return 'not-found';
+                            }
+                        } catch {
+                            // Fall back to sessionsSync below when direct lookup fails transiently.
+                        }
+                        if (hasKeyAndSession()) {
+                            this.unhydratableSessions.delete(sessionId);
+                            return 'ready';
+                        }
+                        await Promise.race([this.sessionsSync.invalidateAndAwait(), delay(4_000)]);
+                        if (hasKeyAndSession()) {
+                            this.unhydratableSessions.delete(sessionId);
+                            return 'ready';
+                        }
+                        if (attempt === 0) {
+                            await delay(250);
+                        }
+                    }
+                    if (storage.getState().isDataReady) {
+                        this.markSessionUnhydratable(sessionId, this.sharedAccessEpoch);
+                        return 'not-found';
+                    }
+                    return 'offline';
+                })().finally(() => {
+                    this.sessionReadyFetchInFlight.delete(sessionId);
+                });
+                this.sessionReadyFetchInFlight.set(sessionId, pending);
+            }
+
+            const fetchOutcome = await Promise.race([
+                pending,
+                new Promise<'offline'>((resolve) => {
+                    const remaining = Math.max(0, deadline - Date.now());
+                    const timer = setTimeout(() => resolve('offline'), remaining);
+                    const onAbort = () => {
+                        clearTimeout(timer);
+                        resolve('offline');
+                    };
+                    if (signal) {
+                        if (signal.aborted) {
+                            onAbort();
+                        } else {
+                            signal.addEventListener('abort', onAbort, { once: true });
+                        }
+                    }
+                    void pending!.finally(() => {
+                        clearTimeout(timer);
+                        signal?.removeEventListener('abort', onAbort);
+                    });
+                }),
+            ]);
+            if (signal?.aborted) return 'offline';
+            if (fetchOutcome !== 'ready' || !hasKeyAndSession()) {
+                return fetchOutcome;
+            }
+        }
+
+        if (requireSocket && !apiSocket.isConnected()) {
+            const remaining = Math.max(1_500, deadline - Date.now());
+            const connected = await apiSocket.waitForConnected(remaining, signal);
+            if (!connected) return 'offline';
+        }
+
+        return 'ready';
     }
 
     public getCredentials() {

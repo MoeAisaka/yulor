@@ -176,7 +176,7 @@ export default function RootLayout() {
             <Stack.Screen
                 name="session/[id]/file"
                 options={{
-                    headerShown: true,
+                    headerShown: Platform.OS !== 'web',
                     headerTitle: t('common.fileViewer'),
                     headerBackTitle: t('common.files'),
                 }}

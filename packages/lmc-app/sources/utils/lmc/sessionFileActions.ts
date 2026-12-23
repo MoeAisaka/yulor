@@ -17,8 +17,8 @@ import { randomUUID } from 'expo-crypto';
 import { showToast } from '@/components/lmc/Toast';
 import { findPublishedAssetId, openSharedPublishedFile } from './openSharedPublishedFile';
 import { formatSessionFileError, isMissingFileError } from './sessionFileErrors';
-import { canOpenInNewTab } from './openInNewTab';
-import { copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from './sessionFileUrl';
+import { isTauri } from '@/utils/isTauri';
+import { canOpenSessionFileExternally, copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from './sessionFileUrl';
 import { toSessionRelativePath } from './sessionRelativePath';
 import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/stageOpenerBridge';
 
@@ -159,11 +159,16 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
                 onPress: () => { openInActiveStage(relPath, sessionId); },
             });
         }
-        if (canOpenInNewTab()) {
+        if (canOpenSessionFileExternally()) {
+            const inTauri = isTauri();
             list.push({
                 key: 'new-tab',
-                title: isZh ? '在新标签页全屏预览' : 'Open preview in new tab',
-                subtitle: isZh ? '独立沙箱全屏查看完整页面，支持多标签页对照' : 'Full-viewport sandboxed preview in a new browser tab',
+                title: inTauri
+                    ? (isZh ? '在外部浏览器全屏预览' : 'Open preview in browser')
+                    : (isZh ? '在新标签页全屏预览' : 'Open preview in new tab'),
+                subtitle: inTauri
+                    ? (isZh ? '直接在系统默认浏览器独立全屏查看完整页面' : 'Full-viewport sandboxed preview in your system browser')
+                    : (isZh ? '独立无侧栏全屏查看完整页面，支持多标签页对照' : 'Full-viewport chromeless preview in a new browser tab'),
                 icon: 'open-outline',
                 onPress: () => { openSessionFileInNewTab(sessionId, relPath, { mode: 'preview' }); },
             });

@@ -9,6 +9,8 @@ import { FileViewPanel, type FileDisplayMode } from '@/components/FileViewPanel'
 import { Typography } from '@/constants/Typography';
 import { sessionReadFile, sessionBash } from '@/sync/ops';
 import { storage, useSession, useSessionFileCache } from '@/sync/storage';
+import { sync } from '@/sync/sync';
+import { apiSocket } from '@/sync/apiSocket';
 import { Modal } from '@/modal';
 import { useUnistyles, StyleSheet } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
@@ -16,7 +18,12 @@ import { getCurrentLanguage, t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
 import { resolveSessionFilePath } from '@/utils/sessionFileLinks';
 import { MobileGlassSurface } from '@/components/MobileGlass';
-import { decodeSessionFilePathParam } from '@/utils/lmc/sessionFileUrl';
+import {
+    buildSessionFilePreviewPath,
+    decodeSessionFilePathParam,
+    isHtmlFilePath,
+    isStandaloneFilePreviewParams,
+} from '@/utils/lmc/sessionFileUrl';
 import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
 
 interface FileContent {
@@ -94,6 +101,7 @@ export default React.memo(function FileScreen() {
     const searchParams = useLocalSearchParams();
     const encodedPath = searchParams.path as string;
     const modeParam = typeof searchParams.mode === 'string' ? searchParams.mode : undefined;
+    const standaloneParam = typeof searchParams.standalone === 'string' ? searchParams.standalone : undefined;
     const lineParam = searchParams.line as string | undefined;
     const columnParam = searchParams.column as string | undefined;
     const requestedLine = lineParam ? Number.parseInt(lineParam, 10) : null;
@@ -106,12 +114,153 @@ export default React.memo(function FileScreen() {
     const filePath = resolvedPath?.absolutePath ?? rawPath;
     const gitDiffPath = resolvedPath?.withinSessionRoot ? resolvedPath.relativePath : null;
     const [webControls, setWebControls] = React.useState<React.ReactNode>(null);
+    const [retrySeq, setRetrySeq] = React.useState(0);
+    const isStandaloneHtml = Platform.OS === 'web'
+        && isStandaloneFilePreviewParams(
+            sessionId ? `/session/${encodeURIComponent(sessionId)}/file` : '',
+            { path: encodedPath, mode: modeParam, standalone: standaloneParam },
+            typeof window !== 'undefined' ? window.location.search : undefined,
+        )
+        && isHtmlFilePath(filePath || rawPath);
+
+    const hasImmediateSessionReady = Boolean(
+        sessionId
+        && session
+        && sync.encryption?.getSessionEncryption(sessionId)
+        && apiSocket.isConnected(),
+    );
+    const [webSessionReady, setWebSessionReady] = React.useState<'ready' | 'loading' | 'not-found' | 'offline'>(() =>
+        Platform.OS !== 'web' ? 'ready' : (hasImmediateSessionReady ? 'ready' : 'loading'),
+    );
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !sessionId) return;
+        if (
+            storage.getState().sessions[sessionId]
+            && sync.encryption?.getSessionEncryption(sessionId)
+            && apiSocket.isConnected()
+        ) {
+            setWebSessionReady('ready');
+            return;
+        }
+        const controller = new AbortController();
+        setWebSessionReady('loading');
+        void sync.ensureSessionReady(sessionId, {
+            requireSocket: true,
+            timeoutMs: 12_000,
+            signal: controller.signal,
+            forceRefresh: retrySeq > 0,
+        }).then((outcome) => {
+            if (!controller.signal.aborted) {
+                setWebSessionReady(outcome);
+            }
+        });
+        return () => {
+            controller.abort();
+        };
+    }, [sessionId, retrySeq]);
 
     if (Platform.OS === 'web' && sessionId && filePath) {
         const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
         const displayPath = toSessionRelativePath(filePath, sessionPath);
         const leafName = displayPath.split(/[\\/]/).filter(Boolean).pop() ?? displayPath;
-        const initialMode: FileDisplayMode | undefined = modeParam === 'code' ? 'code' : modeParam === 'preview' ? 'preview' : undefined;
+        const initialMode: FileDisplayMode | undefined = isStandaloneHtml
+            ? 'preview'
+            : (modeParam === 'code' ? 'code' : modeParam === 'preview' ? 'preview' : undefined);
+
+        if (webSessionReady !== 'ready') {
+            const isLoadingSession = webSessionReady === 'loading';
+            const errorText = webSessionReady === 'not-found'
+                ? (zh ? '未找到该会话或当前账号无权访问此文件。' : 'Session not found or inaccessible for this account.')
+                : (zh ? '未能连接到会话服务，请检查网络后重试。' : 'Unable to connect to the session service. Please try again.');
+            return (
+                <View
+                    testID={isStandaloneHtml ? 'standalone-file-hydrating-screen' : 'standalone-file-preview-screen'}
+                    style={[styles.container, { backgroundColor: theme.colors.surface, justifyContent: 'center', alignItems: 'center', padding: 24 }]}
+                >
+                    {isLoadingSession ? (
+                        <>
+                            <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                            <Text style={{ marginTop: 12, fontSize: 14, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {zh ? `正在连接会话并加载 ${leafName}…` : `Connecting to session and loading ${leafName}…`}
+                            </Text>
+                        </>
+                    ) : (
+                        <View style={{ alignItems: 'center', maxWidth: 420, gap: 12 }}>
+                            <Ionicons name="alert-circle-outline" size={32} color={theme.colors.textDestructive} />
+                            <Text style={{ fontSize: 14, textAlign: 'center', color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {errorText}
+                            </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                                <Pressable
+                                    testID="standalone-file-retry"
+                                    accessibilityRole="button"
+                                    onPress={() => setRetrySeq((v) => v + 1)}
+                                    style={({ pressed }) => ({
+                                        height: 32,
+                                        paddingHorizontal: 14,
+                                        borderRadius: 8,
+                                        backgroundColor: theme.colors.textLink,
+                                        justifyContent: 'center',
+                                        opacity: pressed ? 0.78 : 1,
+                                    })}
+                                >
+                                    <Text style={{ fontSize: 13, color: '#FFFFFF', ...Typography.default('semiBold') }}>
+                                        {zh ? '重试' : 'Retry'}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    testID="standalone-file-go-home"
+                                    accessibilityRole="button"
+                                    onPress={() => router.replace('/' as any)}
+                                    style={({ pressed }) => ({
+                                        height: 32,
+                                        paddingHorizontal: 14,
+                                        borderRadius: 8,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                        backgroundColor: theme.colors.surfaceHigh,
+                                        justifyContent: 'center',
+                                        opacity: pressed ? 0.78 : 1,
+                                    })}
+                                >
+                                    <Text style={{ fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                        {zh ? '返回 Yulor' : 'Back to Yulor'}
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        </View>
+                    )}
+                </View>
+            );
+        }
+
+        if (isStandaloneHtml) {
+            return (
+                <View testID="standalone-html-preview-screen" style={[styles.container, { backgroundColor: theme.colors.surface }]}>
+                    <FileViewPanel
+                        key={`${sessionId}:${filePath}:standalone`}
+                        sessionId={sessionId}
+                        filePath={filePath}
+                        targetLine={requestedLine}
+                        initialMode="preview"
+                        hideNewTabAction
+                        standaloneHtml
+                        standaloneDisplayPath={displayPath}
+                        onStandaloneViewSource={() => {
+                            router.replace(buildSessionFilePreviewPath(sessionId, rawPath || filePath, {
+                                mode: 'code',
+                                standalone: false,
+                            }) as any);
+                        }}
+                        onStandaloneBackToSession={() => {
+                            router.push(`/session/${encodeURIComponent(sessionId)}` as any);
+                        }}
+                    />
+                </View>
+            );
+        }
+
         return (
             <View testID="standalone-file-preview-screen" style={[styles.container, { backgroundColor: theme.colors.surface }]}>
                 <View style={{

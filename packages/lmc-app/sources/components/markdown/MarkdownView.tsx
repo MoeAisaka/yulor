@@ -50,8 +50,9 @@ import { showToast } from '../lmc/Toast';
 import { currentSavedFileId } from '@/utils/lmc/savedFileLink';
 import { openSavedFile } from '@/components/SavedFileDialog';
 import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/stageOpenerBridge';
-import { canOpenInNewTab, isNewTabGesture } from '@/utils/lmc/openInNewTab';
-import { copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
+import { isNewTabGesture } from '@/utils/lmc/openInNewTab';
+import { isTauri } from '@/utils/isTauri';
+import { canOpenSessionFileExternally, copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
 import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
 import { FileLinkContextMenu, type FileLinkContextAction, type FileLinkContextMenuState } from './FileLinkContextMenu';
 
@@ -190,11 +191,14 @@ export const MarkdownView = React.memo((props: {
                 },
             },
         ];
-        if (canOpenInNewTab()) {
+        if (canOpenSessionFileExternally()) {
+            const inTauri = isTauri();
             actions.push({
                 key: 'new-tab',
                 icon: 'open-outline',
-                label: zh ? '新标签页打开预览' : 'Open preview in new tab',
+                label: inTauri
+                    ? (zh ? '在外部浏览器打开预览' : 'Open preview in browser')
+                    : (zh ? '新标签页打开预览' : 'Open preview in new tab'),
                 onPress: () => {
                     openSessionFileInNewTab(sessionId, relPath, { mode: previewMode, line: fileLinkMenu.line });
                 },

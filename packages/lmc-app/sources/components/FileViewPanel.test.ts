@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
     content: '',
+    filesByPath: {} as Record<string, string>,
     change: null as null | ((value: string) => void),
     kind: null as string | null,
     response: null as null | { success: boolean; content?: string; error?: string },
     resource: null as null | ((request: any) => unknown),
     previewed: null as null | Blob,
     file: null as any,
+    htmlActions: null as React.ReactNode,
     root: '/repo',
     git: null as any,
     commands: [] as string[],
@@ -40,7 +42,12 @@ vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: () => React
 vi.mock('@/components/lmc/MarkdownReviewView', () => ({ MarkdownReviewView: () => React.createElement('div', { 'data-testid': 'reviewing' }) }));
 vi.mock('@/components/diff/DiffChunk', () => ({ DiffChunk: () => null }));
 vi.mock('@/sync/ops', () => ({
-    sessionReadFile: async () => state.response ?? { success: true, content: btoa(state.content) },
+    sessionReadFile: async (_id: string, filePath?: string) => {
+        if (filePath && filePath in state.filesByPath) {
+            return { success: true, content: btoa(state.filesByPath[filePath]) };
+        }
+        return state.response ?? { success: true, content: btoa(state.content) };
+    },
     sessionWriteFile: async () => ({ success: true }),
     sessionBash: async (_id: string, request: { command: string }) => { state.commands.push(request.command); return { success: true, stdout: state.patch }; },
 }));
@@ -65,7 +72,13 @@ vi.mock('@/utils/lmc/fileKinds', () => ({
 }));
 vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: async () => {} }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: () => {} }));
-vi.mock('@/components/RichFilePreview', () => ({ RichFilePreview: ({ file }: any) => { state.file = file; return React.createElement('div', { 'data-testid': 'rich' }); } }));
+vi.mock('@/components/RichFilePreview', () => ({
+    RichFilePreview: ({ file, htmlActions }: any) => {
+        state.file = file;
+        state.htmlActions = htmlActions ?? null;
+        return React.createElement('div', { 'data-testid': 'rich' }, htmlActions ?? null);
+    },
+}));
 vi.mock('@/utils/lmc/filePreview', () => ({
     getFilePreviewKind: () => state.kind,
     isBinaryPreviewKind: () => state.kind === 'docx',
@@ -120,10 +133,12 @@ describe('FileViewPanel', () => {
         container = document.createElement('div');
         root = createRoot(container);
         state.content = 'original';
+        state.filesByPath = {};
         state.kind = null;
         state.response = null;
         state.resource = null;
         state.previewed = null;
+        state.htmlActions = null;
         state.git = null;
         state.root = '/repo';
         state.commands = [];
@@ -328,5 +343,37 @@ describe('FileViewPanel', () => {
         await mount(name);
         expect(container.textContent).toContain(`lmc.files.notFoundInWorkspace:${name}`);
         expect(container.textContent).not.toContain('/Users');
+    });
+
+    it('exports a self-contained single-file HTML bundle with inlined local assets', async () => {
+        state.kind = 'html';
+        state.filesByPath = {
+            '/repo/demo/index.html': '<!doctype html><html><head><link rel="stylesheet" href="./app.css"></head><body><h1>Demo</h1></body></html>',
+            '/repo/demo/app.css': 'h1 { color: crimson; }',
+        };
+        const blobs: Blob[] = [];
+        const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+        URL.createObjectURL = (blob: any) => { blobs.push(blob); return `blob:export-${blobs.length}`; };
+        URL.revokeObjectURL = () => {};
+        const clicks: string[] = [];
+        const origClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { clicks.push(this.download); };
+        try {
+            await mount('/repo/demo/index.html');
+            const exportBtn = byTestId('html-export-single-file') as HTMLButtonElement | null;
+            expect(exportBtn).not.toBeNull();
+            expect(exportBtn!.disabled).toBe(false);
+            act(() => { exportBtn!.click(); });
+            expect(clicks).toEqual(['index-standalone.html']);
+            expect(blobs).toHaveLength(1);
+            // Must never hand untrusted HTML to the browser as a same-origin text/html blob URL.
+            expect(blobs[0].type).toBe('application/octet-stream');
+            const exportedHtml = await readBlob(blobs[0]);
+            expect(exportedHtml).toContain('color: crimson');
+            expect(exportedHtml).not.toContain("connect-src 'none'");
+        } finally {
+            HTMLAnchorElement.prototype.click = origClick;
+            Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
+        }
     });
 });

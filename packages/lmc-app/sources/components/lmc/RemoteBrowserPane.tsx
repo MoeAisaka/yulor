@@ -7,6 +7,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { isTauri } from '@/utils/isTauri';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 import { canOpenInNewTab } from '@/utils/lmc/openInNewTab';
 import { copyTextToClipboard } from '@/utils/lmc/sessionFileUrl';
 import { useLocalSettingMutable, useSession } from '@/sync/storage';
@@ -668,16 +670,14 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         />
     ) : null;
 
-    const openExternalTabButtonEl = cleanShareableUrl && canOpenInNewTab() ? (
+    const openExternalTabButtonEl = cleanShareableUrl && (canOpenInNewTab() || isTauri()) ? (
         <PaneIconButton
             testID="remote-browser-open-tab"
             icon="open-outline"
             size={15}
             label={t('lmc.workspace.openInNewTab')}
             onPress={() => {
-                if (typeof window !== 'undefined') {
-                    window.open(cleanShareableUrl, '_blank', 'noopener,noreferrer');
-                }
+                void openExternalUrl(cleanShareableUrl);
             }}
         />
     ) : null;
