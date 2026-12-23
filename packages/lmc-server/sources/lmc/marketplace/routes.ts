@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { readSessionCookies } from '../sessionCookies';
+import { communityItemIdFor } from './communityShare';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
 import {
@@ -98,6 +99,25 @@ export interface MarketplaceRouteDeps {
         targetAccountId?: string;
         action: string;
         detail?: Record<string, unknown>;
+    }) => Promise<void> | void;
+    /** Optional notification hook when a shared capability transitions into `pending_review`. */
+    onCommunityPendingReview?: (input: {
+        sharedItemId: string;
+        itemName: string;
+        kind: string;
+        authorAccountId: string;
+        authorName?: string | null;
+        authorDepartment?: string | null;
+        isResubmission?: boolean;
+    }) => Promise<void> | void;
+    /** Optional notification hook when a manager reviews or promotes a shared capability. */
+    onCommunityReviewed?: (input: {
+        actorAccountId: string;
+        authorAccountId: string;
+        itemName: string;
+        kind?: string;
+        action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
+        reason?: string | null;
     }) => Promise<void> | void;
     /** Optional HTTP/DNS dependency injection for remote MCP OAuth 2.0 tests. */
     oauthHttpDeps?: OAuthHttpDeps;
@@ -1002,12 +1022,35 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { item };
         });
 
+        const notifyIfEnteredPendingReview = (
+            prevStatus: string | null,
+            actorId: string,
+            item: { name: string; kind: string; communityShare?: { sharedItemId: string; status: string } },
+            fallbackAuthor?: { name?: string | null; department?: string | null } | null,
+        ) => {
+            if (!deps.onCommunityPendingReview) return;
+            const nextShare = item.communityShare;
+            if (!nextShare || nextShare.status !== 'pending_review' || prevStatus === 'pending_review') return;
+            const summary = marketplaceStore.getCommunityItemSummary(nextShare.sharedItemId);
+            void Promise.resolve().then(() => deps.onCommunityPendingReview!({
+                sharedItemId: nextShare.sharedItemId,
+                itemName: summary?.name || item.name,
+                kind: summary?.kind || item.kind,
+                authorAccountId: actorId,
+                authorName: summary?.authorName || fallbackAuthor?.name || null,
+                authorDepartment: summary?.authorDepartment || fallbackAuthor?.department || null,
+                isResubmission: prevStatus !== null,
+            })).catch(() => undefined);
+        };
+
         scope.patch('/v1/lmc/marketplace/custom/:id', { bodyLimit: 512 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const { id } = parse(itemParamsSchema, req.params);
             const patch = parse(CustomItemPatchSchema, req.body ?? {});
             const actorName = await loadActorName(actor.id);
+            const prevStatus = marketplaceStore.getCommunityItemSummary(communityItemIdFor(actor.id, id))?.status ?? null;
             const item = marketplaceStore.updatePersonalItem(actor.id, id, patch, actor.role, { actorName });
+            notifyIfEnteredPendingReview(prevStatus, actor.id, item, { name: actorName });
             return { item };
         });
 
@@ -1028,7 +1071,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { id } = parse(itemParamsSchema, req.params);
             const { targetVersion, changeNote } = parse(CapabilityRollbackInputSchema, req.body ?? {});
             const actorName = await loadActorName(actor.id);
-            return marketplaceStore.rollbackPersonalItem(actor.id, id, targetVersion, actor.role, { changeNote, actorName });
+            const prevStatus = marketplaceStore.getCommunityItemSummary(communityItemIdFor(actor.id, id))?.status ?? null;
+            const result = marketplaceStore.rollbackPersonalItem(actor.id, id, targetVersion, actor.role, { changeNote, actorName });
+            notifyIfEnteredPendingReview(prevStatus, actor.id, result.item, { name: actorName });
+            return result;
         });
 
         scope.delete('/v1/lmc/marketplace/custom/:id', async (req) => {
@@ -1053,7 +1099,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     author = null;
                 }
             }
+            const prevStatus = marketplaceStore.getCommunityItemSummary(communityItemIdFor(actor.id, id))?.status ?? null;
             const item = marketplaceStore.shareCustomItem(actor.id, actor.role, id, shared, author ?? { name: '' });
+            if (shared) {
+                notifyIfEnteredPendingReview(prevStatus, actor.id, item, author);
+            }
             return { item };
         });
 
@@ -1087,6 +1137,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const actor = await requireMarketplaceWebManager(req);
             const { id } = parse(itemParamsSchema, req.params);
             const { action, reason } = parse(CommunityReviewInputSchema, req.body);
+            const before = marketplaceStore.getCommunityItemSummary(id);
             const result = marketplaceStore.reviewCommunityItem(actor.id, id, action, reason, actor.role);
             await deps.onAdminMutation?.({
                 actorId: actor.id,
@@ -1094,6 +1145,24 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 action: `marketplace.community.${action}`,
                 detail: { sharedItemId: id, status: result.item.status },
             });
+            if (deps.onCommunityReviewed) {
+                const stateChanged =
+                    (action === 'approve' && before?.status !== 'published')
+                    || (action === 'reject' && before?.status !== 'rejected')
+                    || (action === 'takedown' && before?.status !== 'taken_down')
+                    || (action === 'promote' && !before?.promoted);
+                if (stateChanged) {
+                    const effectiveAction = action === 'approve' && before?.status === 'taken_down' ? 'restore' : action;
+                    void Promise.resolve().then(() => deps.onCommunityReviewed!({
+                        actorAccountId: actor.id,
+                        authorAccountId: result.item.authorAccountId,
+                        itemName: before?.name ?? id,
+                        kind: before?.kind,
+                        action: effectiveAction,
+                        reason: reason ?? null,
+                    })).catch(() => undefined);
+                }
+            }
             return result;
         });
 
@@ -1115,6 +1184,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     migratedSubscribers: result.migratedSubscribers,
                 },
             });
+            if (deps.onCommunityReviewed) {
+                void Promise.resolve().then(() => deps.onCommunityReviewed!({
+                    actorAccountId: actor.id,
+                    authorAccountId: result.authorAccountId,
+                    itemName: result.teamItem.name,
+                    kind: result.teamItem.kind,
+                    action: 'promote_to_team',
+                })).catch(() => undefined);
+            }
             const audienceCtx = await loadAudienceCtx(actor.id);
             const item = marketplaceStore.getView(actor.id, actor.role, audienceCtx).items.find((i) => i.id === result.teamItemId);
             const revisions = marketplaceStore.getRevisions(actor.id, actor.role, undefined, audienceCtx ? { audienceContext: audienceCtx } : undefined);

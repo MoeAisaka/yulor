@@ -21,7 +21,7 @@ import { isSessionLocked, toggleLockedSessionId, useLockedChatsStore } from '@/u
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { Modal } from '@/modal';
-import { machineResumeSession, sessionArchive, sessionSetAgentModes, forkAndSpawn, type ForkSource } from '@/sync/ops';
+import { machineResumeSession, sessionArchive, sessionDelete, sessionKill, sessionSetAgentModes, forkAndSpawn, type ForkSource } from '@/sync/ops';
 import { maybeCleanupWorktree } from '@/hooks/useWorktreeCleanup';
 import { storage, useLocalSetting, useMachine, useSetting, useSharedMachines } from '@/sync/storage';
 import { Machine, Session } from '@/sync/storageTypes';
@@ -173,6 +173,7 @@ export function useSessionQuickActions(
     const windowWidth = useSafeWindowWidth();
     const {
         onAfterArchive,
+        onAfterDelete,
         onAfterCopySessionMetadata,
     } = options;
     const router = useRouter();
@@ -371,6 +372,28 @@ export function useSessionQuickActions(
         performArchive();
     }, [performArchive]);
 
+    const [deletingSession, performDelete] = useLmcAction(async () => {
+        // The worktree prompt needs the machine connection, so it runs before the session is stopped.
+        await maybeCleanupWorktree(session.id, session.metadata?.path, session.metadata?.machineId);
+        // Read before deleting: the server's removal event can arrive first and clear it.
+        const wasViewing = storage.getState().currentViewingSessionId === session.id;
+        if (sessionStatus.isConnected || session.active) {
+            await sessionKill(session.id).catch(() => {});
+        }
+        const deleted = await sessionDelete(session.id);
+        if (!deleted.success) throw new LmcError(deleted.message || t('sessionInfo.failedToDeleteSession'), false);
+        if (splitSessionId === session.id) closeSplitView();
+        onAfterDelete?.();
+        if (wasViewing) router.replace('/');
+    });
+
+    const deleteSession = React.useCallback(() => {
+        Modal.alert(t('sessionInfo.deleteSession'), t('sessionInfo.deleteSessionWarning'), [
+            { text: t('common.cancel'), style: 'cancel' },
+            { text: t('common.delete'), style: 'destructive', onPress: () => performDelete() },
+        ]);
+    }, [performDelete]);
+
     const resumeSession = React.useCallback(() => {
         performResume();
     }, [performResume]);
@@ -565,12 +588,16 @@ export function useSessionQuickActions(
         }
 
         items.push({ id: 'archive', icon: 'archive-outline', label: t('localFeatures.archive') + (archivingSession ? '…' : ''), onPress: archiveSession, destructive: true, disabled: archivingSession });
+        if (!session.shared) {
+            items.push({ id: 'delete', icon: 'trash-outline', label: t('sessionInfo.deleteSession') + (deletingSession ? '…' : ''), onPress: deleteSession, destructive: true, disabled: deletingSession });
+        }
 
         return items;
     }, [
         refreshConfiguration, checkAuthentication, session.metadata, session.active, session.shared,
         renameSession, resetSessionName, session.customName,
         archiveSession, archivingSession,
+        deleteSession, deletingSession,
         canCopySessionMetadata,
         canDuplicate,
         canFork,
@@ -609,7 +636,10 @@ export function useSessionQuickActions(
         showActionAlert,
         archiveSession,
         archivingSession,
+        deleteSession,
+        deletingSession,
         canArchive: !session.shared,
+        canDelete: !session.shared,
         canCopySessionMetadata,
         canMigrateMachine,
         canResume: resumeAvailability.canResume,

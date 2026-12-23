@@ -3786,6 +3786,34 @@ export const marketplaceStore = {
     },
 
     /**
+     * Read-only metadata lookup for a community-shared item (used for state-transition notifications).
+     */
+    getCommunityItemSummary(sharedItemId: string): {
+        sharedItemId: string;
+        name: string;
+        kind: MarketplaceKind;
+        status: CommunityItemStatus;
+        promoted: boolean;
+        authorAccountId: string;
+        authorName: string;
+        authorDepartment?: string;
+    } | null {
+        const state = readState();
+        const item = state.communityItems?.[sharedItemId];
+        if (!item) return null;
+        return {
+            sharedItemId: item.id,
+            name: item.name,
+            kind: item.kind,
+            status: item.status,
+            promoted: Boolean(item.promoted),
+            authorAccountId: item.authorAccountId,
+            authorName: item.authorName,
+            ...(item.authorDepartment ? { authorDepartment: item.authorDepartment } : {}),
+        };
+    },
+
+    /**
      * Manager decision on a shared item.
      * - `approve`: publishes a pending, rejected or taken-down item.
      * - `reject`: turns a pending item down (the author sees `reason`).

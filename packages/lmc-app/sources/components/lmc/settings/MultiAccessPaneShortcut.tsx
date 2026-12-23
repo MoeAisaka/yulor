@@ -20,7 +20,7 @@ export function MultiAccessShortcut({ testID }: { testID?: string }) {
             <View testID={testID}>
                 <Item
                     title={zh ? '多端访问' : 'Multi-Device Access'}
-                    subtitle={zh ? '手机推送与钉钉机器人在这里设置' : 'Phone push and the DingTalk bot are set up here'}
+                    subtitle={zh ? '电脑、手机访问与钉钉机器人在这里设置' : 'Desktop, phone access and DingTalk bots are set up here'}
                     subtitleLines={0}
                     icon={<SettingsRowIcon name="globe-outline" tone="accent" />}
                     onPress={open}

@@ -39,7 +39,8 @@ export type SessionActionShortcutId =
     | 'open-new-tab'
     | 'lock-session'
     | 'toggle-peer-isolation'
-    | 'archive';
+    | 'archive'
+    | 'delete';
 
 export type SidebarPickerShortcutId = 'changes' | 'allFiles' | 'search' | 'problems' | 'newSideChat';
 
@@ -70,6 +71,7 @@ export const SESSION_ACTION_SHORTCUTS: Readonly<Record<SessionActionShortcutId, 
     'lock-session': { key: 'l', code: 'KeyL', keyLabel: 'L', altKey: true, shiftKey: true },
     'toggle-peer-isolation': { key: 'p', code: 'KeyP', keyLabel: 'P', altKey: true, shiftKey: true },
     archive: { key: 'a', code: 'KeyA', keyLabel: 'A', shiftKey: true },
+    delete: { key: 'x', code: 'KeyX', keyLabel: 'X', altKey: true, shiftKey: true },
 };
 
 export const SIDEBAR_PICKER_SHORTCUTS: Readonly<Record<SidebarPickerShortcutId, ShortcutChord>> = {

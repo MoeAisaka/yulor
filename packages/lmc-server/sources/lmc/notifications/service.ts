@@ -1,0 +1,562 @@
+import type { AccountRole } from '../access/policy';
+import type { FeedbackCategory, FeedbackStatus } from '../feedback/types';
+import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
+
+/**
+ * Unified best-effort notification dispatcher for Yulor (Web Push + proactive DingTalk DM).
+ *
+ * Covers:
+ * - Admin governance alerts: pending member approval, marketplace community item pending review, new feedback
+ * - Member progress alerts: marketplace review outcomes, feedback triage/official replies, special medal awards
+ * - Member session alerts: turn completion (opt-in, default OFF) and blocking attention (permission / question)
+ *
+ * Pure formatting helpers sanitize control chars and escape DingTalk Markdown; all network sends are
+ * best-effort and never throw into caller flows.
+ */
+
+export interface NotificationRecipient {
+    accountId: string;
+    role: AccountRole;
+    dingtalkUserId?: string | null;
+}
+
+export interface UnifiedNotifierDeps {
+    origin: string;
+    deliverWebPush: (
+        accountId: string,
+        message: { title: string; body: string; kind: string; sessionId: string | null; url: string },
+    ) => Promise<unknown>;
+    deliverDingtalkDm?: (input: { userId: string; title: string; text: string }) => Promise<boolean>;
+    loadRecipient?: (accountId: string) => Promise<NotificationRecipient | null>;
+    listAdmins?: () => Promise<NotificationRecipient[]>;
+    listManagers?: () => Promise<NotificationRecipient[]>;
+    notifyRealtime?: (accountIds: string[]) => void;
+    isUserActive?: (userId: string) => Promise<boolean>;
+    now?: () => number;
+}
+
+const SESSION_DM_COOLDOWN_MS = 15_000;
+const SESSION_COOLDOWN_MAX = 2_000;
+const sessionDmCooldowns = new Map<string, number>();
+
+export function resetNotificationCooldownsForTests(): void {
+    sessionDmCooldowns.clear();
+}
+
+export function sanitizeNotificationLine(value: string | null | undefined, maxChars: number): string {
+    if (typeof value !== 'string') return '';
+    const cleaned = value
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/[\x00-\x1f\x7f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    const chars = Array.from(cleaned);
+    return chars.length <= maxChars ? cleaned : `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
+}
+
+export function escapeDingtalkMarkdown(value: string): string {
+    return value.replace(/[\\`*_{}[\]()#+\-!|>~]/g, '\\$&');
+}
+
+function safeOriginUrl(origin: string, path = ''): string {
+    if (!/^https?:\/\//i.test(origin)) return '';
+    const base = origin.replace(/\/+$/, '');
+    if (!path) return base;
+    return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function canMemberReceiveDingtalkDm(
+    role: AccountRole,
+    policy: NotificationGlobalPolicy,
+    prefs: AccountNotificationPrefs,
+): boolean {
+    if (!prefs.dingtalkEnabled) return false;
+    if (role === 'admin') return true;
+    return policy.allowMemberDingtalkNotifications;
+}
+
+const KIND_LABELS: Record<string, string> = {
+    mcp: 'MCP',
+    skill: 'Skill',
+    workflow: '工作流',
+    context: '上下文规范',
+};
+
+const FEEDBACK_STATUS_LABELS: Record<FeedbackStatus, string> = {
+    open: '待处理',
+    confirmed: '已确认',
+    planned: '已排期',
+    resolved: '已修复上线',
+    wont_fix: '暂不处理',
+};
+
+const FEEDBACK_CATEGORY_LABELS: Record<FeedbackCategory, string> = {
+    ux: '体验问题',
+    bug: 'Bug',
+    feature: '功能建议',
+    other: '其他',
+};
+
+const REVIEW_ACTION_LABELS: Record<string, string> = {
+    approve: '已通过审核并发布',
+    reject: '审核未通过',
+    takedown: '已下架处理',
+    restore: '已恢复上架',
+    promote: '已设为社区精选推荐',
+    promote_to_team: '已入选团队官方目录',
+};
+
+function markdownLink(label: string, url: string, fallback: string): string {
+    return url ? `[${label}](${url})` : fallback;
+}
+
+async function fanOutToRecipients(
+    deps: UnifiedNotifierDeps,
+    recipients: readonly NotificationRecipient[],
+    options: {
+        excludeAccountId?: string | null;
+        pushTitle: string;
+        pushBody: string;
+        pushKind?: string;
+        pushUrl?: string;
+        dingtalkTitle: string;
+        dingtalkMarkdown: string;
+        shouldSendWebPush?: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
+        shouldSendDingtalk: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
+        realtimeRefresh?: boolean;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const policy = notificationPrefsStore.getGlobalPolicy();
+    const filtered = recipients.filter((r) => r.accountId && r.accountId !== options.excludeAccountId);
+    if (filtered.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const seenAccounts = new Set<string>();
+    const uniqueRecipients: NotificationRecipient[] = [];
+    for (const r of filtered) {
+        if (seenAccounts.has(r.accountId)) continue;
+        seenAccounts.add(r.accountId);
+        uniqueRecipients.push(r);
+    }
+
+    if (options.realtimeRefresh && deps.notifyRealtime) {
+        try {
+            deps.notifyRealtime(uniqueRecipients.map((r) => r.accountId));
+        } catch {
+            // Best-effort realtime signal.
+        }
+    }
+
+    const tasks: Array<Promise<unknown>> = [];
+    let webPushAttempted = 0;
+    let dingtalkAttempted = 0;
+    const seenDtUsers = new Set<string>();
+
+    for (const recipient of uniqueRecipients) {
+        const prefs = notificationPrefsStore.getAccountPrefs(recipient.accountId);
+        const allowPush = options.shouldSendWebPush ? options.shouldSendWebPush(recipient, prefs, policy) : true;
+        if (allowPush) {
+            webPushAttempted += 1;
+            tasks.push(
+                deps.deliverWebPush(recipient.accountId, {
+                    title: options.pushTitle,
+                    body: options.pushBody,
+                    kind: options.pushKind ?? 'approval',
+                    sessionId: null,
+                    url: options.pushUrl ?? '/',
+                }).catch(() => undefined),
+            );
+        }
+
+        const dtUserId = recipient.dingtalkUserId?.trim();
+        if (
+            deps.deliverDingtalkDm
+            && dtUserId
+            && !seenDtUsers.has(dtUserId)
+            && options.shouldSendDingtalk(recipient, prefs, policy)
+        ) {
+            seenDtUsers.add(dtUserId);
+            dingtalkAttempted += 1;
+            tasks.push(
+                deps.deliverDingtalkDm({
+                    userId: dtUserId,
+                    title: options.dingtalkTitle,
+                    text: options.dingtalkMarkdown,
+                }).catch(() => false),
+            );
+        }
+    }
+
+    await Promise.allSettled(tasks);
+    return { webPushAttempted, dingtalkAttempted };
+}
+
+/** 1. Admin alert: a new member registered via DingTalk or OIDC and awaits manual approval. */
+export async function notifyPendingMemberApproval(
+    deps: UnifiedNotifierDeps,
+    input: { source: 'dingtalk' | 'oidc'; displayName?: string | null; department?: string | null },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const admins = await deps.listAdmins?.().catch(() => []) ?? [];
+    const sourceLabel = input.source === 'oidc' ? '统一登录 OIDC' : '钉钉扫码';
+    const name = sanitizeNotificationLine(input.displayName, 40);
+    const dept = sanitizeNotificationLine(input.department, 40);
+    const who = [name, dept].filter(Boolean).join(' · ');
+    const pushTitle = '新成员待分配权限';
+    const pushBody = `有新成员通过${sourceLabel}加入，请在成员管理中分配权限`;
+
+    const lines = [
+        '### 新成员待分配权限',
+        '',
+        `- **来源**：${escapeDingtalkMarkdown(sourceLabel)}`,
+    ];
+    if (who) lines.push(`- **成员**：${escapeDingtalkMarkdown(who)}`);
+    lines.push('');
+    lines.push(`请前往 ${markdownLink('Yulor 成员与权限', safeOriginUrl(deps.origin), 'Yulor 成员与权限')} 完成审核与权限分配。`);
+
+    return fanOutToRecipients(deps, admins, {
+        pushTitle,
+        pushBody,
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        realtimeRefresh: true,
+        shouldSendWebPush: (_r, prefs) => prefs.adminPendingMember,
+        shouldSendDingtalk: (_r, prefs, policy) =>
+            policy.adminPendingMemberDingtalk && prefs.dingtalkEnabled && prefs.adminPendingMember,
+    });
+}
+
+/** 2. Admin & co-admin alert: a shared capability entered `pending_review`. */
+export async function notifyMarketplacePendingReview(
+    deps: UnifiedNotifierDeps,
+    input: {
+        sharedItemId: string;
+        itemName: string;
+        kind: string;
+        authorAccountId: string;
+        authorName?: string | null;
+        authorDepartment?: string | null;
+        isResubmission?: boolean;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const managers = await deps.listManagers?.().catch(() => []) ?? [];
+    const itemName = sanitizeNotificationLine(input.itemName, 60) || '未命名能力';
+    const kindLabel = KIND_LABELS[input.kind] ?? input.kind;
+    const author = [
+        sanitizeNotificationLine(input.authorName, 40) || '团队成员',
+        sanitizeNotificationLine(input.authorDepartment, 40),
+    ].filter(Boolean).join(' · ');
+    const heading = input.isResubmission ? '能力市场变更待复审' : '能力市场共创待审核';
+    const pushBody = `${itemName} · ${kindLabel}（${author}）`;
+
+    const lines = [
+        `### ${heading}`,
+        '',
+        `- **能力**：${escapeDingtalkMarkdown(itemName)}（${escapeDingtalkMarkdown(kindLabel)}）`,
+        `- **提交人**：${escapeDingtalkMarkdown(author)}`,
+        '',
+        `请前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 审核处理。`,
+    ];
+
+    return fanOutToRecipients(deps, managers, {
+        excludeAccountId: input.authorAccountId,
+        pushTitle: heading,
+        pushBody,
+        dingtalkTitle: heading,
+        dingtalkMarkdown: lines.join('\n'),
+        realtimeRefresh: true,
+        shouldSendWebPush: (_r, prefs) => prefs.adminMarketplaceReview,
+        shouldSendDingtalk: (_r, prefs, policy) =>
+            policy.adminMarketplaceReviewDingtalk && prefs.dingtalkEnabled && prefs.adminMarketplaceReview,
+    });
+}
+
+/** 3. Author alert: a shared capability was approved, rejected, taken down, restored, or promoted to team. */
+export async function notifyMarketplaceReviewOutcome(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        authorAccountId: string;
+        itemName: string;
+        kind?: string;
+        action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
+        reason?: string | null;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.authorAccountId || input.authorAccountId === input.actorAccountId) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient?.(input.authorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const itemName = sanitizeNotificationLine(input.itemName, 60) || '共享能力';
+    const actionLabel = REVIEW_ACTION_LABELS[input.action] ?? input.action;
+    const reason = sanitizeNotificationLine(input.reason, 160);
+    const pushTitle = `能力审核结果 · ${actionLabel}`;
+    const pushBody = reason ? `${itemName}：${reason}` : itemName;
+
+    const lines = [
+        '### 能力市场审核通知',
+        '',
+        `- **能力**：${escapeDingtalkMarkdown(itemName)}`,
+        `- **结果**：${escapeDingtalkMarkdown(actionLabel)}`,
+    ];
+    if (reason) lines.push(`- **说明**：${escapeDingtalkMarkdown(reason)}`);
+    lines.push('');
+    lines.push(`前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 查看详情。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkMarketplaceReviewResult,
+    });
+}
+
+/** 4. Admin & co-admin alert: new product feedback submitted (respects global + per-manager switches). */
+export async function notifyNewProductFeedback(
+    deps: UnifiedNotifierDeps,
+    input: {
+        authorAccountId: string;
+        category: FeedbackCategory;
+        title: string;
+        description?: string;
+        authorName: string;
+        authorDepartment?: string | null;
+        attachmentCount?: number;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const managers = await deps.listManagers?.().catch(() => []) ?? [];
+    const categoryLabel = FEEDBACK_CATEGORY_LABELS[input.category] ?? '反馈';
+    const titleText = sanitizeNotificationLine(input.title, 80) || '新产品反馈';
+    const authorLine = [
+        sanitizeNotificationLine(input.authorName, 40) || '成员',
+        sanitizeNotificationLine(input.authorDepartment, 40),
+    ].filter(Boolean).join(' · ');
+    const excerpt = sanitizeNotificationLine(input.description, 180);
+    const attCount = input.attachmentCount ?? 0;
+
+    const pushTitle = `新产品反馈 · ${categoryLabel}`;
+    const pushBody = `${titleText}（${authorLine}）`;
+    const lines = [
+        `### 新产品反馈 · ${categoryLabel}`,
+        '',
+        `- **标题**：${escapeDingtalkMarkdown(titleText)}`,
+        `- **提交人**：${escapeDingtalkMarkdown(authorLine)}`,
+    ];
+    if (excerpt) lines.push(`- **描述**：${escapeDingtalkMarkdown(excerpt)}`);
+    if (attCount > 0) lines.push(`- **截图**：附带 ${attCount} 张截图`);
+    lines.push('');
+    lines.push(`请打开 ${markdownLink('Yulor 产品反馈看板', safeOriginUrl(deps.origin), 'Yulor 产品反馈看板')} 查看详情与分诊处理。`);
+
+    return fanOutToRecipients(deps, managers, {
+        excludeAccountId: input.authorAccountId,
+        pushTitle,
+        pushBody,
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        realtimeRefresh: true,
+        shouldSendWebPush: (_r, prefs) => prefs.adminNewFeedback,
+        shouldSendDingtalk: (_r, prefs, policy) =>
+            policy.adminFeedbackDingtalk && prefs.dingtalkEnabled && prefs.adminNewFeedback,
+    });
+}
+
+/** 5. Author alert: feedback status changed or received an official admin/co-admin reply. */
+export async function notifyFeedbackProgress(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        authorAccountId: string;
+        title: string;
+        kind: 'status' | 'official_comment';
+        status?: FeedbackStatus;
+        fixedInVersion?: string | null;
+        noteOrComment?: string | null;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.authorAccountId || input.authorAccountId === input.actorAccountId) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient?.(input.authorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const titleText = sanitizeNotificationLine(input.title, 80) || '产品反馈';
+    const noteText = sanitizeNotificationLine(input.noteOrComment, 180);
+    const statusLabel = input.status ? (FEEDBACK_STATUS_LABELS[input.status] ?? input.status) : '';
+    const version = sanitizeNotificationLine(input.fixedInVersion, 32);
+
+    const pushTitle = input.kind === 'official_comment'
+        ? '产品反馈收到官方回复'
+        : `产品反馈进展 · ${statusLabel || '已更新'}`;
+    const pushBody = noteText ? `${titleText}：${noteText}` : titleText;
+
+    const lines = [
+        `### ${escapeDingtalkMarkdown(pushTitle)}`,
+        '',
+        `- **反馈**：${escapeDingtalkMarkdown(titleText)}`,
+    ];
+    if (statusLabel) {
+        lines.push(`- **当前状态**：${escapeDingtalkMarkdown(statusLabel)}${version ? `（v${escapeDingtalkMarkdown(version)}）` : ''}`);
+    }
+    if (noteText) {
+        lines.push(`- **${input.kind === 'official_comment' ? '回复内容' : '处理说明'}**：${escapeDingtalkMarkdown(noteText)}`);
+    }
+    lines.push('');
+    lines.push(`打开 ${markdownLink('Yulor 产品反馈看板', safeOriginUrl(deps.origin), 'Yulor 产品反馈看板')} 查看详情。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
+    });
+}
+
+/** 6. Recipient alert: admin awarded a special, commemorative, or anniversary medal. */
+export async function notifySpecialMedalGranted(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        recipientAccountIds: readonly string[];
+        medalName: string;
+        note?: string | null;
+        hasFrame?: boolean;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const targetIds = Array.from(new Set(input.recipientAccountIds.filter((id) => id && id !== input.actorAccountId)));
+    if (targetIds.length === 0 || !deps.loadRecipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const loaded = await Promise.all(targetIds.map((id) => deps.loadRecipient!(id).catch(() => null)));
+    const recipients = loaded.filter((r): r is NotificationRecipient => Boolean(r));
+    if (recipients.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const medalName = sanitizeNotificationLine(input.medalName, 40) || '特别纪念勋章';
+    const note = sanitizeNotificationLine(input.note, 160);
+    const pushTitle = `获颁勋章 · ${medalName}`;
+    const pushBody = note || (input.hasFrame ? '已同步解锁专属头像框，可在设置「社区功能」装备展示' : '可在设置「社区功能」装备到个人展柜');
+
+    const lines = [
+        `### 获颁特别勋章 · ${escapeDingtalkMarkdown(medalName)}`,
+        '',
+        `- **勋章**：${escapeDingtalkMarkdown(medalName)}`,
+    ];
+    if (input.hasFrame) lines.push('- **附带权益**：已同步解锁专属荣誉头像框');
+    if (note) lines.push(`- **颁发寄语**：${escapeDingtalkMarkdown(note)}`);
+    lines.push('');
+    lines.push(`前往 ${markdownLink('Yulor 社区功能', safeOriginUrl(deps.origin), 'Yulor 设置 → 社区功能')} 装备并展示你的新勋章。`);
+
+    return fanOutToRecipients(deps, recipients, {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSpecialMedal,
+    });
+}
+
+/**
+ * 7. Session event alert via proactive DingTalk DM (`done` | `permission` | `question`).
+ * - `done` defaults OFF (opt-in per member)
+ * - `permission` / `question` default ON
+ * - Respects `dingtalkOnlyWhenAway` (default ON), 15s cooldown per (user, session, kind),
+ *   and skips DingTalk-bot-originated sessions to avoid echo notifications.
+ */
+export async function notifySessionEventDingtalk(
+    deps: UnifiedNotifierDeps,
+    input: {
+        userId: string;
+        sessionId: string;
+        kind: 'done' | 'permission' | 'question';
+        title: string;
+        body: string;
+        data?: Record<string, unknown>;
+    },
+): Promise<{ sent: boolean; reason: string }> {
+    if (!deps.deliverDingtalkDm || !deps.loadRecipient) {
+        return { sent: false, reason: 'dingtalk_unconfigured' };
+    }
+    const channel = typeof input.data?.channel === 'string' ? input.data.channel.toLowerCase() : '';
+    if (channel.includes('dingtalk') || input.data?.isDingtalkBot === true) {
+        return { sent: false, reason: 'dingtalk_origin_skipped' };
+    }
+
+    const recipient = await deps.loadRecipient(input.userId).catch(() => null);
+    if (!recipient) return { sent: false, reason: 'recipient_not_found' };
+    const dtUserId = recipient.dingtalkUserId?.trim();
+    if (!dtUserId) return { sent: false, reason: 'dingtalk_unbound' };
+
+    const policy = notificationPrefsStore.getGlobalPolicy();
+    const prefs = notificationPrefsStore.getAccountPrefs(input.userId);
+    if (!canMemberReceiveDingtalkDm(recipient.role, policy, prefs)) {
+        return { sent: false, reason: 'disabled_by_policy_or_pref' };
+    }
+    if (input.kind === 'done' && !prefs.dingtalkSessionDone) {
+        return { sent: false, reason: 'session_done_disabled' };
+    }
+    if ((input.kind === 'permission' || input.kind === 'question') && !prefs.dingtalkSessionAttention) {
+        return { sent: false, reason: 'session_attention_disabled' };
+    }
+
+    if (prefs.dingtalkOnlyWhenAway && deps.isUserActive) {
+        try {
+            if (await deps.isUserActive(input.userId)) {
+                return { sent: false, reason: 'user_active' };
+            }
+        } catch {
+            // Fail open when presence cannot be proven.
+        }
+    }
+
+    const nowMs = (deps.now ?? Date.now)();
+    const cooldownKey = `${input.userId}|${input.sessionId}|${input.kind}`;
+    const lastSent = sessionDmCooldowns.get(cooldownKey) ?? 0;
+    if (nowMs - lastSent < SESSION_DM_COOLDOWN_MS) {
+        return { sent: false, reason: 'cooldown' };
+    }
+    if (sessionDmCooldowns.size >= SESSION_COOLDOWN_MAX) {
+        for (const [k, ts] of sessionDmCooldowns.entries()) {
+            if (nowMs - ts >= SESSION_DM_COOLDOWN_MS) sessionDmCooldowns.delete(k);
+        }
+        if (sessionDmCooldowns.size >= SESSION_COOLDOWN_MAX) sessionDmCooldowns.clear();
+    }
+    sessionDmCooldowns.set(cooldownKey, nowMs);
+
+    const kindLabel = input.kind === 'permission'
+        ? '等待审批确认'
+        : input.kind === 'question'
+            ? '等待你的回答'
+            : '会话回复完成';
+    const titleText = sanitizeNotificationLine(input.title, 80) || kindLabel;
+    const bodyText = sanitizeNotificationLine(input.body, 180);
+    const sessionUrl = safeOriginUrl(deps.origin, `/session/${encodeURIComponent(input.sessionId)}`);
+
+    const lines = [
+        `### Yulor · ${kindLabel}`,
+        '',
+        `- **会话**：${escapeDingtalkMarkdown(titleText)}`,
+    ];
+    if (bodyText) lines.push(`- **摘要**：${escapeDingtalkMarkdown(bodyText)}`);
+    lines.push('');
+    lines.push(`点击 ${markdownLink('回到该会话处理', sessionUrl, '打开 Yulor 查看该会话')}。`);
+
+    const ok = await deps.deliverDingtalkDm({
+        userId: dtUserId,
+        title: `${kindLabel} · ${titleText}`,
+        text: lines.join('\n'),
+    }).catch(() => false);
+    if (!ok) {
+        sessionDmCooldowns.delete(cooldownKey);
+        return { sent: false, reason: 'send_failed' };
+    }
+    return { sent: true, reason: 'sent' };
+}

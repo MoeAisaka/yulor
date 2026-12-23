@@ -45,6 +45,13 @@ export interface HonorRouteDeps {
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     listMembers: () => Promise<LeaderboardMember[]>;
     ensureSynced?: () => Promise<void>;
+    onMedalGranted?: (input: {
+        actorAccountId: string;
+        recipientAccountIds: string[];
+        medalName: string;
+        note?: string | null;
+        hasFrame: boolean;
+    }) => Promise<void> | void;
     now?: () => number;
 }
 
@@ -613,6 +620,11 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             if (unknown.length > 0) {
                 throw new AccessError(404, 'member_not_found', '包含无效或已停用的团队成员');
             }
+            const prevState = honorStore.readForDisplay();
+            const medalDef = listAllSpecialMedals(prevState).find((m) => m.id === medalId) ?? null;
+            const newlyGrantedIds = Array.from(new Set(body.accountIds)).filter(
+                (id) => !prevState.members[id]?.specialGrants[medalId],
+            );
             const result = honorStore.grantSpecialMedal({
                 actorId: actor.id,
                 medalId,
@@ -620,6 +632,15 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 note: body.note,
                 nowMs: now(),
             });
+            if (medalDef && newlyGrantedIds.length > 0 && deps.onMedalGranted) {
+                void Promise.resolve().then(() => deps.onMedalGranted!({
+                    actorAccountId: actor.id,
+                    recipientAccountIds: newlyGrantedIds,
+                    medalName: medalDef.nameZh,
+                    note: body.note ?? null,
+                    hasFrame: Boolean(medalDef.grantsFrameId),
+                })).catch(() => undefined);
+            }
             return { success: true, ...result };
         });
 

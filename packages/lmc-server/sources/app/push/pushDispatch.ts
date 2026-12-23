@@ -38,6 +38,27 @@ export type PushOutcome =
     | { result: 'no_tokens' }
     | { result: 'failed'; reason: string };
 
+export type SessionDingtalkNotifier = (input: {
+    userId: string;
+    sessionId: string;
+    kind: 'done' | 'permission' | 'question';
+    title: string;
+    body: string;
+    data?: Record<string, unknown>;
+}) => Promise<unknown> | unknown;
+
+let activeSessionDingtalkNotifier: SessionDingtalkNotifier | null = null;
+
+export function setSessionDingtalkNotifier(
+    notifier: SessionDingtalkNotifier | null,
+    expectedPrevious?: SessionDingtalkNotifier | null,
+): void {
+    if (expectedPrevious !== undefined && activeSessionDingtalkNotifier !== expectedPrevious) {
+        return;
+    }
+    activeSessionDingtalkNotifier = notifier;
+}
+
 export interface PushDispatchDeps {
     isActive?: (userId: string) => Promise<boolean>;
     findExpoTokens?: (accountId: string) => Promise<Array<{ id: string; token: string }>>;
@@ -45,6 +66,7 @@ export interface PushDispatchDeps {
     sendExpo?: (messages: PushMessage[]) => Promise<PushTicket[]>;
     webPushRepo?: WebPushSubscriptionRepo;
     webPushDeps?: WebPushDeliverDeps;
+    notifyDingtalk?: SessionDingtalkNotifier;
 }
 
 async function fetchTokensAndSend(params: {
@@ -157,6 +179,14 @@ export async function dispatchSessionEventPush(params: {
         // another device (a desktop left open at home) must not swallow it. Everything else is
         // skipped while the owner is provably looking at a client.
         const kind = typeof data?.kind === 'string' ? data.kind : '';
+        const dingtalkHook = deps.notifyDingtalk ?? activeSessionDingtalkNotifier;
+        if (dingtalkHook && (kind === 'done' || kind === 'permission' || kind === 'question')) {
+            void Promise.resolve()
+                .then(() => dingtalkHook({ userId, sessionId, kind, title, body, data }))
+                .catch((error) => {
+                    log({ module: 'push', level: 'warn' }, `Session-event DingTalk notify failed for user ${userId} session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+                });
+        }
         const blocking = kind === 'permission' || kind === 'question';
         try {
             if (!blocking && await checkActive(userId)) {

@@ -27,6 +27,8 @@ import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
+import { isUserActive } from '@/app/push/focusTracker';
+import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/push/pushDispatch';
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { loadAccountAudienceContext } from './marketplace/audienceContext';
@@ -37,7 +39,18 @@ import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator
 import { registerFeedbackRoutes } from './feedback/routes';
 import { registerMissionRoutes } from './missions/routes';
 import { registerVoiceRoutes } from './voice/routes';
-import { notifyAdminsOfNewFeedback } from './feedback/notify';
+import { registerNotificationRoutes } from './notifications/routes';
+import {
+    notifyFeedbackProgress,
+    notifyMarketplacePendingReview,
+    notifyMarketplaceReviewOutcome,
+    notifyNewProductFeedback,
+    notifyPendingMemberApproval,
+    notifySessionEventDingtalk,
+    notifySpecialMedalGranted,
+    type NotificationRecipient,
+    type UnifiedNotifierDeps,
+} from './notifications/service';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
@@ -58,6 +71,7 @@ import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { sendProactiveDmMarkdown } from './access/dingtalk/botReply';
+import { getActiveBotTurnChannel } from './access/dingtalk/botTurnAttribution';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
 import { createDepartmentSyncCache, listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, resolveDepartmentFromDeptIds, syncAllDingtalkDepartments, syncMemberDepartment, type AccountDepartmentInfo } from './access/dingtalk/departments';
@@ -114,32 +128,162 @@ const cookieTokens=(request:FastifyRequest)=>readSessionCookies(request.headers.
 const bearer=(request:FastifyRequest)=>request.headers.authorization?.replace(/^Bearer /,'')||'';
 const expired=(date:Date)=>date.getTime()<Date.now()-10*60_000;
 
-/**
- * Best-effort heads-up for administrators when a DingTalk scan created a pending member:
- * refreshes open admin consoles and sends a Web Push (no names or identifiers in the payload).
- */
-async function notifyAdminsOfPendingMember(source: 'dingtalk' | 'oidc' = 'dingtalk'): Promise<void> {
-    try {
-        const admins = await db.account.findMany({ where: { role: 'admin', enabled: true }, select: { id: true }, take: 50 });
-        const adminIds = admins.map((a) => a.id);
-        notifyAccountAccessChanged(adminIds);
-        const body = source === 'oidc'
-            ? '有新成员通过统一登录加入，请在成员管理中分配权限'
-            : '有新成员通过钉钉扫码加入，请在成员管理中分配权限';
-        await Promise.all(adminIds.map((id) => deliverWebPush(prismaWebPushRepo, id, {
-            title: '新成员待分配权限',
-            body,
-            kind: 'approval',
-            sessionId: null,
-            url: '/',
-        }).catch(() => undefined)));
-    } catch {
-        // Notification only; the pending account itself is already safely gated.
-    }
-}
-
 export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const origin=new URL(process.env.LMC_PUBLIC_ORIGIN||'http://127.0.0.1:4193').origin;
+    // Shared DingTalk API client cache — hoisted so both DingTalk routes and unified proactive notifiers reuse it.
+    let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
+    const dingtalkClientFor = (credentials: DingtalkCredentials) => {
+        const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}\u0000${credentials.corpId}`);
+        if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
+        return dingtalkClient.client;
+    };
+
+    const hydrateNotificationRecipients = async (
+        rows: Array<{ id: string; role: string }>,
+        dtCorpId: string | null,
+    ): Promise<NotificationRecipient[]> => {
+        const multi = multiAccountEnabled();
+        if (rows.length === 0) return [];
+        const ids = rows.map((r) => r.id);
+        let userByAccount = new Map<string, string>();
+        if (dtCorpId) {
+            const bindings = await db.lmcDingtalkBinding.findMany({
+                where: { accountId: { in: ids }, corpId: dtCorpId, offboardedAt: null },
+                select: { accountId: true, userId: true },
+            });
+            userByAccount = new Map(bindings.map((b) => [b.accountId, b.userId]));
+        }
+        return rows.map((r) => ({
+            accountId: r.id,
+            role: (multi ? r.role : 'admin') as AccountRole,
+            dingtalkUserId: userByAccount.get(r.id) ?? null,
+        }));
+    };
+
+    const createUnifiedNotifierDeps = (): UnifiedNotifierDeps => {
+        const runtime = resolveDingtalkRuntime();
+        const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
+        return {
+            origin,
+            deliverWebPush: (accountId, message) => deliverWebPush(prismaWebPushRepo, accountId, message),
+            notifyRealtime: (accountIds) => notifyAccountAccessChanged(accountIds),
+            isUserActive,
+            loadRecipient: async (accountId) => {
+                const acct = await db.account.findUnique({
+                    where: { id: accountId },
+                    select: { id: true, role: true, enabled: true },
+                });
+                if (!acct || !acct.enabled) return null;
+                if (multiAccountEnabled() && acct.role !== 'admin' && memberPolicyStore.isApprovalPending(acct.id)) {
+                    return null;
+                }
+                const list = await hydrateNotificationRecipients([acct], dtCredentials?.corpId ?? null);
+                return list[0] ?? null;
+            },
+            listAdmins: async () => {
+                const rows = multiAccountEnabled()
+                    ? await db.account.findMany({ where: { enabled: true, role: 'admin' }, select: { id: true, role: true }, take: 50 })
+                    : await db.account.findMany({ where: { enabled: true }, select: { id: true, role: true }, take: 10 });
+                return hydrateNotificationRecipients(rows, dtCredentials?.corpId ?? null);
+            },
+            listManagers: async () => {
+                const rows = multiAccountEnabled()
+                    ? (await db.account.findMany({
+                        where: { enabled: true, role: { in: ['admin', 'co_admin'] } },
+                        select: { id: true, role: true },
+                        take: 50,
+                    })).filter((r) => r.role === 'admin' || !memberPolicyStore.isApprovalPending(r.id))
+                    : await db.account.findMany({ where: { enabled: true }, select: { id: true, role: true }, take: 10 });
+                return hydrateNotificationRecipients(rows, dtCredentials?.corpId ?? null);
+            },
+            deliverDingtalkDm: dtCredentials
+                ? (input) => sendProactiveDmMarkdown(
+                    {
+                        fetch: fetch as unknown as FetchLike,
+                        getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                    },
+                    {
+                        robotCode: dtCredentials.appKey,
+                        userId: input.userId,
+                        title: input.title,
+                        text: input.text,
+                    },
+                )
+                : undefined,
+        };
+    };
+
+    const notifyAdminsOfPendingMember = async (
+        source: 'dingtalk' | 'oidc' = 'dingtalk',
+        pendingAccountId?: string,
+    ): Promise<void> => {
+        try {
+            const displayName = pendingAccountId ? (memberPolicyStore.getAdminNote(pendingAccountId)?.trim() || null) : null;
+            const department = pendingAccountId
+                ? ((await resolveAccountDepartments([pendingAccountId]).catch(() => null))?.get(pendingAccountId)?.topDeptName ?? null)
+                : null;
+            await notifyPendingMemberApproval(createUnifiedNotifierDeps(), { source, displayName, department });
+        } catch {
+            // Notification only; the pending account itself is already safely gated.
+        }
+    };
+
+    const sessionDingtalkNotifier: SessionDingtalkNotifier = async (input) => {
+        if (getActiveBotTurnChannel(input.sessionId) !== null) {
+            return { sent: false, reason: 'dingtalk_origin_skipped' };
+        }
+        return notifySessionEventDingtalk(createUnifiedNotifierDeps(), input);
+    };
+    setSessionDingtalkNotifier(sessionDingtalkNotifier);
+    app.addHook('onClose', async () => {
+        setSessionDingtalkNotifier(null, sessionDingtalkNotifier);
+    });
+
+    registerNotificationRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccountRole: async (userId: string) => {
+            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+            if (!acct) return null;
+            return { id: acct.id, role: multiAccountEnabled() ? acct.role : 'admin', enabled: acct.enabled };
+        },
+        resolveDingtalkStatus: async (accountId: string) => {
+            const runtime = resolveDingtalkRuntime();
+            const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
+            const binding = await db.lmcDingtalkBinding.findUnique({
+                where: { accountId },
+                select: { corpId: true, userId: true, offboardedAt: true },
+            });
+            const validBinding = Boolean(
+                binding
+                && !binding.offboardedAt
+                && binding.userId
+                && (!dtCredentials || binding.corpId === dtCredentials.corpId),
+            );
+            return {
+                botActive: Boolean(dtCredentials),
+                bound: validBinding,
+                userId: validBinding ? binding!.userId : null,
+            };
+        },
+        sendDingtalkTestDm: async (input) => {
+            const runtime = resolveDingtalkRuntime();
+            const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
+            if (!dtCredentials) return false;
+            return sendProactiveDmMarkdown(
+                {
+                    fetch: fetch as unknown as FetchLike,
+                    getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                },
+                {
+                    robotCode: dtCredentials.appKey,
+                    userId: input.userId,
+                    title: input.title,
+                    text: input.text,
+                },
+            );
+        },
+    });
     const accessDeps = { enabled: multiAccountEnabled, origin, verifyToken: (token: string) => lmcAuth.verifyToken(token) };
     // Evaluated per request; `dingtalk` and `oidc` are created further down in this function.
     registerAccountRoutes(app, {
@@ -406,6 +550,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 }
             }
         },
+        onCommunityPendingReview: async (input) => {
+            await notifyMarketplacePendingReview(createUnifiedNotifierDeps(), input);
+        },
+        onCommunityReviewed: async (input) => {
+            await notifyMarketplaceReviewOutcome(createUnifiedNotifierDeps(), input);
+        },
     });
     const leaderboardUsageLoader = createLeaderboardUsageBucketLoader({ db });
     const allowWarmup = process.env.NODE_ENV !== 'test' && !process.env.VITEST;
@@ -455,6 +605,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         loadAccountRole: loadHonorAccountRole,
         listMembers: listTeamBoardMembers,
         ensureSynced: () => leaderboardHandle.warmHonors(),
+        onMedalGranted: async (input) => {
+            await notifySpecialMedalGranted(createUnifiedNotifierDeps(), input);
+        },
     });
     const loadHostAccount = async (userId: string) => {
         const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
@@ -982,12 +1135,6 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerHostPoolPeersRoute(app);
     const cookie=(token:string,maxAge:number)=>`lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith('https:')?'; Secure':''}`;
     // DingTalk sign-in: off unless an admin switches it on with complete credentials.
-    let dingtalkClient: { key: string; client: DingtalkClient } | null = null;
-    const dingtalkClientFor = (credentials: DingtalkCredentials) => {
-        const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}\u0000${credentials.corpId}`);
-        if (dingtalkClient?.key !== key) dingtalkClient = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
-        return dingtalkClient.client;
-    };
     let stopPersonalBot = (_accountId: string) => {};
     const onAccountSuspended = (accountId: string) => {
         authRevocations.emit('user', accountId);
@@ -1000,7 +1147,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         origin,
         onSuspended: onAccountSuspended,
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
-        onPendingProvisioned: () => { void notifyAdminsOfPendingMember(); },
+        onPendingProvisioned: (accountId: string) => { void notifyAdminsOfPendingMember('dingtalk', accountId); },
         tryAutoApproveByDepartment: async ({ accountId, corpId, displayName, deptIds, client }) => {
             const store = prismaDepartmentStore();
             const deptMap = await resolveAccountDepartments([accountId], store);
@@ -1080,49 +1227,36 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             return rows.map((acct) => ({ id: acct.id, displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8), department: departments?.get(acct.id) ? { topDeptName: departments.get(acct.id)!.topDeptName } : null }));
         },
         onCreated: async (item) => {
-            const runtime = resolveDingtalkRuntime();
-            const dtCredentials = runtime.botActive ? runtime.credentials : null;
-            await notifyAdminsOfNewFeedback({
-                origin,
-                listAdminRecipients: async () => {
-                    const adminIds = await listFeedbackAdminIds();
-                    if (adminIds.length === 0) return [];
-                    if (!dtCredentials) {
-                        return adminIds.map((accountId) => ({ accountId, dingtalkUserId: null }));
-                    }
-                    const bindings = await db.lmcDingtalkBinding.findMany({
-                        where: {
-                            accountId: { in: adminIds },
-                            corpId: dtCredentials.corpId,
-                            offboardedAt: null,
-                        },
-                        select: { accountId: true, userId: true },
-                    });
-                    const userByAccount = new Map(bindings.map((b) => [b.accountId, b.userId]));
-                    return adminIds.map((accountId) => ({
-                        accountId,
-                        dingtalkUserId: userByAccount.get(accountId) ?? null,
-                    }));
-                },
-                notifyRealtime: (accountIds) => {
-                    notifyAccountAccessChanged(accountIds);
-                },
-                deliverWebPush: (accountId, message) => deliverWebPush(prismaWebPushRepo, accountId, message),
-                deliverDingtalkDm: dtCredentials
-                    ? (input) => sendProactiveDmMarkdown(
-                        {
-                            fetch: fetch as unknown as FetchLike,
-                            getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
-                        },
-                        {
-                            robotCode: dtCredentials.appKey,
-                            userId: input.userId,
-                            title: input.title,
-                            text: input.text,
-                        },
-                    )
-                    : undefined,
-            }, item);
+            await notifyNewProductFeedback(createUnifiedNotifierDeps(), {
+                authorAccountId: item.authorAccountId,
+                category: item.category,
+                title: item.title,
+                description: item.description,
+                authorName: item.authorName,
+                authorDepartment: item.authorDepartment,
+                attachmentCount: item.attachments.length,
+            });
+        },
+        onTriaged: async ({ actorAccountId, item }) => {
+            await notifyFeedbackProgress(createUnifiedNotifierDeps(), {
+                actorAccountId,
+                authorAccountId: item.authorAccountId,
+                title: item.title,
+                kind: 'status',
+                status: item.status,
+                fixedInVersion: item.fixedInVersion,
+                noteOrComment: item.adminNote,
+            });
+        },
+        onOfficialComment: async ({ actorAccountId, item, commentBody }) => {
+            await notifyFeedbackProgress(createUnifiedNotifierDeps(), {
+                actorAccountId,
+                authorAccountId: item.authorAccountId,
+                title: item.title,
+                kind: 'official_comment',
+                status: item.status,
+                noteOrComment: commentBody,
+            });
         },
         onMutated: async () => {
             try {
@@ -1219,7 +1353,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         origin,
         isApprovalPending: (accountId: string) => memberPolicyStore.isApprovalPending(accountId),
-        onPendingProvisioned: () => { void notifyAdminsOfPendingMember('oidc'); },
+        onPendingProvisioned: (accountId: string) => { void notifyAdminsOfPendingMember('oidc', accountId); },
         matchExistingAccount: async ({ dingtalkUserId, dingtalkUnionId }) => {
             if (dingtalkUnionId) {
                 const byUnion = await db.lmcDingtalkBinding.findUnique({

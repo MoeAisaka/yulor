@@ -218,7 +218,7 @@ describe('on a phone', () => {
             ['new-session', 'projects', 'prompt-assistant', 'search-copy', 'files-review'],
             ['capability-tier', 'shortcuts'],
         ]);
-        expect(layout('devices', true)).toEqual([['push'], ['marketplace', 'memory'], ['personal-computer']]);
+        expect(layout('devices', true)).toEqual([['push'], ['marketplace', 'memory', 'notification-hub'], ['personal-computer']]);
         expect(layout('autonomy', true)[0]).toEqual(['review-queue', 'autopilot']);
     });
 

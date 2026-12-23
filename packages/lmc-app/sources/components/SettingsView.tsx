@@ -24,6 +24,8 @@ const ROUTES: Record<LmcSettingsSection, string> = {
     appearance: '/settings/appearance',
     // No route of its own: the row below opens the settings dialog, like every other.
     access: '/settings/general',
+    // No route either; the dialog opens from the row.
+    notifications: '/settings/general',
     devices: '/settings/devices',
     agents: '/settings/agents',
     marketplace: '/settings/marketplace',
@@ -57,7 +59,8 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
     const subtitles: Record<LmcSettingsSection, string | undefined> = {
         general: isChineseLanguage(getCurrentLanguage()) ? '语言、输入与显示' : 'Language, input and display',
         appearance: t('lmc.settings.appearanceSubtitle'),
-        access: isChineseLanguage(getCurrentLanguage()) ? '电脑、手机推送与钉钉机器人' : 'Computer, phone push and DingTalk bot',
+        access: isChineseLanguage(getCurrentLanguage()) ? '电脑、手机与钉钉机器人' : 'Computer, phone and DingTalk bot',
+        notifications: isChineseLanguage(getCurrentLanguage()) ? '浏览器提醒、推送与钉钉消息' : 'Browser alerts, push and DingTalk messages',
         devices: !canManageDevices
             ? t('lmc.lanSsh.title')
             : machines.length === 0

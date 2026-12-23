@@ -13,11 +13,9 @@ import { useDingtalkMe } from '@/components/lmc/dingtalk/useDingtalkMe';
 import { accountMe, type AccountCapabilities } from '@/sync/apiAccounts';
 import { getServerUrl } from '@/sync/serverConfig';
 import { t } from '@/text';
-import { BrowserNotificationGroup } from './BrowserNotificationGroup';
 import { multiAccessCopy } from './MultiAccessPane.copy';
 import { useSettingsNavigation } from './settingsNavigation';
 import { SettingsBadge, SettingsRowIcon, useSettingsTokens } from './settingsPrimitives';
-import { WebPushNotificationSection } from './WebPushNotificationSection';
 
 /** The address a browser opens to reach this center: the page's own origin on the web. */
 function webAddress(): string {
@@ -122,13 +120,18 @@ export function MultiAccessPane() {
                 </View>
             </ItemGroup>
 
-            <ItemGroup
-                title={copy.alertsTitle}
-                footer={[t('localFeatures.sessionNotificationFooter'), ...(Platform.OS === 'web' ? [t('localFeatures.webPushSectionFooter')] : [])].join(' ')}
-            >
-                <View testID="multi-access-alerts">
-                    <BrowserNotificationGroup trailingDivider={Platform.OS === 'web'} />
-                    {Platform.OS === 'web' && <WebPushNotificationSection bare />}
+            <ItemGroup>
+                <View testID="multi-access-notifications">
+                    <Item
+                        title={copy.alertsTitle}
+                        subtitle={copy.alertsHint}
+                        subtitleLines={0}
+                        icon={<SettingsRowIcon name="notifications-outline" tone="accent" />}
+                        onPress={() => (settingsNav
+                            ? settingsNav.openNotifications()
+                            : void import('./LmcSettingsDialog').then((m) => m.openLmcSettings('notifications')))}
+                        showDivider={false}
+                    />
                 </View>
             </ItemGroup>
 

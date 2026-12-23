@@ -66,14 +66,26 @@ describe('MultiAccessPane', () => {
         const tree = await render(React.createElement(MultiAccessPane));
         expect(ofType(tree, 'Item').filter((n: any) => n.props.copy === 'https://center.example.com')).toHaveLength(2);
         expect(ofType(tree, 'QRCode')[0].props.data).toBe('https://center.example.com');
-        for (const id of ['multi-access-alerts', 'multi-access-ios-guide']) expect(host(tree, id), id).toHaveLength(1);
+        for (const id of ['multi-access-notifications', 'multi-access-ios-guide']) expect(host(tree, id), id).toHaveLength(1);
         // Binding a computer lives under Devices only.
         expect(host(tree, 'multi-access-bind-pc')).toHaveLength(0);
-        // Address and phone guide first, then one notifications block holding both kinds.
-        const alerts = tree.root.findAll((n: any) => n.props?.testID === 'multi-access-alerts' && typeof n.type === 'string')[0];
-        for (const type of ['BrowserNotificationGroup', 'WebPushNotificationSection']) expect(alerts.findAll((n: any) => n.type === type), type).toHaveLength(1);
-        for (const type of ['BrowserNotificationGroup', 'WebPushNotificationSection', 'DingtalkCompanyBotPanel', 'PersonalDingtalkBotGroup']) expect(ofType(tree, type), type).toHaveLength(1);
+        // Alerts live on their own page now; this one only points there.
+        for (const type of ['BrowserNotificationGroup', 'WebPushNotificationSection']) expect(ofType(tree, type), type).toHaveLength(0);
+        for (const type of ['DingtalkCompanyBotPanel', 'PersonalDingtalkBotGroup']) expect(ofType(tree, type), type).toHaveLength(1);
         expect(host(tree, 'multi-access-company-bot')).toHaveLength(0);
+    });
+
+    it('jumps to the notifications page from inside settings and from outside', async () => {
+        env.accountMe.mockResolvedValue(account('member', true));
+        const open = (tree: any) => host(tree, 'multi-access-notifications')[0].findAll((n: any) => n.type === 'Item')[0].props.onPress();
+        env.nav.current = { openNotifications: vi.fn() };
+        const inside = await render(React.createElement(MultiAccessPane));
+        await act(async () => { open(inside); });
+        expect(env.nav.current.openNotifications).toHaveBeenCalledTimes(1);
+        env.nav.current = null;
+        const outside = await render(React.createElement(MultiAccessPane));
+        await act(async () => { open(outside); await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(env.openSettings).toHaveBeenCalledWith('notifications');
     });
 
     it('shows a member the company robot status instead of its settings', async () => {

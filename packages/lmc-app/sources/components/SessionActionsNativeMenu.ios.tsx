@@ -24,9 +24,11 @@ export function SessionActionsNativeMenu({
         archiveSession,
         canArchive,
         canCopySessionMetadata,
+        canDelete,
         canMigrateMachine,
         canShowResume,
         copySessionMetadata,
+        deleteSession,
         migrateMachine,
         openDetails,
         resumeSession,
@@ -42,6 +44,9 @@ export function SessionActionsNativeMenu({
                     <Button onPress={openDetails} systemImage={iosSymbol('info.circle')} label="Details" />
                     {canArchive && (
                         <Button onPress={archiveSession} systemImage={iosSymbol('archivebox')} label="Archive" />
+                    )}
+                    {canDelete && (
+                        <Button onPress={deleteSession} role="destructive" systemImage={iosSymbol('trash')} label={t('sessionInfo.deleteSession')} />
                     )}
                     {canShowResume && (
                         <Button onPress={resumeSession} systemImage={iosSymbol('play.circle')} label="Resume" />

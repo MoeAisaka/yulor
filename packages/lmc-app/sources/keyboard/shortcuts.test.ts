@@ -130,6 +130,7 @@ describe('session action shortcuts', () => {
             'lock-session',
             'toggle-peer-isolation',
             'archive',
+            'delete',
         ]);
     });
 

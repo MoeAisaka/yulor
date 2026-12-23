@@ -117,6 +117,7 @@ const loaders = {
     sharingList: paneLoader<{ ownerId?: string; onClose?: () => void }>(() => import('../ResourceSharingDialog').then((m) => m.ResourceSharingList)),
     holidayFrames: paneLoader<{ embedded?: boolean }>(() => import('./HolidayFrameMenu').then((m) => m.HolidayFrameMenu)),
     community: paneLoader<object>(() => import('./CommunityFeaturesPane').then((m) => m.CommunityFeaturesPane)),
+    notifications: paneLoader<object>(() => import('./NotificationsPane').then((m) => m.NotificationsPane)),
     changelog: paneLoader<{ onClose?: () => void }>(() => import('../ChangelogDialog').then((m) => m.ChangelogDialog)),
     machine: paneLoader<{ machineId: string; onClose?: () => void }>(() => import('../MachineDialog').then((m) => m.MachineDialog)),
 };
@@ -130,12 +131,14 @@ export const LazyResourceSharingDialog = lazyPane(loaders.sharing);
 export const LazyResourceSharingList = lazyPane(loaders.sharingList);
 export const LazyHolidayFrameMenu = lazyPane(loaders.holidayFrames);
 export const LazyCommunityFeaturesPane = lazyPane(loaders.community);
+export const LazyNotificationsPane = lazyPane(loaders.notifications);
 export const LazyChangelogDialog = lazyPane(loaders.changelog);
 export const LazyMachineDialog = lazyPane(loaders.machine);
 
 /** A section and the pages one press further in, so the next step is ready too. */
 const SECTION_PANES: Record<string, Array<keyof typeof loaders>> = {
     access: ['access'],
+    notifications: ['notifications'],
     marketplace: ['marketplace'],
     community: ['community'],
     members: ['members', 'sharingList'],

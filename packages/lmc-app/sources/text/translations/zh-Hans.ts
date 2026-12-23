@@ -503,7 +503,7 @@ export const zhHans: TranslationStructure = {
         viewMachineSubtitle: '查看设备详情和会话',
         viewChanges: '查看更改',
         viewChangesSubtitle: '所有未提交文件的差异',
-        resumeSession: 'Resume Session',
+        resumeSession: '恢复会话',
         resumeSessionSubtitle: 'Resume this session on the same machine',
         resumeSessionSameMachineOnly: 'This session can only be resumed on the same machine it started on.',
         resumeSessionMachineOffline: 'This machine is offline. Resume is only available while it is online.',

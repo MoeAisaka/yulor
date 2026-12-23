@@ -19,6 +19,7 @@ import {
     LazyMarketplacePane,
     LazyMembersDialog,
     LazyMultiAccessPane,
+    LazyNotificationsPane,
     LazyResourceSharingDialog,
     LazyResourceSharingList,
     prefetchSettingsSection,
@@ -37,7 +38,7 @@ import {
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export type LmcSettingsSection = 'general' | 'appearance' | 'access' | 'devices' | 'agents' | 'marketplace' | 'community' | 'members' | 'account' | 'about';
+export type LmcSettingsSection = 'general' | 'appearance' | 'notifications' | 'access' | 'devices' | 'agents' | 'marketplace' | 'community' | 'members' | 'account' | 'about';
 
 const accessCopy = (zh: string, en: string) => (isChineseLanguage(getCurrentLanguage()) ? zh : en);
 
@@ -49,7 +50,8 @@ const resolveSection = (section: LmcSettingsSectionRequest): LmcSettingsSection 
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
     { key: 'general', get label() { return accessCopy('通用与对话', 'General & Chat'); }, icon: 'settings', get keywords() { return `${t('lmc.settings.generalKeywords')} ${t('lmc.settings.conversationKeywords')}`; } },
     { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'sparkles', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
-    { key: 'access', get label() { return accessCopy('多端访问', 'Multi-Device Access'); }, icon: 'globe', get keywords() { return accessCopy('手机 网页 钉钉 机器人 推送 通知 PWA', 'mobile web DingTalk bot push notifications PWA'); } },
+    { key: 'notifications', get label() { return accessCopy('通知与提醒', 'Notifications'); }, icon: 'message-circle', get keywords() { return accessCopy('通知 提醒 推送 钉钉 浏览器 声音 审批 测试', 'notifications alerts push DingTalk browser sound approval test'); } },
+    { key: 'access', get label() { return accessCopy('多端访问', 'Multi-Device Access'); }, icon: 'globe', get keywords() { return accessCopy('手机 网页 钉钉 机器人 PWA', 'mobile web DingTalk bot PWA'); } },
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
     { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
@@ -61,7 +63,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
 ];
 
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
-    { key: 'preferences', sections: ['general', 'appearance'] },
+    { key: 'preferences', sections: ['general', 'appearance', 'notifications'] },
     { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace', 'community'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
@@ -234,14 +236,18 @@ export function LmcSettingsDialog({
             t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),
             t('settingsFeatures.peerAwareness'), '跨会话协同感知', '协同', 'peer session awareness', 'collaboration',
         ],
-        access: [
-            accessCopy('电脑网页端', 'PC Web'), accessCopy('手机网页端与推送', 'Mobile Web & Push'), accessCopy('钉钉机器人', 'DingTalk Bot'),
+        notifications: [
+            accessCopy('本机浏览器提醒', 'Alerts on this browser'), accessCopy('手机与浏览器推送', 'Phone and browser push'), accessCopy('钉钉主动提醒', 'DingTalk proactive messages'),
             t('localFeatures.webPushSectionTitle'),
             t('localFeatures.webPushRowTitle'),
             t('localFeatures.sessionNotificationTitle'),
+            '通知', 'Push', 'Web Push', 'DingTalk', '钉钉',
+        ],
+        access: [
+            accessCopy('电脑网页端', 'PC Web'), accessCopy('手机网页端与推送', 'Mobile Web & Push'), accessCopy('钉钉机器人', 'DingTalk Bot'),
             t('dingtalk.bot.title'),
             t('orgAccess.personalBot.title'),
-            '通知', 'Push', 'Web Push', 'PWA', 'iPhone', 'Safari', 'DingTalk', '钉钉',
+            'PWA', 'iPhone', 'Safari', 'DingTalk', '钉钉',
         ],
         appearance: [
             t('lmc.settings.appearance'), t('settings.appearance'), t('personalization.title'),
@@ -339,6 +345,7 @@ export function LmcSettingsDialog({
         // Members is a top-level admin pane: jump there instead of nesting a redundant subpage.
         openMembers: () => selectRef.current('members'),
         openMultiAccess: () => selectRef.current('access'),
+        openNotifications: () => selectRef.current('notifications'),
         openLanSshGuide: () =>
             pushSubpage({
                 key: 'lan-ssh-guide',
@@ -425,6 +432,7 @@ export function LmcSettingsDialog({
     const pane = section === 'general' ? <GeneralSettingsScreen />
         : section === 'appearance' ? <AppearanceSettingsScreen onCloseSettings={close} />
         : section === 'access' ? <LazyMultiAccessPane />
+        : section === 'notifications' ? <LazyNotificationsPane />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
         : section === 'community' ? <LazyCommunityFeaturesPane />

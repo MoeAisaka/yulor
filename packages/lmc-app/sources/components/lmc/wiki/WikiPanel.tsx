@@ -351,7 +351,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             members: () => openLmcSettings('members'),
             devices: () => openLmcSettings('devices'),
             memory: () => openLmcSettings('appearance'),
-            notifications: () => openLmcSettings('access'),
+            notifications: () => openLmcSettings('notifications'),
         };
         // After this dialog has let go of the focus, so the next one can take it.
         setTimeout(run[action], 0);

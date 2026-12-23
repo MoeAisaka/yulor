@@ -21,9 +21,11 @@ export function SessionActionsNativeMenu({
         archiveSession,
         canArchive,
         canCopySessionMetadata,
+        canDelete,
         canMigrateMachine,
         canShowResume,
         copySessionMetadata,
+        deleteSession,
         migrateMachine,
         openDetails,
         resumeSession,
@@ -41,6 +43,11 @@ export function SessionActionsNativeMenu({
                 {canArchive && (
                     <DropdownMenuItem onClick={archiveSession}>
                         <DropdownMenuItem.Text>Archive</DropdownMenuItem.Text>
+                    </DropdownMenuItem>
+                )}
+                {canDelete && (
+                    <DropdownMenuItem onClick={deleteSession}>
+                        <DropdownMenuItem.Text>{t('sessionInfo.deleteSession')}</DropdownMenuItem.Text>
                     </DropdownMenuItem>
                 )}
                 {canShowResume && (

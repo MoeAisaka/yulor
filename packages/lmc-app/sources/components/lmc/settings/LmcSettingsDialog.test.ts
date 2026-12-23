@@ -205,6 +205,7 @@ vi.mock('@/app/(app)/settings/appearance', () => ({
     default: () => React.createElement('View', { testID: 'appearance-pane' }, React.createElement(ItemList),
         React.createElement('Open', { onPress: useSettingsNavigation()!.openHolidayFrames })),
 }));
+vi.mock('./NotificationsPane', () => ({ NotificationsPane: () => React.createElement('View', { testID: 'notifications-pane' }, React.createElement(ItemList)) }));
 vi.mock('./CommunityFeaturesPane', () => ({ CommunityFeaturesPane: () => React.createElement('View', { testID: 'community-pane' }, React.createElement(ItemList)) }));
 vi.mock('./HolidayFrameMenu', () => ({ HolidayFrameMenu: () => React.createElement('View', { testID: 'holiday-frame-menu' }) }));
 vi.mock('@/app/(app)/settings/agents', () => ({
@@ -703,12 +704,12 @@ describe('LmcSettingsDialog single-window navigation', () => {
         await act(async () => tree.unmount());
     });
 
-    it('merges chat into General: ten tabs for admins, nine for members, and old conversation links still land', async () => {
+    it('merges chat into General: eleven tabs for admins, ten for members, and old conversation links still land', async () => {
         const tabIds = (tree: any) =>
             tree.root.findAll((n: any) => typeof n.props?.testID === 'string' && n.props.testID.startsWith('settings-tab-') && n.type === 'Pressable')
                 .map((n: any) => n.props.testID);
         const original = mockCurrentAccount.current;
-        for (const [account, count] of [[original, 10], [{ ...original, isAdmin: false, role: 'member' }, 9]] as const) {
+        for (const [account, count] of [[original, 11], [{ ...original, isAdmin: false, role: 'member' }, 10]] as const) {
             mockCurrentAccount.current = account;
             let tree: any;
             try {

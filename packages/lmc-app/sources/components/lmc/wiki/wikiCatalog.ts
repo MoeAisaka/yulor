@@ -298,10 +298,23 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '多端访问与推送通知', en: 'Multi-device access & notifications' },
         summary: { zh: '集中管理 PC 网页端、手机 Web 推送与钉钉机器人配置，离开电脑也能顺手续办并收到通知。', en: 'Configure PC Web, mobile Web Push, and DingTalk Bot from one place so you can continue work and receive alerts anywhere.' },
         steps: {
-            zh: ['iPhone：用 Safari 打开 Yulor，点分享，选「添加到主屏幕」，再从主屏幕图标打开。', '安卓：用 Chrome 打开 Yulor，在菜单里选「添加到主屏幕」或「安装应用」。', '电脑：macOS、Windows 和 Linux 上，用 Chrome、Edge 等浏览器打开即可。', '进入「设置 → 多端访问」集中开启桌面通知、手机推送并配置钉钉机器人默认引擎、模型与思考深度。'],
-            en: ['iPhone: open Yulor in Safari, press Share, choose Add to Home Screen, then open it from there.', 'Android: open Yulor in Chrome and choose Add to Home screen or Install app from the menu.', 'Computer: on macOS, Windows and Linux, open it in a browser such as Chrome or Edge.', 'Go to Settings → Multi-Device Access to enable desktop alerts, phone Web Push, and DingTalk Bot default engine, model, and effort settings.'],
+            zh: ['iPhone：用 Safari 打开 Yulor，点分享，选「添加到主屏幕」，再从主屏幕图标打开。', '安卓：用 Chrome 打开 Yulor，在菜单里选「添加到主屏幕」或「安装应用」。', '电脑：macOS、Windows 和 Linux 上，用 Chrome、Edge 等浏览器打开即可。', '进入「设置 → 通知与提醒」开启本机浏览器提醒和手机推送；访问地址、二维码与钉钉机器人仍在「设置 → 多端访问」。'],
+            en: ['iPhone: open Yulor in Safari, press Share, choose Add to Home Screen, then open it from there.', 'Android: open Yulor in Chrome and choose Add to Home screen or Install app from the menu.', 'Computer: on macOS, Windows and Linux, open it in a browser such as Chrome or Edge.', 'Go to Settings → Notifications to turn on browser alerts and phone Web Push. The address, QR code and DingTalk Bot stay under Settings → Multi-Device Access.'],
         },
         tips: { zh: ['iPhone 需要 iOS 16.4 或更高版本，并且必须从主屏幕图标打开。', '推送需要受信任的 HTTPS 地址；多端访问页内置二维码，扫码即可在手机打开。', '之前拒绝过权限的，要到系统设置里重新允许。'], en: ['iPhones need iOS 16.4 or later, and Yulor must be opened from the Home Screen.', 'Notifications need a trusted HTTPS address; scan the QR code in Multi-Device Access to open Yulor on your phone.', 'If you once refused permission, allow it again in the system settings.'] },
+    },
+    {
+        id: 'notification-hub', category: 'devices', audience: 'all', icon: 'notifications-outline', action: 'notifications',
+        title: { zh: '通知与提醒、钉钉主动消息', en: 'Notifications and DingTalk proactive messages' },
+        summary: { zh: '所有提醒集中在一页：本机浏览器提醒、手机推送、钉钉单独发给你的消息，以及管理员提醒。', en: 'Every alert on one page: browser alerts, phone push, DingTalk messages sent to you, and alerts for managers.' },
+        steps: {
+            zh: ['打开「设置 → 通知与提醒」。', '本机提醒和手机推送分别开启，只对当前设备生效。', '钉钉主动提醒：确认已启用机器人并绑定钉钉，打开总开关，再选需要的事项。', '点「发送测试消息」确认钉钉能收到。'],
+            en: ['Open Settings → Notifications.', 'Turn on browser alerts and phone push; each applies to this device only.', 'DingTalk messages: check the bot is enabled and your DingTalk is linked, turn on the main switch, then pick the events.', 'Press Send a test message to confirm DingTalk receives it.'],
+        },
+        tips: {
+            zh: ['「会话完成」默认关闭，需要时再打开；「仅在离开时提醒」可避免正在使用时重复打扰。', '管理员还能看到管理提醒；全局开关只有管理员可改。', '旧版服务端没有钉钉主动提醒，页面会直接说明。'],
+            en: ['Session finished is off by default; Only when you are away avoids repeats while you are working.', 'Managers also see their own alerts; only an administrator can change the global switches.', 'Older servers have no DingTalk proactive messages, and the page says so.'],
+        },
     },
     // ── Team ─────────────────────────────────────────────────────────────────
     {

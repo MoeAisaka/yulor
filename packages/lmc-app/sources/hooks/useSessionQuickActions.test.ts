@@ -49,7 +49,7 @@ vi.mock('@/components/lmc/Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/sync/sessionRefreshProgress', () => ({ refreshProgress: vi.fn() }));
 vi.mock('@/sync/sessionRename', () => ({ promptSessionRename: vi.fn(), resetSessionCustomName: vi.fn() }));
 vi.mock('@/components/modelModeOptions', () => ({ UnsupportedCodexEffortError: class extends Error {} }));
-vi.mock('@/hooks/useLmcAction', () => ({ useLmcAction: () => [false, vi.fn()] }));
+vi.mock('@/hooks/useLmcAction', () => ({ useLmcAction: (action: () => Promise<void>) => [false, () => action()] }));
 vi.mock('@/utils/lmc/openInNewTab', () => ({
     canOpenInNewTab: () => mocks.os === 'web',
     openInNewTab: vi.fn(),
@@ -68,10 +68,10 @@ vi.mock('@/utils/lmc/lockedChats', () => ({
 vi.mock('@/components/lmc/LockedChatsPinModal', () => ({ openLockedChatsPinModal: vi.fn() }));
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => vi.fn() }));
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), show: vi.fn() } }));
-vi.mock('@/sync/ops', () => ({ machineResumeSession: vi.fn(), sessionArchive: vi.fn(), sessionSetAgentModes: vi.fn(), forkAndSpawn: vi.fn() }));
+vi.mock('@/sync/ops', () => ({ machineResumeSession: vi.fn(), sessionArchive: vi.fn(), sessionDelete: vi.fn(async () => ({ success: true })), sessionKill: vi.fn(async () => ({ success: true })), sessionSetAgentModes: vi.fn(), forkAndSpawn: vi.fn() }));
 vi.mock('@/hooks/useWorktreeCleanup', () => ({ maybeCleanupWorktree: vi.fn() }));
 vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => ({ localSettings: {} }) },
+    storage: { getState: () => ({ localSettings: {}, currentViewingSessionId: router.viewing }) },
     useLocalSetting: (key: string) => (key === 'splitSessionId' ? mocks.splitSessionId : false),
     useMachine: () => null,
     useSetting: () => null,
@@ -87,7 +87,8 @@ vi.mock('@/utils/copySessionMetadataToClipboard', () => ({ copySessionMetadataTo
 vi.mock('@/utils/sessionUtils', () => ({ useSessionStatus: () => ({ isConnected: false }) }));
 vi.mock('@/utils/machineUtils', () => ({ isMachineOnline: () => false }));
 vi.mock('@/utils/sessionFork', () => ({ getSessionForkSource: () => null, supportsRewindDuplicate: () => false }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), viewing: null as string | null }));
+vi.mock('expo-router', () => ({ useRouter: () => router }));
 vi.mock('@/components/DuplicateSheet', () => ({ DuplicateSheet: 'DuplicateSheet' }));
 vi.mock('@/utils/resumeCommand', () => ({ buildResumeCommand: vi.fn() }));
 vi.mock('@/sync/rig', () => ({ isRigMetadata: (m: any) => m?.client?.id === 'rig' }));
@@ -193,5 +194,44 @@ describe('useSessionQuickActions peer isolation', () => {
         expect(await actionIds({ ...own(), shared: true })).not.toContain('toggle-peer-isolation');
         expect(await actionIds(own({ isSideChat: true }))).not.toContain('toggle-peer-isolation');
         expect(await actionIds(own({ orchestration: { role: 'worker' } }))).not.toContain('toggle-peer-isolation');
+    });
+});
+
+describe('useSessionQuickActions delete session', () => {
+    const own = (extra: Record<string, unknown> = {}): any => ({ id: 's4', shared: false, active: true, metadata: {}, ...extra });
+
+    it('sits right after archive on an own session and is absent on a shared one', async () => {
+        const ids = await actionIds(own());
+        expect(ids.indexOf('delete')).toBe(ids.indexOf('archive') + 1);
+        expect(await actionIds(own({ shared: true }))).not.toContain('delete');
+    });
+
+    it('confirms, then stops and deletes, closes the split pane and leaves the open session', async () => {
+        const ops = await import('@/sync/ops');
+        const { Modal } = await import('@/modal');
+        const { closeSplitView } = await import('@/utils/lmc/splitPane');
+        mocks.splitSessionId = 's4';
+        router.viewing = 's4';
+        const onAfterDelete = vi.fn();
+        let actions: any;
+        function Probe() {
+            actions = useSessionQuickActions(own(), { onAfterDelete });
+            return null;
+        }
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(Probe)); });
+        actions.actionItems.find((item: any) => item.id === 'delete').onPress();
+        expect(ops.sessionDelete).not.toHaveBeenCalled();
+        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)![2] as any[];
+        expect(buttons.map((button) => button.style)).toEqual(['cancel', 'destructive']);
+        await act(async () => { buttons[1].onPress(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(ops.sessionKill).toHaveBeenCalledWith('s4');
+        expect(ops.sessionDelete).toHaveBeenCalledWith('s4');
+        expect(closeSplitView).toHaveBeenCalled();
+        expect(onAfterDelete).toHaveBeenCalled();
+        expect(router.replace).toHaveBeenCalledWith('/');
+        await act(async () => tree.unmount());
+        mocks.splitSessionId = null;
+        router.viewing = null;
     });
 });

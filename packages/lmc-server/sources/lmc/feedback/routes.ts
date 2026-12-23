@@ -41,6 +41,8 @@ export interface FeedbackRouteDeps {
     loadAccountRole: (id: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     listMembers: () => Promise<FeedbackMemberInfo[]>;
     onCreated?: (item: FeedbackItemView) => Promise<void> | void;
+    onTriaged?: (input: { actorAccountId: string; item: FeedbackItemView; statusChanged: boolean }) => Promise<void> | void;
+    onOfficialComment?: (input: { actorAccountId: string; item: FeedbackItemView; commentBody: string }) => Promise<void> | void;
     onMutated?: () => Promise<void> | void;
     now?: () => number;
 }
@@ -536,9 +538,17 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             item.comments.push(comment);
             item.updatedAt = nowMs;
             feedbackStore.save(items);
+            const view = toItemView(item, actor, memberMap);
+            if (comment.isOfficial) {
+                void Promise.resolve().then(() => deps.onOfficialComment?.({
+                    actorAccountId: actor.id,
+                    item: view,
+                    commentBody: comment.body,
+                })).catch(() => undefined);
+            }
             return reply.code(201).send({
                 comment,
-                item: toItemView(item, actor, memberMap),
+                item: view,
             });
         });
 
@@ -557,6 +567,8 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
             const nowMs = now();
             const statusChanged = body.status !== undefined && body.status !== item.status;
+            const prevFixedInVersion = item.fixedInVersion;
+            const prevAdminNote = item.adminNote;
             if (statusChanged) {
                 item.status = body.status!;
                 item.statusUpdatedAt = nowMs;
@@ -568,13 +580,23 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             if ('adminNote' in body) {
                 item.adminNote = body.adminNote ? body.adminNote : null;
             }
+            const versionChanged = item.fixedInVersion !== prevFixedInVersion;
+            const noteChanged = item.adminNote !== prevAdminNote;
             item.updatedAt = nowMs;
             feedbackStore.save(items);
+            const view = toItemView(item, actor, memberMap);
             if (statusChanged) {
                 invalidateLeaderboardBoardCache();
                 void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
             }
-            return { item: toItemView(item, actor, memberMap) };
+            if (statusChanged || noteChanged || versionChanged) {
+                void Promise.resolve().then(() => deps.onTriaged?.({
+                    actorAccountId: actor.id,
+                    item: view,
+                    statusChanged,
+                })).catch(() => undefined);
+            }
+            return { item: view };
         });
 
         scope.patch<{ Params: { id: string } }>('/v1/lmc/feedback/:id', {
