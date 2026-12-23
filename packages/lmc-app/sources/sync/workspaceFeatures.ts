@@ -184,12 +184,17 @@ export async function submitPlanReview(
 const WORKTREE_STATUS_CACHE_TTL_MS = 15_000;
 const worktreeStatusInFlight = new Map<string, Promise<WorktreeStatusSnapshot | null>>();
 const worktreeStatusCache = new Map<string, { value: WorktreeStatusSnapshot | null; expiresAt: number }>();
+const worktreeStatusGen = new Map<string, number>();
+let worktreeStatusGlobalGen = 0;
 
 export function invalidateWorktreeStatusCache(sessionId?: string): void {
     if (sessionId) {
+        worktreeStatusGen.set(sessionId, (worktreeStatusGen.get(sessionId) ?? 0) + 1);
         worktreeStatusCache.delete(sessionId);
         worktreeStatusInFlight.delete(sessionId);
     } else {
+        worktreeStatusGlobalGen += 1;
+        worktreeStatusGen.clear();
         worktreeStatusCache.clear();
         worktreeStatusInFlight.clear();
     }
@@ -210,8 +215,12 @@ export async function fetchWorktreeStatus(
             return pending;
         }
     } else {
+        worktreeStatusGen.set(sessionId, (worktreeStatusGen.get(sessionId) ?? 0) + 1);
         worktreeStatusCache.delete(sessionId);
     }
+
+    const startGlobalGen = worktreeStatusGlobalGen;
+    const startSessionGen = worktreeStatusGen.get(sessionId) ?? 0;
 
     let req!: Promise<WorktreeStatusSnapshot | null>;
     req = (async (): Promise<WorktreeStatusSnapshot | null> => {
@@ -222,7 +231,11 @@ export async function fetchWorktreeStatus(
                 {},
             );
             const normalized = res && typeof res.isGitRepo === 'boolean' ? res : null;
-            if (normalized !== null) {
+            if (
+                normalized !== null
+                && worktreeStatusGlobalGen === startGlobalGen
+                && (worktreeStatusGen.get(sessionId) ?? 0) === startSessionGen
+            ) {
                 if (worktreeStatusCache.size >= 128) {
                     const oldestKey = worktreeStatusCache.keys().next().value;
                     if (oldestKey !== undefined) worktreeStatusCache.delete(oldestKey);

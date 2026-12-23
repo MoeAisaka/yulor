@@ -49,6 +49,7 @@ class Logger {
   private dangerouslyUnencryptedServerLoggingUrl: string | undefined
   private pendingLines: string[] = []
   private pendingBytes = 0
+  private inFlightChunk: string | null = null
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private flushing = false
   private exitHookRegistered = false
@@ -72,16 +73,19 @@ class Logger {
     })
   }
 
-  /** Synchronously flush any buffered production log lines to disk. */
+  /** Synchronously flush any buffered (and unconfirmed in-flight) production log lines to disk. */
   flushSync(): void {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer)
       this.flushTimer = null
     }
-    if (this.pendingLines.length === 0) return
-    const chunk = this.pendingLines.join('')
+    const prefix = this.inFlightChunk ?? ''
+    this.inFlightChunk = null
+    const suffix = this.pendingLines.length > 0 ? this.pendingLines.join('') : ''
     this.pendingLines = []
     this.pendingBytes = 0
+    const chunk = prefix + suffix
+    if (!chunk) return
     try {
       appendFileSync(this.logFilePath, chunk)
     } catch {
@@ -115,11 +119,15 @@ class Logger {
     const chunk = this.pendingLines.join('')
     this.pendingLines = []
     this.pendingBytes = 0
+    this.inFlightChunk = chunk
     void appendFile(this.logFilePath, chunk)
       .catch(() => {
         // Fail silently in production to avoid disturbing active sessions
       })
       .finally(() => {
+        if (this.inFlightChunk === chunk) {
+          this.inFlightChunk = null
+        }
         this.flushing = false
         if (this.pendingLines.length > 0) {
           this.scheduleAsyncFlush()
@@ -293,8 +301,10 @@ class Logger {
     // Production: batch writes asynchronously to avoid blocking the event loop
     // (and avoid holding persistent file handles that block Windows cleanup).
     if (this.pendingBytes + logLine.length > LOG_QUEUE_MAX_BYTES) {
-      this.pendingLines = []
-      this.pendingBytes = 0
+      const droppedBytes = this.pendingBytes
+      const marker = `[${this.localTimezoneTimestamp()}] [WARN] Dropped ${droppedBytes} buffered log bytes due to queue overflow\n`
+      this.pendingLines = [marker]
+      this.pendingBytes = marker.length
     }
     this.ensureExitFlushHook()
     this.pendingLines.push(logLine)

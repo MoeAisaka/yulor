@@ -2132,7 +2132,11 @@ export async function validateLanSshTarget(input: {
         ? input.os
         : 'windows';
 
-    const canUsePositiveCache = !input.skipDnsCheck && !input.hostOwnIps && !input.extraBlockedHosts && !input.hostName;
+    // Cache positive validations strictly for literal IP targets so hostname DNS
+    // re-resolution stays fresh on every call (prevents widening any DNS-rebinding window).
+    const preNormalizedIp = normalizeIpString(host);
+    const isPreLiteralIp = net.isIP(preNormalizedIp) !== 0;
+    const canUsePositiveCache = isPreLiteralIp && !input.skipDnsCheck && !input.hostOwnIps && !input.extraBlockedHosts && !input.hostName;
     const hostShort = (input.hostName ?? os.hostname()).trim().toLowerCase();
     const envBlockedRaw = process.env.LMC_FORBIDDEN_SSH_HOSTS ?? '';
     let positiveCacheKey: string | null = null;

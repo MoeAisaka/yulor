@@ -2168,8 +2168,15 @@ async function handleBatch(body, policy, memberId) {
         error: 'Action "' + subAction + '" is not permitted in batch (strictly read-only: fs_list, fs_read, fs_search, git).',
       };
     }
-    const subParams = item.params && typeof item.params === 'object' && !Array.isArray(item.params) ? item.params : {};
+    const subParams = item.params && typeof item.params === 'object' && !Array.isArray(item.params) ? { ...item.params } : {};
     if (subAction === 'git') {
+      if (subParams.action !== undefined && typeof subParams.action !== 'string') {
+        return {
+          ok: false,
+          blocked: true,
+          error: 'Git action in batch must be a string (strictly read-only: status, diff, log, show).',
+        };
+      }
       const gitAct = typeof subParams.action === 'string' && subParams.action.trim()
         ? subParams.action.trim().toLowerCase()
         : 'status';
@@ -2180,6 +2187,7 @@ async function handleBatch(body, policy, memberId) {
           error: 'Git action "' + gitAct + '" is not permitted in batch (strictly read-only: status, diff, log, show).',
         };
       }
+      subParams.action = gitAct;
     }
     validated.push({ index: i, action: subAction, params: subParams });
   }
@@ -10740,9 +10748,15 @@ function validateCompanionBatchParams(
             };
         }
         const subParams = rec.params && typeof rec.params === 'object' && !Array.isArray(rec.params)
-            ? (rec.params as Record<string, unknown>)
+            ? { ...(rec.params as Record<string, unknown>) }
             : {};
         if (action === 'git') {
+            if (subParams.action !== undefined && typeof subParams.action !== 'string') {
+                return {
+                    ok: false,
+                    error: 'Git action in batch must be a string (strictly read-only: status, diff, log, show).',
+                };
+            }
             const gitAct = typeof subParams.action === 'string' && subParams.action.trim()
                 ? subParams.action.trim().toLowerCase()
                 : 'status';
@@ -10752,6 +10766,7 @@ function validateCompanionBatchParams(
                     error: `Git action "${gitAct}" is not allowed in batch (strictly read-only: status, diff, log, show).`,
                 };
             }
+            subParams.action = gitAct;
         }
         requests.push({
             index: i,

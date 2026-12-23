@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configuration } from '@/configuration';
 import { findAgyBin } from './constants';
@@ -15,15 +15,18 @@ export type AgyCliInspection = {
   authentication: 'not_checked';
 };
 
+const PREFLIGHT_CACHE_TTL_MS = 24 * 60 * 60_000;
+
 type CachedAgyPreflightRecord = {
   schemaVersion: 1;
   binary: string;
   fingerprint: string;
   version: string;
   supportsAcp: boolean;
+  cachedAt: number;
 };
 
-let memoryPreflightCache: { fingerprint: string; binary: string; result: AgyCliInspection } | null = null;
+let memoryPreflightCache: { fingerprint: string; binary: string; cachedAt: number; result: AgyCliInspection } | null = null;
 
 export function clearAgyPreflightCacheForTests(): void {
   memoryPreflightCache = null;
@@ -31,9 +34,10 @@ export function clearAgyPreflightCacheForTests(): void {
 
 function statBinaryFingerprint(binary: string): string | null {
   try {
-    const st = statSync(binary, { bigint: true });
+    const resolved = realpathSync(binary);
+    const st = statSync(resolved, { bigint: true });
     if (!st.isFile()) return null;
-    return `${st.ino}:${st.size}:${st.mtimeNs}`;
+    return `${resolved}:${st.ino}:${st.size}:${st.mtimeNs}`;
   } catch {
     return null;
   }
@@ -44,7 +48,7 @@ function defaultPreflightCachePath(): string | null {
   return join(configuration.lmcHomeDir, '.cache', 'agy-preflight-v1.json');
 }
 
-function readDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string): AgyCliInspection | null {
+function readDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string, nowMs: number): AgyCliInspection | null {
   try {
     const raw = JSON.parse(readFileSync(cacheFile, 'utf8')) as Partial<CachedAgyPreflightRecord> | null;
     if (
@@ -54,6 +58,10 @@ function readDiskPreflightCache(cacheFile: string, binary: string, fingerprint: 
       && typeof raw.version === 'string'
       && raw.version.length > 0
       && typeof raw.supportsAcp === 'boolean'
+      && typeof raw.cachedAt === 'number'
+      && Number.isFinite(raw.cachedAt)
+      && nowMs - raw.cachedAt >= 0
+      && nowMs - raw.cachedAt < PREFLIGHT_CACHE_TTL_MS
     ) {
       return {
         installed: true,
@@ -71,7 +79,7 @@ function readDiskPreflightCache(cacheFile: string, binary: string, fingerprint: 
   return null;
 }
 
-function writeDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string, version: string, supportsAcp: boolean): void {
+function writeDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string, version: string, supportsAcp: boolean, cachedAt: number): void {
   try {
     mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
     const record: CachedAgyPreflightRecord = {
@@ -80,6 +88,7 @@ function writeDiskPreflightCache(cacheFile: string, binary: string, fingerprint:
       fingerprint,
       version,
       supportsAcp,
+      cachedAt,
     };
     const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
@@ -97,14 +106,20 @@ export function inspectAgyCli(opts: { cacheFile?: string | null; bypassCache?: b
 
   const cacheFile = opts.cacheFile !== undefined ? opts.cacheFile : defaultPreflightCachePath();
   const fingerprint = !opts.bypassCache ? statBinaryFingerprint(binary) : null;
+  const nowMs = Date.now();
   if (fingerprint) {
-    if (memoryPreflightCache && memoryPreflightCache.binary === binary && memoryPreflightCache.fingerprint === fingerprint) {
+    if (
+      memoryPreflightCache
+      && memoryPreflightCache.binary === binary
+      && memoryPreflightCache.fingerprint === fingerprint
+      && nowMs - memoryPreflightCache.cachedAt < PREFLIGHT_CACHE_TTL_MS
+    ) {
       return { ...memoryPreflightCache.result };
     }
     if (cacheFile) {
-      const fromDisk = readDiskPreflightCache(cacheFile, binary, fingerprint);
+      const fromDisk = readDiskPreflightCache(cacheFile, binary, fingerprint, nowMs);
       if (fromDisk) {
-        memoryPreflightCache = { binary, fingerprint, result: fromDisk };
+        memoryPreflightCache = { binary, fingerprint, cachedAt: nowMs, result: fromDisk };
         return { ...fromDisk };
       }
     }
@@ -132,9 +147,9 @@ export function inspectAgyCli(opts: { cacheFile?: string | null; bypassCache?: b
       authentication: 'not_checked',
     };
     if (fingerprint && inspected.readyForSignIn && version) {
-      memoryPreflightCache = { binary, fingerprint, result: inspected };
+      memoryPreflightCache = { binary, fingerprint, cachedAt: nowMs, result: inspected };
       if (cacheFile) {
-        writeDiskPreflightCache(cacheFile, binary, fingerprint, version, supportsAcp);
+        writeDiskPreflightCache(cacheFile, binary, fingerprint, version, supportsAcp, nowMs);
       }
     }
     return inspected;

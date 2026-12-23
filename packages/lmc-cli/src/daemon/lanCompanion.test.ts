@@ -2774,6 +2774,21 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(badBatch.ok).toBe(false);
         expect(badBatch.error).toContain('not allowed in batch');
 
+        // Non-string git action (e.g. ["branch"]) is also rejected strictly
+        const badGitActionBatch = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'batch',
+            params: {
+                requests: [
+                    { action: 'git', params: { cwd: v19Dir, action: ['branch'] } },
+                ],
+            },
+        });
+        expect(badGitActionBatch.ok).toBe(false);
+        expect(badGitActionBatch.error).toContain('must be a string');
+
         // Verify per-sub-action audit trail was recorded for /rpc/batch/*
         const batchAuditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
             method: 'POST',

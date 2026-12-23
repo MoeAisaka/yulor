@@ -164,6 +164,18 @@ describe('workspaceFeatures', () => {
         await mergeSessionWorktree('sess-wt', 'merge');
         await fetchWorktreeStatus('sess-wt');
         expect(mockSessionRPC).toHaveBeenCalledTimes(3);
+
+        // Stale in-flight response that started before invalidation must NOT repopulate cache
+        invalidateWorktreeStatusCache('sess-wt-race');
+        let resolveStale!: (v: any) => void;
+        mockSessionRPC.mockImplementationOnce(() => new Promise((r) => { resolveStale = r; }));
+        const stalePromise = fetchWorktreeStatus('sess-wt-race');
+        invalidateWorktreeStatusCache('sess-wt-race');
+        resolveStale({ isGitRepo: true, isWorktree: true, branch: 'stale-wt' });
+        await stalePromise;
+        mockSessionRPC.mockResolvedValueOnce({ isGitRepo: true, isWorktree: false, branch: 'fresh-main' });
+        const fresh = await fetchWorktreeStatus('sess-wt-race');
+        expect(fresh?.branch).toBe('fresh-main');
         invalidateWorktreeStatusCache();
     });
 });
