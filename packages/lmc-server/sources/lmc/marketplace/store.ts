@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
@@ -105,6 +105,8 @@ export function resetMarketplaceOAuthRuntimeStateForTests(): void {
     inFlightOAuthRefreshes.clear();
     lastForcedOAuthRefreshMs.clear();
     lastFailedOAuthRefreshMs.clear();
+    cachedMarketplaceFile = null;
+    revisionsMemoCache.clear();
 }
 
 function defaultAiPersonalization(): StoredAiPersonalization {
@@ -270,50 +272,133 @@ function emptyFile(): StoredMarketplaceFile {
     };
 }
 
-function readState(): StoredMarketplaceFile {
-    const filePath = storePath();
-    if (!existsSync(filePath)) return emptyFile();
-    try {
-        const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-        if (!raw || typeof raw !== 'object') return emptyFile();
-        const accounts: Record<string, StoredAccountMarketplaceState> = {};
-        if (raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
-            for (const [acctId, acctRaw] of Object.entries(raw.accounts as Record<string, any>)) {
-                if (!SAFE_ACCOUNT_ID_RE.test(acctId) || !acctRaw || typeof acctRaw !== 'object') continue;
-                accounts[acctId] = {
-                    subscriptions: acctRaw.subscriptions && typeof acctRaw.subscriptions === 'object' ? acctRaw.subscriptions : {},
-                    customItems: acctRaw.customItems && typeof acctRaw.customItems === 'object' ? acctRaw.customItems : {},
-                    managedItemOverrides: acctRaw.managedItemOverrides && typeof acctRaw.managedItemOverrides === 'object' ? acctRaw.managedItemOverrides : {},
-                    managedSecrets: acctRaw.managedSecrets && typeof acctRaw.managedSecrets === 'object' ? acctRaw.managedSecrets : {},
-                    localInventories: acctRaw.localInventories && typeof acctRaw.localInventories === 'object' ? acctRaw.localInventories : {},
-                    ...(acctRaw.aiPersonalization && typeof acctRaw.aiPersonalization === 'object'
-                        ? { aiPersonalization: normalizeAiPersonalization(acctRaw.aiPersonalization) }
-                        : {}),
-                    ...(acctRaw.oauthCredentials && typeof acctRaw.oauthCredentials === 'object' && !Array.isArray(acctRaw.oauthCredentials)
-                        ? {
-                            oauthCredentials: Object.fromEntries(
-                                Object.entries(acctRaw.oauthCredentials as Record<string, any>).filter(
-                                    ([k, v]) => SAFE_ITEM_ID_RE.test(k) && v && typeof v === 'object' && typeof v.resourceUrl === 'string' && typeof v.tokenEndpoint === 'string' && typeof v.clientId === 'string',
-                                ),
-                            ) as Record<string, StoredMcpOAuthState>,
-                        }
-                        : {}),
-                };
-            }
+let cachedMarketplaceFile: {
+    path: string;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    gen: number;
+    state: StoredMarketplaceFile;
+} | null = null;
+let marketplaceCacheGen = 0;
+const REVISIONS_MEMO_MAX = 512;
+const revisionsMemoCache = new Map<string, MarketplaceRevisionsResponse>();
+let cachedSecretEnvRaw: string | null = null;
+let cachedSecretEnvDigest = '';
+
+function getMarketplaceSecretEnvDigest(): string {
+    const raw = `${process.env.HANDY_MASTER_SECRET ?? ''}\0${process.env.LMC_MASTER_KEY ?? ''}`;
+    if (raw !== cachedSecretEnvRaw) {
+        cachedSecretEnvRaw = raw;
+        cachedSecretEnvDigest = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+    }
+    return cachedSecretEnvDigest;
+}
+
+function normalizeParsedMarketplaceFile(raw: unknown): StoredMarketplaceFile | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, any>;
+    const accounts: Record<string, StoredAccountMarketplaceState> = {};
+    if (obj.accounts && typeof obj.accounts === 'object' && !Array.isArray(obj.accounts)) {
+        for (const [acctId, acctRaw] of Object.entries(obj.accounts as Record<string, any>)) {
+            if (!SAFE_ACCOUNT_ID_RE.test(acctId) || !acctRaw || typeof acctRaw !== 'object') continue;
+            accounts[acctId] = {
+                subscriptions: acctRaw.subscriptions && typeof acctRaw.subscriptions === 'object' ? acctRaw.subscriptions : {},
+                customItems: acctRaw.customItems && typeof acctRaw.customItems === 'object' ? acctRaw.customItems : {},
+                managedItemOverrides: acctRaw.managedItemOverrides && typeof acctRaw.managedItemOverrides === 'object' ? acctRaw.managedItemOverrides : {},
+                managedSecrets: acctRaw.managedSecrets && typeof acctRaw.managedSecrets === 'object' ? acctRaw.managedSecrets : {},
+                localInventories: acctRaw.localInventories && typeof acctRaw.localInventories === 'object' ? acctRaw.localInventories : {},
+                ...(acctRaw.aiPersonalization && typeof acctRaw.aiPersonalization === 'object'
+                    ? { aiPersonalization: normalizeAiPersonalization(acctRaw.aiPersonalization) }
+                    : {}),
+                ...(acctRaw.oauthCredentials && typeof acctRaw.oauthCredentials === 'object' && !Array.isArray(acctRaw.oauthCredentials)
+                    ? {
+                        oauthCredentials: Object.fromEntries(
+                            Object.entries(acctRaw.oauthCredentials as Record<string, any>).filter(
+                                ([k, v]) => SAFE_ITEM_ID_RE.test(k) && v && typeof v === 'object' && typeof v.resourceUrl === 'string' && typeof v.tokenEndpoint === 'string' && typeof v.clientId === 'string',
+                            ),
+                        ) as Record<string, StoredMcpOAuthState>,
+                    }
+                    : {}),
+            };
         }
+    }
+    return {
+        schemaVersion: 1,
+        revision: typeof obj.revision === 'number' && Number.isFinite(obj.revision) ? obj.revision : 1,
+        catalogPolicies: obj.catalogPolicies && typeof obj.catalogPolicies === 'object' ? obj.catalogPolicies : {},
+        catalogAudiences: readCatalogAudiences(obj.catalogAudiences),
+        adminItems: obj.adminItems && typeof obj.adminItems === 'object' ? obj.adminItems : {},
+        sharedHostCatalog: obj.sharedHostCatalog && typeof obj.sharedHostCatalog === 'object' ? obj.sharedHostCatalog : {},
+        communityItems: readCommunityItems(obj.communityItems),
+        accounts,
+    };
+}
+
+function readStateChecked(): { ok: true; state: StoredMarketplaceFile; cacheTag: string } | { ok: false } {
+    const filePath = storePath();
+    if (!existsSync(filePath)) {
+        if (cachedMarketplaceFile?.path === filePath) {
+            cachedMarketplaceFile = null;
+            revisionsMemoCache.clear();
+        }
+        return { ok: true, state: emptyFile(), cacheTag: `${filePath}:absent` };
+    }
+    try {
+        const st = statSync(filePath, { bigint: true });
+        if (
+            cachedMarketplaceFile
+            && cachedMarketplaceFile.path === filePath
+            && cachedMarketplaceFile.ino === st.ino
+            && cachedMarketplaceFile.size === st.size
+            && cachedMarketplaceFile.mtimeNs === st.mtimeNs
+        ) {
+            return {
+                ok: true,
+                state: cachedMarketplaceFile.state,
+                cacheTag: `${filePath}:${cachedMarketplaceFile.gen}`,
+            };
+        }
+        const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        const normalized = normalizeParsedMarketplaceFile(raw);
+        if (!normalized) {
+            cachedMarketplaceFile = null;
+            revisionsMemoCache.clear();
+            return { ok: false };
+        }
+        marketplaceCacheGen += 1;
+        cachedMarketplaceFile = {
+            path: filePath,
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            gen: marketplaceCacheGen,
+            state: normalized,
+        };
+        revisionsMemoCache.clear();
         return {
-            schemaVersion: 1,
-            revision: typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 1,
-            catalogPolicies: raw.catalogPolicies && typeof raw.catalogPolicies === 'object' ? raw.catalogPolicies : {},
-            catalogAudiences: readCatalogAudiences(raw.catalogAudiences),
-            adminItems: raw.adminItems && typeof raw.adminItems === 'object' ? raw.adminItems : {},
-            sharedHostCatalog: raw.sharedHostCatalog && typeof raw.sharedHostCatalog === 'object' ? raw.sharedHostCatalog : {},
-            communityItems: readCommunityItems(raw.communityItems),
-            accounts,
+            ok: true,
+            state: normalized,
+            cacheTag: `${filePath}:${marketplaceCacheGen}`,
         };
     } catch {
-        return emptyFile();
+        cachedMarketplaceFile = null;
+        revisionsMemoCache.clear();
+        return { ok: false };
     }
+}
+
+function readState(): StoredMarketplaceFile {
+    const checked = readStateChecked();
+    return checked.ok ? checked.state : emptyFile();
+}
+
+function readStateForMutation(): StoredMarketplaceFile {
+    const checked = readStateChecked();
+    if (!checked.ok) {
+        throw new AccessError(500, 'marketplace_store_corrupt', '能力市场状态文件损坏，已拒绝覆盖写入');
+    }
+    return structuredClone(checked.state);
 }
 
 function readCommunityItems(raw: unknown): Record<string, StoredCommunitySharedItem> {
@@ -342,8 +427,23 @@ function writeState(state: StoredMarketplaceFile): void {
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
     const tmp = `${filePath}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
+        revisionsMemoCache.clear();
+        try {
+            const st = statSync(filePath, { bigint: true });
+            marketplaceCacheGen += 1;
+            cachedMarketplaceFile = {
+                path: filePath,
+                ino: st.ino,
+                size: st.size,
+                mtimeNs: st.mtimeNs,
+                gen: marketplaceCacheGen,
+                state: structuredClone(state),
+            };
+        } catch {
+            cachedMarketplaceFile = null;
+        }
     } finally {
         if (existsSync(tmp)) {
             try {
@@ -2586,7 +2686,7 @@ function sanitizeSafeSlug(raw: string): string {
 
 export const marketplaceStore = {
     reportLocalInventory(accountId: string, role: AccountRole, report: LocalInventoryReport) {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         if (!acct.localInventories) acct.localInventories = {};
 
@@ -3065,7 +3165,7 @@ export const marketplaceStore = {
         if (!SAFE_ITEM_ID_RE.test(itemId)) {
             throw new AccessError(400, 'invalid_item_id', '项目标识无效');
         }
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         const entries = collectCatalogEntriesForAccount(state, accountId, canManageTeamCapabilities(role));
         const entry = entries.find((e) => e.id === itemId);
@@ -3213,7 +3313,7 @@ export const marketplaceStore = {
             allowStdio: role === 'admin',
             blockInternalUrls: role !== 'admin',
         });
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         if (Object.keys(acct.customItems).length >= 100) {
             throw new AccessError(400, 'limit_exceeded', '单个账号最多创建 100 个自定义能力项');
@@ -3317,7 +3417,7 @@ export const marketplaceStore = {
         role: AccountRole = 'member',
         actorMeta?: { actorName?: string },
     ): ResolvedMarketplaceItemView {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         const existing = acct.customItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
@@ -3483,7 +3583,7 @@ export const marketplaceStore = {
         role: AccountRole = 'member',
         opts?: { changeNote?: string; actorName?: string },
     ): { item: ResolvedMarketplaceItemView; currentVersion: number; rolledBackFromVersion: number } {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         const existing = acct.customItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
@@ -3579,7 +3679,7 @@ export const marketplaceStore = {
     },
 
     deletePersonalItem(accountId: string, itemId: string): void {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         if (!acct.customItems[itemId]) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
         delete acct.customItems[itemId];
@@ -3620,7 +3720,7 @@ export const marketplaceStore = {
         shared: boolean,
         author: { name: string; department?: string },
     ): ResolvedMarketplaceItemView {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         const custom = acct.customItems[itemId];
         if (!custom) throw new AccessError(404, 'not_found', '个人自定义项目不存在');
@@ -3783,7 +3883,7 @@ export const marketplaceStore = {
         liked?: boolean,
     ): { sharedItemId: string; liked: boolean; likeCount: number } {
         if (!SAFE_ACCOUNT_ID_RE.test(accountId)) throw new AccessError(400, 'invalid_account_id', '账号标识无效');
-        const state = readState();
+        const state = readStateForMutation();
         const item = state.communityItems?.[sharedItemId];
         if (!item || item.status !== 'published') throw new AccessError(404, 'not_found', '共享能力项不存在或尚未发布');
         if (item.authorAccountId === accountId) {
@@ -3866,7 +3966,7 @@ export const marketplaceStore = {
         reason?: string,
         actorRole: AccountRole = 'admin',
     ): { item: CommunityItemMetaView } {
-        const state = readState();
+        const state = readStateForMutation();
         const item = state.communityItems?.[sharedItemId];
         if (!item) throw new AccessError(404, 'not_found', '共享能力项不存在');
         const now = Date.now();
@@ -3952,7 +4052,7 @@ export const marketplaceStore = {
         if (actorRole !== 'admin') {
             throw new AccessError(403, 'admin_required', '将共享能力转为团队能力仅限管理员操作');
         }
-        const state = readState();
+        const state = readStateForMutation();
         const shared = state.communityItems?.[sharedItemId];
         if (!shared) {
             throw new AccessError(404, 'not_found', '共享能力项不存在');
@@ -4149,7 +4249,7 @@ export const marketplaceStore = {
         actorRole: AccountRole = 'admin',
     ): { itemId: string; policy: MarketplacePolicy; audience?: MarketplaceAudience; revision: number } {
         if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
-        const state = readState();
+        const state = readStateForMutation();
         const builtin = BUILTIN_MARKETPLACE_BY_ID.get(itemId);
         const normalizedAudience = audience !== undefined ? normalizeMarketplaceAudience(audience) : undefined;
         if (builtin) {
@@ -4206,7 +4306,7 @@ export const marketplaceStore = {
         actorRole: AccountRole = 'admin',
     ): { itemId: string; audience: MarketplaceAudience; revision: number } {
         if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
-        const state = readState();
+        const state = readStateForMutation();
         const normalized = normalizeMarketplaceAudience(audience);
         const builtin = BUILTIN_MARKETPLACE_BY_ID.get(itemId);
         if (builtin) {
@@ -4253,7 +4353,7 @@ export const marketplaceStore = {
         if (actorRole !== 'admin' && payloadUsesIdentityToken(input)) {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
         }
-        const state = readState();
+        const state = readStateForMutation();
         if (Object.keys(state.adminItems).length >= 1000) {
             throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 1000 个自定义能力项');
         }
@@ -4353,7 +4453,7 @@ export const marketplaceStore = {
         actorRole: AccountRole = 'admin',
         actorMeta?: { actorId?: string; actorName?: string },
     ): StoredCatalogItem {
-        const state = readState();
+        const state = readStateForMutation();
         const existing = state.adminItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
         if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
@@ -4532,7 +4632,7 @@ export const marketplaceStore = {
         actorRole: AccountRole = 'admin',
         opts?: { changeNote?: string; actorName?: string },
     ): { stored: StoredCatalogItem; currentVersion: number; rolledBackFromVersion: number } {
-        const state = readState();
+        const state = readStateForMutation();
         const existing = state.adminItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
         if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
@@ -4630,7 +4730,7 @@ export const marketplaceStore = {
     },
 
     deleteAdminCatalogItem(itemId: string, actorRole: AccountRole = 'admin'): void {
-        const state = readState();
+        const state = readStateForMutation();
         const existing = state.adminItems[itemId];
         if (!existing) throw new AccessError(404, 'not_found', '团队自定义目录项不存在');
         if (actorRole !== 'admin' && existing.mcp?.transport === 'stdio') {
@@ -4758,7 +4858,7 @@ export const marketplaceStore = {
         patch: ManagedItemOverridePatch,
     ): ResolvedMarketplaceItemView {
         if (!SAFE_ITEM_ID_RE.test(itemId)) throw new AccessError(400, 'invalid_item_id', '项目标识无效');
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, targetAccountId);
         const entries = collectCatalogEntriesForAccount(state, targetAccountId, true);
         const entry = entries.find((e) => e.id === itemId && !isMemberAuthoredScope(e.scope));
@@ -4854,7 +4954,7 @@ export const marketplaceStore = {
     },
 
     deleteMemberManagedItem(targetAccountId: string, itemId: string): boolean {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, targetAccountId);
         if (!acct.managedItemOverrides[itemId]) return false;
         delete acct.managedItemOverrides[itemId];
@@ -4872,7 +4972,7 @@ export const marketplaceStore = {
         if (!isValidSecretKey(key)) {
             throw new AccessError(400, 'invalid_secret_key', '密钥名称需为大写字母/数字/下划线（如 DINGTALK_TOKEN），且不可使用系统保留环境变量名');
         }
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, targetAccountId);
         const existing = acct.managedSecrets[key];
         const nextType: SecretSlotType = input.secretType ?? existing?.secretType ?? 'api_key';
@@ -4928,7 +5028,7 @@ export const marketplaceStore = {
     },
 
     deleteMemberManagedSecret(targetAccountId: string, key: string): boolean {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, targetAccountId);
         if (!acct.managedSecrets[key]) return false;
         delete acct.managedSecrets[key];
@@ -4938,7 +5038,7 @@ export const marketplaceStore = {
     },
 
     wipeAllMemberManaged(targetAccountId: string): { clearedItems: number; clearedSecrets: number } {
-        const state = readState();
+        const state = readStateForMutation();
         const acct = state.accounts[targetAccountId];
         if (!acct) return { clearedItems: 0, clearedSecrets: 0 };
         const clearedItems = Object.keys(acct.managedItemOverrides).length;
@@ -5261,7 +5361,7 @@ export const marketplaceStore = {
         if (currentTarget.resourceUrl !== canonicalizeMcpResourceUrl(grant.resourceUrl)) {
             throw new AccessError(409, 'oauth_url_changed', '授权期间该 MCP 的连接地址已变更，请重新发起 OAuth 授权');
         }
-        const state = readState();
+        const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
         if (!acct.oauthCredentials) acct.oauthCredentials = {};
         const now = Date.now();
@@ -5319,7 +5419,7 @@ export const marketplaceStore = {
         if (!SAFE_ITEM_ID_RE.test(itemId)) {
             throw new AccessError(400, 'invalid_item_id', '项目标识格式无效');
         }
-        const state = readState();
+        const state = readStateForMutation();
         const acct = state.accounts[accountId];
         if (!acct?.oauthCredentials?.[itemId]) {
             return { removed: false };
@@ -5469,7 +5569,7 @@ export const marketplaceStore = {
                 );
 
                 // Re-read state right before writing so concurrent edits are never clobbered.
-                const writeBackState = readState();
+                const writeBackState = readStateForMutation();
                 const writeBackAcct = writeBackState.accounts[accountId];
                 const writeBackCred = writeBackAcct?.oauthCredentials?.[cand.itemId];
                 if (!writeBackCred || writeBackCred.resourceUrl !== cand.resourceUrl) {
@@ -6056,6 +6156,45 @@ export const marketplaceStore = {
             allowedPersonalPrivateIps?: readonly string[];
         },
     ): MarketplaceRevisionsResponse {
+        const checked = readStateChecked();
+        if (checked.ok) {
+            const groupSafeOnly = options?.groupSafeOnly === true;
+            const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
+            const deptKey = resolvedAudienceCtx?.deptIds?.length
+                ? [...resolvedAudienceCtx.deptIds].sort().join(',')
+                : '';
+            let ipKey = '';
+            if (!groupSafeOnly && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
+                const seen = new Set<string>();
+                const ips: string[] = [];
+                for (const rawIp of options.allowedPersonalPrivateIps) {
+                    const canonical = canonicalizePrivateIpv4(String(rawIp ?? ''));
+                    if (!canonical || seen.has(canonical)) continue;
+                    seen.add(canonical);
+                    ips.push(canonical);
+                    if (ips.length >= 32) break;
+                }
+                ips.sort();
+                ipKey = ips.join(',');
+            }
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const cached = revisionsMemoCache.get(memoKey);
+            if (cached) {
+                return { ...cached };
+            }
+            const bundle = this.resolveRuntimeBundle(accountId, role, identity, { ...options, skipCommunityUsage: true });
+            const computed: MarketplaceRevisionsResponse = {
+                revision: bundle.revision,
+                hotRevision: bundle.hotRevision,
+                mcpRevision: bundle.mcpRevision,
+            };
+            if (revisionsMemoCache.size >= REVISIONS_MEMO_MAX) {
+                const oldestKey = revisionsMemoCache.keys().next().value;
+                if (oldestKey !== undefined) revisionsMemoCache.delete(oldestKey);
+            }
+            revisionsMemoCache.set(memoKey, computed);
+            return { ...computed };
+        }
         const bundle = this.resolveRuntimeBundle(accountId, role, identity, { ...options, skipCommunityUsage: true });
         return {
             revision: bundle.revision,
@@ -6130,7 +6269,7 @@ export const marketplaceStore = {
             || patch.occupation !== undefined
             || patch.customInstructions !== undefined;
         if (hasStyleFields) {
-            const state = readState();
+            const state = readStateForMutation();
             const acct = state.accounts[accountId] ?? emptyAccountState();
             state.accounts[accountId] = acct;
             const prev = normalizeAiPersonalization(acct.aiPersonalization);

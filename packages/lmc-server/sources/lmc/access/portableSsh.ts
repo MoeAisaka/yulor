@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const SAFE_ACCOUNT_ID_RE = /^[\w-]{1,191}$/;
@@ -82,7 +82,7 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
-export const LATEST_PORTABLE_COMPANION_VERSION = '1.7.0';
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.9.0';
 
 export type PortableSshTierId = 'basic' | 'plus' | 'pro';
 
@@ -406,23 +406,65 @@ export function sanitizePortableLanDevice(dev: PortableLanDeviceEntry): Sanitize
     return { ...rest, companion: safeCompanion };
 }
 
-function readState(): StoredPortableSshFile {
+let cachedPortableSshFile: {
+    path: string;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    state: StoredPortableSshFile;
+} | null = null;
+
+function readStateChecked(): { ok: true; state: StoredPortableSshFile } | { ok: false } {
     const filePath = storePath();
     if (!existsSync(filePath)) {
-        return { schemaVersion: 1, accounts: {} };
+        if (cachedPortableSshFile?.path === filePath) cachedPortableSshFile = null;
+        return { ok: true, state: { schemaVersion: 1, accounts: {} } };
     }
     try {
+        const st = statSync(filePath, { bigint: true });
+        if (
+            cachedPortableSshFile
+            && cachedPortableSshFile.path === filePath
+            && cachedPortableSshFile.ino === st.ino
+            && cachedPortableSshFile.size === st.size
+            && cachedPortableSshFile.mtimeNs === st.mtimeNs
+        ) {
+            return { ok: true, state: cachedPortableSshFile.state };
+        }
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
         if (!raw || typeof raw !== 'object' || !raw.accounts || typeof raw.accounts !== 'object') {
-            return { schemaVersion: 1, accounts: {} };
+            cachedPortableSshFile = null;
+            return { ok: false };
         }
-        return {
+        const state: StoredPortableSshFile = {
             schemaVersion: 1,
             accounts: raw.accounts as Record<string, StoredAccountPortableSsh>,
         };
+        cachedPortableSshFile = {
+            path: filePath,
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            state,
+        };
+        return { ok: true, state };
     } catch {
-        return { schemaVersion: 1, accounts: {} };
+        cachedPortableSshFile = null;
+        return { ok: false };
     }
+}
+
+function readState(): StoredPortableSshFile {
+    const checked = readStateChecked();
+    return checked.ok ? checked.state : { schemaVersion: 1, accounts: {} };
+}
+
+function readStateForMutation(): StoredPortableSshFile {
+    const checked = readStateChecked();
+    if (!checked.ok) {
+        throw new Error('Portable SSH store is corrupted; refusing to overwrite');
+    }
+    return structuredClone(checked.state);
 }
 
 function writeState(state: StoredPortableSshFile): void {
@@ -430,8 +472,20 @@ function writeState(state: StoredPortableSshFile): void {
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
     const tmp = `${filePath}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
+        try {
+            const st = statSync(filePath, { bigint: true });
+            cachedPortableSshFile = {
+                path: filePath,
+                ino: st.ino,
+                size: st.size,
+                mtimeNs: st.mtimeNs,
+                state: structuredClone(state),
+            };
+        } catch {
+            cachedPortableSshFile = null;
+        }
     } finally {
         if (existsSync(tmp)) {
             try {
@@ -628,7 +682,7 @@ export const portableSshStore = {
             dedupedDevices.push(dev);
         }
 
-        const state = readState();
+        const state = readStateForMutation();
         const prevStored = state.accounts[accountId];
         const prev = prevStored ? openAccountRecord(accountId, prevStored) : null;
         const sameKey = prev !== null && prev.publicKey === snapshot.publicKey.trim() && prev.privateKeyPem.trim() === snapshot.privateKeyPem.trim();
@@ -668,7 +722,7 @@ export const portableSshStore = {
         if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return false;
         const hostKey = normalizeAttestationHostKey(input.host);
         if (!hostKey || !Number.isInteger(input.port) || input.port < 1 || input.port > 65535) return false;
-        const state = readState();
+        const state = readStateForMutation();
         const stored = state.accounts[accountId];
         if (!stored || !stored.fingerprint || !Array.isArray(stored.devices)) return false;
         const hasDevice = stored.devices.some(
@@ -696,7 +750,7 @@ export const portableSshStore = {
         if (!SAFE_ACCOUNT_ID_RE.test(accountId)) return;
         const hostKey = normalizeAttestationHostKey(host);
         if (!hostKey) return;
-        const state = readState();
+        const state = readStateForMutation();
         const stored = state.accounts[accountId];
         if (!stored?.serverVerifiedHosts || !(hostKey in stored.serverVerifiedHosts)) return;
         delete stored.serverVerifiedHosts[hostKey];
@@ -734,7 +788,7 @@ export const portableSshStore = {
 
     markHostSynced(accountId: string, machineId: string, version: number): void {
         if (!SAFE_ACCOUNT_ID_RE.test(accountId) || !machineId) return;
-        const state = readState();
+        const state = readStateForMutation();
         const stored = state.accounts[accountId];
         if (!stored) return;
         if (!stored.syncedHostVersions || typeof stored.syncedHostVersions !== 'object') {

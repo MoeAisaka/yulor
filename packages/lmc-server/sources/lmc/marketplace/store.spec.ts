@@ -216,4 +216,27 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect((await get('/v1/lmc/marketplace/revisions', 'plain-session-token')).mcpRevision).not.toBe(grouped.mcpRevision);
         await app.close();
     });
+
+    it('memoizes getRevisions across reads, invalidates on mutation or external disk write, and fails closed on corrupt JSON', () => {
+        const rev1 = marketplaceStore.getRevisions('acct_member', 'member');
+        const rev2 = marketplaceStore.getRevisions('acct_member', 'member');
+        expect(rev2).toEqual(rev1);
+
+        // Mutation invalidates both stat cache and revision memo immediately.
+        marketplaceStore.updatePersonalization('acct_member', 'member', { nickname: 'FastBob' });
+        const rev3 = marketplaceStore.getRevisions('acct_member', 'member');
+        expect(rev3.hotRevision).not.toBe(rev1.hotRevision);
+        expect(rev3.revision).toBeGreaterThan(rev1.revision);
+
+        // Store writes compact JSON (no pretty-print indentation bloat).
+        const fp = join(tempDir, 'lmc-marketplace.json');
+        const rawText = readFileSync(fp, 'utf8');
+        expect(rawText.includes('\n  ')).toBe(false);
+
+        // Corrupt JSON fails closed on mutation without clobbering the file on disk.
+        writeFileSync(fp, '{not valid json', 'utf8');
+        expect(() => marketplaceStore.updatePersonalization('acct_member', 'member', { nickname: 'ShouldFail' }))
+            .toThrow(/损坏/);
+        expect(readFileSync(fp, 'utf8')).toBe('{not valid json');
+    });
 });

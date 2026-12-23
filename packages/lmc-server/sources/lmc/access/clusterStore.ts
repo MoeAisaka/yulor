@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -243,12 +243,36 @@ export function clusterStorePath(): string {
     return join(dataDir, 'lmc-cluster.json');
 }
 
+let cachedClusterFile: {
+    path: string;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    state: StoredClusterState;
+} | null = null;
+
 function readStateChecked(): { ok: true; state: StoredClusterState } | { ok: false } {
     const filePath = clusterStorePath();
-    if (!existsSync(filePath)) return { ok: true, state: emptyState() };
+    if (!existsSync(filePath)) {
+        if (cachedClusterFile?.path === filePath) cachedClusterFile = null;
+        return { ok: true, state: emptyState() };
+    }
     try {
+        const st = statSync(filePath, { bigint: true });
+        if (
+            cachedClusterFile
+            && cachedClusterFile.path === filePath
+            && cachedClusterFile.ino === st.ino
+            && cachedClusterFile.size === st.size
+            && cachedClusterFile.mtimeNs === st.mtimeNs
+        ) {
+            return { ok: true, state: cachedClusterFile.state };
+        }
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            cachedClusterFile = null;
+            return { ok: false };
+        }
         const merged = {
             schemaVersion: 1,
             machines: raw.machines ?? {},
@@ -256,8 +280,20 @@ function readStateChecked(): { ok: true; state: StoredClusterState } | { ok: fal
             pools: raw.pools ?? {},
         };
         const parsed = StoredClusterStateSchema.safeParse(merged);
-        return parsed.success ? { ok: true, state: parsed.data } : { ok: false };
+        if (!parsed.success) {
+            cachedClusterFile = null;
+            return { ok: false };
+        }
+        cachedClusterFile = {
+            path: filePath,
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            state: parsed.data,
+        };
+        return { ok: true, state: parsed.data };
     } catch {
+        cachedClusterFile = null;
         return { ok: false };
     }
 }
@@ -273,7 +309,7 @@ export function readStateForMutation(): StoredClusterState {
     if (!checked.ok) {
         throw new AccessError(500, 'cluster_store_corrupt', '算力集群配置文件损坏，已拒绝覆盖写入');
     }
-    return checked.state;
+    return structuredClone(checked.state);
 }
 
 function writeState(state: StoredClusterState): void {
@@ -281,8 +317,20 @@ function writeState(state: StoredClusterState): void {
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
     const tmp = `${filePath}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
+        try {
+            const st = statSync(filePath, { bigint: true });
+            cachedClusterFile = {
+                path: filePath,
+                ino: st.ino,
+                size: st.size,
+                mtimeNs: st.mtimeNs,
+                state: structuredClone(state),
+            };
+        } catch {
+            cachedClusterFile = null;
+        }
     } finally {
         if (existsSync(tmp)) {
             try {

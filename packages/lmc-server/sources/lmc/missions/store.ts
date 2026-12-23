@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
     ACTION_DIGEST_HEX_RE,
@@ -62,20 +62,64 @@ function webhookSecretStorePath(): string {
     return join(dataDir, 'lmc-mission-webhooks.json');
 }
 
+let cachedMissionsFile: {
+    path: string;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    state: StoredMissionsState;
+} | null = null;
+
+let cachedWebhookSecretsFile: {
+    path: string;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    secrets: Record<string, string>;
+} | null = null;
+
+function cloneWebhookSecrets(src: Record<string, string>): Record<string, string> {
+    return Object.assign(Object.create(null), src);
+}
+
 function readWebhookSecrets(): Record<string, string> {
     const fp = webhookSecretStorePath();
-    if (!existsSync(fp)) return Object.create(null);
+    if (!existsSync(fp)) {
+        if (cachedWebhookSecretsFile?.path === fp) cachedWebhookSecretsFile = null;
+        return Object.create(null);
+    }
     try {
+        const st = statSync(fp, { bigint: true });
+        if (
+            cachedWebhookSecretsFile
+            && cachedWebhookSecretsFile.path === fp
+            && cachedWebhookSecretsFile.ino === st.ino
+            && cachedWebhookSecretsFile.size === st.size
+            && cachedWebhookSecretsFile.mtimeNs === st.mtimeNs
+        ) {
+            return cloneWebhookSecrets(cachedWebhookSecretsFile.secrets);
+        }
         const parsed = JSON.parse(readFileSync(fp, 'utf8'));
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return Object.create(null);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            cachedWebhookSecretsFile = null;
+            return Object.create(null);
+        }
         const out: Record<string, string> = Object.create(null);
         for (const [k, v] of Object.entries(parsed)) {
             if (MISSION_ID_RE.test(k) && typeof v === 'string' && v.length >= 32) {
                 out[k] = v;
             }
         }
-        return out;
+        cachedWebhookSecretsFile = {
+            path: fp,
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            secrets: out,
+        };
+        return cloneWebhookSecrets(out);
     } catch {
+        cachedWebhookSecretsFile = null;
         throw new AccessError(500, 'webhook_store_corrupt', 'Webhook 密钥账本损坏，已拒绝操作');
     }
 }
@@ -85,8 +129,20 @@ function writeWebhookSecrets(secrets: Record<string, string>): void {
     mkdirSync(dirname(fp), { recursive: true, mode: 0o700 });
     const tmp = `${fp}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(secrets, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(secrets), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, fp);
+        try {
+            const st = statSync(fp, { bigint: true });
+            cachedWebhookSecretsFile = {
+                path: fp,
+                ino: st.ino,
+                size: st.size,
+                mtimeNs: st.mtimeNs,
+                secrets: cloneWebhookSecrets(secrets),
+            };
+        } catch {
+            cachedWebhookSecretsFile = null;
+        }
     } finally {
         if (existsSync(tmp)) {
             try { unlinkSync(tmp); } catch {}
@@ -102,25 +158,59 @@ export function frameUntrustedWebhookPayload(rawPayload: string): string {
 /**
  * Fail-closed state reader: if ANY persisted mission entry fails schema validation,
  * returns `{ ok: false }` so no mutation can ever silently drop or overwrite a mission.
+ * Validated snapshots are cached by file stat fingerprint (`ino + size + mtimeNs`);
+ * corrupt files are never cached.
  */
 function readStateChecked(): { ok: true; state: StoredMissionsState } | { ok: false } {
     const fp = storePath();
     if (!existsSync(fp)) {
+        if (cachedMissionsFile?.path === fp) cachedMissionsFile = null;
         return { ok: true, state: { schemaVersion: 1, missions: {} } };
     }
     try {
+        const st = statSync(fp, { bigint: true });
+        if (
+            cachedMissionsFile
+            && cachedMissionsFile.path === fp
+            && cachedMissionsFile.ino === st.ino
+            && cachedMissionsFile.size === st.size
+            && cachedMissionsFile.mtimeNs === st.mtimeNs
+        ) {
+            return { ok: true, state: cachedMissionsFile.state };
+        }
         const raw = JSON.parse(readFileSync(fp, 'utf8'));
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
-        if (!raw.missions || typeof raw.missions !== 'object' || Array.isArray(raw.missions)) return { ok: false };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            cachedMissionsFile = null;
+            return { ok: false };
+        }
+        if (!raw.missions || typeof raw.missions !== 'object' || Array.isArray(raw.missions)) {
+            cachedMissionsFile = null;
+            return { ok: false };
+        }
         const missions: Record<string, AutopilotMission> = {};
         for (const [id, entry] of Object.entries(raw.missions)) {
-            if (!MISSION_ID_RE.test(id)) return { ok: false };
+            if (!MISSION_ID_RE.test(id)) {
+                cachedMissionsFile = null;
+                return { ok: false };
+            }
             const parsed = AutopilotMissionSchema.safeParse(entry);
-            if (!parsed.success) return { ok: false };
+            if (!parsed.success) {
+                cachedMissionsFile = null;
+                return { ok: false };
+            }
             missions[id] = parsed.data;
         }
-        return { ok: true, state: { schemaVersion: 1, missions } };
+        const state: StoredMissionsState = { schemaVersion: 1, missions };
+        cachedMissionsFile = {
+            path: fp,
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            state,
+        };
+        return { ok: true, state };
     } catch {
+        cachedMissionsFile = null;
         return { ok: false };
     }
 }
@@ -135,7 +225,7 @@ function readStateForMutation(): StoredMissionsState {
     if (!checked.ok) {
         throw new AccessError(500, 'mission_store_corrupt', '任务状态账本损坏，已拒绝覆盖写入');
     }
-    return checked.state;
+    return structuredClone(checked.state);
 }
 
 function commitMissionState(state: StoredMissionsState, mutatedId: string): AutopilotMission {
@@ -152,8 +242,20 @@ function commitMissionState(state: StoredMissionsState, mutatedId: string): Auto
     mkdirSync(dirname(fp), { recursive: true, mode: 0o700 });
     const tmp = `${fp}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, fp);
+        try {
+            const st = statSync(fp, { bigint: true });
+            cachedMissionsFile = {
+                path: fp,
+                ino: st.ino,
+                size: st.size,
+                mtimeNs: st.mtimeNs,
+                state: structuredClone(state),
+            };
+        } catch {
+            cachedMissionsFile = null;
+        }
     } finally {
         if (existsSync(tmp)) {
             try { unlinkSync(tmp); } catch {}
