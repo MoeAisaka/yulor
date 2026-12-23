@@ -9,10 +9,11 @@ import {
     WIN_PERSISTENT_DESKTOP_HELPER_PS1,
 } from './lanCompanionDesktopHelpers';
 import { buildYulorCompanionScript, YULOR_COMPANION_VERSION } from './lanCompanion';
+import { LATEST_YULOR_COMPANION_VERSION } from './sharedUserEnv';
 
 describe('Yulor Companion v1.8.0 persistent desktop helpers', () => {
     it('emits syntactically valid ESM for yulor-companion.mjs', () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.8.0');
+        expect(YULOR_COMPANION_VERSION).toBe(LATEST_YULOR_COMPANION_VERSION);
         const script = buildYulorCompanionScript();
         const tmpDir = mkdtempSync(join(os.tmpdir(), 'yulor-comp-syntax-'));
         try {
