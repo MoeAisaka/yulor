@@ -109,7 +109,7 @@ function lazyPane<P extends object>(loader: PaneLoader<P>): React.ComponentType<
 
 const loaders = {
     access: paneLoader<{ onClose?: () => void }>(() => import('./MultiAccessPane').then((m) => m.MultiAccessPane)),
-    marketplace: paneLoader<{ onCloseSettings?: () => void }>(() => import('./MarketplacePane').then((m) => m.MarketplacePane)),
+    marketplace: paneLoader<React.ComponentProps<typeof import('./MarketplacePane').MarketplacePane>>(() => import('./MarketplacePane').then((m) => m.MarketplacePane)),
     members: paneLoader<{ onClose?: () => void }>(() => import('../MembersDialog').then((m) => m.MembersDialog)),
     devices: paneLoader<{ onNavigate?: () => void }>(() => import('./DevicesUpgradePane').then((m) => m.DevicesUpgradePane)),
     lanSsh: paneLoader<{ onClose?: () => void }>(() => import('../LanSshGuideDialog').then((m) => m.LanSshGuideDialog)),

@@ -145,7 +145,10 @@ export async function refreshHonorDirectory(force = false): Promise<HonorDirecto
     const run = fetchHonorDirectory()
         .then((data) => {
             if (resolveScope() !== scope) return null;
-            const cfg = data.communityConfig ?? { ...DEFAULT_COMMUNITY_FEATURES_CONFIG };
+            const cfg: CommunityFeaturesConfig = {
+                ...DEFAULT_COMMUNITY_FEATURES_CONFIG,
+                ...(data.communityConfig ?? {}),
+            };
             const viewerEntry = data.members[data.viewer.accountId];
             const ownCustomFrameId = viewerEntry
                 ? syncOwnFrameLocalStore(viewerEntry.equippedFrameId, cfg)
@@ -187,7 +190,10 @@ export async function refreshMyHonors(): Promise<MyHonorsResponse | null> {
     const run = fetchMyHonors()
         .then((data) => {
             if (resolveScope() !== scope) return null;
-            const cfg = data.communityConfig ?? { ...DEFAULT_COMMUNITY_FEATURES_CONFIG };
+            const cfg: CommunityFeaturesConfig = {
+                ...DEFAULT_COMMUNITY_FEATURES_CONFIG,
+                ...(data.communityConfig ?? {}),
+            };
             const ownCustomFrameId = syncOwnFrameLocalStore(data.cosmetics.frameId, cfg);
             snapshot = {
                 ...snapshot,
@@ -259,7 +265,10 @@ export async function saveAdminCommunityConfig(patch: Partial<CommunityFeaturesC
     const scope = ensureScopeCurrent();
     const res = await adminUpdateCommunityConfig(patch);
     if (resolveScope() === scope) {
-        const cfg = res.communityConfig;
+        const cfg: CommunityFeaturesConfig = {
+            ...DEFAULT_COMMUNITY_FEATURES_CONFIG,
+            ...(res.communityConfig ?? {}),
+        };
         const frameId = snapshot.myHonors?.cosmetics.frameId
             ?? (snapshot.directory ? snapshot.directory.members[snapshot.directory.viewer.accountId]?.equippedFrameId : null);
         const ownCustomFrameId = syncOwnFrameLocalStore(frameId, cfg);

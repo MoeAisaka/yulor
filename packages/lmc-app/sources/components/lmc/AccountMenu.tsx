@@ -1,5 +1,6 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
+import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
 import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
@@ -277,7 +278,7 @@ export function AccountMenu({
                 {community.feedbackBoardEnabled && (
                     <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
                 )}
-                <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
+                <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={go(() => openMarketplace())} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />
                 <AccountMenuItem icon="log-out-outline" label={t('lmc.menu.signOut')} onPress={logout} destructive />

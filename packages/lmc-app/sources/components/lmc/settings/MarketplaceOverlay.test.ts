@@ -12,6 +12,7 @@ const { updateSubscriptionMock, createAdminItemMock, updatePersonalMock, updateA
     updateSubscriptionMock: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
+const viewport = vi.hoisted(() => ({ width: 1280 }));
 vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
 vi.mock('react-native', () => ({
     ActivityIndicator: (props: Record<string, unknown>) => React.createElement('ActivityIndicator', props),
@@ -20,9 +21,10 @@ vi.mock('react-native', () => ({
     ScrollView: (props: Record<string, unknown>) => React.createElement('ScrollView', props, props.children as React.ReactNode),
     TextInput: (props: Record<string, unknown>) => React.createElement('TextInput', props),
     View: (props: Record<string, unknown>) => React.createElement('View', props, props.children as React.ReactNode),
-    useWindowDimensions: () => ({ width: 1280, height: 800 }),
+    useWindowDimensions: () => ({ width: viewport.width, height: 800 }),
 }));
 
+vi.mock('react-native-svg', () => ({ default: 'Svg', Circle: 'Circle', Path: 'Path', Rect: 'Rect' }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({
         theme: {
@@ -83,7 +85,12 @@ vi.mock('./MarketplaceSquircleIcon', () => ({
 }));
 
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
 vi.mock('@/sync/apiMarketplace', () => ({
+    fetchMarketplaceComments: vi.fn(async (itemId: string) => ({ itemId, comments: [], total: 0, canComment: true })),
+    postMarketplaceComment: vi.fn(),
+    deleteMarketplaceComment: vi.fn(),
+    patchMarketplaceCommentSummary: vi.fn(),
     createAdminMarketplaceItem: createAdminItemMock,
     fetchAdminMarketplaceAudienceOptions: vi.fn(),
     createPersonalMarketplaceItem: vi.fn(),
@@ -585,5 +592,40 @@ describe('pinned context injection modes', () => {
         await press(own, 'marketplace-detail-offload-action');
         expect([onClose.mock.calls.length, onOffload.mock.calls.length]).toEqual([1, 1]);
         expect(get(await detail(context({ canEdit: undefined })), 'marketplace-detail-offload')).toBeUndefined();
+    });
+});
+
+describe('details with a discussion beside them', () => {
+    const item = { ...makeDingTalkDocsItem(), scope: 'team', commentable: true, commentCount: 4, latestCommentAt: 1 } as MarketplaceItemView;
+    const open = async (props: object) => {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(ItemDetailOverlay, { item, isAdmin: false, adminMode: false, busy: false, onClose: vi.fn(), onToggle: vi.fn(), onConfigure: vi.fn(), onPreview: vi.fn(), onRun: vi.fn(), onDelete: vi.fn(), onPolicyChange: vi.fn(), commentsEnabled: true, ...props } as any)); });
+        return tree;
+    };
+    const host = (tree: any, id: string) => tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === id);
+    const shown = (tree: any, id: string) => host(tree, id).length === 1 && host(tree, id)[0].props.style.display !== 'none';
+
+    it('splits a wide window, and switches between the two on a phone without losing either', async () => {
+        const wide = await open({});
+        expect([shown(wide, 'marketplace-detail-info'), shown(wide, 'marketplace-detail-discussion')]).toEqual([true, true]);
+        expect(host(wide, 'marketplace-detail-overlay')[0].props.style).toMatchObject({ width: 860, height: 680 });
+        expect(host(wide, 'marketplace-detail-sections')).toHaveLength(0);
+        await act(async () => wide.unmount());
+
+        viewport.width = 390;
+        const phone = await open({ initialSection: 'comments' });
+        expect([shown(phone, 'marketplace-detail-info'), shown(phone, 'marketplace-detail-discussion')]).toEqual([false, true]);
+        const tab = phone.root.findAll((node: any) => node.props.testIDPrefix === 'marketplace-detail-section')[0];
+        await act(async () => tab.props.onChange('details'));
+        expect([shown(phone, 'marketplace-detail-info'), shown(phone, 'marketplace-detail-discussion')]).toEqual([true, false]);
+        await act(async () => phone.unmount());
+        viewport.width = 1280;
+    });
+
+    it('keeps the plain dialog when comments are off', async () => {
+        const tree = await open({ commentsEnabled: false });
+        expect(host(tree, 'marketplace-detail-discussion')).toHaveLength(0);
+        expect(host(tree, 'marketplace-detail-overlay')[0].props.style).toMatchObject({ width: 540, maxHeight: 680 });
+        await act(async () => tree.unmount());
     });
 });

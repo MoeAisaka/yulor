@@ -2,9 +2,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
+import { honorStore } from '../honors/store';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { readSessionCookies } from '../sessionCookies';
 import { communityItemIdFor } from './communityShare';
+import { assertMarketplaceCommentRateLimit, marketplaceCommentStore } from './comments';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
 import {
@@ -41,9 +43,11 @@ import {
     LocalInventoryReportSchema,
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
+    MarketplaceCommentCreateInputSchema,
     McpOAuthCompleteInputSchema,
     McpOAuthStartInputSchema,
     SAFE_ACCOUNT_ID_RE,
+    SAFE_COMMENT_ID_RE,
     SAFE_ITEM_ID_RE,
     SAFE_SECRET_KEY_RE,
     SAFE_SLUG_RE,
@@ -119,6 +123,16 @@ export interface MarketplaceRouteDeps {
         action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
         reason?: string | null;
     }) => Promise<void> | void;
+    /** Optional notification hook when a teammate comments on a shared community capability. */
+    onCommentCreated?: (input: {
+        actorAccountId: string;
+        actorName?: string | null;
+        actorDepartment?: string | null;
+        authorAccountId: string;
+        itemName: string;
+        kind?: string;
+        body: string;
+    }) => Promise<void> | void;
     /** Optional HTTP/DNS dependency injection for remote MCP OAuth 2.0 tests. */
     oauthHttpDeps?: OAuthHttpDeps;
     /**
@@ -129,6 +143,10 @@ export interface MarketplaceRouteDeps {
 }
 
 const itemParamsSchema = z.object({ id: z.string().regex(SAFE_ITEM_ID_RE) }).strict();
+const itemCommentParamsSchema = z.object({
+    id: z.string().regex(SAFE_ITEM_ID_RE),
+    commentId: z.string().regex(SAFE_COMMENT_ID_RE),
+}).strict();
 const memberParamsSchema = z.object({ id: z.string().regex(SAFE_ACCOUNT_ID_RE) }).strict();
 const memberItemParamsSchema = z.object({
     id: z.string().regex(SAFE_ACCOUNT_ID_RE),
@@ -1131,6 +1149,107 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { id } = parse(itemParamsSchema, req.params);
             parse(ItemInvokeInputSchema, req.body ?? {});
             return marketplaceStore.recordItemInvocation(actor.id, id);
+        });
+
+        // ── Marketplace Discussion Comments ──────────────────────────────────
+
+        scope.get('/v1/lmc/marketplace/items/:id/comments', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取能力市场评论');
+            }
+            if (!honorStore.getCommunityConfig().marketplaceCommentsEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭能力市场评论功能');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveCommentTarget(actor.id, actor.role, id, audienceCtx);
+            const isManager = canManageTeamCapabilities(actor.role);
+            const records = marketplaceCommentStore.list(target.itemId);
+            const comments = records.map((rec) => ({
+                ...rec,
+                canDelete: rec.authorAccountId === actor.id || isManager,
+            }));
+            return {
+                itemId: target.itemId,
+                comments,
+                total: comments.length,
+                canComment: target.canPostComment && actor.tokenKind !== 'session',
+            };
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/comments', { bodyLimit: 8192 }, async (req, reply) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (!honorStore.getCommunityConfig().marketplaceCommentsEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭能力市场评论功能');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            const { body } = parse(MarketplaceCommentCreateInputSchema, req.body ?? {});
+            // Load async metadata before synchronous store read-modify-write.
+            const [audienceCtx, profile] = await Promise.all([
+                loadAudienceCtx(actor.id),
+                deps.loadAuthorProfile
+                    ? deps.loadAuthorProfile(actor.id).catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            const target = marketplaceStore.resolveCommentTarget(actor.id, actor.role, id, audienceCtx);
+            if (!target.canPostComment) {
+                throw new AccessError(409, 'comments_closed', '当前状态的能力暂不支持新增评论');
+            }
+            assertMarketplaceCommentRateLimit(actor.id);
+            const isManager = canManageTeamCapabilities(actor.role);
+            const isAuthor = Boolean(target.authorAccountId && target.authorAccountId === actor.id);
+            const authorName = profile?.name?.trim() || '团队成员';
+            const authorDepartment = profile?.department?.trim() || null;
+            const { comment, commentCount } = marketplaceCommentStore.add({
+                itemId: target.itemId,
+                authorAccountId: actor.id,
+                authorName,
+                authorDepartment,
+                body,
+                isAuthor,
+                isOfficial: isManager,
+            });
+            if (deps.onCommentCreated && target.authorAccountId && target.authorAccountId !== actor.id) {
+                void Promise.resolve().then(() => deps.onCommentCreated!({
+                    actorAccountId: actor.id,
+                    actorName: authorName,
+                    actorDepartment: authorDepartment,
+                    authorAccountId: target.authorAccountId!,
+                    itemName: target.name,
+                    kind: target.kind,
+                    body: comment.body,
+                })).catch(() => undefined);
+            }
+            reply.code(201);
+            return {
+                itemId: target.itemId,
+                comment: {
+                    ...comment,
+                    canDelete: true,
+                },
+                commentCount,
+            };
+        });
+
+        scope.delete('/v1/lmc/marketplace/items/:id/comments/:commentId', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (!honorStore.getCommunityConfig().marketplaceCommentsEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭能力市场评论功能');
+            }
+            const { id, commentId } = parse(itemCommentParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveCommentTarget(actor.id, actor.role, id, audienceCtx);
+            const { commentCount } = marketplaceCommentStore.remove(target.itemId, commentId, {
+                id: actor.id,
+                role: actor.role,
+            });
+            return {
+                success: true,
+                itemId: target.itemId,
+                commentId,
+                commentCount,
+            };
         });
 
         scope.post('/v1/lmc/marketplace/admin/community/:id/review', { bodyLimit: 4096 }, async (req) => {

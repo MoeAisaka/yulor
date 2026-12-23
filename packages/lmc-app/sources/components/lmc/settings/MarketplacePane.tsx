@@ -4,12 +4,10 @@ import {
     Linking,
     Platform,
     ScrollView,
-    StyleSheet,
     TextInput,
     View,
     useWindowDimensions,
 } from 'react-native';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -43,7 +41,10 @@ import {
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { MarketplaceAudienceModal, useMarketplaceAudienceOptions } from './MarketplaceAudienceModal';
 import { formatAudienceBadge, isOutsideAudience, normalizeMarketplaceAudience } from './marketplaceAudience';
-import { CommunityCardMeta, CommunityReviewQueue, CommunitySortRow, CommunityTitleBadge } from './MarketplaceCommunity';
+import { MarketplaceCapabilityCard, StoreGrid } from './MarketplaceCapabilityCard';
+import { CommunityReviewQueue, CommunitySortRow } from './MarketplaceCommunity';
+import { MarketplaceDiscoverPlaza } from './MarketplaceDiscoverPlaza';
+import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { canSubscribeCommunityItem, pendingCommunityItems, sortCommunityItems, type CommunitySort } from '@/sync/marketplaceCommunity';
 import {
     CustomExtensionOverlay,
@@ -54,22 +55,22 @@ import {
     ManagedSecretsOverlay,
     WorkflowRunOverlay,
 } from './MarketplaceOverlay';
-import { VersionPill } from './MarketplaceEditOverlay';
 import { MarketplaceVersionHistoryModal } from './MarketplaceVersionHistoryModal';
 import { useMcpOAuth } from './McpOAuth';
 import { ContextOffloadSuggestion } from './ContextOffload';
-import { isLongAlwaysOn, offloadStats } from './contextInjection';
+import { isLongAlwaysOn } from './contextInjection';
 import { canAuthorize, describeOAuth } from './marketplaceOAuth';
-import { editTarget, hasVersionHistory, resolveEditSource } from './marketplaceVersions';
+import { editTarget, resolveEditSource } from './marketplaceVersions';
 import { SettingsSegmentedControl } from './settingsPrimitives';
 import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './ConfigSyncNote';
 import { useTabPanel } from '@/hooks/useTabPanel';
 import { formatContextChars, resolveContextBudget } from '@/sync/contextBudget';
 
-type KindTab = MarketplaceKind;
+export type MarketplaceStoreTab = 'discover' | MarketplaceKind;
+type KindTab = MarketplaceStoreTab;
 type FilterPill = 'all' | 'enabled' | 'available' | 'locked' | 'community';
 
-const KIND_ORDER: readonly KindTab[] = ['mcp', 'skill', 'workflow', 'context'];
+const TAB_ORDER: readonly KindTab[] = ['discover', 'mcp', 'skill', 'workflow', 'context'];
 
 /** Probes run at most this many at a time ("Test all MCPs"). */
 const PROBE_CONCURRENCY = 3;
@@ -117,17 +118,6 @@ function probeHintText(state: ProbeState, zh: boolean): string | null {
     if (result.status === 'oauth_required' && !zh) return 'This MCP signs in with OAuth 2.0. Authorize once to connect.';
     if (result.hint) return result.hint;
     return result.missingFields?.length ? result.missingFields.join(', ') : null;
-}
-
-function PersonLockGlyph({ color }: { color: string }) {
-    return (
-        <Svg viewBox="0 0 20 20" width={17} height={17} fill="none">
-            <Circle cx="8.2" cy="6.6" r="2.7" stroke={color} strokeWidth="1.55" />
-            <Path d="M3.5 15.8c.5-2.5 2.4-3.8 4.7-3.8 1.2 0 2.3.3 3.1.9" stroke={color} strokeWidth="1.55" strokeLinecap="round" />
-            <Rect x="12.6" y="12.5" width="4.4" height="3.8" rx="0.9" stroke={color} strokeWidth="1.5" />
-            <Path d="M13.6 12.5v-1a1.2 1.2 0 1 1 2.4 0v1" stroke={color} strokeWidth="1.5" strokeLinecap="round" />
-        </Svg>
-    );
 }
 
 function compactTileName(item: MarketplaceItemView, zh: boolean): string {
@@ -199,8 +189,16 @@ function openExternalDocsUrl(url: string): void {
 
 export const MarketplacePane = React.memo(function MarketplacePane({
     onCloseSettings,
+    layout = 'settings',
+    initialTab = 'mcp',
+    initialItemId,
 }: {
     onCloseSettings?: () => void;
+    /** In its own window the store has the full width, and wider margins with it. */
+    layout?: 'settings' | 'dialog';
+    initialTab?: MarketplaceStoreTab;
+    /** Opens this capability's details once the catalog is in. */
+    initialItemId?: string;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -211,14 +209,19 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         void refresh(true);
     }, [refresh]);
 
-    const kindTabs = useTabPanel<KindTab>('mcp', KIND_ORDER);
+    const kindTabs = useTabPanel<KindTab>(initialTab, TAB_ORDER);
     const kindTab = kindTabs.tab;
+    const { marketplaceCommentsEnabled: commentsEnabled } = useCommunityFeatures();
     const [filterPill, setFilterPill] = React.useState<FilterPill>('all');
     const [query, setQuery] = React.useState('');
     const [communitySort, setCommunitySort] = React.useState<CommunitySort>('used');
     const [adminMode, setAdminMode] = React.useState(false);
     const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
-    const [detailItemId, setDetailItemId] = React.useState<string | null>(null);
+    const [detail, setDetail] = React.useState<{ id: string; section: 'details' | 'comments' } | null>(() => (initialItemId ? { id: initialItemId, section: 'details' } : null));
+    const detailItemId = detail?.id ?? null;
+    const setDetailItemId = React.useCallback((id: string | null, section: 'details' | 'comments' = 'details') => setDetail(id ? { id, section } : null), []);
+    const openDetail = React.useCallback((item: MarketplaceItemView) => setDetailItemId(item.id), [setDetailItemId]);
+    const openComments = React.useCallback((item: MarketplaceItemView) => setDetailItemId(item.id, 'comments'), [setDetailItemId]);
     const [configItem, setConfigItem] = React.useState<MarketplaceItemView | null>(null);
     const [previewItem, setPreviewItem] = React.useState<MarketplaceItemView | null>(null);
     const [runWorkflowItem, setRunWorkflowItem] = React.useState<MarketplaceItemView | null>(null);
@@ -359,7 +362,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         onNeedsAttention: setDetailItemId,
     });
 
-    const isCompact = width < 680;
+    const isCompact = width < 720;
     const items = data?.items ?? [];
     const managedSecrets = data?.managedSecrets ?? [];
     const isAdmin = Boolean(data?.isAdmin);
@@ -396,7 +399,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     }, [visibleItemsAllKinds]);
 
     const kindCounts = React.useMemo(() => {
-        const counts: Record<KindTab, number> = { mcp: 0, skill: 0, workflow: 0, context: 0 };
+        const counts: Record<MarketplaceKind, number> = { mcp: 0, skill: 0, workflow: 0, context: 0 };
         for (const item of visibleItemsAllKinds) {
             counts[item.kind] += 1;
         }
@@ -476,11 +479,14 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const filteredItems = React.useMemo(() => {
         const q = query.trim().toLowerCase();
         const matched = visibleItemsAllKinds.filter((item) => {
-            if (item.kind !== kindTab) return false;
-            if (filterPill === 'locked' && !item.locked) return false;
-            if (filterPill === 'enabled' && !item.enabled) return false;
-            if (filterPill === 'available' && (item.enabled || item.locked)) return false;
-            if (filterPill === 'community' && item.scope !== 'community') return false;
+            // The front page searches every kind; its own sections need no list here.
+            if (kindTab === 'discover' ? !q : item.kind !== kindTab) return false;
+            if (kindTab !== 'discover') {
+                if (filterPill === 'locked' && !item.locked) return false;
+                if (filterPill === 'enabled' && !item.enabled) return false;
+                if (filterPill === 'available' && (item.enabled || item.locked)) return false;
+                if (filterPill === 'community' && item.scope !== 'community') return false;
+            }
             if (!q) return true;
             const hay = [
                 item.id,
@@ -497,7 +503,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             ].filter(Boolean).join(' ').toLowerCase();
             return hay.includes(q);
         });
-        if (filterPill === 'community') return sortCommunityItems(matched, communitySort);
+        if (kindTab !== 'discover' && filterPill === 'community') return sortCommunityItems(matched, communitySort);
         // Surface team-curated capabilities first within each tab so newly published
         // company MCPs, Skills, Workflows, and Pinned Contexts are immediately visible.
         return [...matched].sort((a, b) => {
@@ -643,172 +649,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const primaryInkFg = theme.dark ? '#0F172A' : '#FFFFFF';
     const hairlineColor = theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.065)';
 
-    const renderActionButton = (item: MarketplaceItemView) => {
-        const busy = busyItemId === item.id;
-        const isLocalDiscovered = item.scope === 'local';
-        const needsConfig = item.enabled && item.missingRequiredFields.length > 0;
-        const canRun = !isLocalDiscovered && item.kind === 'workflow' && item.enabled;
-
-        if (busy) {
-            return (
-                <View style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
-                    <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-                </View>
-            );
-        }
-
-        const outsideAudience = isOutsideAudience(item);
-        if (item.lockReason === 'admin_grant_required' || outsideAudience) {
-            return (
-                <Pressable
-                    testID={`marketplace-lock-${item.id}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={outsideAudience
-                        ? (zh ? '当前账号不在生效人群中' : 'Outside your audience scope')
-                        : (zh ? '需管理员授权' : 'Requires admin grant')}
-                    hitSlop={6}
-                    onPress={(e: any) => {
-                        e?.stopPropagation?.();
-                        setDetailItemId(item.id);
-                    }}
-                    style={({ pressed }) => ({
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: pressed ? 0.6 : 1,
-                    })}
-                >
-                    <PersonLockGlyph color={theme.colors.textSecondary} />
-                </Pressable>
-            );
-        }
-
-        if (canRun) {
-            return (
-                <Pressable
-                    testID={`marketplace-run-${item.id}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={zh ? '运行工作流' : 'Run workflow'}
-                    hitSlop={6}
-                    onPress={(e: any) => {
-                        e?.stopPropagation?.();
-                        setRunWorkflowItem(item);
-                    }}
-                    style={({ pressed }) => ({
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: subtleActiveBg,
-                        opacity: pressed ? 0.68 : 1,
-                    })}
-                >
-                    <YulorIcon name="play" size={12.5} color={theme.colors.text} style={{ marginLeft: 1.5 }} />
-                </Pressable>
-            );
-        }
-
-        if (needsConfig) {
-            return (
-                <Pressable
-                    testID={`marketplace-config-${item.id}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={zh ? '待填写配置' : 'Configure required fields'}
-                    hitSlop={6}
-                    onPress={(e: any) => {
-                        e?.stopPropagation?.();
-                        setConfigItem(item);
-                    }}
-                    style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        paddingHorizontal: 6,
-                        height: 30,
-                        borderRadius: 15,
-                        opacity: pressed ? 0.65 : 1,
-                    })}
-                >
-                    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#F59E0B' }} />
-                    <YulorIcon name="chevron-right" size={15} color="#D97706" />
-                </Pressable>
-            );
-        }
-
-        if (isLocalDiscovered) {
-            return (
-                <View
-                    testID={`marketplace-local-badge-${item.id}`}
-                    style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: subtleActiveBg,
-                    }}
-                >
-                    <YulorIcon name="check" size={15} strokeWidth={2} color={theme.colors.text} />
-                </View>
-            );
-        }
-
-        if (item.locked) {
-            return (
-                <View
-                    testID={`marketplace-locked-${item.id}`}
-                    style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: subtleActiveBg,
-                    }}
-                >
-                    <YulorIcon name="check" size={15} strokeWidth={2} color={theme.colors.text} />
-                </View>
-            );
-        }
-
-        const toggleBlocked = item.policy === 'disabled'
-            || (item.scope === 'community' && !item.enabled && !canSubscribeCommunityItem(item));
-
-        return (
-            <Pressable
-                testID={`marketplace-toggle-${item.id}`}
-                accessibilityRole="switch"
-                accessibilityState={toggleBlocked ? { checked: item.enabled, disabled: true } : { checked: item.enabled }}
-                accessibilityLabel={item.enabled ? (zh ? '停用' : 'Disable') : (zh ? '开启' : 'Enable')}
-                disabled={toggleBlocked}
-                hitSlop={6}
-                onPress={(e: any) => {
-                    e?.stopPropagation?.();
-                    void handleToggle(item, !item.enabled);
-                }}
-                style={({ pressed }) => ({
-                    width: 30,
-                    height: 30,
-                    borderRadius: 15,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: item.enabled ? subtleActiveBg : 'transparent',
-                    opacity: toggleBlocked ? 0.35 : pressed ? 0.65 : 1,
-                })}
-            >
-                <YulorIcon
-                    name={item.enabled ? 'check' : 'plus'}
-                    size={item.enabled ? 15 : 17}
-                    strokeWidth={item.enabled ? 2 : 1.85}
-                    color={item.enabled ? theme.colors.text : theme.colors.textSecondary}
-                />
-            </Pressable>
-        );
-    };
-
     const probeToneStyle = (tone: ProbeTone) => {
         const dark = theme.dark;
         switch (tone) {
@@ -836,10 +676,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const signInTone = signIn ? probeToneStyle(signIn.tone) : null;
         const refused = probeStatus === 'oauth_required';
         const tone = described ? probeToneStyle(described.tone) : null;
-        const indent = isCompact ? 59 : 65;
         return (
-            <View testID={`marketplace-probe-row-${item.id}`} style={{ paddingLeft: indent, paddingRight: 4, paddingBottom: 6, gap: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <View testID={`marketplace-probe-row-${item.id}`} pointerEvents="box-none" style={{ gap: 4 }}>
+                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                     {canProbe ? (
                         <Pressable
                             testID={`marketplace-probe-${item.id}`}
@@ -959,20 +798,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         );
     };
 
-    const renderItemRow = (item: MarketplaceItemView, index: number, total: number) => {
-        const displayTitle = zh ? item.name : item.nameEn;
-        const displayDesc = zh ? item.description : item.descriptionEn;
-        const contextTokens = item.kind === 'context'
-            ? (item.estimatedTokens ?? estimateContextTokens(item.context?.content))
-            : 0;
-        const offload = offloadStats(item);
-        const inlineHint = item.workflow?.slashCommand
-            ? `/${item.workflow.slashCommand}`
-            : item.kind === 'context' && contextTokens > 0
-                ? formatCompactTokens(contextTokens)
-                : null;
-        const showAdminFooter = isAdmin && adminMode;
-        const canInlinePolicy = showAdminFooter && item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
+    /** Policy and audience of one capability, shown while managing. */
+    const renderAdminRow = (item: MarketplaceItemView) => {
+        const canInlinePolicy = item.scope !== 'personal' && item.scope !== 'local' && !item.coreLocked;
         // The server keeps audiences for these three only.
         const canTargetAudience = canInlinePolicy && (item.scope === 'builtin' || item.scope === 'team' || item.scope === 'host');
         const adminReadonlyLabel = item.coreLocked
@@ -986,126 +814,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const audienceBadge = formatAudienceBadge(audience, audienceOptions.options.data?.departments ?? [], zh);
 
         return (
-            <View
-                key={item.id}
-                style={{
-                    opacity: item.policy === 'disabled' ? 0.5 : 1,
-                    justifyContent: 'flex-start',
-                }}
-            >
-                <View testID={`marketplace-card-${item.id}`}>
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={displayTitle}
-                        onPress={() => setDetailItemId(item.id)}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 12,
-                            paddingVertical: isCompact ? 12 : 8,
-                            paddingHorizontal: isCompact ? 2 : 8,
-                            borderRadius: 12,
-                            backgroundColor: pressed
-                                ? (theme.dark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.04)')
-                                : 'transparent',
-                        })}
-                    >
-                        <MarketplaceSquircleIcon item={item} size={44} />
-
-                        <View style={{ flex: 1, minWidth: 0, gap: 2.5 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                                <Text
-                                    numberOfLines={1}
-                                    style={{
-                                        fontSize: 14,
-                                        lineHeight: 20,
-                                        color: theme.colors.text,
-                                        flexShrink: 1,
-                                        ...Typography.default('semiBold'), fontWeight: '500',
-                                    }}
-                                >
-                                    {displayTitle}
-                                </Text>
-                                <CommunityTitleBadge item={item} zh={zh} />
-                                {item.scope === 'team' ? (
-                                    <View
-                                        testID={`marketplace-team-badge-${item.id}`}
-                                        style={{
-                                            paddingHorizontal: 5.5,
-                                            paddingVertical: 1,
-                                            borderRadius: 5,
-                                            flexShrink: 0,
-                                            backgroundColor: theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(29,78,216,0.09)',
-                                        }}
-                                    >
-                                        <Text
-                                            numberOfLines={1}
-                                            style={{
-                                                fontSize: 11,
-                                                lineHeight: 16,
-                                                color: theme.dark ? '#93C5FD' : '#1D4ED8',
-                                                ...Typography.default('semiBold'),
-                                            }}
-                                        >
-                                            {zh ? '团队' : 'Team'}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                                {hasVersionHistory(item) && item.version >= 2 ? <VersionPill testID={`marketplace-version-pill-${item.id}`} version={item.version} /> : null}
-                                {offload ? (
-                                    <View testID={`marketplace-context-offload-badge-${item.id}`} style={{ flexShrink: 0, paddingHorizontal: 6, borderRadius: 999, backgroundColor: uiTones(theme).success.bg }}>
-                                        <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: uiTones(theme).success.fg, ...Typography.default('semiBold') }}>
-                                            {`${width < 390 ? (zh ? '外置' : 'Idx') : (zh ? '索引外置' : 'Indexed')}${offload.saved > 0 ? ` -${offload.saved}%` : ''}`}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                                {inlineHint && !offload ? (
-                                    <Text
-                                        testID={item.kind === 'context' ? `marketplace-context-tokens-${item.id}` : undefined}
-                                        numberOfLines={1}
-                                        style={{
-                                            fontSize: 12,
-                                            lineHeight: 16,
-                                            color: item.kind === 'context' && contextTokens > 1500
-                                                ? uiTones(theme).warning.fg
-                                                : colors.tertiary,
-                                            flexShrink: 0,
-                                            ...Typography.mono(),
-                                        }}
-                                    >
-                                        {inlineHint}
-                                    </Text>
-                                ) : null}
-                            </View>
-                            <Text
-                                numberOfLines={1}
-                                style={{
-                                    fontSize: 13,
-                                    lineHeight: 18,
-                                    color: theme.colors.textSecondary,
-                                    ...Typography.default(),
-                                }}
-                            >
-                                {displayDesc}
-                            </Text>
-                        </View>
-
-                        {renderActionButton(item)}
-                    </Pressable>
-                </View>
-
-                {renderProbeRow(item)}
-                <CommunityCardMeta item={item} zh={zh} indent={isCompact ? 58 : 64} />
-                {isAdmin && isOutsideAudience(item) ? (
-                    <View testID={`marketplace-audience-missed-${item.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: isCompact ? 58 : 64, paddingRight: 8, paddingBottom: 6 }}>
-                        <Ionicons name="people-outline" size={12} color={colors.tertiary} />
-                        <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>
-                            {zh ? '按人群定向 · 当前账号未命中' : 'Targeted · outside your scope'}
-                        </Text>
-                    </View>
-                ) : null}
-
-                {showAdminFooter ? (
                     <View
                         testID={canInlinePolicy ? `marketplace-policy-bar-${item.id}` : `marketplace-policy-readonly-${item.id}`}
                         style={{
@@ -1117,9 +825,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             ...(isCompact
                                 ? { flexWrap: 'wrap' as const }
                                 : canInlinePolicy ? { flexWrap: 'wrap' as const, minHeight: 28 } : { flexWrap: 'nowrap' as const, height: 28 }),
-                            paddingLeft: isCompact ? 59 : 56,
-                            paddingRight: 4,
-                            paddingBottom: isCompact ? 12 : 4,
                         }}
                     >
                         {canInlinePolicy ? (
@@ -1227,49 +932,37 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Pressable>
                         ) : null}
                     </View>
-                ) : null}
-
-                {isCompact && index < total - 1 ? (
-                    <View
-                        style={{
-                            height: StyleSheet.hairlineWidth,
-                            marginLeft: 59,
-                            backgroundColor: hairlineColor,
-                        }}
-                    />
-                ) : null}
-            </View>
         );
     };
 
-    const renderListGrid = (list: MarketplaceItemView[]) => {
-        if (!isCompact && Platform.OS === 'web') {
-            return (
-                <View
-                    style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                        alignItems: 'stretch',
-                        columnGap: 20,
-                        rowGap: 6,
-                    } as any}
-                >
-                    {list.map((it, i) => renderItemRow(it, i, list.length))}
-                </View>
-            );
-        }
-        return (
-            <View style={isCompact ? undefined : { gap: 4 }}>
-                {list.map((it, i) => renderItemRow(it, i, list.length))}
-            </View>
-        );
-    };
+    const renderCard = (item: MarketplaceItemView) => (
+        <MarketplaceCapabilityCard
+            key={item.id}
+            item={item}
+            zh={zh}
+            busy={busyItemId === item.id}
+            commentsEnabled={commentsEnabled}
+            showKind={kindTab === 'discover'}
+            notice={isAdmin && isOutsideAudience(item) ? (zh ? '按人群定向 · 当前账号未命中' : 'Targeted · outside your scope') : null}
+            strip={renderProbeRow(item)}
+            adminRow={isAdmin && adminMode ? renderAdminRow(item) : null}
+            onOpen={openDetail}
+            onOpenComments={openComments}
+            onConfigure={setConfigItem}
+            onRun={setRunWorkflowItem}
+            onToggle={(it, next) => void handleToggle(it, next)}
+        />
+    );
+    const sideInset = layout === 'dialog' ? 24 : 20;
+    const renderListGrid = (list: MarketplaceItemView[]) => <StoreGrid>{list.map(renderCard)}</StoreGrid>;
 
     const maxRailIcons = isCompact ? 5 : 8;
     const railShown = enabledItems.slice(0, maxRailIcons);
     const railOverflow = Math.max(0, enabledItems.length - railShown.length);
 
-    const installedRailNode = !query.trim() && enabledItems.length > 0 ? (
+    const onDiscover = kindTab === 'discover';
+    // The front page links to what is enabled from its own summary; a phone keeps the row for its buttons.
+    const installedRailNode = onDiscover && !isCompact ? null : !query.trim() && enabledItems.length > 0 ? (
         <View testID="marketplace-installed-rail" style={{ gap: isCompact ? 8 : 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Pressable
@@ -1365,7 +1058,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 ) : null}
             </View>
 
-            <ScrollView
+            {onDiscover ? null : <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ flexDirection: 'row', alignItems: 'flex-start', gap: isCompact ? 10 : 12 }}
@@ -1434,7 +1127,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         ) : null}
                     </Pressable>
                 ) : null}
-            </ScrollView>
+            </ScrollView>}
         </View>
     ) : isCompact ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
@@ -1530,6 +1223,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     );
 
     const kindTabLabel = (kind: KindTab) => {
+        if (kind === 'discover') return zh ? (isCompact ? '精选' : '精选广场') : 'Discover';
         if (kind === 'mcp') return isCompact ? 'MCP' : (zh ? 'MCP 连接器' : 'MCP');
         if (kind === 'skill') return isCompact ? 'Skills' : (zh ? 'Skills 技能' : 'Skills');
         if (kind === 'workflow') return isCompact ? 'Workflows' : (zh ? 'Workflows 工作流' : 'Workflows');
@@ -1555,10 +1249,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     kindTabs.select(kind);
                     if (filterPill === 'locked') setFilterPill('all');
                 }}
-                options={KIND_ORDER.map((kind) => ({
+                options={TAB_ORDER.map((kind) => ({
                     value: kind,
                     label: kindTabLabel(kind),
-                    count: isCompact
+                    count: isCompact || kind === 'discover'
                         ? undefined
                         : kind === 'context' && activeContextStats.tokens > 0
                             ? `${kindCounts[kind]} · ${formatCompactTokens(activeContextStats.tokens)}`
@@ -1566,7 +1260,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 }))}
             />
 
-            {!isCompact ? (
+            {!isCompact && !onDiscover ? (
                 <View style={{ flexShrink: 0 }}>
                     {renderFilterTextRow()}
                 </View>
@@ -1574,6 +1268,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         </View>
     );
 
+    const createKind: MarketplaceKind = kindTab === 'discover' ? 'mcp' : kindTab;
     const shouldGroupMcp = kindTab === 'mcp' && filterPill === 'all' && !query.trim();
     const coreMcps = shouldGroupMcp ? filteredItems.filter((i) => i.category === 'core') : [];
     const ecosystemMcps = shouldGroupMcp ? filteredItems.filter((i) => i.category !== 'core') : [];
@@ -1588,7 +1283,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         flexDirection: 'row',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        paddingHorizontal: 20,
+                        paddingHorizontal: sideInset,
                         paddingVertical: 10,
                         gap: 10,
                         borderBottomWidth: 1,
@@ -1752,10 +1447,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 testID="marketplace-scroll-body"
                 style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]}
                 contentContainerStyle={{
-                    paddingHorizontal: isCompact ? 16 : 20,
+                    paddingHorizontal: isCompact ? 16 : sideInset,
                     // On phones the dialog's large title sits right above and brings its own spacing.
                     paddingTop: isCompact ? 8 : 16,
-                    paddingBottom: isCompact ? 82 : 20,
+                    paddingBottom: isCompact ? 82 : sideInset,
                     gap: isCompact ? 12 : 16,
                 }}
                 keyboardShouldPersistTaps="handled"
@@ -1773,7 +1468,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     {installedRailNode}
                     <View style={{ gap: stripGap }}>
                         {kindTabsNode}
-                        <View
+                        {onDiscover ? null : <View
                             testID={kindSummary.testID}
                             style={{
                                 flexDirection: 'row',
@@ -1823,7 +1518,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     </Text></BusySlot>
                                 </Pressable>
                             ) : null}
-                        </View>
+                        </View>}
                         {/* Each reveal carries its own gap, so the strip never jumps as one mounts or unmounts. */}
                         <SmoothCollapsible expanded={showBudgetUsage} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
                             {contextBudget ? (
@@ -1906,15 +1601,34 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text>
                         </Pressable>
                     </View>
+                ) : onDiscover && !query.trim() ? (
+                    <MarketplaceDiscoverPlaza
+                        items={visibleItemsAllKinds}
+                        pendingReview={pendingReviewItems}
+                        zh={zh}
+                        compact={isCompact}
+                        commentsEnabled={commentsEnabled}
+                        sort={communitySort}
+                        onSort={setCommunitySort}
+                        enabledCount={enabledItems.length}
+                        onOpenInstalled={isCompact ? undefined : () => setShowInstalledModal(true)}
+                        busyItemId={busyItemId}
+                        renderCard={renderCard}
+                        onOpen={openDetail}
+                        onOpenComments={openComments}
+                        onConfigure={setConfigItem}
+                        onRun={setRunWorkflowItem}
+                        onToggle={(it, next) => void handleToggle(it, next)}
+                    />
                 ) : filteredItems.length === 0 ? (
                     <View style={{ gap: isCompact ? 8 : 10 }}>
                         <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
                         {isCompact ? (
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {kindTabLabel(kindTab)}
+                                    {onDiscover ? (zh ? '搜索结果' : 'Results') : kindTabLabel(kindTab)}
                                 </Text>
-                                {renderFilterTextRow()}
+                                {onDiscover ? null : renderFilterTextRow()}
                             </View>
                         ) : null}
                         <View style={{ paddingVertical: 40, alignItems: 'center' }}>
@@ -1924,9 +1638,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         </View>
                     </View>
                 ) : shouldGroupMcp && coreMcps.length > 0 && ecosystemMcps.length > 0 ? (
-                    <View style={{ gap: isCompact ? 16 : 16 }}>
+                    <View style={{ gap: isCompact ? 20 : 24 }}>
                         <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
-                        <View style={{ gap: isCompact ? 4 : 6 }}>
+                        <View style={{ gap: isCompact ? 8 : 10 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                     {zh ? '核心内置' : 'Built-in Core'}
@@ -1940,7 +1654,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             {renderListGrid(coreMcps)}
                         </View>
 
-                        <View style={{ gap: isCompact ? 4 : 6 }}>
+                        <View style={{ gap: isCompact ? 8 : 10 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                                     {zh ? '团队与生态连接器' : 'Team & Ecosystem Connectors'}
@@ -1955,17 +1669,17 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         </View>
                     </View>
                 ) : (
-                    <View style={{ gap: isCompact ? 4 : 6 }}>
+                    <View style={{ gap: isCompact ? 8 : 10 }}>
                         {isCompact ? (
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {kindTabLabel(kindTab)}
+                                    {onDiscover ? (zh ? '搜索结果' : 'Results') : kindTabLabel(kindTab)}
                                 </Text>
-                                {renderFilterTextRow()}
+                                {onDiscover ? null : renderFilterTextRow()}
                             </View>
                         ) : null}
                         <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
-                        {filterPill === 'community' ? <CommunitySortRow value={communitySort} onChange={setCommunitySort} zh={zh} /> : null}
+                        {!onDiscover && filterPill === 'community' ? <CommunitySortRow value={communitySort} onChange={setCommunitySort} zh={zh} commentsEnabled={commentsEnabled} /> : null}
                         {renderListGrid(filteredItems)}
                     </View>
                 )}
@@ -2054,6 +1768,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
             <ItemDetailOverlay
                 item={detailItem}
+                initialSection={detail?.section}
+                commentsEnabled={commentsEnabled}
                 isAdmin={isAdmin}
                 adminMode={adminMode}
                 busy={Boolean(detailItem && busyItemId === detailItem.id)}
@@ -2112,7 +1828,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
             <CustomExtensionOverlay
                 visible={showCustomCreator}
                 isAdmin={isAdmin}
-                defaultKind={kindTab}
+                defaultKind={createKind}
                 editOffload={editing?.offload}
                 editingItem={editing?.source}
                 audienceOptions={audienceOptions.options}
@@ -2124,7 +1840,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 }}
                 onCreated={() => {
                     invalidateAllProbes();
-                    noteChange(editing?.source.kind ?? kindTab);
+                    noteChange(editing?.source.kind ?? createKind);
                     return refresh(true);
                 }}
             />

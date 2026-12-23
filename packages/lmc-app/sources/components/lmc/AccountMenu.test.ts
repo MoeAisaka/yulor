@@ -5,13 +5,14 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openLeaderboard: vi.fn(),
+    openMarketplace: vi.fn(),
     openFeedback: vi.fn(),
     openChangelog: vi.fn(),
     openMembers: vi.fn(),
@@ -119,6 +120,7 @@ vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
 const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true };
 vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => null }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
+vi.mock('@/components/lmc/MarketplaceDialog', () => ({ openMarketplace }));
 vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -293,6 +295,12 @@ describe('AccountMenu and Settings consolidation', () => {
                 continue;
             }
             expect(texts).toContain('仪表盘');
+            openMarketplace.mockClear();
+            const store = tree.root.findAllByType('Pressable').find((node: any) => node.findAllByType('Text').some((label: any) => label.children.join('') === '能力市场'));
+            await act(async () => store.props.onPress());
+            expect(openMarketplace).toHaveBeenCalledTimes(1);
+            expect(openLmcSettings).not.toHaveBeenCalled();
+            expect(onClose).toHaveBeenCalled();
             const scroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
             const flatScrollStyle = Array.isArray(scroll.props.style) ? Object.assign({}, ...scroll.props.style.filter(Boolean)) : scroll.props.style;
             const flatContentStyle = Array.isArray(scroll.props.contentContainerStyle)

@@ -77,7 +77,7 @@ export function CommunityTitleBadge({ item, zh }: { item: MarketplaceItemView; z
     return share ? <CommunityStatusBadge status={share.status} zh={zh} testID={`marketplace-share-status-${item.id}`} /> : null;
 }
 
-function Stat({ icon, value, label }: { icon: React.ComponentProps<typeof Ionicons>['name']; value: number; label: string }) {
+export function CommunityStat({ icon, value, label }: { icon: React.ComponentProps<typeof Ionicons>['name']; value: number; label: string }) {
     const { theme } = useUnistyles();
     return (
         <View accessible accessibilityLabel={`${label} ${value}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
@@ -160,9 +160,9 @@ export function CommunityCardMeta({ item, zh, indent = 56 }: { item: Marketplace
                     department={meta.authorDepartment}
                 />
             ) : null}
-            <Stat icon="people-outline" value={stats.subscriberCount} label={zh ? '订阅人数' : 'Subscribers'} />
-            <Stat icon="flash-outline" value={stats.invocationCount} label={zh ? '调用次数' : 'Uses'} />
-            {meta ? <CommunityLikeButton item={item} zh={zh} /> : <Stat icon="heart-outline" value={stats.likeCount} label={zh ? '获赞' : 'Likes'} />}
+            <CommunityStat icon="people-outline" value={stats.subscriberCount} label={zh ? '订阅人数' : 'Subscribers'} />
+            <CommunityStat icon="flash-outline" value={stats.invocationCount} label={zh ? '调用次数' : 'Uses'} />
+            {meta ? <CommunityLikeButton item={item} zh={zh} /> : <CommunityStat icon="heart-outline" value={stats.likeCount} label={zh ? '获赞' : 'Likes'} />}
         </View>
     );
 }
@@ -170,15 +170,16 @@ export function CommunityCardMeta({ item, zh, indent = 56 }: { item: Marketplace
 export function communitySortLabel(sort: CommunitySort, zh: boolean): string {
     if (sort === 'used') return zh ? '最多使用' : 'Most used';
     if (sort === 'liked') return zh ? '最多点赞' : 'Most liked';
+    if (sort === 'discussed') return zh ? '最多讨论' : 'Most discussed';
     return zh ? '最新发布' : 'Newest';
 }
 
-export function CommunitySortRow({ value, onChange, zh }: { value: CommunitySort; onChange: (next: CommunitySort) => void; zh: boolean }) {
+export function CommunitySortRow({ value, onChange, zh, commentsEnabled = true }: { value: CommunitySort; onChange: (next: CommunitySort) => void; zh: boolean; commentsEnabled?: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     return (
-        <View testID="marketplace-community-sort" accessibilityRole="radiogroup" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingHorizontal: 4, paddingBottom: 4 }}>
-            {COMMUNITY_SORTS.map((sort) => {
+        <View testID="marketplace-community-sort" accessibilityRole="radiogroup" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 1, maxWidth: '100%' }}>
+            {COMMUNITY_SORTS.filter((sort) => commentsEnabled || sort !== 'discussed').map((sort) => {
                 const active = sort === value;
                 return (
                     <Pressable

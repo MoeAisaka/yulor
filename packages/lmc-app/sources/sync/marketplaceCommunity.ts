@@ -2,26 +2,124 @@ import type { CommunityItemStatus, CommunityReviewAction, MarketplaceItemView } 
 
 /** Pure helpers behind the team-shared (community) part of the capability marketplace. */
 
-export const COMMUNITY_SORTS = ['used', 'liked', 'newest'] as const;
+export const COMMUNITY_SORTS = ['used', 'liked', 'discussed', 'newest'] as const;
 export type CommunitySort = (typeof COMMUNITY_SORTS)[number];
 
 export function isCommunityItem(item: MarketplaceItemView): boolean {
     return item.scope === 'community' && Boolean(item.community);
 }
 
+/** Canonical item id used for discussion comments, or null when comments do not apply. */
+export function canonicalCommentItemId(item: MarketplaceItemView, commentsEnabled = true): string | null {
+    if (!commentsEnabled) return null;
+    if (item.scope === 'local') return null;
+    if (item.scope === 'personal') {
+        const share = item.personal?.communityShare;
+        return share ? share.sharedItemId : null;
+    }
+    if (item.commentable === false) return null;
+    return item.id;
+}
+
+export function commentCountForItem(item: MarketplaceItemView): number {
+    if (item.scope === 'personal') {
+        return Math.max(0, item.personal?.communityShare?.commentCount ?? 0);
+    }
+    return Math.max(0, item.commentCount ?? 0);
+}
+
+export function latestCommentAtForItem(item: MarketplaceItemView): number {
+    if (item.scope === 'personal') {
+        return item.personal?.communityShare?.latestCommentAt ?? 0;
+    }
+    return item.latestCommentAt ?? 0;
+}
+
 /** Team recommendations first, then by the chosen order; ties fall back to the other signals. */
 export function sortCommunityItems<T extends MarketplaceItemView>(items: readonly T[], sort: CommunitySort): T[] {
     const used = (item: T) => item.community?.invocationCount ?? 0;
     const liked = (item: T) => item.community?.likeCount ?? 0;
+    const discussed = (item: T) => commentCountForItem(item);
     const published = (item: T) => item.community?.publishedAt ?? item.updatedAt ?? 0;
-    const primary = sort === 'used' ? used : sort === 'liked' ? liked : published;
+    const primary = sort === 'used' ? used : sort === 'liked' ? liked : sort === 'discussed' ? discussed : published;
     return [...items].sort((a, b) =>
         Number(Boolean(b.community?.promoted)) - Number(Boolean(a.community?.promoted))
         || primary(b) - primary(a)
         || liked(b) - liked(a)
+        || discussed(b) - discussed(a)
         || used(b) - used(a)
         || published(b) - published(a)
         || a.id.localeCompare(b.id));
+}
+
+export interface MarketplacePlazaSections<T extends MarketplaceItemView = MarketplaceItemView> {
+    /** Recommended community items + featured official team items (up to 4 for Bento showcase). */
+    featured: T[];
+    /** Published team-shared community capabilities sorted by chosen order. */
+    community: T[];
+    /** Team-visible capabilities with active discussions ordered by recent/total comments. */
+    discussed: T[];
+    /** Official team-curated capabilities (`scope === 'team'`). */
+    teamOfficial: T[];
+    /** Summary counters for the Discover header strip. */
+    stats: {
+        publishedCommunity: number;
+        teamOfficial: number;
+        totalDiscussions: number;
+        contributors: number;
+    };
+}
+
+/** Curates the cross-kind Marketplace Discover plaza from visible items. */
+export function curateMarketplacePlaza<T extends MarketplaceItemView>(
+    items: readonly T[],
+    sort: CommunitySort = 'used',
+    commentsEnabled = true,
+): MarketplacePlazaSections<T> {
+    const visible = items.filter((item) => item.policy !== 'disabled' && item.audienceMatched !== false);
+    const publishedCommunity = visible.filter((item) => item.scope === 'community' && item.community?.status === 'published');
+    const teamOfficial = visible.filter((item) => item.scope === 'team');
+    const sortedCommunity = sortCommunityItems(publishedCommunity, sort);
+
+    const promotedCommunity = sortedCommunity.filter((item) => item.community?.promoted);
+    const featuredSeen = new Set<string>();
+    const featured: T[] = [];
+    for (const candidate of [...promotedCommunity, ...teamOfficial, ...sortedCommunity]) {
+        if (featuredSeen.has(candidate.id)) continue;
+        featuredSeen.add(candidate.id);
+        featured.push(candidate);
+        if (featured.length >= 4) break;
+    }
+
+    const discussed = commentsEnabled
+        ? visible
+            .filter((item) => item.scope !== 'personal' && item.scope !== 'local' && commentCountForItem(item) > 0)
+            .sort((a, b) =>
+                latestCommentAtForItem(b) - latestCommentAtForItem(a)
+                || commentCountForItem(b) - commentCountForItem(a)
+                || a.id.localeCompare(b.id))
+            .slice(0, 6)
+        : [];
+
+    const totalDiscussions = commentsEnabled
+        ? visible
+            .filter((item) => item.scope !== 'personal' && item.scope !== 'local')
+            .reduce((sum, item) => sum + commentCountForItem(item), 0)
+        : 0;
+    const contributors = new Set(publishedCommunity.map((item) => item.community?.authorAccountId).filter(Boolean)).size;
+
+    return {
+        featured,
+        community: sortedCommunity,
+        discussed,
+        teamOfficial,
+        stats: {
+            publishedCommunity: publishedCommunity.length,
+            teamOfficial: teamOfficial.length,
+            totalDiscussions,
+            contributors,
+        },
+    };
 }
 
 /** The server decides who may: absent for co-admins, members and older servers. */

@@ -49,7 +49,7 @@ import { useMarkdownImage } from '@/hooks/useMarkdownImage';
 import { openImagePreview } from '../ImagePreviewModal';
 import { parseMarkdownImageSource } from '@/utils/markdownImage';
 import { canCopyImage, copyTable, copyTableImage, renderTableImage, saveTableImage } from './tableCopy';
-import type { CopyAction, QuoteSource } from './quoteCopy';
+import { splitQuoteMetaCaption, type CopyAction, type QuoteSource } from './quoteCopy';
 import { useQuoteActions } from './useQuoteActions';
 import { showToast } from '../lmc/Toast';
 import { currentSavedFileId } from '@/utils/lmc/savedFileLink';
@@ -407,12 +407,27 @@ function RenderQuoteCard(props: {
     externalCopyHandler?: boolean;
 }) {
     const { source, sessionId, presentation } = props;
+    const split = React.useMemo(
+        () => (source.kind === 'quote' ? splitQuoteMetaCaption(source.content) : { caption: null, body: source.content }),
+        [source],
+    );
     const card = (imageExport: boolean) => {
-        const body = source.content ? (
-            <MarkdownView insideQuoteCard imageExport={imageExport} markdown={source.content} sessionId={sessionId} presentation={presentation} externalCopyHandler={props.externalCopyHandler} />
+        const body = split.body ? (
+            <MarkdownView insideQuoteCard imageExport={imageExport} markdown={split.body} sessionId={sessionId} presentation={presentation} externalCopyHandler={props.externalCopyHandler} />
         ) : null;
         return source.kind === 'quote'
-            ? <View {...{ dataSet: { lmcBlock: 'quote' } }} style={style.quote}>{body}</View>
+            ? (
+                <View {...{ dataSet: { lmcBlock: 'quote' } }} style={style.quote}>
+                    {split.caption && !imageExport ? (
+                        <View testID="quote-meta-caption" style={style.quoteMetaCaptionRow}>
+                            <Text selectable={false} style={style.quoteMetaCaptionText}>
+                                {split.caption}
+                            </Text>
+                        </View>
+                    ) : null}
+                    {body}
+                </View>
+            )
             : <CalloutCard kind={source.callout} label={source.label}>{body}</CalloutCard>;
     };
     // The picture is drawn inside the same prose scope, so it follows the reader's reading style.
@@ -1445,6 +1460,20 @@ const style = StyleSheet.create((theme) => ({
         borderTopRightRadius: 8,
         borderBottomRightRadius: 8,
         backgroundColor: theme.colors.surfaceHigh,
+    },
+    quoteMetaCaptionRow: {
+        paddingBottom: 6,
+        marginBottom: 8,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.divider,
+        ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as any) : null),
+    },
+    quoteMetaCaptionText: {
+        ...Typography.default('semiBold'),
+        fontSize: conversationFontSize(12),
+        lineHeight: conversationLineHeight(17),
+        color: theme.colors.textSecondary,
+        ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as any) : null),
     },
     callout: {
         borderLeftWidth: 3.5,

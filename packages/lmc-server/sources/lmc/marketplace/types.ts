@@ -705,8 +705,35 @@ export interface CommunityShareStateView {
     likeCount: number;
     subscriberCount: number;
     invocationCount: number;
+    commentCount?: number;
+    latestCommentAt?: number | null;
     publishedAt: number | null;
 }
+
+export interface MarketplaceCommentRecord {
+    id: string;
+    itemId: string;
+    authorAccountId: string;
+    authorName: string;
+    authorDepartment: string | null;
+    body: string;
+    /** True when the commenter authored this community capability. */
+    isAuthor: boolean;
+    /** True when the commenter is an admin or co-admin. */
+    isOfficial: boolean;
+    createdAt: number;
+}
+
+export interface MarketplaceCommentView extends MarketplaceCommentRecord {
+    canDelete: boolean;
+}
+
+export const MarketplaceCommentCreateInputSchema = z.object({
+    body: z.string().trim().min(1, '评论内容不能为空').max(1000, '评论最多 1000 字'),
+}).strict();
+export type MarketplaceCommentCreateInput = z.infer<typeof MarketplaceCommentCreateInputSchema>;
+
+export const SAFE_COMMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
 
 export interface CommunityItemMetaView {
     sharedItemId: string;
@@ -766,6 +793,12 @@ export interface ResolvedMarketplaceItemView {
     audience?: MarketplaceAudience;
     /** Whether the current viewer matches this item's audience (or holds an explicit admin grant). */
     audienceMatched?: boolean;
+    /** True for team-visible items (builtin, team, host, community) when marketplace comments are enabled. */
+    commentable?: boolean;
+    /** Total discussion comments on this item (0 when none; omitted when comments are disabled or unsupported). */
+    commentCount?: number;
+    /** Timestamp of the most recent comment on this item, if any. */
+    latestCommentAt?: number | null;
     coreLocked: boolean;
     requiresAdminGrant?: boolean;
     enabled: boolean;

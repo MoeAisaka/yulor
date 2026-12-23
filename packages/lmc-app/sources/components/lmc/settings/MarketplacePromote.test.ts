@@ -20,6 +20,7 @@ vi.mock('react-native', () => ({
     useWindowDimensions: () => ({ width: 1280, height: 800 }),
 }));
 
+vi.mock('react-native-svg', () => ({ default: 'Svg', Circle: 'Circle', Path: 'Path', Rect: 'Rect' }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({
         theme: {
@@ -77,7 +78,12 @@ vi.mock('../elevation', () => ({
 
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
 vi.mock('./MarketplaceSquircleIcon', () => ({ MarketplaceSquircleIcon: () => null }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
 vi.mock('@/sync/apiMarketplace', () => ({
+    fetchMarketplaceComments: vi.fn(async (itemId: string) => ({ itemId, comments: [], total: 0, canComment: true })),
+    postMarketplaceComment: vi.fn(),
+    deleteMarketplaceComment: vi.fn(),
+    patchMarketplaceCommentSummary: vi.fn(),
     promoteCommunityMarketplaceItemToTeam: promoteMock,
     refreshMarketplaceStore: refreshMock,
     createPersonalMarketplaceItem: createMock,

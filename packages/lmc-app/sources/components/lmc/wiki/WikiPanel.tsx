@@ -16,6 +16,7 @@ import { openChangelog } from '../ChangelogDialog';
 import { openFeedback } from '../FeedbackDialog';
 import { openLanSshGuide } from '../lazyDialogs';
 import { openLeaderboard } from '../LeaderboardDialog';
+import { openMarketplace } from '../MarketplaceDialog';
 import { openReflectDialog } from '../ReflectDialog';
 import { openReviewQueueDialog } from '../ReviewQueueDialog';
 import { openMissionsHub, openScheduledRoutines } from '../ScheduledRoutinesDialog';
@@ -338,7 +339,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
         onClose();
         const run: Record<Exclude<WikiActionKey, 'changelog'>, () => void> = {
             new_session: () => router.navigate('/new'),
-            marketplace: () => openLmcSettings('marketplace'),
+            marketplace: () => openMarketplace(),
             feedback: openFeedback,
             leaderboard: openLeaderboard,
             routines: openScheduledRoutines,

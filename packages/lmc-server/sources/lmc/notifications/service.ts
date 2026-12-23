@@ -315,6 +315,56 @@ export async function notifyMarketplaceReviewOutcome(
     });
 }
 
+/** 3b. Author alert: a teammate commented on their shared capability in the Marketplace. */
+export async function notifyMarketplaceComment(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        actorName?: string | null;
+        actorDepartment?: string | null;
+        authorAccountId: string;
+        itemName: string;
+        kind?: string;
+        body: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.authorAccountId || input.authorAccountId === input.actorAccountId) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient?.(input.authorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const itemName = sanitizeNotificationLine(input.itemName, 60) || '共享能力';
+    const actorLine = [
+        sanitizeNotificationLine(input.actorName, 40) || '团队成员',
+        sanitizeNotificationLine(input.actorDepartment, 40),
+    ].filter(Boolean).join(' · ');
+    const excerpt = sanitizeNotificationLine(input.body, 180);
+    const pushTitle = '能力市场收到新评论';
+    const pushBody = `「${itemName}」收到一条新评论，打开 Yulor 查看`;
+
+    const lines = [
+        '### 能力市场新评论通知',
+        '',
+        `- **能力**：${escapeDingtalkMarkdown(itemName)}`,
+        `- **评论人**：${escapeDingtalkMarkdown(actorLine)}`,
+    ];
+    if (excerpt) lines.push(`- **内容**：${escapeDingtalkMarkdown(excerpt)}`);
+    lines.push('');
+    lines.push(`前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 查看与回复。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkMarketplaceReviewResult,
+    });
+}
+
 /** 4. Admin & co-admin alert: new product feedback submitted (respects global + per-manager switches). */
 export async function notifyNewProductFeedback(
     deps: UnifiedNotifierDeps,

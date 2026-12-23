@@ -434,7 +434,7 @@ export function LmcSettingsDialog({
         : section === 'access' ? <LazyMultiAccessPane />
         : section === 'notifications' ? <LazyNotificationsPane />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
-        : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
+        : section === 'marketplace' ? <LazyMarketplacePane layout="settings" initialTab="discover" onCloseSettings={close} />
         : section === 'community' ? <LazyCommunityFeaturesPane />
         : section === 'members' ? <LazyMembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />

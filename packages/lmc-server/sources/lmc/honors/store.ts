@@ -145,6 +145,7 @@ const DISABLED_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
     pointsShopEnabled: false,
     holidayFramesEnabled: false,
     feedbackBoardEnabled: false,
+    marketplaceCommentsEnabled: false,
 };
 
 /**
@@ -202,6 +203,7 @@ function sanitizeCommunityConfig(raw: unknown): CommunityFeaturesConfig {
     if (typeof obj.pointsShopEnabled === 'boolean') base.pointsShopEnabled = obj.pointsShopEnabled;
     if (typeof obj.holidayFramesEnabled === 'boolean') base.holidayFramesEnabled = obj.holidayFramesEnabled;
     if (typeof obj.feedbackBoardEnabled === 'boolean') base.feedbackBoardEnabled = obj.feedbackBoardEnabled;
+    if (typeof obj.marketplaceCommentsEnabled === 'boolean') base.marketplaceCommentsEnabled = obj.marketplaceCommentsEnabled;
     return base;
 }
 

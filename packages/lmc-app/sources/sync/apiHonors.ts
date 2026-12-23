@@ -89,6 +89,7 @@ export interface CommunityFeaturesConfig {
     pointsShopEnabled: boolean;
     holidayFramesEnabled: boolean;
     feedbackBoardEnabled: boolean;
+    marketplaceCommentsEnabled: boolean;
 }
 
 export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
@@ -97,6 +98,7 @@ export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig
     pointsShopEnabled: true,
     holidayFramesEnabled: true,
     feedbackBoardEnabled: true,
+    marketplaceCommentsEnabled: true,
 };
 
 export interface PermanentAchievementDef {

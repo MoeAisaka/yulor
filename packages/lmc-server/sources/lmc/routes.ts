@@ -42,6 +42,7 @@ import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
 import {
     notifyFeedbackProgress,
+    notifyMarketplaceComment,
     notifyMarketplacePendingReview,
     notifyMarketplaceReviewOutcome,
     notifyNewProductFeedback,
@@ -555,6 +556,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         onCommunityReviewed: async (input) => {
             await notifyMarketplaceReviewOutcome(createUnifiedNotifierDeps(), input);
+        },
+        onCommentCreated: async (input) => {
+            await notifyMarketplaceComment(createUnifiedNotifierDeps(), input);
         },
     });
     const leaderboardUsageLoader = createLeaderboardUsageBucketLoader({ db });

@@ -7,6 +7,7 @@ import {
     ScrollView,
     TextInput,
     View,
+    useWindowDimensions,
 } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -18,7 +19,10 @@ import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { lmcColors } from '../lmcColors';
 import { CommunityDetailSection } from './MarketplaceCommunity';
-import { canSubscribeCommunityItem } from '@/sync/marketplaceCommunity';
+import { canonicalCommentItemId, canSubscribeCommunityItem, commentCountForItem } from '@/sync/marketplaceCommunity';
+import { marketplaceKindLabel, StoreTag } from './MarketplaceCapabilityCard';
+import { MarketplaceCommentsPanel } from './MarketplaceCommentsPanel';
+import { SettingsSegmentedControl } from './settingsPrimitives';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { MarketplaceAudienceModal, type AudienceOptionsState } from './MarketplaceAudienceModal';
@@ -1537,6 +1541,10 @@ function formatOverlaySecretMeta(slot: ManagedSecretSlotView, zh: boolean): stri
     return [m.service, slot.description].filter(Boolean).join(' · ');
 }
 
+/** From this width the discussion sits beside the details. */
+const DETAIL_SPLIT_FROM = 860;
+type DetailSection = 'details' | 'comments';
+
 export function ItemDetailOverlay({
     item,
     isAdmin,
@@ -1554,6 +1562,8 @@ export function ItemDetailOverlay({
     oauth,
     probeStatus,
     onOffload,
+    initialSection = 'details',
+    commentsEnabled = false,
 }: {
     item: MarketplaceItemView | null;
     isAdmin: boolean;
@@ -1571,10 +1581,16 @@ export function ItemDetailOverlay({
     oauth?: McpOAuthController;
     probeStatus?: string;
     onOffload?: (item: MarketplaceItemView) => void;
+    /** Where to land when the capability has a discussion. */
+    initialSection?: DetailSection;
+    commentsEnabled?: boolean;
 }) {
     const { theme } = useUnistyles();
+    const { width } = useWindowDimensions();
     const zh = isChineseLanguage(getCurrentLanguage());
     if (!item) return null;
+    const discussable = canonicalCommentItemId(item, commentsEnabled) !== null;
+    const wide = width >= DETAIL_SPLIT_FROM;
 
     const isLocalDiscovered = item.scope === 'local';
     const hasFields = !isLocalDiscovered && (item.mcp?.fields?.length ?? 0) > 0;
@@ -1659,18 +1675,17 @@ export function ItemDetailOverlay({
     const primaryBtnBg = theme.dark ? '#F8FAFC' : '#111827';
     const primaryBtnText = theme.dark ? '#0F172A' : '#FFFFFF';
 
-    return (
-        <FloatingBlurShell
-            visible={Boolean(item)}
-            title={displayTitle}
-            subtitle={metaParts.join(' · ')}
-            onClose={onClose}
-            maxWidth={540}
-            testID="marketplace-detail-overlay"
-        >
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-                <MarketplaceSquircleIcon item={item} size={52} />
+    const details = (
+        <>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
+                <MarketplaceSquircleIcon item={item} size={56} />
                 <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                    <View testID="marketplace-detail-tags" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        <StoreTag label={marketplaceKindLabel(item.kind, zh)} />
+                        {item.scope === 'team' ? <StoreTag tone="accent" label={zh ? '官方' : 'Official'} /> : null}
+                        {item.scope === 'community' ? <StoreTag label={zh ? '共创' : 'Community'} /> : null}
+                        {item.community?.promoted ? <StoreTag tone="accent" label={zh ? '团队推荐' : 'Recommended'} /> : null}
+                    </View>
                     <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() }}>
                         {displayDesc}
                     </Text>
@@ -1784,7 +1799,11 @@ export function ItemDetailOverlay({
             ) : null}
 
             <CommunityDetailSection item={item} zh={zh} canReview={isAdmin} onPromoted={onClose} />
+        </>
+    );
 
+    // With a discussion beside it, the action stays in reach under its own hairline.
+    const actions = (
             <View
                 style={{
                     flexDirection: 'row',
@@ -1792,9 +1811,7 @@ export function ItemDetailOverlay({
                     justifyContent: 'space-between',
                     flexWrap: 'wrap',
                     gap: 8,
-                    paddingTop: 6,
-                    borderTopWidth: 1,
-                    borderTopColor: theme.colors.divider,
+                    ...(discussable ? null : { paddingTop: 6, borderTopWidth: 1, borderTopColor: theme.colors.divider }),
                 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1989,7 +2006,90 @@ export function ItemDetailOverlay({
                     })()}
                 </View>
             </View>
+    );
+
+    return (
+        <FloatingBlurShell
+            visible={Boolean(item)}
+            title={displayTitle}
+            subtitle={metaParts.join(' · ')}
+            onClose={onClose}
+            maxWidth={discussable && wide ? 860 : 540}
+            scrollableBody={!discussable}
+            testID="marketplace-detail-overlay"
+        >
+            {discussable ? (
+                <DetailWithDiscussion
+                    key={item.id}
+                    item={item}
+                    zh={zh}
+                    wide={wide}
+                    initialSection={initialSection}
+                    commentsEnabled={commentsEnabled}
+                    details={details}
+                    actions={actions}
+                />
+            ) : <>{details}{actions}</>}
         </FloatingBlurShell>
+    );
+}
+
+/** Details and discussion: side by side where there is room, one at a time where there is not. */
+function DetailWithDiscussion({ item, zh, wide, initialSection, commentsEnabled, details, actions }: {
+    item: MarketplaceItemView;
+    zh: boolean;
+    wide: boolean;
+    initialSection: DetailSection;
+    commentsEnabled: boolean;
+    details: React.ReactNode;
+    actions: React.ReactNode;
+}) {
+    const { theme } = useUnistyles();
+    const [section, setSection] = React.useState<DetailSection>(initialSection);
+    // Loaded on first visit, then kept, so a half-written comment survives a look at the details.
+    const [visited, setVisited] = React.useState(initialSection === 'comments');
+    const count = commentCountForItem(item);
+    const hairline = theme.colors.divider;
+    const showDetails = wide || section === 'details';
+    const showComments = wide || section === 'comments';
+    return (
+        <View style={{ flex: 1, minHeight: 0, flexDirection: wide ? 'row' : 'column' }}>
+            {wide ? null : (
+                <View testID="marketplace-detail-sections" style={{ flexShrink: 0, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 }}>
+                    <SettingsSegmentedControl<DetailSection>
+                        role="tab"
+                        testIDPrefix="marketplace-detail-section"
+                        value={section}
+                        onChange={(next) => { setSection(next); if (next === 'comments') setVisited(true); }}
+                        options={[
+                            { value: 'details', label: zh ? '详情' : 'Details' },
+                            { value: 'comments', label: zh ? `讨论 (${count})` : `Discussion (${count})` },
+                        ]}
+                    />
+                </View>
+            )}
+            <View testID="marketplace-detail-info" style={{ display: showDetails ? 'flex' : 'none', flex: wide ? 55 : 1, minWidth: 0, minHeight: 0 }}>
+                <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: wide ? 20 : 16, gap: 14 }} keyboardShouldPersistTaps="handled">
+                    {details}
+                </ScrollView>
+                <View style={{ flexShrink: 0, paddingHorizontal: wide ? 20 : 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: hairline }}>{actions}</View>
+            </View>
+            {wide || visited ? (
+                <View
+                    testID="marketplace-detail-discussion"
+                    style={{ display: showComments ? 'flex' : 'none', flex: wide ? 45 : 1, minWidth: 0, minHeight: 0, ...(wide ? { borderLeftWidth: 1, borderLeftColor: hairline } : null) }}
+                >
+                    {wide ? (
+                        <View style={{ flexShrink: 0, paddingHorizontal: 18, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: hairline }}>
+                            <Text testID="marketplace-discussion-title" style={{ fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'], color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {`${zh ? '讨论' : 'Discussion'} · ${count}`}
+                            </Text>
+                        </View>
+                    ) : null}
+                    <MarketplaceCommentsPanel item={item} zh={zh} commentsEnabled={commentsEnabled} compact={!wide} autoFocus={wide && initialSection === 'comments'} />
+                </View>
+            ) : null}
+        </View>
     );
 }
 

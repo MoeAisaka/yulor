@@ -189,7 +189,29 @@ export interface CommunityShareStateView {
     likeCount: number;
     subscriberCount: number;
     invocationCount: number;
+    commentCount?: number;
+    latestCommentAt?: number | null;
     publishedAt: number | null;
+}
+
+export interface MarketplaceCommentView {
+    id: string;
+    itemId: string;
+    authorAccountId: string;
+    authorName: string;
+    authorDepartment: string | null;
+    body: string;
+    isAuthor: boolean;
+    isOfficial: boolean;
+    canDelete: boolean;
+    createdAt: number;
+}
+
+export interface MarketplaceCommentsResponse {
+    itemId: string;
+    comments: MarketplaceCommentView[];
+    total: number;
+    canComment: boolean;
 }
 
 export interface CommunityItemMetaView {
@@ -226,6 +248,12 @@ export interface MarketplaceItemView {
     audience?: MarketplaceAudience;
     /** Whether the signed-in account is in the audience. */
     audienceMatched?: boolean;
+    /** True when the server allows community discussion comments on this item. */
+    commentable?: boolean;
+    /** Discussion comment count for this item (0 or omitted when none/disabled). */
+    commentCount?: number;
+    /** Timestamp of the latest discussion comment on this item, if any. */
+    latestCommentAt?: number | null;
     coreLocked: boolean;
     requiresAdminGrant?: boolean;
     enabled: boolean;
@@ -718,6 +746,26 @@ export const toggleCommunityMarketplaceLike = (sharedItemId: string, liked?: boo
         { method: 'POST', body: JSON.stringify(liked === undefined ? {} : { liked }) },
     );
 
+/** Loads chronological discussion comments for a team-visible marketplace item. */
+export const fetchMarketplaceComments = (itemId: string) =>
+    accountRequest<MarketplaceCommentsResponse>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments`,
+    );
+
+/** Posts a new discussion comment on a team-visible marketplace item. */
+export const postMarketplaceComment = (itemId: string, body: string) =>
+    accountRequest<{ itemId: string; comment: MarketplaceCommentView; commentCount: number }>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments`,
+        { method: 'POST', body: JSON.stringify({ body }) },
+    );
+
+/** Deletes a comment (allowed for the comment author or an admin/co-admin). */
+export const deleteMarketplaceComment = (itemId: string, commentId: string) =>
+    accountRequest<{ success: boolean; itemId: string; commentId: string; commentCount: number }>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments/${encodeURIComponent(commentId)}`,
+        { method: 'DELETE' },
+    );
+
 export const reviewCommunityMarketplaceItem = (
     sharedItemId: string,
     input: { action: CommunityReviewAction; reason?: string },
@@ -930,6 +978,41 @@ export function patchMarketplaceStoreItem(itemId: string, patch: (item: Marketpl
         const next = patch(item);
         if (next !== item) changed = true;
         return next;
+    });
+    if (!changed) return;
+    storeState = { ...storeState, data: { ...data, items } };
+    emit();
+}
+
+/** Updates cached comment counters on both the canonical item and any linked personal share mirror. */
+export function patchMarketplaceCommentSummary(itemId: string, commentCount: number, latestCommentAt?: number | null): void {
+    const data = storeState.data;
+    if (!data) return;
+    let changed = false;
+    const items = data.items.map((item) => {
+        if (item.id === itemId) {
+            const nextLatest = latestCommentAt === undefined ? item.latestCommentAt : latestCommentAt;
+            if (item.commentCount === commentCount && item.latestCommentAt === nextLatest) return item;
+            changed = true;
+            return { ...item, commentCount, ...(nextLatest !== undefined ? { latestCommentAt: nextLatest } : {}) };
+        }
+        if (item.scope === 'personal' && item.personal?.communityShare?.sharedItemId === itemId) {
+            const share = item.personal.communityShare;
+            const nextLatest = latestCommentAt === undefined ? share.latestCommentAt : latestCommentAt;
+            if (share.commentCount === commentCount && share.latestCommentAt === nextLatest) return item;
+            changed = true;
+            return {
+                ...item,
+                personal: {
+                    communityShare: {
+                        ...share,
+                        commentCount,
+                        ...(nextLatest !== undefined ? { latestCommentAt: nextLatest } : {}),
+                    },
+                },
+            };
+        }
+        return item;
     });
     if (!changed) return;
     storeState = { ...storeState, data: { ...data, items } };

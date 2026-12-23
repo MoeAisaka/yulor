@@ -4,8 +4,11 @@ import {
     applyCommunityLike,
     canLikeCommunityItem,
     canSubscribeCommunityItem,
+    canonicalCommentItemId,
+    commentCountForItem,
     communityStatusLabel,
     communityStatusTone,
+    curateMarketplacePlaza,
     formatCommunityCount,
     pendingCommunityItems,
     reviewActionsFor,
@@ -112,5 +115,67 @@ describe('community marketplace helpers', () => {
         expect(formatCommunityCount(999)).toBe('999');
         expect(formatCommunityCount(1_250)).toBe('1.3K');
         expect(formatCommunityCount(25_000)).toBe('25K');
+    });
+
+    it('sorts by discussions, resolves canonical comment IDs, and curates Discover plaza sections', () => {
+        const c1 = { ...shared('c1', { authorAccountId: 'u1', invocationCount: 2 }), commentable: true, commentCount: 2, latestCommentAt: 100 };
+        const c2 = { ...shared('c2', { authorAccountId: 'u2', invocationCount: 1, promoted: true }), commentable: true, commentCount: 1, latestCommentAt: 500 };
+        const c3 = { ...shared('c3', { authorAccountId: 'u1', invocationCount: 8 }), commentable: true, commentCount: 7, latestCommentAt: 300 };
+        const teamItem: MarketplaceItemView = {
+            ...shared('t1'),
+            scope: 'team',
+            community: undefined,
+            commentable: true,
+            commentCount: 4,
+            latestCommentAt: 400,
+        };
+        const privateItem: MarketplaceItemView = {
+            ...shared('p1'),
+            scope: 'personal',
+            community: undefined,
+            personal: { communityShare: null },
+        };
+        const sharedPersonal: MarketplaceItemView = {
+            ...shared('p2'),
+            scope: 'personal',
+            community: undefined,
+            personal: {
+                communityShare: {
+                    sharedItemId: 'c1',
+                    status: 'published',
+                    promoted: false,
+                    likeCount: 1,
+                    subscriberCount: 2,
+                    invocationCount: 3,
+                    commentCount: 2,
+                    latestCommentAt: 100,
+                    publishedAt: 1,
+                },
+            },
+        };
+        const localItem: MarketplaceItemView = { ...shared('l1'), scope: 'local', community: undefined };
+
+        expect(sortCommunityItems([c1, c2, c3], 'discussed').map((i) => i.id)).toEqual(['c2', 'c3', 'c1']);
+        expect(canonicalCommentItemId(c1, true)).toBe('c1');
+        expect(canonicalCommentItemId(c1, false)).toBeNull();
+        expect(canonicalCommentItemId(teamItem, true)).toBe('t1');
+        expect(canonicalCommentItemId(privateItem, true)).toBeNull();
+        expect(canonicalCommentItemId(sharedPersonal, true)).toBe('c1');
+        expect(canonicalCommentItemId(localItem, true)).toBeNull();
+        expect(commentCountForItem(sharedPersonal)).toBe(2);
+
+        const plaza = curateMarketplacePlaza([c1, c2, c3, teamItem, privateItem, sharedPersonal, localItem], 'discussed', true);
+        expect(plaza.featured.map((i) => i.id)).toEqual(['c2', 't1', 'c3', 'c1']);
+        expect(plaza.discussed.map((i) => i.id)).toEqual(['c2', 't1', 'c3', 'c1']);
+        expect(plaza.stats).toEqual({
+            publishedCommunity: 3,
+            teamOfficial: 1,
+            totalDiscussions: 14,
+            contributors: 2,
+        });
+
+        const plazaNoComments = curateMarketplacePlaza([c1, c2, teamItem], 'used', false);
+        expect(plazaNoComments.discussed).toEqual([]);
+        expect(plazaNoComments.stats.totalDiscussions).toBe(0);
     });
 });

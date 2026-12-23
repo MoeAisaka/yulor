@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseMarkdown } from './parseMarkdown';
-import { quoteImageName, quoteMarkdown, quotePlainText, quoteRichHtml, type QuoteSource } from './quoteCopy';
+import { isQuoteMetaCaption, quoteImageName, quoteMarkdown, quotePlainText, quoteRichHtml, splitQuoteMetaCaption, type QuoteSource } from './quoteCopy';
 import { readingStyles } from './readingStyles';
 import { saveImageFile } from './tableCopy';
 
@@ -42,6 +42,31 @@ describe('quote and callout copy formats', () => {
 
     it('names the picture after the card', () => {
         expect([quoteImageName(quote('')), quoteImageName(callout(''))]).toEqual(['quote-card.png', 'callout-card.png']);
+    });
+
+    it('strips AI draft/delivery meta-captions from quote copy formats while preserving real titles', () => {
+        const draft = '**可直接发给小王或拉上小李三方对齐的钉钉文案**\n\n看来你们两边信息没对齐上：\n\n1. 先对齐输入表。';
+        const split = splitQuoteMetaCaption(draft);
+        expect(split.caption).toBe('可直接发给小王或拉上小李三方对齐的钉钉文案');
+        expect(split.body).toBe('看来你们两边信息没对齐上：\n\n1. 先对齐输入表。');
+        expect(quotePlainText(quote(draft))).toBe('看来你们两边信息没对齐上：\n\n1. 先对齐输入表。');
+        expect(quoteRichHtml(quote(draft))).not.toContain('钉钉文案');
+        expect(quoteMarkdown(quote(draft))).toBe('看来你们两边信息没对齐上：\n\n1. 先对齐输入表。');
+
+        // Also supports heading, bracketed, colon, English drafts, and callout meta-titles.
+        expect(splitQuoteMetaCaption('### 建议回复\n\n好的，今天下午对齐。').caption).toBe('建议回复');
+        expect(splitQuoteMetaCaption('【群通知文案】\n今晚 20:00 发布。').caption).toBe('群通知文案');
+        expect(splitQuoteMetaCaption('**Ready-to-send reply**\n\nLooks good to me.').caption).toBe('Ready-to-send reply');
+        expect(quotePlainText(callout('看来信息没对齐。', '可直接发给同事的钉钉文案'))).toBe('看来信息没对齐。');
+        expect(quoteRichHtml(callout('看来信息没对齐。', '可直接发给同事的钉钉文案'))).not.toContain('钉钉文案');
+
+        // Never strips real content headings, inline-bold sentences, or single-line quotes.
+        expect(isQuoteMetaCaption('产品文案优化方案')).toBe(false);
+        expect(isQuoteMetaCaption('关于本周五版本发布的通知')).toBe(false);
+        expect(isQuoteMetaCaption('核心结论')).toBe(false);
+        expect(splitQuoteMetaCaption('**产品文案优化方案**\n\n第一点改进。').caption).toBeNull();
+        expect(splitQuoteMetaCaption('**核心结论**：本周转化率提升 12%\n\n详见报表。').caption).toBeNull();
+        expect(splitQuoteMetaCaption('**可直接发给同事的钉钉文案**').caption).toBeNull();
     });
 });
 

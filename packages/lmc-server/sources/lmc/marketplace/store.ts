@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
+import { honorStore } from '../honors/store';
 import { canonicalizePrivateIpv4, type MarketplaceProbeTarget } from './probe';
 import {
     canonicalizeMcpResourceUrl,
@@ -11,6 +12,7 @@ import {
 } from './oauth';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import { communityItemIdFor, isFieldPlaceholderValue, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
+import { marketplaceCommentStore, type MarketplaceCommentSummary } from './comments';
 import { invocationStore, type ItemInvocationSummary } from './invocations';
 import {
     interpolateSecretTemplates,
@@ -1200,6 +1202,8 @@ function buildCommunityShareState(
     state: StoredMarketplaceFile,
     item: StoredCommunitySharedItem,
     invocations: ReadonlyMap<string, ItemInvocationSummary>,
+    commentSummary?: MarketplaceCommentSummary | null,
+    commentsEnabled = false,
 ): CommunityShareStateView {
     return {
         sharedItemId: item.id,
@@ -1209,11 +1213,17 @@ function buildCommunityShareState(
         likeCount: Object.keys(item.likes).length,
         subscriberCount: communitySubscribers(state, item).length,
         invocationCount: invocations.get(item.id)?.total ?? 0,
+        ...(commentsEnabled
+            ? {
+                commentCount: commentSummary?.count ?? 0,
+                latestCommentAt: commentSummary?.latestAt ?? null,
+            }
+            : {}),
         publishedAt: item.publishedAt,
     };
 }
 
-/** Adds the sharing facts to personal and shared item views. Mutates `views`. */
+/** Adds sharing and discussion summary facts to resolved marketplace views. Mutates `views`. */
 function decorateCommunityViews(
     state: StoredMarketplaceFile,
     accountId: string,
@@ -1223,17 +1233,36 @@ function decorateCommunityViews(
     const shared = state.communityItems ?? {};
     let invocations: ReadonlyMap<string, ItemInvocationSummary> | null = null;
     const loadInvocations = () => invocations ?? (invocations = Object.keys(shared).length > 0 ? invocationStore.summarize() : new Map());
+    const commentsEnabled = honorStore.getCommunityConfig().marketplaceCommentsEnabled;
+    const commentSummaries = commentsEnabled ? marketplaceCommentStore.summarizeAll() : null;
     for (const view of views) {
         if (view.scope === 'personal') {
             const linked = shared[communityItemIdFor(accountId, view.id)];
+            const linkedSummary = linked && commentSummaries ? commentSummaries.get(linked.id) ?? null : null;
             view.personal = {
                 communityShare: linked && linked.authorAccountId === accountId
-                    ? buildCommunityShareState(state, linked, loadInvocations())
+                    ? buildCommunityShareState(state, linked, loadInvocations(), linkedSummary, commentsEnabled)
                     : null,
             };
+            view.commentable = false;
         } else if (view.scope === 'community') {
             const item = shared[view.id];
             if (item) view.community = buildCommunityMeta(state, item, accountId, loadInvocations(), role);
+            if (commentsEnabled) {
+                const sum = commentSummaries?.get(view.id);
+                view.commentable = true;
+                view.commentCount = sum?.count ?? 0;
+                view.latestCommentAt = sum?.latestAt ?? null;
+            }
+        } else if (view.scope === 'builtin' || view.scope === 'team' || view.scope === 'host') {
+            if (commentsEnabled) {
+                const sum = commentSummaries?.get(view.id);
+                view.commentable = true;
+                view.commentCount = sum?.count ?? 0;
+                view.latestCommentAt = sum?.latestAt ?? null;
+            }
+        } else {
+            view.commentable = false;
         }
     }
 }
@@ -3568,6 +3597,11 @@ export const marketplaceStore = {
             } catch {
                 // Counters of a withdrawn item are no longer read; they age out on their own.
             }
+            try {
+                marketplaceCommentStore.deleteForItem(sharedItemId);
+            } catch {
+                // Comment cleanup must never fail item deletion.
+            }
         }
     },
 
@@ -3608,6 +3642,11 @@ export const marketplaceStore = {
             if (removeCommunityItem(state, sharedItemId)) {
                 state.revision += 1;
                 writeState(state);
+                try {
+                    marketplaceCommentStore.deleteForItem(sharedItemId);
+                } catch {
+                    // Comment cleanup must never fail unsharing.
+                }
             }
         } else {
             assertCommunityShareIsClean(custom);
@@ -4063,6 +4102,11 @@ export const marketplaceStore = {
             invocationStore.forgetItem(sharedItemId);
         } catch {
             // Usage cleanup must never fail a completed promotion.
+        }
+        try {
+            marketplaceCommentStore.migrateItem(sharedItemId, teamItemId);
+        } catch {
+            // Comment migration must never fail a completed promotion.
         }
         return {
             teamItem: stored,
@@ -4603,6 +4647,72 @@ export const marketplaceStore = {
         }
         state.revision += 1;
         writeState(state);
+        try {
+            marketplaceCommentStore.deleteForItem(itemId);
+        } catch {
+            // Comment cleanup must never fail item deletion.
+        }
+    },
+
+    /**
+     * Resolves whether `accountId` can read and/or post comments on `itemId`.
+     * Enforces scope rules (builtin/team/host/community only) and audience/status visibility.
+     */
+    resolveCommentTarget(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        audienceCtx?: AccountAudienceContext | null,
+    ): {
+        itemId: string;
+        scope: 'builtin' | 'team' | 'host' | 'community';
+        kind: MarketplaceKind;
+        name: string;
+        authorAccountId: string | null;
+        canPostComment: boolean;
+    } {
+        const state = readState();
+        const isManager = canManageTeamCapabilities(role);
+        const acct = state.accounts[accountId];
+        const entries = collectCatalogEntriesForAccount(state, accountId, isManager, 'view');
+        const entry = entries.find((e) => e.id === itemId);
+        if (!entry) {
+            throw new AccessError(404, 'not_found', '该能力项不存在');
+        }
+        if (entry.scope === 'personal') {
+            throw new AccessError(400, 'comments_unsupported', '个人私密能力暂不支持评论，共享到团队共创后即可开启讨论');
+        }
+        if (entry.scope === 'community') {
+            const shared = state.communityItems?.[itemId];
+            if (!shared) {
+                throw new AccessError(404, 'not_found', '该共享能力不存在');
+            }
+            if (shared.status !== 'published' && shared.authorAccountId !== accountId && !isManager) {
+                throw new AccessError(404, 'not_found', '该共享能力不存在');
+            }
+            return {
+                itemId: shared.id,
+                scope: 'community',
+                kind: shared.kind,
+                name: shared.name,
+                authorAccountId: shared.authorAccountId,
+                canPostComment: shared.status === 'published',
+            };
+        }
+        const normalizedAudience = normalizeMarketplaceAudience(entry.audience);
+        const managed = acct?.managedItemOverrides[entry.id];
+        const directAudienceMatch = matchesMarketplaceAudience(normalizedAudience, accountId, audienceCtx);
+        if (!isManager && !directAudienceMatch && managed?.enabled !== true) {
+            throw new AccessError(404, 'not_found', '该能力项不存在');
+        }
+        return {
+            itemId: entry.id,
+            scope: entry.scope,
+            kind: entry.kind,
+            name: entry.name,
+            authorAccountId: null,
+            canPostComment: entry.policy !== 'disabled',
+        };
     },
 
     // ── Admin Per-Member Managed Secrets & Managed Capabilities ──────────────

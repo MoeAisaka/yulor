@@ -9,6 +9,7 @@ import {
     canMemberReceiveDingtalkDm,
     escapeDingtalkMarkdown,
     notifyFeedbackProgress,
+    notifyMarketplaceComment,
     notifyMarketplacePendingReview,
     notifyMarketplaceReviewOutcome,
     notifyNewProductFeedback,
@@ -200,6 +201,28 @@ describe('unified notifications store, service & routes', () => {
         expect(r6).toEqual({ webPushAttempted: 2, dingtalkAttempted: 1 });
         expect(dms[5].userId).toBe('dt_member1');
         expect(dms[5].text).toContain('公测纪念勋章');
+
+        // 7. Marketplace comment notification: notifies author on teammate comment, skips self-comment
+        const r7Self = await notifyMarketplaceComment(deps, {
+            actorAccountId: 'member1',
+            authorAccountId: 'member1',
+            itemName: 'SQL 助手',
+            body: '自评测试',
+        });
+        expect(r7Self).toEqual({ webPushAttempted: 0, dingtalkAttempted: 0 });
+
+        const r7 = await notifyMarketplaceComment(deps, {
+            actorAccountId: 'member2',
+            actorName: '李四',
+            actorDepartment: '研发部',
+            authorAccountId: 'member1',
+            itemName: 'SQL 助手',
+            body: '非常好用，帮省了很多时间',
+        });
+        expect(r7).toEqual({ webPushAttempted: 1, dingtalkAttempted: 1 });
+        expect(dms[6].userId).toBe('dt_member1');
+        expect(dms[6].text).toContain('能力市场新评论通知');
+        expect(dms[6].text).toContain('非常好用');
     });
 
     it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 15s cooldown, bot anti-loop)', async () => {

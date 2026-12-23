@@ -104,4 +104,21 @@ describe('quote copy bar', () => {
         resize(360);
         expect(host('copy-action-grid')).toHaveLength(1);
     });
+
+    it('renders AI draft meta-caption as a non-selectable header on screen and omits it from exported card image', () => {
+        render('> **可直接发给同事的钉钉文案**\n>\n> 看来信息没对齐上。');
+        const caption = host('quote-meta-caption');
+        expect(caption).toHaveLength(1);
+        expect(textOf(caption[0])).toBe('可直接发给同事的钉钉文案');
+        expect(caption[0].findByType('Text').props.selectable).toBe(false);
+        expect(textOf(tree.root)).toContain('看来信息没对齐上。');
+
+        // Image export renders only the clean body without the meta-caption.
+        expect(env.exported).toBeTruthy();
+        let exportedTree: any;
+        act(() => { exportedTree = create(env.exported!()); });
+        expect(textOf(exportedTree.root)).toContain('看来信息没对齐上。');
+        expect(textOf(exportedTree.root)).not.toContain('可直接发给同事的钉钉文案');
+        act(() => exportedTree.unmount());
+    });
 });

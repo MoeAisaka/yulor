@@ -33,6 +33,7 @@ export function FloatingBlurShell({
     maxWidth = 540,
     testID,
     footer,
+    scrollableBody = true,
     children,
 }: {
     visible: boolean;
@@ -43,6 +44,8 @@ export function FloatingBlurShell({
     testID?: string;
     /** Stays below the scrolling content. */
     footer?: React.ReactNode;
+    /** Off: the dialog takes its full height and the content scrolls its own panes. */
+    scrollableBody?: boolean;
     children: React.ReactNode;
 }) {
     const { theme } = useUnistyles();
@@ -56,7 +59,7 @@ export function FloatingBlurShell({
             testID={testID}
             style={{
                 width: Math.min(maxWidth, Math.max(0, width - insets.left - insets.right - 28)),
-                maxHeight: Math.min(680, Math.max(0, height - insets.top - insets.bottom - 48)),
+                [scrollableBody ? 'maxHeight' : 'height']: Math.min(680, Math.max(0, height - insets.top - insets.bottom - 48)),
                 borderRadius: 16,
                 overflow: 'hidden',
                 backgroundColor: theme.colors.surface,
@@ -103,13 +106,13 @@ export function FloatingBlurShell({
                     <Ionicons name="close" size={19} color={theme.colors.text} />
                 </Pressable>
             </View>
-            <ScrollView
+            {scrollableBody ? <ScrollView
                 style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
                 contentContainerStyle={{ padding: 16, gap: 12 }}
                 keyboardShouldPersistTaps="handled"
             >
                 {children}
-            </ScrollView>
+            </ScrollView> : <View style={{ flex: 1, minHeight: 0 }}>{children}</View>}
             {footer ? (
                 <View style={{ flexShrink: 0, gap: 10, paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.colors.divider }}>{footer}</View>
             ) : null}

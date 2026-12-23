@@ -255,6 +255,7 @@ const {
     };
 });
 
+const commentsFlag = vi.hoisted(() => ({ current: true }));
 const mockPlatform = vi.hoisted(() => ({ OS: 'ios' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
 vi.mock('react-native', () => ({
@@ -346,7 +347,14 @@ vi.mock('../SegmentedTabs', () => ({
             ),
         ),
 }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
+vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => ({ marketplaceCommentsEnabled: commentsFlag.current }) }));
+vi.mock('./MarketplaceCommentsPanel', () => ({ MarketplaceCommentsPanel: 'MarketplaceCommentsPanel' }));
 vi.mock('@/sync/apiMarketplace', () => ({
+    fetchMarketplaceComments: vi.fn(async (itemId: string) => ({ itemId, comments: [], total: 0, canComment: true })),
+    postMarketplaceComment: vi.fn(),
+    deleteMarketplaceComment: vi.fn(),
+    patchMarketplaceCommentSummary: vi.fn(),
     useMarketplaceStore: () => ({ ...mockMarketplaceState, refresh: refreshMock }),
     estimateContextTokens: (c?: string) => (c?.trim() ? Math.max(1, Math.ceil(c.trim().length / 2)) : 0),
     updateMarketplaceSubscription: updateSubscriptionMock,
@@ -432,7 +440,7 @@ describe('MarketplacePane', () => {
         expect(allText()).toContain('chrome-bridge');
 
         // Progressive disclosure: tapping a row opens the unified ItemDetailOverlay with status metadata
-        const dingtalkRow = tree.root.findByProps({ testID: 'marketplace-card-dingtalk-docs' }).findByType('Pressable');
+        const dingtalkRow = tree.root.findByProps({ testID: 'marketplace-card-dingtalk-docs' }).findAllByType('Pressable')[0];
         await act(async () => {
             dingtalkRow.props.onPress();
         });
@@ -440,7 +448,7 @@ describe('MarketplacePane', () => {
         expect(allText()).toContain('密钥已由管理员托管');
 
         // Clicking a local-discovered row shows host source details inside the detail overlay
-        const localRow = tree.root.findByProps({ testID: 'marketplace-card-local-mcp-chrome-bridge' }).findByType('Pressable');
+        const localRow = tree.root.findByProps({ testID: 'marketplace-card-local-mcp-chrome-bridge' }).findAllByType('Pressable')[0];
         await act(async () => {
             localRow.props.onPress();
         });
@@ -448,7 +456,7 @@ describe('MarketplacePane', () => {
         expect(allText()).toContain('仅宿主机本机');
 
         // Clicking an admin-grant-locked item shows the admin-grant explanation
-        const desktopRow = tree.root.findByProps({ testID: 'marketplace-card-yulor-desktop' }).findByType('Pressable');
+        const desktopRow = tree.root.findByProps({ testID: 'marketplace-card-yulor-desktop' }).findAllByType('Pressable')[0];
         await act(async () => {
             desktopRow.props.onPress();
         });
@@ -1139,5 +1147,53 @@ describe('MarketplacePane skill-index contexts', () => {
             Object.assign(summary, original);
             vi.unstubAllGlobals();
         }
+    });
+});
+
+describe('MarketplacePane front page', () => {
+    const base = { locked: false, lockReason: null, managedByAdmin: false, configured: true, missingRequiredFields: [], fields: [], coreLocked: false, category: 'engineering', icon: 'cube-outline', policy: 'optional', enabled: false, version: 1, updatedAt: 1 };
+    const community = (id: string, patch: object = {}, meta: object = {}) => ({
+        ...base, id, kind: 'skill', scope: 'community', name: `能力 ${id}`, nameEn: `Skill ${id}`, description: '说明', descriptionEn: 'About', skill: { slug: id }, commentable: true, commentCount: 0, latestCommentAt: null, ...patch,
+        community: { status: 'published', authorAccountId: `a-${id}`, authorName: `作者 ${id}`, authorDepartment: null, isAuthor: false, sharedAt: 1, subscriberCount: 1, invocationCount: 1, likeCount: 0, likedByMe: false, promoted: false, ...meta },
+    });
+    const mount = async (props: object) => {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(MarketplacePane, props as any)); });
+        return tree;
+    };
+    const has = (tree: any, testID: string) => tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === testID).length;
+
+    it('opens on the plaza, sorts by discussion, and jumps from a card straight into its comments', async () => {
+        const before = mockMarketplaceState.data.items;
+        mockWindowWidth.current = 1024;
+        mockMarketplaceState.data.items = [...before, community('quiet', {}, { invocationCount: 9 }), community('busy', { commentCount: 7, latestCommentAt: 9 })] as any;
+        const tree = await mount({ initialTab: 'discover', layout: 'dialog' });
+        for (const id of ['marketplace-discover', 'marketplace-vitality-discussions', 'marketplace-featured', 'marketplace-discussed-busy', 'marketplace-community-sort-discussed']) expect(has(tree, id), id).toBe(1);
+        expect(has(tree, 'marketplace-installed-rail')).toBe(0);
+        const press = (testID: string) => act(async () => { tree.root.findAll((node: any) => node.type === 'Pressable' && node.props.testID === testID).at(-1).props.onPress(); });
+        await press('marketplace-community-sort-discussed');
+        const feed = tree.root.findByProps({ testID: 'marketplace-community-feed' }).findAll((node: any) => typeof node.type === 'string' && /^marketplace-card-(?!footer)/.test(node.props.testID ?? ''));
+        expect(feed.map((node: any) => node.props.testID)).toEqual(['marketplace-card-busy', 'marketplace-card-quiet']);
+        await press('marketplace-comments-btn-busy');
+        expect(tree.root.findByType(ItemDetailOverlay).props).toMatchObject({ initialSection: 'comments', commentsEnabled: true });
+        expect(tree.root.findAllByType('MarketplaceCommentsPanel')).toHaveLength(1);
+        await act(async () => tree.unmount());
+        mockMarketplaceState.data.items = before;
+    });
+
+    it('leaves every trace of discussion out when the switch is off, and still opens on MCPs by default', async () => {
+        const before = mockMarketplaceState.data.items;
+        mockMarketplaceState.data.items = [...before, community('busy', { commentCount: 7, latestCommentAt: 9 })] as any;
+        commentsFlag.current = false;
+        const tree = await mount({ initialTab: 'discover', initialItemId: 'busy' });
+        for (const id of ['marketplace-vitality-discussions', 'marketplace-discussed', 'marketplace-comments-btn-busy', 'marketplace-community-sort-discussed', 'marketplace-detail-discussion']) expect(has(tree, id), id).toBe(0);
+        expect(has(tree, 'marketplace-detail-overlay')).toBe(1);
+        await act(async () => tree.unmount());
+        commentsFlag.current = true;
+        const plain = await mount({});
+        expect(has(plain, 'marketplace-discover')).toBe(0);
+        expect(has(plain, 'marketplace-kind-summary-strip')).toBe(1);
+        await act(async () => plain.unmount());
+        mockMarketplaceState.data.items = before;
     });
 });
