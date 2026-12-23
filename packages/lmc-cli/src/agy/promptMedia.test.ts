@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES,
   buildAgyInlineMediaBlocks,
+  detectAgyImageMime,
   extractAgyInboxPaths,
   parseAgyPromptCapabilities,
 } from './promptMedia';
@@ -12,6 +13,10 @@ import { AGY_EAGER_MCP_META, extractAgyAutoReviewReason } from './AgyAcpSession'
 
 const NOTE = '[用户随消息发来的文件已保存到本机，可直接读取]';
 const ALL = { image: true, audio: true, embeddedContext: true };
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const GIF_BYTES = Buffer.from('GIF89a\x01\x00\x01\x00', 'binary');
+const WEBP_BYTES = Buffer.from('RIFF\x10\x00\x00\x00WEBPxxxx', 'binary');
 
 function withInbox(fn: (inbox: string, root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'agy-media-'));
@@ -26,19 +31,51 @@ describe('agy native multimodal prompt blocks', () => {
     expect(parseAgyPromptCapabilities({})).toEqual({ image: false, audio: false, embeddedContext: false });
   });
 
+  it('sniffs actual image magic bytes instead of trusting file extensions', () => {
+    expect(detectAgyImageMime(PNG_BYTES)).toBe('image/png');
+    expect(detectAgyImageMime(JPEG_BYTES)).toBe('image/jpeg');
+    expect(detectAgyImageMime(GIF_BYTES)).toBe('image/gif');
+    expect(detectAgyImageMime(WEBP_BYTES)).toBe('image/webp');
+    expect(detectAgyImageMime(Buffer.from('RIFF\x10\x00\x00\x00WAVEfmt ', 'binary'))).toBeNull();
+    expect(detectAgyImageMime(Buffer.from('<html>not an image</html>'))).toBeNull();
+
+    withInbox((inbox) => {
+      const jpegNamedPng = join(inbox, 'receipt.png'); writeFileSync(jpegNamedPng, JPEG_BYTES);
+      const pngNamedJpg = join(inbox, 'shot.jpg'); writeFileSync(pngNamedJpg, PNG_BYTES);
+      const webpNamedPng = join(inbox, 'banner.png'); writeFileSync(webpNamedPng, WEBP_BYTES);
+      const gifNamedJpeg = join(inbox, 'anim.jpeg'); writeFileSync(gifNamedJpeg, GIF_BYTES);
+      const jpegNamedHeic = join(inbox, 'ios.heic'); writeFileSync(jpegNamedHeic, JPEG_BYTES);
+      const realHeic = join(inbox, 'raw.heic'); writeFileSync(realHeic, Buffer.from('\x00\x00\x00\x18ftypheic', 'binary'));
+      const corruptPng = join(inbox, 'broken.png'); writeFileSync(corruptPng, Buffer.from('not-png'));
+      const fakePdf = join(inbox, 'error.pdf'); writeFileSync(fakePdf, Buffer.from('<html>502</html>'));
+      const prompt = `${NOTE}\n` + [
+        jpegNamedPng, pngNamedJpg, webpNamedPng, gifNamedJpeg, jpegNamedHeic, realHeic, corruptPng, fakePdf,
+      ].map((p) => `- ${p} (16 B)`).join('\n');
+
+      const blocks = buildAgyInlineMediaBlocks(prompt, ALL, { allowedRoots: [inbox] });
+      expect(blocks).toEqual([
+        { type: 'image', mimeType: 'image/jpeg', data: JPEG_BYTES.toString('base64') },
+        { type: 'image', mimeType: 'image/png', data: PNG_BYTES.toString('base64') },
+        { type: 'image', mimeType: 'image/webp', data: WEBP_BYTES.toString('base64') },
+        { type: 'image', mimeType: 'image/gif', data: GIF_BYTES.toString('base64') },
+        { type: 'image', mimeType: 'image/jpeg', data: JPEG_BYTES.toString('base64') },
+      ]);
+    });
+  });
+
   it('builds image/audio/resource blocks with capability gating and inbox confinement', () => {
     withInbox((inbox, root) => {
-      const png = join(inbox, 'a.png'); writeFileSync(png, Buffer.from([1, 2, 3]));
+      const png = join(inbox, 'a.png'); writeFileSync(png, PNG_BYTES);
       const wav = join(inbox, 'b.wav'); writeFileSync(wav, Buffer.from([4, 5]));
       const pdf = join(inbox, 'c.pdf'); writeFileSync(pdf, Buffer.from('%PDF'));
       const mp4 = join(inbox, 'd.mp4'); writeFileSync(mp4, Buffer.from([0, 0]));
       const txt = join(inbox, 'e.txt'); writeFileSync(txt, 'x');
-      const outside = join(root, 'f.png'); writeFileSync(outside, Buffer.from([9]));
-      const prompt = `hi\n\n${NOTE}\n- ${png} (3 B)\n- ${wav} (2 B)\n- ${pdf} (4 B)\n- ${mp4} (2 B)\n- ${txt} (1 B)\n- ${outside} (1 B)`;
+      const outside = join(root, 'f.png'); writeFileSync(outside, PNG_BYTES);
+      const prompt = `hi\n\n${NOTE}\n- ${png} (9 B)\n- ${wav} (2 B)\n- ${pdf} (4 B)\n- ${mp4} (2 B)\n- ${txt} (1 B)\n- ${outside} (9 B)`;
       expect(extractAgyInboxPaths(prompt)).toHaveLength(6);
       const blocks = buildAgyInlineMediaBlocks(prompt, ALL, { allowedRoots: [inbox] });
       expect(blocks).toEqual([
-        { type: 'image', mimeType: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') },
+        { type: 'image', mimeType: 'image/png', data: PNG_BYTES.toString('base64') },
         { type: 'audio', mimeType: 'audio/wav', data: Buffer.from([4, 5]).toString('base64') },
         { type: 'resource', resource: { uri: expect.stringMatching(/^file:\/\/.*c\.pdf$/), mimeType: 'application/pdf', blob: Buffer.from('%PDF').toString('base64') } },
         { type: 'resource', resource: { uri: expect.stringMatching(/d\.mp4$/), mimeType: 'video/mp4', blob: Buffer.from([0, 0]).toString('base64') } },
@@ -51,9 +88,9 @@ describe('agy native multimodal prompt blocks', () => {
   it('enforces per-file and total byte caps', () => {
     withInbox((inbox) => {
       const realInbox = realpathSync(inbox);
-      const a = join(realInbox, 'a.png'); writeFileSync(a, Buffer.from([1]));
-      const b = join(realInbox, 'b.png'); writeFileSync(b, Buffer.from([2]));
-      const c = join(realInbox, 'c.png'); writeFileSync(c, Buffer.from([3]));
+      const a = join(realInbox, 'a.png'); writeFileSync(a, PNG_BYTES);
+      const b = join(realInbox, 'b.png'); writeFileSync(b, PNG_BYTES);
+      const c = join(realInbox, 'c.png'); writeFileSync(c, PNG_BYTES);
       const paths = [a, b, c];
       const prompt = `${NOTE}\n${paths.map((p) => `- ${p} (1 MB)`).join('\n')}`;
       const sizes: Record<string, number> = {
@@ -64,7 +101,11 @@ describe('agy native multimodal prompt blocks', () => {
       const blocks = buildAgyInlineMediaBlocks(prompt, ALL, {
         allowedRoots: [inbox],
         statSize: (p) => sizes[p] ?? null,
-        readFile: (p) => Buffer.alloc(sizes[p]),
+        readFile: (p) => {
+          const buf = Buffer.alloc(sizes[p]);
+          PNG_BYTES.copy(buf);
+          return buf;
+        },
       });
       // a: over per-file cap; b: fits; c: would exceed 7 MiB total.
       expect(blocks).toHaveLength(1);

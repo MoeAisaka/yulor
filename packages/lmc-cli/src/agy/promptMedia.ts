@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 export const AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES = 6 * 1024 * 1024;
 export const AGY_INLINE_MEDIA_TOTAL_MAX_BYTES = 7 * 1024 * 1024;
 const MAX_INLINE_MEDIA_FILES = 8;
+const MAX_CANDIDATE_MEDIA_PATHS = 32;
 // Must match `formatInboxNote` in modules/common/attachmentInbox.ts.
 const INBOX_NOTE_MARKER = '[用户随消息发来的文件已保存到本机，可直接读取]';
 
@@ -26,12 +27,70 @@ export type AgyPromptBlock =
   | { type: 'audio'; mimeType: string; data: string }
   | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } };
 
+export type AgySupportedImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
 const MEDIA_MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jfif': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
   '.pdf': 'application/pdf',
   '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
 };
+
+/** Extensions that may hold a converted/misnamed raster image (only inlined if magic bytes match). */
+const SNIFF_ONLY_IMAGE_EXTS = new Set(['.heic', '.heif', '.bmp']);
+
+/**
+ * Sniff the actual raster image MIME type from magic bytes.
+ * Many mobile/banking/chat apps save JPEG images with a `.png` extension; agy validates
+ * the binary header against the declared `mimeType` and rejects mismatches with -32602.
+ */
+export function detectAgyImageMime(bytes: Uint8Array): AgySupportedImageMime | null {
+  if (
+    bytes.length >= 8
+    && bytes[0] === 0x89
+    && bytes[1] === 0x50
+    && bytes[2] === 0x4e
+    && bytes[3] === 0x47
+    && bytes[4] === 0x0d
+    && bytes[5] === 0x0a
+    && bytes[6] === 0x1a
+    && bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 6
+    && bytes[0] === 0x47
+    && bytes[1] === 0x49
+    && bytes[2] === 0x46
+    && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39)
+    && bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12
+    && bytes[0] === 0x52
+    && bytes[1] === 0x49
+    && bytes[2] === 0x46
+    && bytes[3] === 0x46
+    && bytes[8] === 0x57
+    && bytes[9] === 0x45
+    && bytes[10] === 0x42
+    && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function hasPdfMagicHeader(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+}
 
 export function parseAgyPromptCapabilities(initResult: unknown): AgyPromptCapabilities {
   const caps = initResult && typeof initResult === 'object' ? (initResult as any).agentCapabilities : null;
@@ -124,32 +183,49 @@ export function buildAgyInlineMediaBlocks(
   });
   const blocks: AgyPromptBlock[] = [];
   let total = 0;
+  let scanned = 0;
   for (const rawPath of extractAgyInboxPaths(promptText)) {
-    if (blocks.length >= MAX_INLINE_MEDIA_FILES) break;
+    if (blocks.length >= MAX_INLINE_MEDIA_FILES || scanned >= MAX_CANDIDATE_MEDIA_PATHS) break;
+    scanned += 1;
     const safePath = resolveSafeInboxFile(rawPath, opts.allowedRoots, realRoots);
     if (!safePath) continue;
-    const mimeType = MEDIA_MIME_BY_EXT[extname(safePath).toLowerCase()];
-    if (!mimeType) continue;
-    const kind = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'resource';
+    const ext = extname(safePath).toLowerCase();
+    const extMime = MEDIA_MIME_BY_EXT[ext];
+    const isSniffOnlyImage = !extMime && SNIFF_ONLY_IMAGE_EXTS.has(ext);
+    if (!extMime && !isSniffOnlyImage) continue;
+    const kind = (isSniffOnlyImage || extMime?.startsWith('image/'))
+      ? 'image'
+      : extMime!.startsWith('audio/')
+        ? 'audio'
+        : 'resource';
     if (kind === 'image' && !caps.image) continue;
     if (kind === 'audio' && !caps.audio) continue;
     if (kind === 'resource' && !caps.embeddedContext) continue;
     const size = sizeOf(safePath);
     if (size === null || size <= 0 || size > AGY_INLINE_MEDIA_PER_FILE_MAX_BYTES) continue;
     if (total + size > AGY_INLINE_MEDIA_TOTAL_MAX_BYTES) continue;
-    let data: string;
+    let bytes: Buffer;
     try {
-      const bytes = read(safePath);
+      bytes = read(safePath);
       if (bytes.length !== size) continue;
-      data = bytes.toString('base64');
     } catch {
       continue;
     }
+    let effectiveMime = extMime;
+    if (kind === 'image') {
+      const detected = detectAgyImageMime(bytes);
+      if (!detected) continue;
+      effectiveMime = detected;
+    } else if (effectiveMime === 'application/pdf' && !hasPdfMagicHeader(bytes)) {
+      continue;
+    }
+    if (!effectiveMime) continue;
+    const data = bytes.toString('base64');
     total += size;
     if (kind === 'resource') {
-      blocks.push({ type: 'resource', resource: { uri: pathToFileURL(safePath).href, mimeType, blob: data } });
+      blocks.push({ type: 'resource', resource: { uri: pathToFileURL(safePath).href, mimeType: effectiveMime, blob: data } });
     } else {
-      blocks.push({ type: kind, mimeType, data });
+      blocks.push({ type: kind, mimeType: effectiveMime, data });
     }
   }
   return blocks;
